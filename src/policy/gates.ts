@@ -9,6 +9,7 @@ import { checkStart, startDepsOf } from "../lifecycle/dispatch.ts";
 import { requireDraftPageShown } from "../lifecycle/draft.ts";
 import { requireDesignPinned } from "../lifecycle/design-spec.ts";
 import { requireGateAnswered } from "../lifecycle/gate-questions.ts";
+import { requireNotHeld } from "../lifecycle/hold.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { goneForGood } from "../lifecycle/review-chat.ts";
 import { revivalTarget, reviveReview } from "../lifecycle/review-revival.ts";
@@ -84,6 +85,7 @@ export interface GatePassed {
 export function recordGatePass(db: Db, run: RunWithPolicy, gate: GateRow, approval: { channel: Channel; actor: string; head: string }, now: number): GatePassed {
   // The user answered "refuse" (q3): a gate with an open question of its own never passes.
   requireGateAnswered(db, gate);
+  requireNotHeld(run, approval.channel);
   requireDraftPageShown(run, gate);
   requireDesignPinned(run, gate);
   const row = insertApproval(db, { task: run.task_id, ref: gateRef(gate), head: approval.head, channel: approval.channel, actor: approval.actor, action: "gate", now });

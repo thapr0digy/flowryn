@@ -10,6 +10,7 @@ import { awayMergeLines, evidenceGateLines, validatorRoundLines } from "./valida
 import { todoViews } from "../lifecycle/todos.ts";
 import { queuedSummary, queuedWork } from "../lifecycle/queue-view.ts";
 import { isTerminal, taskTitle, type RunState } from "../lifecycle/runs.ts";
+import { heldLine, heldRuns } from "../lifecycle/hold.ts";
 import { allLeases, describeSession, getLease, getSession, UNCONFIRMED_SCOPE } from "../lease/lease.ts";
 import { otherScopeCounts, SEES_ALL, sessionLens, type ScopeLens } from "../leader/scope.ts";
 import { wakeLineFor } from "../leader/wake-state.ts";
@@ -213,6 +214,16 @@ function waitingLines(db: Db, lens: ScopeLens): string[] {
   return lines;
 }
 
+/** Tasks the leader holds (`flowryn hold`), each with its reason and how to release it; no section when none is held. */
+function heldLines(db: Db, lens: ScopeLens): string[] {
+  const held = heldRuns(db).filter((r) => lens.task(r.task_id));
+  if (held.length === 0) return [];
+  const lines = [`Held by the leader (${held.length}):`];
+  for (const r of held.slice(0, MAX_WAITING_LINES)) lines.push(`- [${r.task_id}] ${heldLine(r, 100)} · next: flowryn release ${r.task_id} --body-file -`);
+  if (held.length > MAX_WAITING_LINES) lines.push(`+${held.length - MAX_WAITING_LINES} more: flowryn fleet`);
+  return lines;
+}
+
 /** Reserved decisions waiting on you, and what the leader decided since the last briefing (cutover C1). */
 function decisionLines(db: Db, now: number, mark: boolean, lens: ScopeLens): string[] {
   const lines = reservedLines(db, now, lens);
@@ -349,6 +360,7 @@ export function composeBriefing(db: Db, input: BriefingInput): Briefing {
   lines.push(...needs.lines);
   lines.push(...otherScopeLines(db, input.config, lens));
   lines.push(...waitingLines(db, lens));
+  lines.push(...heldLines(db, lens));
   // Before decisionLines, which moves last_briefing_at on.
   lines.push(...restartLines(db));
   lines.push(...lavishLines(db, lens));

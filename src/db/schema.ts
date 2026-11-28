@@ -1113,6 +1113,16 @@ ALTER TABLE verifications ADD COLUMN reused_from TEXT;
 CREATE INDEX verifications_tree ON verifications(project_id, tree_sha);
 `;
 
+/**
+ * A leader's hold on a running task (docs/notes/2026-11-28-a-leader-can-nu.md):
+ * no idle nudges, no automatic gate pass or merge, no plan successor, until
+ * `flowryn release`. Null held_at: not held.
+ */
+const RUN_HOLD_SQL = /* sql */ `
+ALTER TABLE runs ADD COLUMN held_at INTEGER;
+ALTER TABLE runs ADD COLUMN held_reason TEXT;
+`;
+
 const RESERVED_CLASS_SQL = /* sql */ `
 ALTER TABLE decisions ADD COLUMN reserved_class TEXT;
 `;
@@ -1414,6 +1424,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 69, name: "evidence-gates", sql: EVIDENCE_GATES_SQL, rebuildsReferencedTable: true },
   { version: 70, name: "batch-split", sql: BATCH_SPLIT_SQL },
   { version: 71, name: "verify-reuse", sql: VERIFY_REUSE_SQL },
+  { version: 72, name: "run-hold", sql: RUN_HOLD_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

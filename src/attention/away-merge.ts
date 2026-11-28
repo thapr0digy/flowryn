@@ -211,7 +211,7 @@ function safeMergeConfig(config: FlowrynConfig): MergeConfig {
 
 /** Ready sensitive ships, oldest first: the only runs a merge round can be for. */
 function candidateRuns(db: Db): RunWithPolicy[] {
-  const ids = db.query("SELECT r.id FROM runs r JOIN task_policy p ON p.task_id = r.task_id WHERE r.state = 'ready' AND p.sensitive = 1 ORDER BY r.updated_at, r.id").all() as { id: string }[];
+  const ids = db.query("SELECT r.id FROM runs r JOIN task_policy p ON p.task_id = r.task_id WHERE r.state = 'ready' AND r.held_at IS NULL AND p.sensitive = 1 ORDER BY r.updated_at, r.id").all() as { id: string }[];
   return ids.map(({ id }) => getRunWithPolicy(db, id)).filter((r): r is RunWithPolicy => r !== null);
 }
 

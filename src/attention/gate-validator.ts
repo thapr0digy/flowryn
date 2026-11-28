@@ -353,11 +353,14 @@ export function startRound(db: Db, r: { gate: GateRow; run: RunWithPolicy; head:
   return { id, gate, run, head };
 }
 
-/** Open review gates of an opted-in stage that have waited long enough, oldest first. */
+/** Open review gates of an opted-in stage that have waited long enough, of runs the leader does not hold, oldest first. */
 export function candidateGates(db: Db, cfg: Pick<DecisionsConfig, "default_gates" | "default_after_h">, now: number): GateRow[] {
   if (cfg.default_gates.length === 0) return [];
   return db
-    .query(`SELECT * FROM gates WHERE kind = 'review' AND state = 'open' AND opened_at <= ?1 AND stage IN (${cfg.default_gates.map((_, i) => `?${i + 2}`).join(",")}) ORDER BY opened_at`)
+    .query(
+      `SELECT * FROM gates WHERE kind = 'review' AND state = 'open' AND opened_at <= ?1 AND stage IN (${cfg.default_gates.map((_, i) => `?${i + 2}`).join(",")})
+       AND run_id NOT IN (SELECT id FROM runs WHERE held_at IS NOT NULL) ORDER BY opened_at`,
+    )
     .all(now - cfg.default_after_h * 3_600_000, ...cfg.default_gates) as GateRow[];
 }
 

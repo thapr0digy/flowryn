@@ -6,6 +6,7 @@ import { ForgeError, type Forge, type PullRequest } from "../forge/types.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { deliveredOf, prEvidence, projectRepo } from "./delivery.ts";
 import { isDropped } from "./drop.ts";
+import { heldBlocker } from "./hold.ts";
 import { waitingOn } from "./plans.ts";
 import { getProject } from "./projects.ts";
 import { getRunWithPolicy, runBase, taskTitle, type RunRow, type RunWithPolicy } from "./runs.ts";
@@ -35,7 +36,8 @@ export interface StackBase {
   ref: string;
 }
 
-export type Readiness = { ready: true; stack: StackBase | null } | { ready: false; waiting: string[]; why: string | null };
+/** Not ready: `held` names a blocker the leader holds (`flowryn hold`), which keeps it waiting even once landed. */
+export type Readiness = { ready: true; stack: StackBase | null } | { ready: false; waiting: string[]; why: string | null; held?: string };
 
 const ENDED = ["landed", "cleaned", "failed", "cancelled"];
 
@@ -84,10 +86,13 @@ export function stackBaseFor(db: Db, taskId: string, blocker: string): StackBase
 /**
  * Is a queued phase ready to start? Ready when every blocker has landed; in a
  * stacked plan also when all have landed but one that can be stacked on
- * (stackBaseFor), and then it starts on that one.
+ * (stackBaseFor), and then it starts on that one. Never while a blocker is
+ * held by the leader (src/lifecycle/hold.ts).
  */
 export function phaseReadiness(db: Db, taskId: string, backlog: BacklogTask[] | null, planDeps: string[]): Readiness {
   const waiting = waitingOn(db, taskId, backlog, planDeps);
+  const held = heldBlocker(db, [...new Set([...planDeps, ...waiting])]);
+  if (held) return { ready: false, waiting: [held], why: `${held} is held by the leader`, held };
   if (waiting.length === 0) return { ready: true, stack: null };
   if (waiting.length !== 1 || !inStackedPlan(db, taskId)) return { ready: false, waiting, why: null };
   const base = stackBaseFor(db, taskId, waiting[0]!);

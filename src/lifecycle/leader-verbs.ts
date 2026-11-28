@@ -26,6 +26,7 @@ import { lensFor } from "../leader/scope.ts";
 import { pinHistory } from "../lease/repin.ts";
 import { getDecision } from "./decisions.ts";
 import { findRun, isTerminal, modelView, taskTitle, type RunRow } from "./runs.ts";
+import { heldLine } from "./hold.ts";
 import { createSteer, recentSteers, steerBrief, steerStatus } from "./steers.ts";
 import { openActionable } from "../attention/router.ts";
 import { leaderTiming } from "../config/leader.ts";
@@ -337,6 +338,9 @@ interface FleetRow extends RunRow {
 }
 
 function needs(ctx: ReadCtx, run: FleetRow): string {
+  // The leader's own hold first: what the task needs is its release.
+  const held = heldLine(run, 60);
+  if (held) return held;
   if (ctx.db.query("SELECT 1 FROM decisions WHERE run_id = ?1 AND state = 'open'").get(run.id)) return "answer";
   if (ctx.db.query("SELECT 1 FROM items WHERE run_id = ?1 AND lane = 'P0' AND state IN ('open','presented')").get(run.id)) return "you";
   if (ctx.db.query("SELECT 1 FROM items WHERE run_id = ?1 AND kind = 'worker_report' AND state IN ('open','presented')").get(run.id)) return "report";
@@ -997,6 +1001,7 @@ const show: VerbSpec = {
         ...(run.account && run.account !== run.harness ? { account: run.account } : {}),
         state: run.state,
         liveness: run.liveness,
+        ...(run.held_at != null ? { held: `${heldLine(run, 200)} (since ${age(ctx.now, run.held_at)}; flowryn release ${run.task_id} --body-file -)` } : {}),
         ...waitingView(ctx, run.id, boolArg(args, "why")),
         ...operationView(ctx, run.id),
         workflow: `${run.workflow}: ${flowLine(runWorkflow(ctx.db, run, policy.kind as "ship" | "scout"))}`,

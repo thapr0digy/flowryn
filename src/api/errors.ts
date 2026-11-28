@@ -131,6 +131,8 @@ export const ERROR_CODES = {
   // a stacked run's merge while the task beneath it has not landed (docs/notes/2026-10-27-stack-a-plan-4y.md)
   stack_not_landed: EXIT.policy,
   stage_waiting: EXIT.policy,
+  // the leader holds the task: an automatic gate pass, or a plan phase it blocks (docs/notes/2026-11-28-a-leader-can-nu.md)
+  task_held: EXIT.policy,
   // flowryn drop: the task has landed
   task_landed: EXIT.policy,
   // flowryn drop: the task has started
