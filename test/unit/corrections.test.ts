@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { phaseKind } from "../../src/config/workflows.ts";
 import { tx, type Db } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
 import {
   classPass,
   contentWords,
@@ -645,6 +646,19 @@ describe("plan phases of a scout workflow are scouts", () => {
       ["leader", "user"],
       ["leader", null],
     ]);
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => r.text)).toEqual(["Labels are one word, not two."]);
+  });
+
+  test("a hold or release steer recorded before steers carried relay is still not a correction", () => {
+    const run = seedTask("web-page-a1");
+    tx(db, () => {
+      const hold = createSteer(db, run, "Flowryn hold: stop.", NOW - 3 * DAY, null, false, true, "leader");
+      appendEvent(db, { source: "cli", kind: "run.held", runId: run.id, taskId: run.task_id, payload: { by: "leader", steer: hold.id, reason: "mockups first" }, ts: NOW - 3 * DAY });
+      const release = createSteer(db, run, "Flowryn release: go on.", NOW - 2 * DAY, null, false, false, "leader");
+      appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by: "leader", steer: release.id }, ts: NOW - 2 * DAY });
+      appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by: "leader", steer: null }, ts: NOW - 2 * DAY });
+      createSteer(db, run, "Labels are one word, not two.", NOW - DAY, null, false, false, "leader");
+    });
     expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => r.text)).toEqual(["Labels are one word, not two."]);
   });
 });

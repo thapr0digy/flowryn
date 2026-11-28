@@ -94,7 +94,8 @@ export function correctionsOf(db: Db, project: string, since: number, until: num
       `SELECT m.id, m.body, m.created_at, r.task_id FROM events e JOIN messages m ON m.id = json_extract(e.payload, '$.steer')
        JOIN runs r ON r.id = m.run_id JOIN task_policy tp ON tp.task_id = r.task_id
        WHERE e.kind = 'steer.created' AND e.ts >= ?2 AND e.ts < ?3 AND json_extract(e.payload, '$.by') IN ('leader', 'human')
-         AND json_extract(e.payload, '$.relay') IS NULL AND tp.project_id = ?1`,
+         AND json_extract(e.payload, '$.relay') IS NULL AND tp.project_id = ?1
+         AND NOT EXISTS (SELECT 1 FROM events h WHERE h.kind IN ('run.held', 'run.released') AND h.run_id = m.run_id AND json_extract(h.payload, '$.steer') = m.id)`,
     )
     .all(project, since, until) as { id: string; body: string; created_at: number; task_id: string }[];
   for (const s of steers) out.push({ id: s.id, source: "steer", at: s.created_at, task: s.task_id, text: clean(s.body) });
