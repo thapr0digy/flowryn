@@ -35,7 +35,10 @@ export const PAGE_CODE_MINTS = 5;
 
 export type Channel = "claude-ask" | "claude-chat" | "pi-confirm" | "cli-tty" | "board" | "page" | "yolo" | "autonomous" | "validator" | "away-validator" | "evidence";
 export type ApprovalAction = "merge" | "discard" | "gate" | "decide";
-export const HUMAN_CHANNELS: readonly Channel[] = ["claude-ask", "claude-chat", "pi-confirm", "cli-tty", "board", "page"];
+const HUMAN = ["claude-ask", "claude-chat", "pi-confirm", "cli-tty", "board", "page"] as const satisfies readonly Channel[];
+/** A channel that carries the user's own word. */
+export type HumanChannel = (typeof HUMAN)[number];
+export const HUMAN_CHANNELS: readonly Channel[] = HUMAN;
 
 export interface ApprovalRow {
   id: string;

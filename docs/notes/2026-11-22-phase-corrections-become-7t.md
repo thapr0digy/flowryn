@@ -31,7 +31,7 @@ Since docs/notes/2026-11-27-phase-corrections-become-jx.md: a repeated class fil
 | source | id | what counts |
 |---|---|---|
 | your answer | `q<N>`/`k<N>` | decisions with `answered_by = captain` on the project's tasks, with the question, the answer and the note |
-| steer | `m<N>` | `flowryn steer` from the leader or your terminal. The `steer.created` event now carries `by` (leader or human). Flowryn's own steers have none |
+| steer | `m<N>` | `flowryn steer` from the leader or your terminal. The `steer.created` event now carries `by` (leader or human). Flowryn's own steers have none. A relay is left out: the event's `relay` is `hold` or `release` (the steers `flowryn hold` and `flowryn release` send) or `user` (`flowryn steer --relay`, a steer that only passes on the user's decision). A hold or release steer recorded before `relay` existed is left out too: its id is the `steer` of a `run.held` or `run.released` event. None of them corrects anything |
 | review page | `g<N>.<seq>` | your messages on a review page (`review_messages`, author user) |
 | sent back | `g<N>` | a review gate closed with changes and your words. Merge-gate changes are failed checks, so they are already enforced. Replaced and promoted gates are left out |
 | lesson | `l<N>` | `learnings` of the project marked as corrections, created in the window or confirmed again there (marked "confirmed again"). Plain facts are left out, as are lessons unlearned or replaced; ones set aside by the cap or by expiry still count |
@@ -123,7 +123,7 @@ Both cite `ee082dca7^` as the past mistake. It left four classes unfiled, each w
   - the pass: one approved scout per project with its list as the brief, kind scout in the task policy and the backlog add, one event, not again within a week, an open scout skipped with its reason, one correction too few, removed projects passed over;
   - filing: independent approved ships, each refusal reason, the cap, no section files nothing, only a corrections scout files;
   - the two appsec-signal scout entries both refused before (corrections-become-check-hs and -rk) file as ships. Their Law: rows named the Go package `` `ui` `` and Proven on `e22312206^1`, which the laws grammar now reads (docs/notes/2026-11-27-phase-the-laws-ib.md); the report-ready line names each refusal's reason;
-  - parsing, an entry in the skill's format filed by `fileChecks` (round trip), `phaseKind`, the skill's budget, and the steer's `by`.
+  - parsing, an entry in the skill's format filed by `fileChecks` (round trip), `phaseKind`, the skill's budget, and the steer's `by`; a hold, a release and a relayed decision are not corrections (task design-review-gates-2w: on 2026-11-28 three appsec-signal scouts were filed whose only "corrections" were the leader's pause and hold steers).
 - `test/integration/corrections.test.ts`: through a real daemon and the fake harness. `flowryn learn --correction` twice, then the pass. `dispatch --task` starts the phase as a scout of workflow `corrections`, and its task file names the correct skill's `SKILL.md`. The report's valid check becomes a ship, the one-off is refused, and the item says so.
 - `test/unit/upkeep.test.ts`: the pass runs on the loop's first pass, then not again within the week.
 - `test/unit/workflows.test.ts`: the built-in `corrections` workflow. `test/integration/leader-cli.test.ts`: the Pi leader's second `--skill`.

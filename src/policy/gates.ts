@@ -21,8 +21,10 @@ import { workerReturnLaunch } from "../lifecycle/send-back.ts";
 import { resolveRunItems } from "../attention/items.ts";
 import { sanitizeBlock } from "../util/sanitize.ts";
 import { openUserActed } from "../attention/follow-up.ts";
-import { changesTarget, openGate, passReviewGate, positionOf, requestStage, sendBack, type GateRow } from "../lifecycle/stages.ts";
-import { consumeApproval, findAttempt, insertApproval, matchAttempt, type Channel } from "./approvals.ts";
+import { changesTarget, DESIGN_SKILL, openGate, passReviewGate, positionOf, requestStage, sendBack, stageSkill, type GateRow } from "../lifecycle/stages.ts";
+import type { FlowrynConfig } from "../config/config.ts";
+import { DESIGN_GATE_USER, designGateForUser } from "../verify/config.ts";
+import { consumeApproval, findAttempt, HUMAN_CHANNELS, insertApproval, matchAttempt, type Channel, type HumanChannel } from "./approvals.ts";
 import { grantActor, prepareCaptainGrant, takeGrant, voidItemGrants } from "./grants.ts";
 import { runAndProject } from "./verbs.ts";
 
@@ -81,11 +83,36 @@ export interface GatePassed {
   plan: string;
 }
 
+/**
+ * Who passes a gate. A channel without the user's word (unattended mode, a validator, evidence)
+ * must bring the config, so the project's `design_gate` is always read for it: the type keeps a
+ * daemon pass from skipping the rule below.
+ */
+export type GateApproval = { channel: HumanChannel; actor: string; head: string } | { channel: Exclude<Channel, HumanChannel>; actor: string; head: string; config: FlowrynConfig };
+
+/** The project's design reviews are the user's (`[projects.<id>] design_gate = "user"`), and this gate is one. */
+export function designGateIsUsers(db: Db, config: FlowrynConfig, run: Pick<RunWithPolicy, "id" | "workflow" | "kind" | "project_id">, gate: Pick<GateRow, "kind" | "stage">): boolean {
+  return gate.kind === "review" && designGateForUser(config, run.project_id) && stageSkill(db, run, gate.stage) === DESIGN_SKILL;
+}
+
+/** A design review the user keeps passes only on their word (docs/notes/2026-11-23-phase-gates-pass-8f.md). */
+export function requireUserForDesign(db: Db, run: RunWithPolicy, gate: GateRow, approval: GateApproval): void {
+  if (HUMAN_CHANNELS.includes(approval.channel)) return;
+  // Fails closed: a pass without the user's word that brought no config cannot show the rule is off.
+  if ("config" in approval && !designGateIsUsers(db, approval.config, run, gate)) return;
+  throw new FlowrynError(
+    "approval_required",
+    `the ${gate.stage} review of ${run.task_id} is the user's ([projects.${run.project_id}] design_gate = "${DESIGN_GATE_USER}"); the ${approval.channel} channel does not pass it`,
+    `the user passes it: Approve on the page, a chat question, or flowryn approve ${run.task_id} --gate ${gate.stage}`,
+  );
+}
+
 /** Record the approval and pass the gate, in the caller's transaction. */
-export function recordGatePass(db: Db, run: RunWithPolicy, gate: GateRow, approval: { channel: Channel; actor: string; head: string }, now: number): GatePassed {
+export function recordGatePass(db: Db, run: RunWithPolicy, gate: GateRow, approval: GateApproval, now: number): GatePassed {
   // The user answered "refuse" (q3): a gate with an open question of its own never passes.
   requireGateAnswered(db, gate);
   requireNotHeld(run, approval.channel);
+  requireUserForDesign(db, run, gate, approval);
   requireDraftPageShown(run, gate);
   requireDesignPinned(run, gate);
   const row = insertApproval(db, { task: run.task_id, ref: gateRef(gate), head: approval.head, channel: approval.channel, actor: approval.actor, action: "gate", now });
@@ -135,7 +162,7 @@ const gatePass: VerbSpec = {
     const now = ctx.now();
     const help = `in your shell: flowryn approve ${run.task_id} --gate ${gate.stage}`;
     const session = ctx.caller.role === "leader" && ctx.caller.session ? getSession(ctx.db, ctx.caller.session) : null;
-    let approval: { channel: Channel; actor: string; head: string } | null = null;
+    let approval: GateApproval | null = null;
     if (session?.harness === "claude" && grant) {
       const used = takeGrant(ctx.db, grant, `gate pass ${gate.id}`, now);
       approval = { channel: "claude-chat", actor: grantActor(used), head };

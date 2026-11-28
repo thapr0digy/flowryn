@@ -79,7 +79,7 @@ export function holdRun(db: Db, run: RunRow, reasonText: string, by: string, now
   if (isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is already ${heldLine(run)}`, `flowryn release ${run.task_id} --body-file -`);
   const reason = sanitizeBlock(reasonText).trim().slice(0, MAX_REASON_CHARS) || DEFAULT_REASON;
   db.query("UPDATE runs SET held_at = ?2, held_reason = ?3, updated_at = ?2 WHERE id = ?1").run(run.id, now, reason);
-  const steer = createSteer(db, run, holdSteer(reason), now, null, false, true, by);
+  const steer = createSteer(db, run, holdSteer(reason), now, null, false, true, by, "hold");
   resolveRunItems(db, run.id, IDLE_ITEMS, "run.held", now);
   appendEvent(db, { source: "cli", kind: "run.held", runId: run.id, taskId: run.task_id, payload: { by, steer: steer.id, reason: sanitizeLine(reason, 200) }, ts: now });
   return { steer: steer.id, reason };
@@ -91,7 +91,7 @@ export function releaseRun(db: Db, run: RunRow, instructionText: string, by: str
   const instruction = sanitizeBlock(instructionText).trim();
   if (instruction.length === 0) throw new FlowrynError("bad_args", "the instruction for the worker goes in --body-file -");
   db.query("UPDATE runs SET held_at = NULL, held_reason = NULL, waiting_since = CASE WHEN waiting_since IS NULL THEN NULL ELSE ?2 END, updated_at = ?2 WHERE id = ?1").run(run.id, now);
-  const steer = isTerminal(run.state) ? null : createSteer(db, run, releaseSteer(instruction), now, null, false, false, by).id;
+  const steer = isTerminal(run.state) ? null : createSteer(db, run, releaseSteer(instruction), now, null, false, false, by, "release").id;
   appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length }, ts: now });
   return { steer };
 }

@@ -47,6 +47,9 @@ export type RingState = "carried" | "seen" | "lost";
 
 export const MAX_STEER_CHARS = 8_000;
 
+/** Why a person's steer is not a correction: `flowryn hold`, `flowryn release`, or `flowryn steer --relay` (the user's decision passed on). */
+export type SteerRelay = "hold" | "release" | "user";
+
 export type RingPath = "post-tool" | "pre-tool" | "stop" | "waiter" | "extension" | "keys";
 
 function nextMessageId(db: Db): string {
@@ -58,9 +61,10 @@ function nextMessageId(db: Db): string {
 /**
  * Record a steer. Call inside a transaction; notify the bus (and, for an urgent one, the preempter) after commit.
  * `by` names a person's steer (`flowryn steer`: leader or human), so the weekly corrections digest can tell it
- * from Flowryn's own (src/leader/corrections.ts); Flowryn's steers leave it null.
+ * from Flowryn's own (src/leader/corrections.ts); Flowryn's steers leave it null. `relay` marks a person's steer
+ * that corrects nothing (a hold, a release, or the leader passing on the user's decision), so that digest leaves it out.
  */
-export function createSteer(db: Db, run: RunRow, body: string, now: number, decisionId: string | null = null, urgent = false, endTurn = false, by: string | null = null): MessageRow {
+export function createSteer(db: Db, run: RunRow, body: string, now: number, decisionId: string | null = null, urgent = false, endTurn = false, by: string | null = null, relay: SteerRelay | null = null): MessageRow {
   const text = sanitizeBlock(body).trim().slice(0, MAX_STEER_CHARS);
   const id = nextMessageId(db);
   db.query("INSERT INTO messages (id, run_id, body, created_at, decision_id, urgent, end_turn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)").run(id, run.id, text, now, decisionId, urgent ? 1 : 0, endTurn ? 1 : 0);
@@ -69,7 +73,7 @@ export function createSteer(db: Db, run: RunRow, body: string, now: number, deci
     kind: "steer.created",
     runId: run.id,
     taskId: run.task_id,
-    payload: { steer: id, decision: decisionId, chars: text.length, ...(urgent ? { urgent: true } : {}), ...(endTurn ? { end_turn: true } : {}), ...(by ? { by } : {}) },
+    payload: { steer: id, decision: decisionId, chars: text.length, ...(urgent ? { urgent: true } : {}), ...(endTurn ? { end_turn: true } : {}), ...(by ? { by } : {}), ...(relay ? { relay } : {}) },
     ts: now,
   });
   return getMessage(db, id)!;

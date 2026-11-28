@@ -81,7 +81,7 @@ const awayBy = (by: string, now = NOW - HOUR) => tx(db, () => startAway(db, { un
 const withQuestions = () => tx(db, () => openGateQuestions(db, getRun(db, runId)!, { id: "g1", stage: "design", review_url: null }, page, parseGateQuestions(JSON.stringify(QUESTIONS)), NOW - 3 * HOUR));
 const pick = (now = NOW, inFlight: Set<string> = new Set()) => tx(db, () => pickValidations(db, { cfg: CFG, now, heads: new Map([[runId, HEAD]]), inFlight, limit: 2 }));
 const reply = (obj: unknown): CallResult => ({ reply: JSON.stringify(obj), costUsd: 0.12 });
-const apply = (id: string, result: CallResult, headNow: string | null = HEAD, now = NOW + 60_000) => tx(db, () => applyValidation(db, { id, result, headNow, cfg: CFG, now, reportPath: null }));
+const apply = (id: string, result: CallResult, headNow: string | null = HEAD, now = NOW + 60_000) => tx(db, () => applyValidation(db, { id, result, headNow, cfg: CFG, config: loadConfig(h.home).config, now, reportPath: null }));
 const PASS = { verdict: "pass", findings: [], questions: [] };
 const CHANGES = { verdict: "changes", findings: [{ requirement: "Requirement 2", problem: "The cap is not enforced.", fix: "Abort past the cap." }], questions: [] };
 

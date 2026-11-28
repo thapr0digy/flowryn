@@ -180,7 +180,7 @@ describe("a held task waits rightly", () => {
     // The gate pass itself refuses before it records an approval.
     tx(db, () => db.query("INSERT INTO gates (id, run_id, stage, kind, state, review_url, opened_at) VALUES ('g1', 'r1', 'design', 'review', 'open', 'x', ?1)").run(clock));
     const gate = db.query("SELECT * FROM gates WHERE id = 'g1'").get() as GateRow;
-    expect(thrown(() => tx(db, () => recordGatePass(db, getRunWithPolicy(db, "r1")!, gate, { channel: "autonomous", actor: "standing approval u1", head: "h" }, clock))).code).toBe("task_held");
+    expect(thrown(() => tx(db, () => recordGatePass(db, getRunWithPolicy(db, "r1")!, gate, { channel: "autonomous", actor: "standing approval u1", head: "h", config: parseConfig("", "/tmp/h") }, clock))).code).toBe("task_held");
     expect(db.query("SELECT COUNT(*) AS n FROM approvals").get()).toEqual({ n: 0 });
   });
 

@@ -18,7 +18,7 @@ import { getProject } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { changesTarget, positionOf, sendBack, type GateRow } from "../lifecycle/stages.ts";
 import { autonomyForRun } from "../policy/autonomy.ts";
-import { recordGatePass } from "../policy/gates.ts";
+import { designGateIsUsers, recordGatePass } from "../policy/gates.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { runBounded, type BoundedOptions, type BoundedResult } from "../runtime/bounded.ts";
 import { scrubbedEnv } from "../runtime/child-env.ts";
@@ -555,7 +555,7 @@ export interface Applied {
  * or advise (validatorAction). `headNow` is the run's worktree HEAD read after the call (null:
  * unreadable, which counts as moved). Call inside a transaction; the caller notifies the run.
  */
-export function applyValidation(db: Db, input: { id: string; result: CallResult; headNow: string | null; cfg: DecisionsConfig; now: number; reportPath: string | null }): Applied | null {
+export function applyValidation(db: Db, input: ApplyInput): Applied | null {
   const { now } = input;
   const row = getValidation(db, input.id);
   if (!row || row.state !== "running") return null;
@@ -608,7 +608,7 @@ export function applyValidation(db: Db, input: { id: string; result: CallResult;
     return { validation: row.id, run: row.run_id, state: "held" };
   }
   try {
-    const passed = recordGatePass(db, run!, gate, { channel: evidence ? EVIDENCE_CHANNEL : VALIDATOR_CHANNEL, actor: `validator ${row.id}`, head: row.head }, now);
+    const passed = recordGatePass(db, run!, gate, { channel: evidence ? EVIDENCE_CHANNEL : VALIDATOR_CHANNEL, actor: `validator ${row.id}`, head: row.head, config: input.config }, now);
     if (evidence) appendEvidencePassed(db, run!, gate, { approval: passed.approval, head: row.head, evidence: { validation: row.id, gap: designEvidenceOf(gate) } }, now);
   } catch (error) {
     finishValidation(db, row, { ...base, state: "held", reason: sanitizeLine((error as Error).message, 200) });
@@ -704,17 +704,18 @@ export async function validatorPass(deps: ValidatorDeps): Promise<string[]> {
   const cfg = deps.decisions();
   const now = deps.now();
   const heads = new Map<string, string>();
+  const config = deps.config();
   if (cfg.default_gates.length > 0 && userStartedAway(deps.db, now)) {
     for (const gate of candidateGates(deps.db, cfg, now)) {
       // Only an eligible gate costs a git call (the pick checks it again in its transaction).
       if (validatorRefusal(gateFacts(deps.db, gate, now), cfg, now) !== null) continue;
       const run = getRunWithPolicy(deps.db, gate.run_id);
-      if (!run || heads.has(run.id)) continue;
+      // A design review the user keeps gets no round: without a head the pick passes it by.
+      if (!run || heads.has(run.id) || designGateIsUsers(deps.db, config, run, gate)) continue;
       const head = await headOf(deps.git, run.worktree_path);
       if (head) heads.set(run.id, head);
     }
   }
-  const config = deps.config();
   const picked = tx(deps.db, () => pickValidations(deps.db, { cfg, now: deps.now(), heads, inFlight: new Set(inFlight.keys()), limit: askConfig(config).max_concurrent }));
   for (const p of picked) {
     launchValidation(deps, p, cfg, applyValidation);
@@ -723,8 +724,19 @@ export async function validatorPass(deps: ValidatorDeps): Promise<string[]> {
   return picked.map((p) => p.id);
 }
 
+/** What a finished round is applied with; the config too, so a pass reads the project's design_gate (recordGatePass). */
+export interface ApplyInput {
+  id: string;
+  result: CallResult;
+  headNow: string | null;
+  cfg: DecisionsConfig;
+  config: FlowrynConfig;
+  now: number;
+  reportPath: string | null;
+}
+
 /** How a finished call is recorded and acted on: a review round's applyValidation, or a merge round's (src/attention/away-merge.ts). */
-export type ApplyValidation = (db: Db, input: { id: string; result: CallResult; headNow: string | null; cfg: DecisionsConfig; now: number; reportPath: string | null }) => Applied | null;
+export type ApplyValidation = (db: Db, input: ApplyInput) => Applied | null;
 
 /** The calls this daemon runs now, review and merge rounds alike: `[ask] max_concurrent` bounds them together. */
 export function validationsInFlight(): ReadonlySet<string> {
@@ -747,7 +759,7 @@ async function runOne(deps: ValidatorDeps, picked: PickedValidation, cfg: Decisi
   const reportPath = writeReport(dir, result);
   const headNow = await headOf(deps.git, picked.run.worktree_path);
   try {
-    const applied = tx(deps.db, () => apply(deps.db, { id: picked.id, result, headNow, cfg: deps.decisions(), now: deps.now(), reportPath }));
+    const applied = tx(deps.db, () => apply(deps.db, { id: picked.id, result, headNow, cfg: deps.decisions(), config: deps.config(), now: deps.now(), reportPath }));
     if (!applied) return;
     deps.log(`validator: ${applied.validation} ${applied.state} on gate ${picked.gate?.id ?? "-"} of ${picked.run.task_id}`);
     deps.changed(applied.run);
