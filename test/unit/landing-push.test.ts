@@ -60,11 +60,11 @@ function commitOnMain(file: string, text: string): string {
 }
 
 /** One landing entry of project web moved to landed, with its landing.landed event. */
-function landed(): void {
+function landed(): number {
   const n = ++landings;
-  tx(db, () => {
+  return tx(db, () => {
     db.query("INSERT INTO landing_queue (id, project_id, run_id, task_id, ref, entered_head, head_sha, state, enqueued_at, state_since, updated_at) VALUES (?1, 'web', ?2, ?3, 'b', 'h', 'h', 'landed', 0, 0, 0)").run(`lq${n}`, `r${n}`, `t${n}`);
-    appendEvent(db, { source: "daemon", kind: "landing.landed", runId: `r${n}`, taskId: `t${n}`, payload: { landing: `lq${n}`, from: "landing" }, ts: 1_000 });
+    return appendEvent(db, { source: "daemon", kind: "landing.landed", runId: `r${n}`, taskId: `t${n}`, payload: { landing: `lq${n}`, from: "landing" }, ts: 1_000 }).seq;
   });
 }
 
@@ -84,11 +84,11 @@ describe("push after landing", () => {
   test("a fast-forward: main's tip is pushed to the remote with the pushed range in landing.pushed", async () => {
     const before = originMain();
     const tip = commitOnMain("b.txt", "two\n");
-    landed();
+    const seq = landed();
     const [outcome] = await pusher().kick();
     expect(outcome).toEqual({ kind: "pushed", from: before, to: tip });
     expect(originMain()).toBe(tip);
-    expect(events("landing.pushed")).toEqual([{ project: "web", remote: "origin", branch: "main", from: before, to: tip }]);
+    expect(events("landing.pushed")).toEqual([{ project: "web", remote: "origin", branch: "main", landed_seq: seq, from: before, to: tip }]);
     expect(openItems()).toEqual([]);
   });
 
@@ -100,6 +100,23 @@ describe("push after landing", () => {
     expect(await push.kick()).toHaveLength(1);
     expect(await push.kick()).toEqual([]);
     expect(attempts()).toBe(1);
+  });
+
+  test("a landing that lands while an attempt runs is pushed when that attempt ends", async () => {
+    const first = commitOnMain("b.txt", "two\n");
+    landed();
+    let second = "";
+    const netGit: GitRunner = async (args, cwd) => {
+      if (args[0] === "push" && !second) {
+        second = commitOnMain("c.txt", "three\n");
+        landed();
+      }
+      return git(args, cwd);
+    };
+    const [outcome] = await pusher(config(), netGit).kick();
+    expect(outcome).toMatchObject({ kind: "pushed", to: first });
+    expect(originMain()).toBe(second);
+    expect(events("landing.pushed").map((e) => e.to)).toEqual([first, second]);
   });
 
   test("a diverged remote: no push, one item naming both heads and the merge, retried on the next landing", async () => {

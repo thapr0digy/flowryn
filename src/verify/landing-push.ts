@@ -15,9 +15,11 @@ import { pushAfterLanding } from "./config.ts";
  * the daemon fetches the remote's default branch and, when it is an ancestor of local main,
  * pushes main's tip there. Plain git, no model.
  *
- * - One attempt per landing: a project is due when a landing.landed is newer than its last
- *   attempt (landing.pushed, landing.push_current or landing.push_held), so a refusal is never
- *   retried until the next landing.
+ * - One attempt per landing: each attempt event (landing.pushed, landing.push_current or
+ *   landing.push_held) records the newest landing.landed seq it covers as `landed_seq`, read before
+ *   main's tip. A project is due when a landing.landed is newer than that, so a refusal is never
+ *   retried until the next landing, and a landing that lands mid-attempt starts another attempt
+ *   when this one ends.
  * - Fast-forward only: the remote branch must be an ancestor of the tip pushed, the refspec has no
  *   `+` and no force flag, and only `<tip>:refs/heads/<default branch>` goes out (no tags).
  * - The remote moved (a merge on GitHub), a `.remember/` path in the pushed commits (a global law,
@@ -60,12 +62,17 @@ export class LandingPush {
     const started: Promise<PushOutcome>[] = [];
     for (const project of this.dueProjects()) {
       if (this.running.has(project.id)) continue;
-      const attempt = this.push(project.id)
+      const covered = lastLanded(this.deps.db, project.id);
+      const attempt = this.push(project.id, covered)
         .catch((error: unknown): PushOutcome => {
           this.deps.log(`landing push ${project.id}: ${(error as Error).stack ?? String(error)}`);
           return { kind: "idle" };
         })
-        .finally(() => this.running.delete(project.id));
+        .then(async (outcome) => {
+          this.running.delete(project.id);
+          if (lastLanded(this.deps.db, project.id) > covered) await this.kick();
+          return outcome;
+        });
       this.running.set(project.id, attempt);
       started.push(attempt);
     }
@@ -83,14 +90,14 @@ export class LandingPush {
       .filter((p): p is ProjectRow => p !== null);
   }
 
-  /** One attempt for the project: fetch, check, push, and its event (and item) recorded. */
-  async push(projectId: string): Promise<PushOutcome> {
+  /** One attempt for the project, covering landings up to `landedSeq`: fetch, check, push, and its event (and item) recorded. */
+  private async push(projectId: string, landedSeq: number): Promise<PushOutcome> {
     const { db } = this.deps;
     const project = getProject(db, projectId);
     const remote = pushAfterLanding(this.deps.config(), projectId);
     if (!project || remote === null) return { kind: "idle" };
     const outcome = await this.attempt(project, remote);
-    tx(db, () => this.record(project, remote, outcome));
+    tx(db, () => this.record(project, remote, outcome, landedSeq));
     return outcome;
   }
 
@@ -125,10 +132,10 @@ export class LandingPush {
   }
 
   /** The attempt's event; a hold opens one item per project (replacing an older one), a push or an up-to-date remote resolves it. Call inside a transaction. */
-  private record(project: ProjectRow, remote: string, outcome: PushOutcome): void {
+  private record(project: ProjectRow, remote: string, outcome: PushOutcome, landedSeq: number): void {
     const { db } = this.deps;
     const now = this.deps.now();
-    const base = { project: project.id, remote, branch: project.default_branch };
+    const base = { project: project.id, remote, branch: project.default_branch, landed_seq: landedSeq };
     const open = openPushItem(db, project.id);
     if (outcome.kind === "idle") return;
     if (outcome.kind === "pushed") appendEvent(db, { source: "daemon", kind: "landing.pushed", payload: { ...base, from: outcome.from, to: outcome.to }, ts: now });
@@ -161,7 +168,7 @@ function lastLanded(db: Db, projectId: string): number {
 
 function lastAttempt(db: Db, projectId: string): number {
   const row = db
-    .query(`SELECT MAX(seq) AS seq FROM events WHERE kind IN (${ATTEMPT_KINDS.map((k) => `'${k}'`).join(",")}) AND json_extract(payload, '$.project') = ?1`)
+    .query(`SELECT MAX(json_extract(payload, '$.landed_seq')) AS seq FROM events WHERE kind IN (${ATTEMPT_KINDS.map((k) => `'${k}'`).join(",")}) AND json_extract(payload, '$.project') = ?1`)
     .get(projectId) as { seq: number | null };
   return row.seq ?? 0;
 }
