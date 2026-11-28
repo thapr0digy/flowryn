@@ -6,7 +6,7 @@
  * in scripts/lab/ (docs/m2-notes.md).
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { listTasks, processRunner } from "../../src/journal/tasks-axi.ts";
@@ -15,6 +15,7 @@ import { loadConfig } from "../../src/config/config.ts";
 import { configStaticLayers } from "../../src/policy/static.ts";
 import { homedir } from "node:os";
 import { tx } from "../../src/db/db.ts";
+import { openItem } from "../../src/attention/items.ts";
 import { claimOperation, escalateOperation, requestOperation } from "../../src/lifecycle/operations.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
@@ -102,6 +103,16 @@ describe("a scout end to end", () => {
       expect(existsSync(env.run(run).worktree_path)).toBe(true);
       // The task is not done until the worktree goes: landed is not cleaned.
       expect((await backlogTask(env, task))?.state).toBe("in_flight");
+      // A push held on this landing (docs/notes/2026-11-28-push-main-to-5z.md) outlives the run's cleanup: only a push resolves it.
+      const db = env.h.db();
+      const held = tx(db, () => openItem(db, { kind: "landing_push_held", eventSeq: 1, taskId: task, runId: run, line: "web: main not pushed to origin: diverged", now: Date.now() }));
+      db.close();
+      rmSync(join(env.run(run).worktree_path, "debug.log"));
+      expect((await env.json(["cleanup", task])).code).toBe(0);
+      await env.waitRun(run, (r) => r.state === "cleaned", "the scout cleaned up");
+      const after = items(env, run);
+      expect(after.find((i) => i.id === held)).toMatchObject({ kind: "landing_push_held", state: "open" });
+      expect(after.find((i) => i.kind === "cleanup_refused")?.state).toBe("resolved");
     },
     { timeout: 45_000 },
   );
