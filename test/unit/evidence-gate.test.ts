@@ -346,6 +346,25 @@ describe("the pass on a design gate", () => {
     expect(events("gate.evidence_held")[0]!.why).toMatch(/earlier evidence round left this stage to the user/);
   });
 
+  test("a round whose task the leader held mid-call only advises, and after the release the next round passes the gate", async () => {
+    openGate("design", designPage());
+    const pass = claude(PASS);
+    const holdDuringCall = async (...args: Parameters<typeof pass>) => {
+      tx(db, () => db.query("UPDATE runs SET held_at = ?2, held_reason = 'see the mockups' WHERE id = ?1").run(runId, now));
+      return pass(...args);
+    };
+    await evidencePass(deps({ call: holdDuringCall as never }));
+    await settledValidators();
+    expect(db.query("SELECT state FROM gate_validations WHERE id = 'j1'").get()).toEqual({ state: "advised" });
+    expect(gate().state).toBe("open");
+    tx(db, () => db.query("UPDATE runs SET held_at = NULL, held_reason = NULL WHERE id = ?1").run(runId));
+    const again = await evidencePass(deps({ call: claude(PASS) }));
+    expect(again.held).toEqual([]);
+    await settledValidators();
+    expect(gate().state).toBe("passed");
+    expect(channel()).toBe("evidence");
+  });
+
   test("a round the daemon cut off is rerun once; a second cut-off hands the stage to the user", async () => {
     openGate("design", designPage());
     const roomy = (over: Partial<ValidatorDeps> = {}) => {

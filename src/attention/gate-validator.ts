@@ -12,7 +12,7 @@ import { answerDecision } from "../lifecycle/decision-verbs.ts";
 import { VALIDATOR_VIA, type DecisionRow } from "../lifecycle/decisions.ts";
 import { approvedSpec, requireDesignPinned } from "../lifecycle/design-spec.ts";
 import { requireDraftPageShown } from "../lifecycle/draft.ts";
-import { isHeld } from "../lifecycle/hold.ts";
+import { HELD_REFUSAL, isHeld } from "../lifecycle/hold.ts";
 import { dispatchedBody } from "../lifecycle/launcher.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
@@ -123,7 +123,7 @@ export function validatorRefusal(f: GateFacts, cfg: Pick<DecisionsConfig, "defau
   if (now - f.gate.opened_at < cfg.default_after_h * 3_600_000) return "has not waited long enough";
   if (!f.run || isTerminal(f.run.state)) return "its run is over";
   if (f.run.sensitive === 1) return "sensitive task";
-  if (isHeld(f.run)) return "the leader holds its task";
+  if (isHeld(f.run)) return HELD_REFUSAL;
   if (f.autonomyCovered) return "unattended mode covers its run";
   if (f.pendingPlan) return "it carries a phase plan, which only the user approves";
   if (!f.gate.page_path) return "no review page";
@@ -249,9 +249,12 @@ export type RoundBasis = ValidationRow["basis"];
 /** The away an evidence round records: it runs under none, and its rounds are counted over all time. */
 export const NO_AWAY = 0;
 
+/** A round advised only because the leader held its task judged nothing the stage should count. */
+const NOT_HELD_ADVICE = "AND NOT (state = 'advised' AND reason IS ?6)";
+
 /** Validator rounds of a task's stage under one away (an evidence round's: ever). */
 function roundsUsed(db: Db, taskId: string, stage: string, awaySince: number, basis: RoundBasis, except: string | null): number {
-  return (db.query("SELECT COUNT(*) AS n FROM gate_validations WHERE task_id = ?1 AND stage = ?2 AND away_since = ?3 AND basis = ?4 AND id IS NOT ?5").get(taskId, stage, awaySince, basis, except) as { n: number }).n;
+  return (db.query(`SELECT COUNT(*) AS n FROM gate_validations WHERE task_id = ?1 AND stage = ?2 AND away_since = ?3 AND basis = ?4 AND id IS NOT ?5 ${NOT_HELD_ADVICE}`).get(taskId, stage, awaySince, basis, except, HELD_REFUSAL) as { n: number }).n;
 }
 
 /** Why a round the daemon stopped mid-call failed: it judged nothing. */
@@ -262,7 +265,9 @@ const CUT_OFF = "the daemon stopped while it ran";
  * failed or was advised. An evidence round the daemon cut off judged nothing, so only a second one does.
  */
 function heldUnderAway(db: Db, taskId: string, stage: string, awaySince: number, basis: RoundBasis, except: string | null): boolean {
-  const ended = db.query("SELECT state, reason FROM gate_validations WHERE task_id = ?1 AND stage = ?2 AND away_since = ?3 AND basis = ?4 AND state IN ('held', 'failed', 'advised') AND id IS NOT ?5").all(taskId, stage, awaySince, basis, except) as { state: string; reason: string | null }[];
+  const ended = db
+    .query(`SELECT state, reason FROM gate_validations WHERE task_id = ?1 AND stage = ?2 AND away_since = ?3 AND basis = ?4 AND state IN ('held', 'failed', 'advised') AND id IS NOT ?5 ${NOT_HELD_ADVICE}`)
+    .all(taskId, stage, awaySince, basis, except, HELD_REFUSAL) as { state: string; reason: string | null }[];
   if (basis === "away") return ended.some((r) => r.state === "held");
   const cutOff = ended.filter((r) => r.state === "failed" && r.reason === CUT_OFF).length;
   return cutOff >= 2 || ended.length > cutOff;

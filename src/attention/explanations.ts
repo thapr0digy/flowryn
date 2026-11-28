@@ -206,7 +206,7 @@ export function sweepExplanations(db: Db, now: number): number {
               OR (x.kind = 'dialog' AND i.kind = 'blocked_prompt' AND r.liveness IN ('dead','starting'))
               OR (x.kind = 'resume' AND r.liveness != 'dead')))
          OR (x.item_id IS NULL AND x.kind IN ('capacity','resume')
-             AND NOT ((r.stage_state = 'waiting' OR r.pending_launch IS NOT NULL) AND (r.pending_launch IS NOT NULL OR r.liveness != 'dead'))))`,
+             AND NOT (r.held_at IS NULL AND (r.stage_state = 'waiting' OR r.pending_launch IS NOT NULL) AND (r.pending_launch IS NOT NULL OR r.liveness != 'dead'))))`,
     )
     .all() as { id: number; why: string }[];
   for (const row of rows) db.query("UPDATE explanations SET closed_at = ?2, closed_by = ?3 WHERE id = ?1").run(row.id, now, row.why);

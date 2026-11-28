@@ -72,7 +72,7 @@ export function capacityView(ctx: CapacityFacts, lens: ScopeLens): CapacityView 
     .query(
       `SELECT r.*, tp.project_id, tp.kind, tp.delivery_mode, tp.sensitive, COALESCE(p.priority, 2) AS priority
        FROM runs r JOIN task_policy tp ON tp.task_id = r.task_id LEFT JOIN projects p ON p.id = tp.project_id
-       WHERE r.state NOT IN ('cleaned','failed','cancelled') AND (r.stage_state = 'waiting' OR r.pending_launch IS NOT NULL)
+       WHERE r.state NOT IN ('cleaned','failed','cancelled') AND r.held_at IS NULL AND (r.stage_state = 'waiting' OR r.pending_launch IS NOT NULL)
          AND (r.pending_launch IS NOT NULL OR r.liveness != 'dead')`,
     )
     .all() as (RunWithPolicy & { priority: number })[];

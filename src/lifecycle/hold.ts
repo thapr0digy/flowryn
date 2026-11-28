@@ -21,6 +21,8 @@ import { createSteer } from "./steers.ts";
 
 /** The wait the turn-end guard and idle nudges read for a held run. */
 export const HELD_WAIT = "held by the leader";
+/** Why an automatic review round may not act on a held run; a round advised for it is not counted against the stage. */
+export const HELD_REFUSAL = "the leader holds its task";
 /** The reason kept when the leader gives none. */
 const DEFAULT_REASON = "no reason given";
 /** The stored reason's cap; lines that show it cut it shorter. */

@@ -843,7 +843,7 @@ export class Scheduler {
     const auto = autoChecksOn(db, config);
     const checked = HARNESS_IDS.filter((h) => auto && unverifiedVersion(db, h) !== null);
     const checking = JSON.stringify(checked);
-    const waitingRuns = `FROM runs r WHERE r.state NOT IN ('cleaned','failed','cancelled')
+    const waitingRuns = `FROM runs r WHERE r.state NOT IN ('cleaned','failed','cancelled') AND r.held_at IS NULL
            AND (r.stage_state = 'waiting' OR r.pending_launch IS NOT NULL) AND (r.pending_launch IS NOT NULL OR r.liveness != 'dead') AND r.waiting_since IS NOT NULL
            AND NOT (r.pending_launch IS NOT NULL AND r.harness IN (SELECT value FROM json_each(?1)))`;
     const oldest = db.query(`SELECT r.task_id, r.waiting_since ${waitingRuns} ORDER BY r.waiting_since LIMIT 1`).get(checking) as { task_id: string; waiting_since: number } | null;

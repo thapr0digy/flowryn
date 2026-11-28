@@ -243,7 +243,10 @@ describe("the scheduler and a held run", () => {
       db.query("UPDATE runs SET state = 'launching', liveness = 'starting', model = 'opus', harness_version = '1', agent_session = 'sess', stage_state = 'waiting', waiting_since = ?1, pending_launch = 'fresh' WHERE id = 'r1'").run(clock);
     });
     hold();
+    clock += 120 * MIN;
     expect(await grantPass()).toEqual([]);
+    // Waiting on the leader, not on capacity: no capacity alarm for it.
+    expect(db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'capacity_wait'").get()).toEqual({ n: 0 });
     release();
     expect(await grantPass()).toEqual(["r1:fresh"]);
   });
