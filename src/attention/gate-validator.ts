@@ -724,7 +724,6 @@ export async function validatorPass(deps: ValidatorDeps): Promise<string[]> {
   return picked.map((p) => p.id);
 }
 
-/** How a finished call is recorded and acted on: a review round's applyValidation, or a merge round's (src/attention/away-merge.ts). */
 /** What a finished round is applied with; the config too, so a pass reads the project's design_gate (recordGatePass). */
 export interface ApplyInput {
   id: string;
@@ -736,6 +735,7 @@ export interface ApplyInput {
   reportPath: string | null;
 }
 
+/** How a finished call is recorded and acted on: a review round's applyValidation, or a merge round's (src/attention/away-merge.ts). */
 export type ApplyValidation = (db: Db, input: ApplyInput) => Applied | null;
 
 /** The calls this daemon runs now, review and merge rounds alike: `[ask] max_concurrent` bounds them together. */
