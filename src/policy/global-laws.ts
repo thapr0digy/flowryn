@@ -253,5 +253,10 @@ export function pushSources(commands: readonly Command[], cwd: string | null, ho
 
 /** The git argv that lists the paths a push's unpushed commits touch (merges add none of their own). */
 export function pushedPathsArgv(push: { dir: string; revs: string[] }): string[] {
-  return ["git", "-C", push.dir, "log", "--format=", "--name-only", "--no-renames", "--diff-filter=d", ...push.revs, "--not", "--remotes", "--"];
+  return ["git", "-C", push.dir, ...pushedPathsLogArgs(push.revs, ["--remotes"])];
+}
+
+/** The `git log` arguments listing the paths `revs` add or change in the commits `not` does not hold. */
+export function pushedPathsLogArgs(revs: string[], not: string[]): string[] {
+  return ["log", "--format=", "--name-only", "--no-renames", "--diff-filter=d", ...revs, "--not", ...not, "--"];
 }

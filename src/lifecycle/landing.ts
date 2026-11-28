@@ -296,8 +296,8 @@ export async function cleanupRun(deps: LandingDeps, runId: string, opts: Cleanup
       const flags = doneFlags(db, run, project);
       recordIntent(db, { file: "backlog", verb: "done", taskId: run.task_id, positional: [run.task_id], flags, now });
       // A scout's report stays to be read: its report_ready P1 closes only once the leader has read it (design section 9).
-      // A landed item stays too: the leader reports the landing, then dismisses it.
-      db.query("UPDATE items SET state = 'resolved', resolved_by = 'run.cleaned', resolved_at = ?2 WHERE run_id = ?1 AND state IN ('open','presented') AND kind NOT IN (?3, 'landed')").run(
+      // A landed item stays too: the leader reports the landing, then dismisses it. A held push stays until a push resolves it.
+      db.query("UPDATE items SET state = 'resolved', resolved_by = 'run.cleaned', resolved_at = ?2 WHERE run_id = ?1 AND state IN ('open','presented') AND kind NOT IN (?3, 'landed', 'landing_push_held')").run(
         run.id,
         now,
         run.kind === "scout" ? "report_ready" : "",

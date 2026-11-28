@@ -20,6 +20,7 @@ import { mergeInStore } from "./object-merge.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { LIVE_BATCH_SQL, liveBatch as liveBatchOf, markBatching, projectBatches } from "./batch-store.ts";
 import { batchCell, batchProgress, LandingBatches, type LineOps } from "./landing-batch.ts";
+import { LandingPush } from "./landing-push.ts";
 import type { DeliveryServices } from "../policy/services.ts";
 import type { HostVerdict } from "../sched/host.ts";
 import { autoVerifyPath, cancelRequest, findQueued, getRequest, insertRequest, rerankRequest } from "./queue.ts";
@@ -442,10 +443,12 @@ type Built = { head: string } | { conflict: string[] } | null;
 export class LandingQueue implements LandingHooks {
   private readonly deps: LandingQueueDeps;
   readonly batches: LandingBatches;
+  readonly pushes: LandingPush;
 
   constructor(deps: LandingQueueDeps) {
     this.deps = deps;
     this.batches = new LandingBatches({ db: deps.db, config: deps.config, git: deps.git, now: deps.now, log: deps.log, kickScheduler: deps.kickScheduler, delivery: deps.delivery, host: deps.host }, lineOps(deps));
+    this.pushes = new LandingPush({ db: deps.db, config: deps.config, git: deps.git, netGit: deps.netGit, now: deps.now, log: deps.log });
   }
 
   async pass(): Promise<void> {
@@ -463,6 +466,8 @@ export class LandingQueue implements LandingHooks {
         this.deps.log(`landing queue ${projectId}: ${(error as Error).stack ?? String(error)}`);
       }
     }
+    // Not awaited: what landed is on main already, and the next pass must not wait on the network.
+    void this.pushes.kick();
   }
 
   /** End an entry its run, its auto-merge or its project no longer keeps in line. Call inside a transaction. */

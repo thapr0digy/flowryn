@@ -62,7 +62,8 @@ export type ItemClass = "actionable" | "info";
  * the sync left alone (informational); conflict_nudged, a delivered PR that
  * conflicts sent its ship back to merge its base (informational); and
  * pr_conflict, one that still conflicts after its nudges; laws_unproven, the
- * weekly re-prove found laws no longer proven (src/verify/reprove.ts).
+ * weekly re-prove found laws no longer proven (src/verify/reprove.ts);
+ * landing_push_held, main not pushed after a landing (src/verify/landing-push.ts).
  * Review feedback (src/reconcile/reviews.ts): review_steered, a delivered PR's
  * new reviews or comments sent its ship back to address them (informational);
  * review_unanswered, a review thread still unanswered after its sends, or more
@@ -154,6 +155,7 @@ export const LANE_TABLE = {
   pr_conflict: { lane: "P1", class: "actionable" },
   auto_merge_held: { lane: "P1", class: "actionable" },
   landing_batch_held: { lane: "P1", class: "actionable" },
+  landing_push_held: { lane: "P1", class: "actionable" },
   wait_expired: { lane: "P1", class: "actionable" },
   autonomy_parked: { lane: "P1", class: "actionable" },
   validator_failed: { lane: "P1", class: "actionable" },
@@ -269,6 +271,8 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   auto_merge_held: "act",
   // A landing batch that cannot go on without the leader (src/verify/landing-batch.ts): a red verify, a refused fast-forward.
   landing_batch_held: "act",
+  // Main not pushed after a landing (src/verify/landing-push.ts): the remote moved, a .remember/ path, or a push error.
+  landing_push_held: "act",
   wait_expired: "act",
   autonomy_parked: "user",
   // The review-gate validator (src/attention/gate-validator.ts): a failure or a held pass waits for the user's morning

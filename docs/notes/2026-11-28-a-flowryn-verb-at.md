@@ -1,7 +1,6 @@
 # How long work takes: `flowryn timings`
 
 - Status: done
-- Open: landed→pushed shows once push-on-landing (push-main-to-5z) appends `landing.pushed`
 
 `flowryn timings <project> [--since 7d] [--kind ship|scout]` answers "how long from start to landed (and pushed)" from the event log, so a leader no longer needs a raw query over `flowryn.db`. It is a read (it also works with the daemon down), project-scoped (`scope: project`), for leaders, readers and your terminal. Code: `src/attention/timings.ts`, next to `flowryn stats`, whose window, percentile and duration helpers it reuses.
 
@@ -15,7 +14,7 @@
 ## Choices
 
 - Only event kinds, timestamps, `payload.stage` and, for push events, `payload.project` are read; no other payload, so nothing secret can print.
-- landed→pushed matches a run's landing to the first `landing.pushed` event for its project at or after it (push-on-landing pushes once per landed batch, not per task). Until that feature lands the column and summary row are left out and a gap says so.
+- landed→pushed matches a run's landing to the first `landing.pushed` event for its project at or after it (push-on-landing pushes once per landed batch, not per task). A project without `push_after_landing` (docs/notes/2026-11-28-push-main-to-5z.md) has no push events, so the column and summary row are left out and a gap says so.
 - No new tables or indexes: runs are found from `runs` joined to `task_policy`, events per run through the `events_run` index, push events from the window's first seq (the binary search `flowryn stats` uses). On the live home a 2-day window of appsec-signal (50 runs) reads in about 200 ms.
 
 ## Tests
