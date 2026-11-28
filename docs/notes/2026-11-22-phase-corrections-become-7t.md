@@ -31,7 +31,7 @@ Since docs/notes/2026-11-27-phase-corrections-become-jx.md: a repeated class fil
 | source | id | what counts |
 |---|---|---|
 | your answer | `q<N>`/`k<N>` | decisions with `answered_by = captain` on the project's tasks, with the question, the answer and the note |
-| steer | `m<N>` | `flowryn steer` from the leader or your terminal. The `steer.created` event now carries `by` (leader or human). Flowryn's own steers have none. A relay is left out: the event's `relay` is `hold` or `release` (the steers `flowryn hold` and `flowryn release` send) or `user` (`flowryn steer --relay`, a steer that only passes on the user's decision). None of them corrects anything |
+| steer | `m<N>` | `flowryn steer` from the leader or your terminal. The `steer.created` event now carries `by` (leader or human). Flowryn's own steers have none. A relay is left out: the event's `relay` is `hold` or `release` (the steers `flowryn hold` and `flowryn release` send) or `user` (`flowryn steer --relay`, a steer that only passes on the user's decision). A hold or release steer recorded before `relay` existed is left out too: its id is the `steer` of a `run.held` or `run.released` event. None of them corrects anything |
 | review page | `g<N>.<seq>` | your messages on a review page (`review_messages`, author user) |
 | sent back | `g<N>` | a review gate closed with changes and your words. Merge-gate changes are failed checks, so they are already enforced. Replaced and promoted gates are left out |
 | lesson | `l<N>` | `learnings` of the project marked as corrections, created in the window or confirmed again there (marked "confirmed again"). Plain facts are left out, as are lessons unlearned or replaced; ones set aside by the cap or by expiry still count |
