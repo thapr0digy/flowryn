@@ -70,7 +70,12 @@ export class LandingPush {
         })
         .then(async (outcome) => {
           this.running.delete(project.id);
-          if (lastLanded(this.deps.db, project.id) > covered) await this.kick();
+          // Nothing awaits the queue's kick: a failure here is logged, never an unhandled rejection in the daemon.
+          try {
+            if (lastLanded(this.deps.db, project.id) > covered) await this.kick();
+          } catch (error) {
+            this.deps.log(`landing push ${project.id}: ${(error as Error).stack ?? String(error)}`);
+          }
           return outcome;
         });
       this.running.set(project.id, attempt);

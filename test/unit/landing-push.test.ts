@@ -228,6 +228,22 @@ describe("push after landing", () => {
     expect(events("landing.pushed")).toHaveLength(1);
   });
 
+  test("a database gone mid-attempt (the daemon stopping) is logged, never a rejected kick", async () => {
+    commitOnMain("b.txt", "two\n");
+    landed();
+    const { promise: hanging, resolve: release } = Promise.withResolvers<void>();
+    const netGit: GitRunner = async (args, cwd) => {
+      await hanging;
+      return git(args, cwd);
+    };
+    const running = pusher(config(), netGit).kick();
+    db.close();
+    release();
+    expect(await running).toEqual([{ kind: "idle" }]);
+    expect(logs.some((m) => m.startsWith("landing push web: "))).toBe(true);
+    db = openDb(join(dir, "flowryn.db"));
+  });
+
   test("only the default branch at the checked tip goes out, with no force and no tags", async () => {
     const seen: string[][] = [];
     const netGit: GitRunner = (args, cwd) => {
