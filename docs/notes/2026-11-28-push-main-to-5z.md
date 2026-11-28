@@ -34,7 +34,7 @@ A hold appends `landing.push_held` {project, remote, branch, landed_seq, why, li
 - `web: main not pushed to origin: its commits since abc12345 carry .remember/now.md; .remember/ never leaves this machine. Next: take it out of main, then push.`
 - `web: main not pushed to origin: git push origin failed: <git's first line>. It tries again after the next landing.` (any fetch, read or push error; secrets redacted)
 
-One open item per project: a new hold with the same line keeps it, a different line replaces it, and a later push (or a remote found already at the tip, as after the leader pushes by hand) resolves it. A hold is never retried until the next landing: no loop against a down network or a refused credential.
+The item sits on the task and run of the newest landing the attempt covers, so under leader scopes only that task's scope sees it, with its whole line. One open item per project: a new hold with the same line keeps it, a different line replaces it, and a later push (or a remote found already at the tip, as after the leader pushes by hand) resolves it. A hold is never retried until the next landing: no loop against a down network or a refused credential.
 
 ## Not done here
 
@@ -42,4 +42,4 @@ Tag pushes (releases stay the leader's), merging a diverged remote, and other br
 
 ## Tests
 
-`test/unit/landing-push.test.ts`, real git with a bare local repository as the remote: a fast-forward push and its event; several landings make one attempt; a landing during an attempt pushed when it ends; a diverged remote (item naming both heads, no push, pushed after the leader's merge and the next landing); `.remember/` at the root and deeper (refused); a push the remote refuses and a missing remote (item, no retry); an up-to-date remote resolving the item; the key unset; the queue pass returning while the push hangs; the exact push argv (no force, no tags); and the remote-name validation.
+`test/unit/landing-push.test.ts`, real git with a bare local repository as the remote: a fast-forward push and its event; several landings make one attempt; a landing during an attempt pushed when it ends; a diverged remote (item naming both heads, no push, pushed after the leader's merge and the next landing); `.remember/` at the root and deeper (refused); a push the remote refuses and a missing remote (item, no retry); an up-to-date remote resolving the item; the item on the newest landing's task and run, replaced on the next hold; the key unset; the queue pass returning while the push hangs; the exact push argv (no force, no tags); and the remote-name validation.

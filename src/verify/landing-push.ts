@@ -43,6 +43,13 @@ export interface LandingPushDeps {
   log(message: string): void;
 }
 
+/** The newest landing.landed of a project: the event's seq and its entry's task and run. */
+interface Landing {
+  seq: number;
+  task_id: string;
+  run_id: string;
+}
+
 const ATTEMPT_KINDS = ["landing.pushed", "landing.push_current", "landing.push_held"] as const;
 const ITEM_LINE_CHARS = 200;
 
@@ -60,10 +67,9 @@ export class LandingPush {
    */
   kick(): Promise<PushOutcome[]> {
     const started: Promise<PushOutcome>[] = [];
-    for (const project of this.dueProjects()) {
+    for (const { project, landing } of this.dueProjects()) {
       if (this.running.has(project.id)) continue;
-      const covered = lastLanded(this.deps.db, project.id);
-      const attempt = this.push(project.id, covered)
+      const attempt = this.push(project.id, landing)
         .catch((error: unknown): PushOutcome => {
           this.deps.log(`landing push ${project.id}: ${(error as Error).stack ?? String(error)}`);
           return { kind: "idle" };
@@ -72,7 +78,7 @@ export class LandingPush {
           this.running.delete(project.id);
           // Nothing awaits the queue's kick: a failure here is logged, never an unhandled rejection in the daemon.
           try {
-            if (lastLanded(this.deps.db, project.id) > covered) await this.kick();
+            if ((newestLanding(this.deps.db, project.id)?.seq ?? 0) > landing.seq) await this.kick();
           } catch (error) {
             this.deps.log(`landing push ${project.id}: ${(error as Error).stack ?? String(error)}`);
           }
@@ -84,25 +90,29 @@ export class LandingPush {
     return Promise.all(started);
   }
 
-  /** Projects with a remote set and a landing newer than their last attempt. */
-  private dueProjects(): ProjectRow[] {
+  /** Projects with a remote set and a landing no attempt covers yet, each with that newest landing. */
+  private dueProjects(): { project: ProjectRow; landing: Landing }[] {
     const { db } = this.deps;
     const config = this.deps.config();
     const projects = db.query("SELECT id FROM projects ORDER BY id").all() as { id: string }[];
-    return projects
-      .filter(({ id }) => pushAfterLanding(config, id) !== null && lastLanded(db, id) > lastAttempt(db, id))
-      .map(({ id }) => getProject(db, id))
-      .filter((p): p is ProjectRow => p !== null);
+    const due: { project: ProjectRow; landing: Landing }[] = [];
+    for (const { id } of projects) {
+      if (pushAfterLanding(config, id) === null) continue;
+      const landing = newestLanding(db, id);
+      const project = landing && !attemptCovers(db, id, landing.seq) ? getProject(db, id) : null;
+      if (landing && project) due.push({ project, landing });
+    }
+    return due;
   }
 
-  /** One attempt for the project, covering landings up to `landedSeq`: fetch, check, push, and its event (and item) recorded. */
-  private async push(projectId: string, landedSeq: number): Promise<PushOutcome> {
+  /** One attempt for the project, covering landings up to `landing`: fetch, check, push, and its event (and item) recorded. */
+  private async push(projectId: string, landing: Landing): Promise<PushOutcome> {
     const { db } = this.deps;
     const project = getProject(db, projectId);
     const remote = pushAfterLanding(this.deps.config(), projectId);
     if (!project || remote === null) return { kind: "idle" };
     const outcome = await this.attempt(project, remote);
-    tx(db, () => this.record(project, remote, outcome, landedSeq));
+    tx(db, () => this.record(project, remote, outcome, landing));
     return outcome;
   }
 
@@ -136,11 +146,11 @@ export class LandingPush {
     return { kind: "held", why, line: sanitizeLine(`${project.id}: ${project.default_branch} not pushed to ${remote}: ${redactSecrets(detail)}.${again}`, ITEM_LINE_CHARS) };
   }
 
-  /** The attempt's event; a hold opens one item per project (replacing an older one), a push or an up-to-date remote resolves it. Call inside a transaction. */
-  private record(project: ProjectRow, remote: string, outcome: PushOutcome, landedSeq: number): void {
+  /** The attempt's event; a hold opens one item per project on its newest landing's task (replacing an older one), a push or an up-to-date remote resolves it. Call inside a transaction. */
+  private record(project: ProjectRow, remote: string, outcome: PushOutcome, landing: Landing): void {
     const { db } = this.deps;
     const now = this.deps.now();
-    const base = { project: project.id, remote, branch: project.default_branch, landed_seq: landedSeq };
+    const base = { project: project.id, remote, branch: project.default_branch, landed_seq: landing.seq };
     const open = openPushItem(db, project.id);
     if (outcome.kind === "idle") return;
     if (outcome.kind === "pushed") appendEvent(db, { source: "daemon", kind: "landing.pushed", payload: { ...base, from: outcome.from, to: outcome.to }, ts: now });
@@ -154,7 +164,7 @@ export class LandingPush {
     this.deps.log(`landing push ${outcome.line}`);
     if (open?.line === outcome.line) return;
     if (open) resolveItem(db, open.id, "landing.push_held", now);
-    openItem(db, { kind: "landing_push_held", eventSeq: seq, line: outcome.line, now });
+    openItem(db, { kind: "landing_push_held", eventSeq: seq, line: outcome.line, taskId: landing.task_id, runId: landing.run_id, now });
   }
 
   private async sha(project: ProjectRow, ref: string): Promise<string | { error: string }> {
@@ -164,25 +174,27 @@ export class LandingPush {
   }
 }
 
-function lastLanded(db: Db, projectId: string): number {
-  const row = db
-    .query("SELECT MAX(e.seq) AS seq FROM events e JOIN landing_queue l ON l.id = json_extract(e.payload, '$.landing') WHERE e.kind = 'landing.landed' AND l.project_id = ?1")
-    .get(projectId) as { seq: number | null };
-  return row.seq ?? 0;
+/** The project's newest landing.landed event and its entry's task and run; through the queue's project index and events_run, never a scan of events. */
+function newestLanding(db: Db, projectId: string): Landing | null {
+  return db
+    .query("SELECT e.seq, l.task_id, l.run_id FROM landing_queue l JOIN events e ON e.run_id = l.run_id AND e.kind = 'landing.landed' AND json_extract(e.payload, '$.landing') = l.id WHERE l.project_id = ?1 ORDER BY e.seq DESC LIMIT 1")
+    .get(projectId) as Landing | null;
 }
 
-function lastAttempt(db: Db, projectId: string): number {
-  const row = db
-    .query(`SELECT MAX(json_extract(payload, '$.landed_seq')) AS seq FROM events WHERE kind IN (${ATTEMPT_KINDS.map((k) => `'${k}'`).join(",")}) AND json_extract(payload, '$.project') = ?1`)
-    .get(projectId) as { seq: number | null };
-  return row.seq ?? 0;
+/** An attempt covers the landing at `landedSeq`: its event comes after it, so only events past that seq are read. */
+function attemptCovers(db: Db, projectId: string, landedSeq: number): boolean {
+  return (
+    db
+      .query(`SELECT 1 FROM events WHERE seq > ?2 AND kind IN (${ATTEMPT_KINDS.map((k) => `'${k}'`).join(",")}) AND json_extract(payload, '$.project') = ?1 AND json_extract(payload, '$.landed_seq') >= ?2 LIMIT 1`)
+      .get(projectId, landedSeq) !== null
+  );
 }
 
-/** The project's open landing_push_held item: its line starts with the project id. */
+/** The project's open landing_push_held item: it sits on one of the project's landing entries. */
 function openPushItem(db: Db, projectId: string): { id: string; line: string } | null {
   return db
-    .query("SELECT id, COALESCE(full_line, line) AS line FROM items WHERE kind = 'landing_push_held' AND state IN ('open','presented') AND substr(line, 1, length(?1)) = ?1 ORDER BY opened_at LIMIT 1")
-    .get(`${projectId}: `) as { id: string; line: string } | null;
+    .query("SELECT id, COALESCE(full_line, line) AS line FROM items WHERE kind = 'landing_push_held' AND state IN ('open','presented') AND run_id IN (SELECT run_id FROM landing_queue WHERE project_id = ?1) ORDER BY opened_at LIMIT 1")
+    .get(projectId) as { id: string; line: string } | null;
 }
 
 function firstLine(result: { code: number; stdout: string; stderr: string }): string {

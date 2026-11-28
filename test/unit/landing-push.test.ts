@@ -78,6 +78,10 @@ function openItems(): { line: string }[] {
   return db.query("SELECT COALESCE(full_line, line) AS line FROM items WHERE kind = 'landing_push_held' AND state IN ('open','presented') ORDER BY opened_at").all() as { line: string }[];
 }
 
+function owners(): { task_id: string; run_id: string }[] {
+  return db.query("SELECT task_id, run_id FROM items WHERE kind = 'landing_push_held' AND state IN ('open','presented')").all() as { task_id: string; run_id: string }[];
+}
+
 const attempts = (): number => events("landing.pushed").length + events("landing.push_current").length + events("landing.push_held").length;
 
 describe("push after landing", () => {
@@ -137,6 +141,25 @@ describe("push after landing", () => {
     expect((await push.kick())[0]).toMatchObject({ kind: "pushed", from: theirs, to: merged });
     expect(originMain()).toBe(merged);
     expect(openItems()).toEqual([]);
+  });
+
+  test("a hold's item sits on its newest landing's task and run, and a different hold replaces it on the newer landing", async () => {
+    const hook = join(origin, "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+    chmodSync(hook, 0o755);
+    commitOnMain("b.txt", "two\n");
+    landed();
+    landed();
+    const push = pusher();
+    await push.kick();
+    expect(owners()).toEqual([{ task_id: "t2", run_id: "r2" }]);
+    rmSync(hook);
+    mergeOnOrigin(other, "gh.txt", "merged on GitHub\n");
+    commitOnMain("c.txt", "three\n");
+    landed();
+    expect((await push.kick())[0]).toMatchObject({ kind: "held", why: "diverged" });
+    expect(openItems()).toHaveLength(1);
+    expect(owners()).toEqual([{ task_id: "t3", run_id: "r3" }]);
   });
 
   test("a .remember/ path in the pushed range is refused with an item, even with no laws file", async () => {
