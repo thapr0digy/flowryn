@@ -74,6 +74,12 @@ describe("the table", () => {
     });
     expect(parseEnforcers("doc: `AGENTS.md` `never rebase`")).toEqual({ enforcers: [{ kind: "path", path: "AGENTS.md", names: ["never rebase"] }] });
     expect(parseEnforcers("a doc line, and/or a reviewer")).toEqual({ enforcers: [] });
+    expect(parseEnforcers("test: `ui` `TestBudgetMergeKeepsTheLargerFigure`; `ui` `TestEachSafetyRuleFires`")).toEqual({
+      enforcers: [
+        { kind: "path", path: "ui", names: ["TestBudgetMergeKeepsTheLargerFigure"] },
+        { kind: "path", path: "ui", names: ["TestEachSafetyRuleFires"] },
+      ],
+    });
     expect(parseEnforcers("`make lint` runs it")).toEqual({ error: expect.stringContaining("`make lint` is not a path") });
     expect(parseEnforcers("the hook: `hook: force-push`; `verify: make lint`")).toEqual({
       enforcers: [
@@ -83,10 +89,11 @@ describe("the table", () => {
     });
   });
 
-  test("Proven on: the sha prefixes it names, with ^ or ~N", () => {
+  test("Proven on: the sha prefixes it names, with ^, ^N or ~N", () => {
     expect(provenCommits("fails at `c6f5d36c^` (x) and `675d12edf^` (y), passes at HEAD")).toEqual(["c6f5d36c^", "675d12edf^"]);
     expect(provenCommits("fails at 2f31e53, passes at HEAD")).toEqual(["2f31e53"]);
     expect(provenCommits("fails at abcdef1~2")).toEqual(["abcdef1~2"]);
+    expect(provenCommits("fails at `e22312206^1`, and at 1a2b3c4^2~3")).toEqual(["e22312206^1", "1a2b3c4^2~3"]);
     expect(provenCommits("-")).toEqual([]);
   });
 });

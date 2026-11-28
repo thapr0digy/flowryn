@@ -49,6 +49,8 @@ const TEXT_MAX = 600;
 /** The newest this many per project; a busier week is cut from the oldest end, and the list says so. */
 const LIST_MAX = 150;
 const TITLE_MAX = 120;
+/** A refused entry's title in the report-ready line: enough to tell entries apart, short enough to keep the reasons readable. */
+const REFUSED_TITLE_MAX = 60;
 /** A ship's own words from the report: generous, under the backlog's body cap with the footer. */
 const SHIP_BODY_MAX = 3_000;
 /** An evidence id as the list prints it: a decision, a steer, a lesson, a send-back gate, or a review-page message (gate.seq). */
@@ -542,10 +544,11 @@ function shipBody(entry: CheckEntry, scoutTask: string, skillPath: string | null
   ].join("\n");
 }
 
-/** The report-ready item's words for what a corrections scout or sweep filed. */
+/** The report-ready item's words for what a corrections scout or sweep filed, each refusal with its reason, all on one line. */
 export function filedNote(filed: FiledChecks | null): string {
   if (!filed) return "";
-  const ships = `${filed.ships.length} check${filed.ships.length === 1 ? "" : "s"} filed as ships${filed.plan ? ` (${filed.plan})` : ""}${filed.refused.length > 0 ? `, ${filed.refused.length} refused` : ""}`;
+  const refused = filed.refused.map((r) => `${sanitizeLine(r.title, REFUSED_TITLE_MAX)}: ${sanitizeLine(r.why, TITLE_MAX)}`).join(" · ");
+  const ships = `${filed.ships.length} check${filed.ships.length === 1 ? "" : "s"} filed as ships${filed.plan ? ` (${filed.plan})` : ""}${filed.refused.length > 0 ? `, ${filed.refused.length} refused: ${refused}` : ""}`;
   const stale = filed.swept && filed.swept.stale.length > 0 ? `; ${filed.swept.stale.length} stale lesson${filed.swept.stale.length === 1 ? "" : "s"} proposed for flowryn unlearn: ${filed.swept.stale.map((s) => s.id).join(", ")}` : "";
   return `; ${ships}${stale}`;
 }

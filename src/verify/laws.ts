@@ -106,9 +106,10 @@ const PATH = /^[\w@.+-]+(?:\/[\w@.+-]+)*\/?$/;
 const EXTENSION = /\.[A-Za-z0-9]+$/;
 
 /**
- * The enforcers a row's "Enforced by" names. Parts are separated by `;`. In a part, a path is a
- * code span shaped like one (`internal/sqlcheck`, `AGENTS.md`) or a bare word with a `/` and a file
- * extension (test/unit/db.test.ts); every code span after a path in its part names something that
+ * The enforcers a row's "Enforced by" names. Parts are separated by `;`. In a part, a path is the
+ * first code span shaped like one (`internal/sqlcheck`, `AGENTS.md`, a top-level Go package `ui`) or a
+ * bare word with a `/` and a file extension (test/unit/db.test.ts); the check reads it, so a span that
+ * is not there fails then. Every code span after a path in its part names something that
  * file must hold (a test, a lint rule, a doc's words); `verify: <step>` names one of the project's verify steps;
  * `hook: <rule>` names a rule the tool-call hook refuses with (src/policy/toolkit.ts). Other
  * words are prose. A code span that fits none of these is an error, so a law never looks
@@ -129,7 +130,7 @@ export function parseEnforcers(cell: string): { enforcers: Enforcer[] } | { erro
         } else if (hook) {
           enforcers.push({ kind: "hook", rule: hook[1]!.trim() });
           current = null;
-        } else if (current === null && PATH.test(code) && (code.includes("/") || EXTENSION.test(code))) {
+        } else if (current === null && PATH.test(code)) {
           current = { kind: "path", path: code.replace(/\/$/, ""), names: [] };
           enforcers.push(current);
         } else if (current !== null) current.names.push(code);
@@ -146,9 +147,9 @@ export function parseEnforcers(cell: string): { enforcers: Enforcer[] } | { erro
   return { enforcers };
 }
 
-const COMMIT = /\b[0-9a-f]{7,40}(?:\^+|~\d+)?(?![\w^~])/g;
+const COMMIT = /\b[0-9a-f]{7,40}(?:[\^~]\d*)*(?![\w^~])/g;
 
-/** The commits a "Proven on" cell names (sha prefixes, with an optional ^ or ~N). */
+/** The commits a "Proven on" cell names (sha prefixes, with optional ^, ^N or ~N suffixes). */
 export function provenCommits(cell: string): string[] {
   return [...cell.replace(/`/g, " ").matchAll(COMMIT)].map((m) => m[0]);
 }
