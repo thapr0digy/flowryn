@@ -17,9 +17,10 @@ Both are mutations for the leader and your terminal (`scope: ref`). Code: `src/l
 - `hold` records `runs.held_at` and `runs.held_reason` (migration 72; the reason is untrusted text, sanitized, at most 500 chars, "no reason given" when empty), appends `run.held`, resolves the run's open `worker_stalled` / `worker_idle` pointers, and sends the worker one end-turn steer: stop, start nothing new, the next instruction comes as a steer. A run already held, or one that ended, is refused.
 - While held:
   - The turn-end guard and the idle nudge read the hold as a rightful wait (`waitBesidesOwnJobs` returns "held by the leader"; `waitingOnOthers` is true), so there is no turn-end reminder, no idle nudge, no `worker_stalled`, and no `worker_idle` pointer.
-  - No automatic channel passes its review gates: the autonomy, evidence and validator passes skip a held run (it is not parked either), and `recordGatePass` refuses any non-human channel with `task_held` as a backstop. You can still pass it yourself (`flowryn approve`, the board, the review page).
+  - No automatic channel passes its review gates: the autonomy pass skips a held run (it is not parked either); the validator's eligibility (`validatorRefusal`) refuses it and the evidence gate's (`evidenceRefusal`) waits, both when picking a gate and again on a round's verdict, so a round that was running when the hold came only advises and never sends the held worker back; and `recordGatePass` refuses any non-human channel with `task_held` as a backstop. You can still pass it yourself (`flowryn approve`, the board, the review page).
   - A held ready ship does not join its landing queue by itself, unattended mode starts no merge of it, nor does the away validator. An entry already in the queue goes on.
   - No plan phase it blocks starts: `phaseReadiness` (`src/lifecycle/stacks.ts`) is not ready while a blocker's latest run is held, even after that blocker landed, so `autoDispatch`, the queue view, the phase waits and `flowryn dispatch --task` all agree (dispatch refuses with `task_held`, naming the release).
+  - The scheduler grants it no stage or launch (its candidates leave held runs out), so a gate you pass yourself does not steer the worker into the next stage; `release` kicks the scheduler and the waiting stage starts.
   - Leases, worktree and capacity are untouched: the run keeps its slot as any idle worker does.
 - `release` needs the instruction in `--body-file -`, clears the hold, appends `run.released` (with `held_ms`), and steers the worker with the instruction. A held run that has ended since is released with no steer.
 
@@ -27,7 +28,7 @@ Both are mutations for the leader and your terminal (`scope: ref`). Code: `src/l
 
 - `flowryn fleet`: the task's `needs` cell reads `held: <reason>` (first, before any other need).
 - `flowryn show <task>`: a `held` line with its age and the release command.
-- The briefing: a "Held by the leader (N)" section, each task with its reason and `next: flowryn release <task> --body-file -`.
+- The briefing: a "Held by the leader (N)" section, each task whose latest run is held, with its reason and `next: flowryn release <task> --body-file -`. A hold on a run that a newer run of the task replaced does not show.
 
 ## Choices
 
@@ -36,4 +37,4 @@ Both are mutations for the leader and your terminal (`scope: ref`). Code: `src/l
 
 ## Tests
 
-`test/unit/hold.test.ts`: hold and release (reason, one end-turn steer, events, refusals, sanitized line), no idle nudge while held and the nudge back after release, the gate refusal by channel and through `recordGatePass`, a plan successor that waits on a held blocker even once it landed, and the briefing section. `test/integration/autonomy.test.ts` "a task the leader holds": under an autonomy grant a free task's design review passes while the held one stays open and unparked, `flowryn fleet` shows the hold, and after `flowryn release` the held one passes.
+`test/unit/hold.test.ts`: hold and release (reason, one end-turn steer, events, refusals, sanitized line), no idle nudge while held and the nudge back after release, the gate refusal by channel and through `recordGatePass`, a plan successor that waits on a held blocker even once it landed, the briefing section (and no entry once the task was re-dispatched), and a held run that the scheduler grants nothing until release. `test/unit/gate-validator.test.ts` and `test/unit/evidence-gate.test.ts`: a held run is refused by the validator and waits at the evidence gate. `test/integration/autonomy.test.ts` "a task the leader holds": under an autonomy grant a free task's design review passes while the held one stays open and unparked, `flowryn fleet` shows the hold, and after `flowryn release` the held one passes.

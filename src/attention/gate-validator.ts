@@ -12,6 +12,7 @@ import { answerDecision } from "../lifecycle/decision-verbs.ts";
 import { VALIDATOR_VIA, type DecisionRow } from "../lifecycle/decisions.ts";
 import { approvedSpec, requireDesignPinned } from "../lifecycle/design-spec.ts";
 import { requireDraftPageShown } from "../lifecycle/draft.ts";
+import { isHeld } from "../lifecycle/hold.ts";
 import { dispatchedBody } from "../lifecycle/launcher.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
@@ -92,7 +93,7 @@ export { getValidation, type ValidationRow, type ValidationState, type Validator
 /** What eligibility reads, gathered beforehand so the check itself is pure. */
 export interface GateFacts {
   gate: Pick<GateRow, "kind" | "state" | "stage" | "opened_at" | "page_path">;
-  run: Pick<RunWithPolicy, "state" | "sensitive"> | null;
+  run: Pick<RunWithPolicy, "state" | "sensitive" | "held_at"> | null;
   /** The away the user started themselves, live now, or null. */
   away: Pick<AwayPosture, "since"> | null;
   /** A live unattended-mode grant covers the run: its own pass owns the gate. */
@@ -122,6 +123,7 @@ export function validatorRefusal(f: GateFacts, cfg: Pick<DecisionsConfig, "defau
   if (now - f.gate.opened_at < cfg.default_after_h * 3_600_000) return "has not waited long enough";
   if (!f.run || isTerminal(f.run.state)) return "its run is over";
   if (f.run.sensitive === 1) return "sensitive task";
+  if (isHeld(f.run)) return "the leader holds its task";
   if (f.autonomyCovered) return "unattended mode covers its run";
   if (f.pendingPlan) return "it carries a phase plan, which only the user approves";
   if (!f.gate.page_path) return "no review page";
@@ -353,14 +355,11 @@ export function startRound(db: Db, r: { gate: GateRow; run: RunWithPolicy; head:
   return { id, gate, run, head };
 }
 
-/** Open review gates of an opted-in stage that have waited long enough, of runs the leader does not hold, oldest first. */
+/** Open review gates of an opted-in stage that have waited long enough, oldest first. */
 export function candidateGates(db: Db, cfg: Pick<DecisionsConfig, "default_gates" | "default_after_h">, now: number): GateRow[] {
   if (cfg.default_gates.length === 0) return [];
   return db
-    .query(
-      `SELECT * FROM gates WHERE kind = 'review' AND state = 'open' AND opened_at <= ?1 AND stage IN (${cfg.default_gates.map((_, i) => `?${i + 2}`).join(",")})
-       AND run_id NOT IN (SELECT id FROM runs WHERE held_at IS NOT NULL) ORDER BY opened_at`,
-    )
+    .query(`SELECT * FROM gates WHERE kind = 'review' AND state = 'open' AND opened_at <= ?1 AND stage IN (${cfg.default_gates.map((_, i) => `?${i + 2}`).join(",")}) ORDER BY opened_at`)
     .all(now - cfg.default_after_h * 3_600_000, ...cfg.default_gates) as GateRow[];
 }
 

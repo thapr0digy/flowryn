@@ -5,7 +5,6 @@ import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { reportDirFor } from "../lifecycle/launcher.ts";
 import { getRunWithPolicy, isTerminal, type RunWithPolicy } from "../lifecycle/runs.ts";
-import { isHeld } from "../lifecycle/hold.ts";
 import { DESIGN_SKILL, QA_SKILL, runWorkflow, type GateRow } from "../lifecycle/stages.ts";
 import { recordGatePass } from "../policy/gates.ts";
 import { gatePassOnEvidence, verifyConfig } from "../verify/config.ts";
@@ -59,7 +58,7 @@ function candidates(db: Db, onEvidence: (project: string) => boolean): { gate: G
   for (const gate of gates) {
     if (getMeta(db, heldKey(gate.id))) continue;
     const run = getRunWithPolicy(db, gate.run_id);
-    if (!run || isTerminal(run.state) || isHeld(run) || !onEvidence(run.project_id)) continue;
+    if (!run || isTerminal(run.state) || !onEvidence(run.project_id)) continue;
     out.push({ gate, run });
   }
   return out;
@@ -174,7 +173,7 @@ export async function evidencePass(deps: ValidatorDeps): Promise<EvidenceOutcome
       const now = deps.now();
       const fresh = db.query("SELECT * FROM gates WHERE id = ?1").get(gate.id) as GateRow | null;
       const live = getRunWithPolicy(db, run.id);
-      if (!fresh || fresh.state !== "open" || !live || isTerminal(live.state) || isHeld(live) || getMeta(db, heldKey(gate.id))) return null;
+      if (!fresh || fresh.state !== "open" || !live || isTerminal(live.state) || getMeta(db, heldKey(gate.id))) return null;
       if (step.kind === "hold") {
         holdGate(db, live, fresh, step.why, now, out);
         return null;

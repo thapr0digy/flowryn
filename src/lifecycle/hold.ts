@@ -13,7 +13,8 @@ import { createSteer } from "./steers.ts";
  * `flowryn hold` marks the run held and steers the worker to stop; while held
  * the worker gets no idle nudge or turn-end reminder (the hold is a rightful
  * wait, src/lifecycle/turn-end-guard.ts), no automatic channel passes its
- * review gates or starts its merge, and no plan phase it blocks starts.
+ * review gates or starts its merge, the scheduler grants it no stage, and no
+ * plan phase it blocks starts.
  * `flowryn release` lifts it and steers the worker with the leader's
  * instruction. Leases, worktree and capacity are untouched.
  */
@@ -51,9 +52,11 @@ export function heldBlocker(db: Db, taskIds: readonly string[]): string | null {
   return null;
 }
 
-/** Every held run, oldest hold first. */
+/** Every task whose latest run is held (the run heldBlocker and `flowryn release <task>` see), oldest hold first. */
 export function heldRuns(db: Db): RunRow[] {
-  return db.query("SELECT * FROM runs WHERE held_at IS NOT NULL ORDER BY held_at, id").all() as RunRow[];
+  return db
+    .query("SELECT * FROM runs r WHERE held_at IS NOT NULL AND r.id = (SELECT id FROM runs WHERE task_id = r.task_id ORDER BY started_at DESC, rowid DESC LIMIT 1) ORDER BY held_at, id")
+    .all() as RunRow[];
 }
 
 function holdSteer(reason: string): string {
@@ -133,6 +136,7 @@ const release: VerbSpec = {
   },
   async settle(ctx, result) {
     if (result.data.steer !== "-") ctx.fleet.bus.notify(String(result.data.run));
+    ctx.sched.kick();
     return result;
   },
 };

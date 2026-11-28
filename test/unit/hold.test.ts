@@ -16,6 +16,10 @@ import { phaseReadiness } from "../../src/lifecycle/stacks.ts";
 import { pendingWait } from "../../src/lifecycle/turn-end-guard.ts";
 import { recordGatePass } from "../../src/policy/gates.ts";
 import type { GateRow } from "../../src/lifecycle/stages.ts";
+import { parseConfig } from "../../src/config/config.ts";
+import { contractRevision } from "../../src/contracts/revision.ts";
+import type { HostVerdict } from "../../src/sched/host.ts";
+import { Scheduler } from "../../src/sched/scheduler.ts";
 
 /**
  * A leader's hold on a running task (docs/notes/2026-11-28-a-leader-can-nu.md): one steer to stop,
@@ -188,5 +192,59 @@ describe("where a hold shows", () => {
     hold();
     const text = composeBriefing(db, { now: clock, ageMs: 0, session: null, markMorning: false } as never).text;
     expect(text).toContain("Held by the leader (1):\n- [t1] held: the user wants to see design artifacts first · next: flowryn release t1 --body-file -");
+  });
+});
+
+describe("a hold on a replaced run", () => {
+  test("the briefing lists a task only while its latest run is held: a cancelled, re-dispatched task is not", () => {
+    hold();
+    tx(db, () => {
+      db.query("UPDATE runs SET state = 'cancelled' WHERE id = 'r1'").run();
+      db.query(
+        `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, stage_state, stage_started_at, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+         VALUES ('r2', 't1', 'claude', 'v', 'running', 'busy', 'fix', 'build', 'active', ?1, '/w2', 'b2', 's', 'h2', ?1, ?1)`,
+      ).run(clock + MIN);
+    });
+    expect(composeBriefing(db, { now: clock + MIN, ageMs: 0, session: null, markMorning: false } as never).text).not.toContain("Held by the leader");
+    expect(heldBlocker(db, ["t1"])).toBeNull();
+  });
+});
+
+/** One scheduler pass with the account, harness and host checks stood in; the runs it launched. */
+async function grantPass(): Promise<string[]> {
+  const config = parseConfig(`[tools]\nclaude = "/bin/true"\n`, join(dir, "home"));
+  const launches: string[] = [];
+    const s = new Scheduler({
+    db,
+    config: () => config,
+    now: () => clock,
+    log: () => {},
+    launch: (runId, mode) => {
+      launches.push(`${runId}:${mode}`);
+      db.query("UPDATE runs SET pending_launch = NULL WHERE id = ?1").run(runId);
+    },
+    isLaunching: () => false,
+    exitWorker: async () => ({ ok: true }),
+    notify: () => {},
+    startDeps: { db, config: () => config, runtime: () => null, harnessVersion: async () => "1", git: async () => null, signIn: async () => null, now: () => clock },
+    kickJournal: () => {},
+    host: async () => ({ ok: true, reason: "test" }) as HostVerdict,
+    quota: async () => ({ state: "known", percent: 80, window: "five_hour", resets_at: null }),
+  });
+  await s.passNow();
+  await s.stop();
+  return launches;
+}
+
+describe("the scheduler and a held run", () => {
+  test("a held run waiting for a grant gets none; after its release the grant comes", async () => {
+    tx(db, () => {
+      db.query("INSERT INTO harness_contracts (harness, version, revision, passed_at) VALUES ('claude', '1', ?1, 0)").run(contractRevision("claude"));
+      db.query("UPDATE runs SET state = 'launching', liveness = 'starting', model = 'opus', harness_version = '1', agent_session = 'sess', stage_state = 'waiting', waiting_since = ?1, pending_launch = 'fresh' WHERE id = 'r1'").run(clock);
+    });
+    hold();
+    expect(await grantPass()).toEqual([]);
+    release();
+    expect(await grantPass()).toEqual(["r1:fresh"]);
   });
 });
