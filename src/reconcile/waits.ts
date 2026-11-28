@@ -265,7 +265,7 @@ function kindOfRule(rule: string | undefined): WaitKind {
 function runWaits(db: Db, config: FlowrynConfig, deadlines: Record<WaitKind, number>): Wait[] {
   const rows = db
     .query(
-      `SELECT id, task_id, stage, waiting_since FROM runs WHERE state NOT IN ${ENDED}
+      `SELECT id, task_id, stage, waiting_since FROM runs WHERE state NOT IN ${ENDED} AND held_at IS NULL
          AND (stage_state = 'waiting' OR pending_launch IS NOT NULL) AND (pending_launch IS NOT NULL OR liveness != 'dead')
          AND waiting_since IS NOT NULL ORDER BY waiting_since`,
     )

@@ -403,7 +403,7 @@ export class Scheduler {
       .query(
         `SELECT r.*, tp.project_id, tp.kind, tp.delivery_mode, tp.sensitive, COALESCE(p.priority, 2) AS priority
          FROM runs r JOIN task_policy tp ON tp.task_id = r.task_id LEFT JOIN projects p ON p.id = tp.project_id
-         WHERE r.state NOT IN ('cleaned','failed','cancelled') AND (r.stage_state = 'waiting' OR r.pending_launch IS NOT NULL)
+         WHERE r.state NOT IN ('cleaned','failed','cancelled') AND r.held_at IS NULL AND (r.stage_state = 'waiting' OR r.pending_launch IS NOT NULL)
            AND (r.pending_launch IS NOT NULL OR r.liveness != 'dead')
            AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.run_id = r.id AND (o.phase = 'effect_issued' OR (o.kind = 'cancel' AND o.phase = 'requested')))`,
       )
@@ -843,7 +843,7 @@ export class Scheduler {
     const auto = autoChecksOn(db, config);
     const checked = HARNESS_IDS.filter((h) => auto && unverifiedVersion(db, h) !== null);
     const checking = JSON.stringify(checked);
-    const waitingRuns = `FROM runs r WHERE r.state NOT IN ('cleaned','failed','cancelled')
+    const waitingRuns = `FROM runs r WHERE r.state NOT IN ('cleaned','failed','cancelled') AND r.held_at IS NULL
            AND (r.stage_state = 'waiting' OR r.pending_launch IS NOT NULL) AND (r.pending_launch IS NOT NULL OR r.liveness != 'dead') AND r.waiting_since IS NOT NULL
            AND NOT (r.pending_launch IS NOT NULL AND r.harness IN (SELECT value FROM json_each(?1)))`;
     const oldest = db.query(`SELECT r.task_id, r.waiting_since ${waitingRuns} ORDER BY r.waiting_since LIMIT 1`).get(checking) as { task_id: string; waiting_since: number } | null;

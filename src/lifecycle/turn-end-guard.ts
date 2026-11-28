@@ -4,6 +4,7 @@ import { findOpenRunItem } from "../attention/items.ts";
 import { REVIEW_TURN_END_REMINDER, TURN_END_REMINDER } from "../harness/contract-text.ts";
 import { runningBackgroundJobs } from "./background-jobs.ts";
 import { INTERRUPT_SENT_KIND } from "./control.ts";
+import { HELD_WAIT, isHeld } from "./hold.ts";
 import { noteIgnoredReminder, waitingOnOthers } from "./idle-alert.ts";
 import { unansweredPageSteer } from "./review-chat.ts";
 import type { RunRow } from "./runs.ts";
@@ -77,6 +78,7 @@ export function pendingWait(db: Db, run: RunRow, now: number, source: EventSourc
 /** `pendingWait` without the worker's own background jobs: what holds it that is not its own doing. */
 export function waitBesidesOwnJobs(db: Db, run: RunRow): string | null {
   if (run.state !== "running") return `run ${run.state}`;
+  if (isHeld(run)) return HELD_WAIT;
   // A review gate is a rightful wait, except for a page message the worker was handed and has not answered.
   if (run.stage_state === "review" && unansweredPageSteer(db, run.id)) return null;
   if (run.stage_state !== "active") return `stage ${run.stage_state}`;

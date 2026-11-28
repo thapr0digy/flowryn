@@ -1,0 +1,146 @@
+import { FlowrynError } from "../api/errors.ts";
+import { stringArg, type VerbSpec } from "../api/verbs.ts";
+import { resolveRunItems, type ItemKind } from "../attention/items.ts";
+import type { Db } from "../db/db.ts";
+import { appendEvent } from "../db/events.ts";
+import { HUMAN_CHANNELS, type Channel } from "../policy/approvals.ts";
+import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
+import { findRun, isTerminal, type RunRow } from "./runs.ts";
+import { createSteer } from "./steers.ts";
+
+/**
+ * A leader's hold on a running task (docs/notes/2026-11-28-a-leader-can-nu.md).
+ * `flowryn hold` marks the run held and steers the worker to stop; while held
+ * the worker gets no idle nudge or turn-end reminder (the hold is a rightful
+ * wait, src/lifecycle/turn-end-guard.ts), no automatic channel passes its
+ * review gates or starts its merge, the scheduler grants it no stage, and no
+ * plan phase it blocks starts.
+ * `flowryn release` lifts it and steers the worker with the leader's
+ * instruction. Leases, worktree and capacity are untouched.
+ */
+
+/** The wait the turn-end guard and idle nudges read for a held run. */
+export const HELD_WAIT = "held by the leader";
+/** Why an automatic review round may not act on a held run; a round advised for it is not counted against the stage. */
+export const HELD_REFUSAL = "the leader holds its task";
+/** The reason kept when the leader gives none. */
+const DEFAULT_REASON = "no reason given";
+/** The stored reason's cap; lines that show it cut it shorter. */
+const MAX_REASON_CHARS = 500;
+/** The open items a hold settles: the worker is told to wait, so it is not stalled or idle. */
+const IDLE_ITEMS: readonly ItemKind[] = ["worker_stalled", "worker_idle"];
+
+export function isHeld(run: Pick<RunRow, "held_at">): boolean {
+  return run.held_at != null;
+}
+
+/** "held: <reason>", one line of `width` reason chars, or null when not held. */
+export function heldLine(run: Pick<RunRow, "held_at" | "held_reason">, width = 80): string | null {
+  return isHeld(run) ? `held: ${sanitizeLine(run.held_reason ?? DEFAULT_REASON, width)}` : null;
+}
+
+/** Only a human channel passes a held run's gate; an automatic one (autonomy, evidence, validator) waits for the release. */
+export function requireNotHeld(run: Pick<RunRow, "held_at" | "held_reason" | "task_id">, channel: Channel): void {
+  if (!isHeld(run) || HUMAN_CHANNELS.includes(channel)) return;
+  throw new FlowrynError("task_held", `${run.task_id} is ${heldLine(run)}; the ${channel} channel does not pass its gates`, `flowryn release ${run.task_id} --body-file -`);
+}
+
+/** The first of these tasks whose latest run is held, so a plan phase it blocks waits; null when none is. */
+export function heldBlocker(db: Db, taskIds: readonly string[]): string | null {
+  for (const taskId of taskIds) {
+    const latest = db.query("SELECT held_at FROM runs WHERE task_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1").get(taskId) as { held_at: number | null } | null;
+    if (latest?.held_at != null) return taskId;
+  }
+  return null;
+}
+
+/** Every task whose latest run is held (the run heldBlocker and `flowryn release <task>` see), oldest hold first. */
+export function heldRuns(db: Db): RunRow[] {
+  return db
+    .query("SELECT * FROM runs r WHERE held_at IS NOT NULL AND r.id = (SELECT id FROM runs WHERE task_id = r.task_id ORDER BY started_at DESC, rowid DESC LIMIT 1) ORDER BY held_at, id")
+    .all() as RunRow[];
+}
+
+function holdSteer(reason: string): string {
+  return [
+    "Flowryn hold: the leader holds this task. Finish the tool call you are in, start nothing new (no stage begin, no deliver, no pipeline), and end your turn.",
+    "While it is held you get no idle nudges. The next instruction arrives as a steer when the leader releases it.",
+    `Reason: ${reason}`,
+  ].join("\n");
+}
+
+function releaseSteer(instruction: string): string {
+  return `Flowryn release: the leader lifted the hold on this task. Act on its instruction now:\n${instruction}`;
+}
+
+/** Hold the run and steer its worker to stop, in the caller's transaction. */
+export function holdRun(db: Db, run: RunRow, reasonText: string, by: string, now: number): { steer: string; reason: string } {
+  if (isTerminal(run.state)) throw new FlowrynError("run_not_active", `the run for ${run.task_id} is ${run.state}`);
+  if (isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is already ${heldLine(run)}`, `flowryn release ${run.task_id} --body-file -`);
+  const reason = sanitizeBlock(reasonText).trim().slice(0, MAX_REASON_CHARS) || DEFAULT_REASON;
+  db.query("UPDATE runs SET held_at = ?2, held_reason = ?3, updated_at = ?2 WHERE id = ?1").run(run.id, now, reason);
+  const steer = createSteer(db, run, holdSteer(reason), now, null, false, true, by);
+  resolveRunItems(db, run.id, IDLE_ITEMS, "run.held", now);
+  appendEvent(db, { source: "cli", kind: "run.held", runId: run.id, taskId: run.task_id, payload: { by, steer: steer.id, reason: sanitizeLine(reason, 200) }, ts: now });
+  return { steer: steer.id, reason };
+}
+
+/** Lift the hold and steer the worker with the instruction (none when its run has ended), in the caller's transaction. */
+export function releaseRun(db: Db, run: RunRow, instructionText: string, by: string, now: number): { steer: string | null } {
+  if (!isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is not held`, `flowryn show ${run.task_id}`);
+  const instruction = sanitizeBlock(instructionText).trim();
+  if (instruction.length === 0) throw new FlowrynError("bad_args", "the instruction for the worker goes in --body-file -");
+  db.query("UPDATE runs SET held_at = NULL, held_reason = NULL, waiting_since = CASE WHEN waiting_since IS NULL THEN NULL ELSE ?2 END, updated_at = ?2 WHERE id = ?1").run(run.id, now);
+  const steer = isTerminal(run.state) ? null : createSteer(db, run, releaseSteer(instruction), now, null, false, false, by).id;
+  appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length }, ts: now });
+  return { steer };
+}
+
+function runOf(db: Db, ref: string): RunRow {
+  const run = findRun(db, ref);
+  if (!run) throw new FlowrynError("not_found", `no run or task ${ref}`, "flowryn fleet");
+  return run;
+}
+
+/** `flowryn hold <task|run> [--body-file -]`: hold a running task until `flowryn release`. */
+const hold: VerbSpec = {
+  name: "hold",
+  summary: "Hold a running task: its worker is told to stop, and gets no idle nudges, automatic gate passes or plan successors until release",
+  positionals: [{ name: "target", required: true, help: "task or run id", complete: "task" }],
+  flags: { "body-file": { type: "string", help: "the reason, from a file or - for stdin", fileFor: "body" } },
+  kind: "mutation",
+  roles: ["leader", "human"],
+  scope: { kind: "ref", arg: "target" },
+  apply(ctx, args) {
+    const run = runOf(ctx.db, stringArg(args, "target")!);
+    const held = holdRun(ctx.db, run, stringArg(args, "body") ?? "", ctx.caller.role, ctx.now());
+    return { data: { task: run.task_id, run: run.id, held: sanitizeLine(held.reason, 120), steer: held.steer }, hints: [`flowryn release ${run.task_id} --body-file - (the instruction it goes on with)`] };
+  },
+  async settle(ctx, result) {
+    ctx.fleet.bus.notify(String(result.data.run));
+    return result;
+  },
+};
+
+/** `flowryn release <task|run> --body-file -`: lift the hold; the worker is steered with the instruction. */
+const release: VerbSpec = {
+  name: "release",
+  summary: "Release a held task: the hold lifts and its worker is steered with your instruction",
+  positionals: [{ name: "target", required: true, help: "task or run id", complete: "task" }],
+  flags: { "body-file": { type: "string", help: "the instruction (continue, or what to change), from a file or - for stdin", fileFor: "body" } },
+  kind: "mutation",
+  roles: ["leader", "human"],
+  scope: { kind: "ref", arg: "target" },
+  apply(ctx, args) {
+    const run = runOf(ctx.db, stringArg(args, "target")!);
+    const released = releaseRun(ctx.db, run, stringArg(args, "body") ?? "", ctx.caller.role, ctx.now());
+    return { data: { task: run.task_id, run: run.id, released: true, steer: released.steer ?? "-" }, hints: [`flowryn show ${run.task_id}`] };
+  },
+  async settle(ctx, result) {
+    if (result.data.steer !== "-") ctx.fleet.bus.notify(String(result.data.run));
+    ctx.sched.kick();
+    return result;
+  },
+};
+
+export const HOLD_VERBS: VerbSpec[] = [hold, release];

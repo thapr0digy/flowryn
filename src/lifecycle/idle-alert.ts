@@ -1,5 +1,6 @@
 import type { Db } from "../db/db.ts";
 import { itemLines } from "../attention/items.ts";
+import { isHeld } from "./hold.ts";
 import { idleByDesign } from "./prompt-wedge.ts";
 import { taskTitle, type RunRow } from "./runs.ts";
 
@@ -13,10 +14,11 @@ import { taskTitle, type RunRow } from "./runs.ts";
 /**
  * Is the worker idle because it waits on you or on Flowryn: a review gate or
  * its own blocking question (idleByDesign), any open question of its own (the
- * answer arrives as a steer), or a stage that waits for capacity?
+ * answer arrives as a steer), a stage that waits for capacity, or the
+ * leader's hold (src/lifecycle/hold.ts)?
  */
 export function waitingOnOthers(db: Db, run: RunRow): boolean {
-  if (idleByDesign(db, run) || run.stage_state === "waiting") return true;
+  if (isHeld(run) || idleByDesign(db, run) || run.stage_state === "waiting") return true;
   return db.query("SELECT 1 FROM decisions WHERE run_id = ?1 AND state = 'open'").get(run.id) !== null;
 }
 

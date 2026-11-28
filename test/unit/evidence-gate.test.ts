@@ -172,7 +172,7 @@ describe("evidenceRefusal: each check alone", () => {
   const CFG = { validator_rounds: 2 };
   const ok = (over: Partial<GateFacts> = {}): GateFacts => ({
     gate: { kind: "review", state: "open", stage: "qa", opened_at: 0, page_path: "/p.html" },
-    run: { state: "running", sensitive: 0 },
+    run: { state: "running", sensitive: 0, held_at: null },
     away: { since: 0 },
     autonomyCovered: false,
     pendingPlan: false,
@@ -188,8 +188,8 @@ describe("evidenceRefusal: each check alone", () => {
   test("green facts: none", () => expect(evidenceRefusal(ok(), CFG)).toBeNull());
 
   const holds: [Partial<GateFacts>, RegExp][] = [
-    [{ run: { state: "running", sensitive: 1 } }, /sensitive task/],
-    [{ run: { state: "cancelled", sensitive: 0 } }, /run is over/],
+    [{ run: { state: "running", sensitive: 1, held_at: null } }, /sensitive task/],
+    [{ run: { state: "cancelled", sensitive: 0, held_at: null } }, /run is over/],
     [{ pendingPlan: true }, /phase plan/],
     [{ gate: { kind: "review", state: "open", stage: "qa", opened_at: 0, page_path: null } }, /no review page/],
     [{ pinned: false }, /changed since it was pinned/],
@@ -200,6 +200,7 @@ describe("evidenceRefusal: each check alone", () => {
   for (const [over, why] of holds) test(`holds: ${why.source}`, () => expect(evidenceRefusal(ok(over), CFG)).toEqual({ why: expect.stringMatching(why), wait: false }));
 
   const waits: [Partial<GateFacts>, RegExp][] = [
+    [{ run: { state: "running", sensitive: 0, held_at: 1 }, heldUnderAway: true }, /leader holds its task/],
     [{ autonomyCovered: true }, /unattended mode/],
     [{ running: true }, /already running/],
     [{ questions: [{ question: "q", context: null, reserved_class: null }] }, /questions are the user's/],
@@ -343,6 +344,25 @@ describe("the pass on a design gate", () => {
     expect(again).toMatchObject({ rounds: [], held: ["g1"] });
     expect(gate().state).toBe("open");
     expect(events("gate.evidence_held")[0]!.why).toMatch(/earlier evidence round left this stage to the user/);
+  });
+
+  test("a round whose task the leader held mid-call only advises, and after the release the next round passes the gate", async () => {
+    openGate("design", designPage());
+    const pass = claude(PASS);
+    const holdDuringCall = async (...args: Parameters<typeof pass>) => {
+      tx(db, () => db.query("UPDATE runs SET held_at = ?2, held_reason = 'see the mockups' WHERE id = ?1").run(runId, now));
+      return pass(...args);
+    };
+    await evidencePass(deps({ call: holdDuringCall as never }));
+    await settledValidators();
+    expect(db.query("SELECT state FROM gate_validations WHERE id = 'j1'").get()).toEqual({ state: "advised" });
+    expect(gate().state).toBe("open");
+    tx(db, () => db.query("UPDATE runs SET held_at = NULL, held_reason = NULL WHERE id = ?1").run(runId));
+    const again = await evidencePass(deps({ call: claude(PASS) }));
+    expect(again.held).toEqual([]);
+    await settledValidators();
+    expect(gate().state).toBe("passed");
+    expect(channel()).toBe("evidence");
   });
 
   test("a round the daemon cut off is rerun once; a second cut-off hands the stage to the user", async () => {

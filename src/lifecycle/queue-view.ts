@@ -105,8 +105,12 @@ function describe(db: Db, task: BacklogTask, backlog: BacklogTask[]): QueuedTask
   const project = policy ? policy.project_id : (task.repo ?? "-");
   const blockedBy = blockersOf(task);
   const waits = blockedBy.filter((dep) => !hasLanded(db, dep, backlog));
-  // A stacked plan's phase is ready once all but one blocker landed and that one delivered its PR (src/lifecycle/stacks.ts).
-  const stacks = waits.length > 0 && phase !== null && phaseReadiness(db, task.id, backlog, JSON.parse(phase.blocked_by) as string[]).ready;
+  // A stacked plan's phase is ready once all but one blocker landed and that one delivered its PR (src/lifecycle/stacks.ts);
+  // a phase whose blocker the leader holds waits on it, landed or not.
+  const readiness = phase === null ? null : phaseReadiness(db, task.id, backlog, JSON.parse(phase.blocked_by) as string[]);
+  const heldBlocker = readiness && !readiness.ready ? readiness.held : undefined;
+  if (heldBlocker && !waits.includes(heldBlocker)) waits.push(heldBlocker);
+  const stacks = waits.length > 0 && readiness?.ready === true;
   const status: QueuedStatus = task.hold ? "held" : waits.length > 0 && !stacks ? "waiting" : "ready";
   // The scheduler's own rule (autoDispatch): an approved plan's phase with auto on and no run ever, in a project whose autonomy is plan.
   const autonomous = policy !== null && policy.auto === 1 && getProject(db, project)?.autonomy === "plan";

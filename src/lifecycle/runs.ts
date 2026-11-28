@@ -75,6 +75,9 @@ export interface RunRow {
   pending_launch: PendingLaunch | null;
   /** M5: the steer the next stage start carries. */
   stage_note: string | null;
+  /** A leader's hold (`flowryn hold`): when it was taken, null when not held, and its reason. */
+  held_at: number | null;
+  held_reason: string | null;
 }
 
 export const STAGE_STATES = ["waiting", "active", "review", "done"] as const;

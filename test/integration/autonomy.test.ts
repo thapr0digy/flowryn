@@ -158,6 +158,40 @@ describe("unattended mode", () => {
   );
 
   test(
+    "a task the leader holds (flowryn hold) keeps its design review open under the grant while another passes; fleet shows the hold; release lets it pass",
+    async () => {
+      env = await makeShipEnv({ mode: "direct-PR", yolo: false, extraConfig: CONFIG });
+      const e = env;
+      expect((await e.fleet.json(["project", "set", "web", "--workflow", "feature"])).code).toBe(0);
+      const design = (file: string) => designThenShip(file, e.github.apiUrl).slice(0, 3).concat("FAKE: sleep 60000");
+      const held = await dispatch(e, "Held file", design("held.txt"));
+      const free = await dispatch(e, "Free file", design("free.txt"));
+      for (const r of [held, free]) await e.fleet.waitRun(r.run, (row) => row.stage_state === "review", "its design review");
+
+      const leader = { env: { FLOWRYN_TOKEN: e.leaderToken() } };
+      const hold = await e.fleet.json(["hold", held.task, "--body-file", "-"], { ...leader, stdin: "the user wants to see the mockups first" });
+      expect(hold.code).toBe(0);
+      const fleet = (await e.fleet.json(["fleet"], leader)).reply.data as { fleet: { id: string; needs: string }[] };
+      expect(fleet.fleet.find((r) => r.id === held.task)?.needs).toBe("held: the user wants to see the mockups first");
+
+      await grantFromTerminal(e, { projects: "web", until: "+2h" });
+      const passedBy = (run: string) => rows<{ channel: string }>(e, "SELECT a.channel FROM gates g JOIN approvals a ON a.id = g.approval_id WHERE g.run_id = ?1 AND g.kind = 'review' AND g.state = 'passed'", run);
+      // The pass that passed the free task's review saw the held one too, and left it open and unparked.
+      await waitUntil(() => passedBy(free.run).length === 1, 30_000, "the free task's design review passed");
+      expect(rows(e, "SELECT state FROM gates WHERE run_id = ?1 AND kind = 'review'", held.run)).toEqual([{ state: "open" }]);
+      expect(rows(e, "SELECT 1 FROM items WHERE kind = 'autonomy_parked' AND task_id = ?1", held.task)).toHaveLength(0);
+
+      const release = await e.fleet.json(["release", held.task, "--body-file", "-"], { ...leader, stdin: "Continue: the user approved the mockups." });
+      expect(release.code).toBe(0);
+      await waitUntil(() => passedBy(held.run).length === 1, 30_000, "the held task's design review passed after the release");
+      expect(passedBy(held.run)).toEqual([{ channel: "autonomous" }]);
+      const kinds = rows<{ kind: string }>(e, "SELECT kind FROM events WHERE task_id = ?1 AND kind IN ('run.held', 'run.released') ORDER BY seq", held.task).map((r) => r.kind);
+      expect(kinds).toEqual(["run.held", "run.released"]);
+    },
+    { timeout: 120_000 },
+  );
+
+  test(
     "on a project that merges by hand (no landing queue, auto_merge off) a delivered, not-yolo PR is verified and merged under the grant, and only while it lasts",
     async () => {
       env = await makeShipEnv({ mode: "direct-PR", yolo: false, extraConfig: `[projects.web]\nverify = ${JSON.stringify(STEPS)}\n` });

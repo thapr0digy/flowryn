@@ -14,6 +14,7 @@ import { GATE_QUESTION_RESERVED } from "../lifecycle/gate-questions.ts";
 import { dispatchedBody } from "../lifecycle/launcher.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, holdReason, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { isHeld } from "../lifecycle/hold.ts";
 import { openGate, runWorkflow, type GateRow } from "../lifecycle/stages.ts";
 import { AUTONOMOUS_CHANNEL, autonomyActor, autonomyForRun, liveAutonomy, startedUnderAutonomy, projectsOf, type AutonomyRow } from "../policy/autonomy.ts";
 import { recordGatePass } from "../policy/gates.ts";
@@ -219,13 +220,13 @@ interface GateCandidate {
   head: string;
 }
 
-/** Open review gates of covered live runs whose questions are all answered and that were not parked. */
+/** Open review gates of covered live runs, not held by the leader, whose questions are all answered and that were not parked. */
 function gateCandidates(db: Db, now: number): { gate: GateRow; run: RunWithPolicy }[] {
   const gates = db.query("SELECT g.* FROM gates g WHERE g.kind = 'review' AND g.state = 'open' ORDER BY g.id").all() as GateRow[];
   const out: { gate: GateRow; run: RunWithPolicy }[] = [];
   for (const gate of gates) {
     const run = getRunWithPolicy(db, gate.run_id);
-    if (!run || isTerminal(run.state) || !autonomyForRun(db, run, now)) continue;
+    if (!run || isTerminal(run.state) || isHeld(run) || !autonomyForRun(db, run, now)) continue;
     if (getMeta(db, parkedGateKey(gate.id))) continue;
     if (db.query("SELECT 1 FROM decisions WHERE gate_id = ?1 AND state = 'open'").get(gate.id)) continue;
     out.push({ gate, run });
@@ -249,7 +250,8 @@ function passGates(db: Db, row: AutonomyRow, heads: GateCandidate[], now: number
   for (const c of heads) {
     const run = getRunWithPolicy(db, c.run);
     const gate = run ? openGate(db, run.id, "review") : null;
-    if (!run || !gate || gate.id !== c.gate || !autonomyForRun(db, run, now)) continue;
+    // Held while its head was read: it waits for the release, unparked.
+    if (!run || !gate || gate.id !== c.gate || isHeld(run) || !autonomyForRun(db, run, now)) continue;
     if (db.query("SELECT 1 FROM decisions WHERE gate_id = ?1 AND state = 'open'").get(gate.id)) continue;
     const verdict = autonomyGateVerdict(run, gate, gateFacts(db, run, gate));
     if (verdict.action === "skip") continue;
@@ -275,7 +277,7 @@ function passGates(db: Db, row: AutonomyRow, heads: GateCandidate[], now: number
 
 /** A ready ship on a covered project that merges by hand: start its verify-backed auto-merge, once per head. Call inside a transaction. */
 function startMerges(db: Db, config: FlowrynConfig, now: number, out: AutonomyOutcome, log: (m: string) => void): void {
-  const ready = db.query("SELECT id FROM runs WHERE state = 'ready'").all() as { id: string }[];
+  const ready = db.query("SELECT id FROM runs WHERE state = 'ready' AND held_at IS NULL").all() as { id: string }[];
   for (const { id } of ready) {
     const run = getRunWithPolicy(db, id);
     if (!run || run.kind !== "ship" || run.stacked_on || !autonomyForRun(db, run, now) || landingQueued(config, run.project_id, run.delivery_mode)) continue;

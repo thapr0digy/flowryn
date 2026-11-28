@@ -4,6 +4,7 @@ import { askConfig } from "../config/ask.ts";
 import { tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { approvalRef, deliveredOf, prEvidence, type Delivered } from "../lifecycle/delivery.ts";
+import { HELD_REFUSAL, isHeld } from "../lifecycle/hold.ts";
 import { getRunWithPolicy, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import { consumeApproval, insertApproval, type ApprovalRow } from "../policy/approvals.ts";
@@ -65,7 +66,7 @@ export interface AwayMergeFacts {
   enabled: boolean;
   /** The away the user started themselves, live now, or null. */
   away: Pick<AwayPosture, "since"> | null;
-  run: Pick<RunWithPolicy, "kind" | "state" | "sensitive" | "stacked_on"> | null;
+  run: Pick<RunWithPolicy, "kind" | "state" | "sensitive" | "stacked_on" | "held_at"> | null;
   /** The task's policy is yolo: only the sensitive rule stands between it and a merge. */
   yolo: boolean;
   /** A live unattended-mode grant covers the run: its own pass merges it. */
@@ -92,6 +93,7 @@ export function awayMergeRefusal(f: AwayMergeFacts, cfg: Pick<DecisionsConfig, "
   if (!f.enabled) return "[merge] sensitive_when_away is off";
   if (f.away === null) return "the user has not started away themselves";
   if (!f.run) return "no run";
+  if (isHeld(f.run)) return HELD_REFUSAL;
   if (f.run.kind !== "ship") return "not a ship";
   if (f.run.sensitive !== 1) return "not sensitive";
   if (!f.yolo) return "its project merges only with your approval (not yolo)";
@@ -143,8 +145,11 @@ function verifyAt(db: Db, config: FlowrynConfig, run: RunWithPolicy, ref: string
 function count(db: Db, taskId: string, awaySince: number, states: string[], except: string | null): number {
   return (
     db
-      .query(`SELECT COUNT(*) AS n FROM gate_validations WHERE task_id = ?1 AND stage = '${MERGE_STAGE}' AND away_since = ?2 AND id IS NOT ?3 AND state IN (${states.map((s) => `'${s}'`).join(",")})`)
-      .get(taskId, awaySince, except) as { n: number }
+      .query(
+        `SELECT COUNT(*) AS n FROM gate_validations WHERE task_id = ?1 AND stage = '${MERGE_STAGE}' AND away_since = ?2 AND id IS NOT ?3 AND state IN (${states.map((s) => `'${s}'`).join(",")})
+         AND NOT (state = 'advised' AND reason IS ?4)`,
+      )
+      .get(taskId, awaySince, except, HELD_REFUSAL) as { n: number }
   ).n;
 }
 

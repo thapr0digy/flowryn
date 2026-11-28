@@ -1,5 +1,6 @@
 import type { DecisionsConfig } from "./decisions-policy.ts";
 import type { GateFacts } from "./gate-validator.ts";
+import { HELD_REFUSAL, isHeld } from "../lifecycle/hold.ts";
 import { isTerminal } from "../lifecycle/runs.ts";
 import { DESIGN_GAP_REVISE_VERDICT, DESIGN_GAP_VERDICTS } from "../skills/design-gap-check.ts";
 import { gapCheckOf } from "../skills/design-template.ts";
@@ -117,6 +118,7 @@ export function designEvidence(html: string): { ok: true; gap: string } | { ok: 
 export function evidenceRefusal(f: GateFacts, cfg: Pick<DecisionsConfig, "validator_rounds">): EvidenceRefusal | null {
   if (f.gate.kind !== "review" || f.gate.state !== "open") return hold("the gate is not an open review");
   if (!f.run || isTerminal(f.run.state)) return hold("its run is over");
+  if (isHeld(f.run)) return wait(HELD_REFUSAL);
   if (f.run.sensitive === 1) return hold("sensitive task: its reviews are the user's");
   if (f.pendingPlan) return hold("it carries a phase plan, which only the user approves");
   if (!f.gate.page_path) return hold("no review page");
