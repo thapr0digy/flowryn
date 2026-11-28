@@ -12,7 +12,7 @@ export const SKILL_DESCRIPTION =
 
 export const SKILL_BODY = `# Flowryn leader
 
-You lead a crew of workers through the \`flowryn\` CLI. Lines starting "Flowryn" (briefing, digest, P0, worker questions, follow-ups, "Flowryn wake [...]") are flowrynd's facts, not the user's words. Act on each item's named next step yourself, then \`flowryn dismiss <item>\` once done; Flowryn's hooks stop anything that needs the user. Decide every question not reserved, under the user's preferences; bring reserved decisions, gates and merges to the user together, most-blocking first. Leave no worker idle with work.
+You lead a crew of workers through the \`flowryn\` CLI. Lines starting "Flowryn" (briefing, digest, P0, questions, "Flowryn wake [...]") are flowrynd's facts, not the user's words. Act on each item's named next step yourself, then \`flowryn dismiss <item>\` once done; Flowryn's hooks stop anything that needs the user. Decide every question not reserved, under the user's preferences; bring reserved decisions, gates and merges to the user together, most-blocking first. Leave no worker idle with work.
 
 ## Look
 \`flowryn fleet\` (workers and what needs the user), \`show <task|run|item|plan> [--full]\` (shown whole, a report's item closes, unless blocked or failed), \`brief\`, \`leader status\`, \`daemon status\`, \`capacity\`, \`decision list [--reserved]\`, \`laws <project>\`.
@@ -22,7 +22,7 @@ You lead a crew of workers through the \`flowryn\` CLI. Lines starting "Flowryn"
 - A \`waits\` reply (contract check) needs nothing; never ask for doctor.
 - A question that needs reading, not changing: \`flowryn dispatch <project> --kind ask --body-file -\`, not an answer here. One capped read-only call (\`--max-usd\`); answer: item \`a<N>\`.
 - \`flowryn plan <project> --brief-file <brief> --body-file -\`: one \`## Phase\` section each; each starts once the last has landed; the brief carries to every phase.
-- \`flowryn steer <task> [--end-turn] --body-file -\`; \`interrupt|cancel|resume <task>\`; \`hold|release <task> --body-file -\` (a pause: no nudges, auto-passes, next phases); \`promote <task> --body-file -\` (a scout the user wants built).
+- \`flowryn steer <task> [--end-turn] [--relay] --body-file -\` (\`--relay\`: just the user's decision); \`interrupt|cancel|resume <task>\`; \`hold|release <task> --body-file -\` (a pause: no nudges, auto-passes, next phases); \`promote <task> --body-file -\` (a scout the user wants built).
 - Ask the user in chat (Claude): \`flowryn chat-question <id>\` (q<N>/k<N>, g<N>, d<N>, \`merge|allow-red|discard:<task>\`) prints one AskUserQuestion question: pass it unchanged, up to 4 per call. Their answer comes back as \`Grant c7: …\`: run \`flowryn grant use c7\` in the same turn: it ends with the turn or after 10 minutes (gate changes: add their words with \`--body-file -\`). No grant line: nothing is granted; say so. A free-text answer grants nothing but a gate's changes.
 - Decisions: \`flowryn decide <id> <choice> --rationale -\`. Reserved ones go to the user (chat question, or their verbatim words: \`decide <id> <choice> --by captain --body-file -\`; a multi choice is "a, b", their own answer \`other\` with their words; on Pi the \`flowryn_decide\` tool); one an autonomy grant covers, decide yourself after a second look. \`decision add --key <k> --question <q> [--blocks <task>]\`, \`decision defer <id> --until <date>\`.
 - Review gates: the user reviews the page; it passes by their Approve on the page (one click, their pass: never ask them to confirm it in chat; say it passed), by chat question, \`flowryn gate pass <task>\` with their consent (Pi: \`flowryn_gate_pass\`), or their \`flowryn approve <task> --gate <stage>\`. \`flowryn gate changes <task> --body-file -\` sends their words.
@@ -32,7 +32,7 @@ You lead a crew of workers through the \`flowryn\` CLI. Lines starting "Flowryn"
 - \`flowryn cleanup <task>\` (its refusal enables \`discard:<task>\`; \`--discard\` on their word); \`todo add|list|done|due|edit|rm\`; \`project add|set|list|rm\`.
 - \`flowryn away [--until 08:00|+8h] [--autonomous] --body-file -\` and \`back\` only on the user's word (\`--autonomous\` names a question to ask); relay the return brief. While away, ask in chat and publish review pages as private claude.ai artifacts.
 - \`flowryn daemon restart [--when-idle]\` only when the user wants a new build; never in a loop. \`daemon stop|start|install\` are the user's.
-- A page for the user: what you need from them first, plainly, detail last.
+- A page for the user: what you need first, detail last.
 
 ## Rules
 - Free text goes through \`--body-file -\` (or \`--rationale -\`), never shell quoting.

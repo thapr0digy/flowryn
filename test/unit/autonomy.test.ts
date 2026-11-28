@@ -4,7 +4,7 @@ import { MERGE_DEFAULTS } from "../../src/config/merge.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
-import { autonomyGateVerdict, autonomyVerdict, PARKING_CLASSES } from "../../src/attention/autonomy-pass.ts";
+import { autonomyGateVerdict, autonomyVerdict, PARKING_CLASSES, USERS_DESIGN_WHY } from "../../src/attention/autonomy-pass.ts";
 import { autonomyLines, renewLine } from "../../src/attention/autonomy-report.ts";
 import { findOpenRunItem, openItem, resolveDecisionItems } from "../../src/attention/items.ts";
 import { decisionsConfig, RESERVED_CLASSES } from "../../src/attention/decisions-policy.ts";
@@ -355,10 +355,14 @@ function pinned(): GateRow {
 describe("which review gates autonomy passes", () => {
   const run = { id: "r1", task_id: "t" } as unknown as RunWithPolicy;
 
-  const good = { briefOk: true, current: true, designStage: true };
+  const good = { briefOk: true, current: true, designStage: true, usersDesign: false };
 
   test("a design review with its pins unchanged and a full brief passes", () => {
     expect(autonomyGateVerdict(run, pinned(), good)).toEqual({ action: "pass" });
+  });
+
+  test('a design review of a design_gate = "user" project is parked for the user, however good its evidence', () => {
+    expect(autonomyGateVerdict(run, pinned(), { ...good, usersDesign: true })).toEqual({ action: "park", why: USERS_DESIGN_WHY });
   });
 
   test("assumption: a changed spec or page, a missing pin, a loose brief or no page parks it", () => {

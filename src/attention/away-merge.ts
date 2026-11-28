@@ -26,7 +26,7 @@ import {
   validationsInFlight,
   validatorAction,
   type Applied,
-  type ApplyValidation,
+  type ApplyInput,
   type PickedValidation,
   type ValidatorDeps,
 } from "./gate-validator.ts";
@@ -283,7 +283,7 @@ function item(db: Db, row: ValidationRow, kind: "validator_advice", line: string
  * worktree HEAD read after the call (null: unreadable, which counts as moved). Call inside a
  * transaction; the caller notifies the run and kicks the scheduler.
  */
-export function applyMergeValidation(db: Db, input: { id: string; result: Parameters<ApplyValidation>[1]["result"]; headNow: string | null; cfg: DecisionsConfig; config: FlowrynConfig; now: number; reportPath: string | null }): Applied | null {
+export function applyMergeValidation(db: Db, input: ApplyInput): Applied | null {
   const { now, config } = input;
   const row = getValidation(db, input.id);
   if (!row || row.state !== "running" || row.stage !== MERGE_STAGE) return null;
@@ -407,9 +407,8 @@ export async function awayMergePass(deps: ValidatorDeps): Promise<string[]> {
   }
   if (heads.size === 0) return [];
   const picked = tx(deps.db, () => pickMergeValidations(deps.db, { config, merge, cfg, now: deps.now(), heads, inFlight: validationsInFlight(), limit: askConfig(config).max_concurrent }));
-  const apply: ApplyValidation = (db, input) => applyMergeValidation(db, { ...input, config: deps.config() });
   for (const p of picked) {
-    launchValidation(deps, p, cfg, apply);
+    launchValidation(deps, p, cfg, applyMergeValidation);
     deps.log(`validator: ${p.id} started on the merge of ${p.run.task_id} at ${p.head.slice(0, 8)}`);
   }
   return picked.map((p) => p.id);

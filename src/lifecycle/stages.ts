@@ -79,6 +79,11 @@ export function runWorkflow(db: Db, run: Pick<RunRow, "id" | "workflow">, kind?:
   return DEFAULT_WORKFLOWS[run.workflow] ?? (kind === "scout" ? DEFAULT_WORKFLOWS.scout! : DEFAULT_WORKFLOWS.fix!);
 }
 
+/** The skill of one of the run's stages (a gate's stage: is it a design or QA review?), or null. */
+export function stageSkill(db: Db, run: Pick<RunRow, "id" | "workflow"> & { kind?: "ship" | "scout" }, stage: string): string | null {
+  return runWorkflow(db, run, run.kind).stages.find((s) => s.id === stage)?.skill ?? null;
+}
+
 export function positionOf(db: Db, run: Pick<RunRow, "id" | "workflow" | "stage">, kind?: "ship" | "scout"): StagePos {
   const def = runWorkflow(db, run, kind);
   const found = def.stages.findIndex((s) => s.id === run.stage);

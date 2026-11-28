@@ -5,8 +5,9 @@ import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { reportDirFor } from "../lifecycle/launcher.ts";
 import { getRunWithPolicy, isTerminal, type RunWithPolicy } from "../lifecycle/runs.ts";
-import { DESIGN_SKILL, QA_SKILL, runWorkflow, type GateRow } from "../lifecycle/stages.ts";
-import { recordGatePass } from "../policy/gates.ts";
+import { DESIGN_SKILL, QA_SKILL, stageSkill, type GateRow } from "../lifecycle/stages.ts";
+import { designGateIsUsers, recordGatePass } from "../policy/gates.ts";
+import type { FlowrynConfig } from "../config/config.ts";
 import { gatePassOnEvidence, verifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { autoVerifyPath, findQueued, getRequest, insertRequest } from "../verify/queue.ts";
@@ -85,10 +86,11 @@ export function readProbes(dir: string): { name: string; text: string }[] | stri
   return out;
 }
 
-/** What the gate's stage is judged by: the QA rule, the design rule, or none. */
-function stageRule(db: Db, run: RunWithPolicy, gate: GateRow): "qa" | "design" | null {
-  const skill = runWorkflow(db, run, run.kind).stages.find((s) => s.id === gate.stage)?.skill;
-  return skill === QA_SKILL ? "qa" : skill === DESIGN_SKILL ? "design" : null;
+/** What the gate's stage is judged by: the QA rule, the design rule, or none (a design review of a `design_gate = "user"` project is the user's). */
+function stageRule(db: Db, config: FlowrynConfig, run: RunWithPolicy, gate: GateRow): "qa" | "design" | null {
+  const skill = stageSkill(db, run, gate.stage);
+  if (skill === QA_SKILL) return "qa";
+  return skill === DESIGN_SKILL && !designGateIsUsers(db, config, run, gate) ? "design" : null;
 }
 
 type Step = { kind: "hold"; why: string } | { kind: "wait" } | { kind: "round" } | { kind: "qa"; evidence: QaEvidence };
@@ -96,7 +98,7 @@ type Step = { kind: "hold"; why: string } | { kind: "wait" } | { kind: "round" }
 /** Everything read from files and git for one gate, before its transaction. */
 async function readGate(deps: ValidatorDeps, gate: GateRow, run: RunWithPolicy): Promise<{ step: Step; head: string | null }> {
   const { db } = deps;
-  const rule = stageRule(db, run, gate);
+  const rule = stageRule(db, deps.config(), run, gate);
   if (rule === null) return { step: { kind: "wait" }, head: null };
   const refusal = evidenceRefusal(gateFacts(db, gate, deps.now(), null, "evidence"), deps.decisions());
   if (refusal) return { step: refusal.wait ? { kind: "wait" } : { kind: "hold", why: refusal.why }, head: null };
@@ -139,7 +141,7 @@ function judgeQa(deps: ValidatorDeps, gate: GateRow, run: RunWithPolicy, head: s
   const done = finishedAtHead(db, ref, head, policy);
   if (done && done.state !== "passed") return holdGate(db, run, gate, `verify ${done.id} ${done.state} at ${head.slice(0, 8)}`, now, out);
   if (done) {
-    const passed = recordGatePass(db, run, gate, { channel: EVIDENCE_CHANNEL, actor: `evidence ${gate.id}`, head }, now);
+    const passed = recordGatePass(db, run, gate, { channel: EVIDENCE_CHANNEL, actor: `evidence ${gate.id}`, head, config: deps.config() }, now);
     appendEvidencePassed(db, run, gate, { approval: passed.approval, head, evidence: { verdict: evidence.verdict, probes: evidence.probes, nothing_visible: evidence.nothingVisible, verification: done.id } }, now);
     out.passed.push(gate.id);
     return;

@@ -15,9 +15,9 @@ import { dispatchedBody } from "../lifecycle/launcher.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, holdReason, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { isHeld } from "../lifecycle/hold.ts";
-import { openGate, runWorkflow, type GateRow } from "../lifecycle/stages.ts";
+import { DESIGN_SKILL, openGate, stageSkill, type GateRow } from "../lifecycle/stages.ts";
 import { AUTONOMOUS_CHANNEL, autonomyActor, autonomyForRun, liveAutonomy, startedUnderAutonomy, projectsOf, type AutonomyRow } from "../policy/autonomy.ts";
-import { recordGatePass } from "../policy/gates.ts";
+import { designGateIsUsers, recordGatePass } from "../policy/gates.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { createAutoMerge, supersedeAutoMerge } from "../verify/auto-merge.ts";
 import { landingQueued, verifyConfig } from "../verify/config.ts";
@@ -129,13 +129,19 @@ export interface GateFacts {
   current: boolean;
   /** The gate's stage is a flowryn-design one: it owes a pinned build spec. */
   designStage: boolean;
+  /** A design review of a `design_gate = "user"` project: only the user passes it. */
+  usersDesign: boolean;
 }
+
+/** Why a user-kept design review is parked: the item tells the leader to show the user the page. */
+export const USERS_DESIGN_WHY = 'design_gate = "user": show the user the page (a private artifact while away); only they pass it';
 
 export type GateVerdict = { action: "pass" } | { action: "park"; why: string } | { action: "skip"; why: string };
 
 /** What autonomy does with an open review gate whose questions are answered. Pure apart from the pinned files' digests. */
 export function autonomyGateVerdict(run: RunWithPolicy, gate: GateRow, facts: GateFacts): GateVerdict {
   if (!facts.current) return { action: "skip", why: "its run started before unattended mode existed" };
+  if (facts.usersDesign) return { action: "park", why: USERS_DESIGN_WHY };
   if (!facts.briefOk) return { action: "park", why: "its task was dispatched without a full brief" };
   if (!gate.review_url && !gate.page_path) return { action: "park", why: "the review has no page" };
   if (facts.designStage && !gate.spec_digest) return { action: "park", why: "the design review pinned no build spec" };
@@ -234,26 +240,26 @@ function gateCandidates(db: Db, now: number): { gate: GateRow; run: RunWithPolic
   return out;
 }
 
-function gateFacts(db: Db, run: RunWithPolicy, gate: GateRow): GateFacts {
+function gateFacts(db: Db, config: FlowrynConfig, run: RunWithPolicy, gate: GateRow): GateFacts {
   const phase = db.query("SELECT 1 FROM plan_phases WHERE task_id = ?1").get(run.task_id) !== null;
   const body = dispatchedBody(db, run.id);
-  const def = runWorkflow(db, run, run.kind);
   return {
     briefOk: phase || (body.trim().length > 0 && docProblems("ship", body).length === 0),
     current: startedUnderAutonomy(db, run.started_at),
-    designStage: def.stages.find((s) => s.id === gate.stage)?.skill === "flowryn-design",
+    designStage: stageSkill(db, run, gate.stage) === DESIGN_SKILL,
+    usersDesign: designGateIsUsers(db, config, run, gate),
   };
 }
 
 /** The gates half, in the caller's transaction: pass or park each candidate whose head was read. */
-function passGates(db: Db, row: AutonomyRow, heads: GateCandidate[], now: number, out: AutonomyOutcome): void {
+function passGates(db: Db, config: FlowrynConfig, row: AutonomyRow, heads: GateCandidate[], now: number, out: AutonomyOutcome): void {
   for (const c of heads) {
     const run = getRunWithPolicy(db, c.run);
     const gate = run ? openGate(db, run.id, "review") : null;
     // Held while its head was read: it waits for the release, unparked.
     if (!run || !gate || gate.id !== c.gate || isHeld(run) || !autonomyForRun(db, run, now)) continue;
     if (db.query("SELECT 1 FROM decisions WHERE gate_id = ?1 AND state = 'open'").get(gate.id)) continue;
-    const verdict = autonomyGateVerdict(run, gate, gateFacts(db, run, gate));
+    const verdict = autonomyGateVerdict(run, gate, gateFacts(db, config, run, gate));
     if (verdict.action === "skip") continue;
     if (verdict.action === "park") {
       park(db, row, run, { gate }, verdict.why, null, now);
@@ -262,7 +268,7 @@ function passGates(db: Db, row: AutonomyRow, heads: GateCandidate[], now: number
     }
     let passed: ReturnType<typeof recordGatePass>;
     try {
-      passed = recordGatePass(db, run, gate, { channel: AUTONOMOUS_CHANNEL, actor: autonomyActor(row), head: c.head }, now);
+      passed = recordGatePass(db, run, gate, { channel: AUTONOMOUS_CHANNEL, actor: autonomyActor(row), head: c.head, config }, now);
     } catch (error) {
       // Its checks refuse before anything is written: the gate is parked with the refusal.
       if (!(error instanceof FlowrynError)) throw error;
@@ -356,8 +362,9 @@ export async function autonomyPass(deps: AutonomyPassDeps): Promise<AutonomyOutc
     if (!row || row.id !== live.id) return EMPTY;
     const out: AutonomyOutcome = { steered: [], passed: [], parked: [], merges: [] };
     passQuestions(db, row, deps.decisions(), noCi, now, out);
-    passGates(db, row, heads, now, out);
-    startMerges(db, deps.config(), now, out, deps.log);
+    const config = deps.config();
+    passGates(db, config, row, heads, now, out);
+    startMerges(db, config, now, out, deps.log);
     return out;
   });
 }

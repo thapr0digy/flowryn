@@ -2,7 +2,7 @@
 
 - Status: done
 - Open: not yet run live on a real design or QA gate
-- Config: `[projects.<id>] gate_pass`
+- Config: `[projects.<id>] gate_pass`, `[projects.<id>] design_gate`
 
 Plan p104, proposal 4. Since Nov 15 the user passed 29 review gates by chat, most of them on work whose evidence was already green. A project can now let the daemon pass its design and QA review gates on that evidence. The user reviews the page afterwards, in the briefing, and can send it back in one command. The model is Lauren Tan's: humans look at verification artifacts, not at work as it happens, and the agent that judges a change is never the one that wrote it.
 
@@ -71,6 +71,30 @@ The briefing's "Decided for you" section, in both the morning briefing and the r
 - **Hold once, then never again.** A held gate is the user's, like a gate the validator held under away. Retrying on the next tick would turn a red check into a polling loop.
 - **Rejected: a separate setting per stage, or thresholds for minors.** The brief's rule is fixed. A project that wants only QA can leave its designs to answer questions; a gate with open questions waits for the user.
 
+## Design reviews that always wait for the user
+
+Task design-review-gates-2w. On 2026-11-28 a Signal design gate passed under unattended mode without the user seeing it, and the page flattened Signal's look. The user said: "I think I need to see some design artifacts first before we continue". A project can now keep its design reviews for the user:
+
+```toml
+[projects.appsec-signal]
+design_gate = "user"
+```
+
+`"user"` is the only value; unset, design gates pass as before. Any other value is `config_invalid`. The setting is read on its own (`designGateForUser`, `src/verify/config.ts`), so a mistake elsewhere in the project's table never turns it off.
+
+With it set, a review gate on a design stage (stage skill `flowryn-design`) passes only on a channel that carries the user's word: Approve on the review page, the user's answer to a chat question, `flowryn gate pass` after Claude's prompt (or Pi's confirm), or `flowryn approve --gate`. The rule sits in `recordGatePass` (`src/policy/gates.ts`), which every gate pass goes through. Its argument type makes a pass without the user's word (unattended mode, the validator, evidence) bring the config, so the setting is always read. A pass of that kind with no config is refused. The leader never passes a gate alone either way. QA gates and other stages are unchanged.
+
+The daemon's passes leave such a gate open rather than tripping over the refusal:
+
+- **Unattended mode** parks it at once (`autonomy.parked`, with the parked task's morning item). The item tells the leader to show the user the page, as a private artifact while the user is away (the existing away rule), and says only the user passes it.
+- **`gate_pass = "evidence"`** treats it like a stage it does not judge. No round runs, no event is written, and the gate waits. QA gates still pass on evidence.
+- **The away validator** starts no round on it, so it costs nothing and cannot send the design back unseen.
+
+Choices:
+
+- **A new key, not a third `gate_pass` value.** `gate_pass` covers design and QA together. The user asked only about designs, and a project may want both evidence-passed QA and user-kept designs.
+- **One check, at the choke point.** The three passes also skip the gate, but only to avoid a wasted round and a misleading reason. The refusal in `recordGatePass` holds even if a pass forgets to skip.
+
 ## Tests
 
 `test/unit/evidence-gate.test.ts` covers:
@@ -84,5 +108,12 @@ The briefing's "Decided for you" section, in both the morning briefing and the r
 - a project without the setting;
 - a design gate end to end through the validator's seam: a pass (`basis = 'evidence'`), changes sending the design back, a design that may add infrastructure held without a round, a round with no verdict ending evidence rounds on the stage, a cut-off round rerun once (a second cut-off hands it over), and a reopened stage held;
 - a review gate of another stage left alone without an event.
+
+`test/unit/design-gate-user.test.ts` covers `design_gate`:
+
+- the setting, including that it fails closed;
+- the gate pass refusing every channel without the user's word (and one with no config), and passing on the page, the terminal and a Claude prompt;
+- QA gates and other projects left alone;
+- unattended mode parking the gate with its item, an evidence project starting no round, and the away validator starting none (and starting one without the setting).
 
 No model, git or Herdr is reached.

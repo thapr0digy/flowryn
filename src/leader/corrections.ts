@@ -12,7 +12,8 @@ import { parseEnforcers, provenCommits, splitRow } from "../verify/laws.ts";
 /**
  * Corrections become checks (docs/notes/2026-11-22-phase-corrections-become-7t.md; plan p104,
  * proposal 9). Once a week the upkeep pass reads, per project, the corrections people made: the
- * user's answers to questions (`answered_by = captain`), the leader's and your own steers, the
+ * user's answers to questions (`answered_by = captain`), the leader's and your own steers (not a
+ * relay: a hold, a release or `steer --relay`, which correct nothing), the
  * user's words on review pages, review gates sent back with changes, and the lessons the leader
  * recorded from the user's chat corrections (`flowryn learn --correction`, new or confirmed again). A project
  * with at least CORRECTIONS_MIN of them gets one scout: a one-phase plan of workflow `corrections`
@@ -92,7 +93,8 @@ export function correctionsOf(db: Db, project: string, since: number, until: num
     .query(
       `SELECT m.id, m.body, m.created_at, r.task_id FROM events e JOIN messages m ON m.id = json_extract(e.payload, '$.steer')
        JOIN runs r ON r.id = m.run_id JOIN task_policy tp ON tp.task_id = r.task_id
-       WHERE e.kind = 'steer.created' AND e.ts >= ?2 AND e.ts < ?3 AND json_extract(e.payload, '$.by') IN ('leader', 'human') AND tp.project_id = ?1`,
+       WHERE e.kind = 'steer.created' AND e.ts >= ?2 AND e.ts < ?3 AND json_extract(e.payload, '$.by') IN ('leader', 'human')
+         AND json_extract(e.payload, '$.relay') IS NULL AND tp.project_id = ?1`,
     )
     .all(project, since, until) as { id: string; body: string; created_at: number; task_id: string }[];
   for (const s of steers) out.push({ id: s.id, source: "steer", at: s.created_at, task: s.task_id, text: clean(s.body) });

@@ -26,7 +26,8 @@ import {
 import { getLesson, learn, unlearn } from "../../src/leader/learnings.ts";
 import { intentArgs, pendingIntents } from "../../src/journal/journal.ts";
 import { getProject, listProjects, type ProjectRow } from "../../src/lifecycle/projects.ts";
-import type { RunRow } from "../../src/lifecycle/runs.ts";
+import { holdRun, releaseRun } from "../../src/lifecycle/hold.ts";
+import { getRun, type RunRow } from "../../src/lifecycle/runs.ts";
 import { createSteer } from "../../src/lifecycle/steers.ts";
 import { CHECKS_HEADING, CORRECT_SKILL_NAME, STALE_HEADING } from "../../src/skills/correct.ts";
 import { skillPath, STAGE_SKILLS } from "../../src/skills/stages.ts";
@@ -626,5 +627,24 @@ describe("plan phases of a scout workflow are scouts", () => {
     const payloads = (db.query("SELECT payload FROM events WHERE kind = 'steer.created' ORDER BY seq").all() as { payload: string }[]).map((e) => JSON.parse(e.payload));
     expect(payloads[0]).toMatchObject({ by: "leader" });
     expect(payloads[1].by).toBeUndefined();
+  });
+
+  test("assumption: a hold, a release and a relayed user decision are steers by a person, but not corrections", () => {
+    seedTask("web-page-a1");
+    db.query("UPDATE runs SET state = 'running', liveness = 'busy' WHERE id = 'r-web-page-a1'").run();
+    tx(db, () => {
+      holdRun(db, getRun(db, "r-web-page-a1")!, "the user wants to see mockups first", "leader", NOW - 3 * DAY);
+      releaseRun(db, getRun(db, "r-web-page-a1")!, "the user approved the mockups; go on", "leader", NOW - 2 * DAY);
+      createSteer(db, getRun(db, "r-web-page-a1")!, "The user picked option b.", NOW - DAY, null, false, false, "leader", "user");
+      createSteer(db, getRun(db, "r-web-page-a1")!, "Labels are one word, not two.", NOW - DAY, null, false, false, "leader");
+    });
+    const payloads = (db.query("SELECT payload FROM events WHERE kind = 'steer.created' ORDER BY seq").all() as { payload: string }[]).map((e) => JSON.parse(e.payload));
+    expect(payloads.map((p) => [p.by, p.relay ?? null])).toEqual([
+      ["leader", "hold"],
+      ["leader", "release"],
+      ["leader", "user"],
+      ["leader", null],
+    ]);
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => r.text)).toEqual(["Labels are one word, not two."]);
   });
 });
