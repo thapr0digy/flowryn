@@ -123,6 +123,21 @@ describe("hold and release", () => {
     expect(events("run.released")).toEqual([{ by: "leader", steer: released.steer, held_ms: 5 * MIN, chars: 40 }]);
   });
 
+  test("a stage that waited through the hold waits for capacity only from the release", () => {
+    tx(db, () => db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = ?1 WHERE id = 'r1'").run(clock));
+    hold();
+    clock += 120 * MIN;
+    release();
+    expect(run().waiting_since).toBe(clock);
+  });
+
+  test("release leaves a run that is not waiting with no waiting time", () => {
+    hold();
+    clock += 5 * MIN;
+    release();
+    expect(run().waiting_since).toBeNull();
+  });
+
   test("a finished run cannot be held; a held run that ended is released with no steer", () => {
     tx(db, () => db.query("UPDATE runs SET state = 'cleaned' WHERE id = 'r1'").run());
     expect(thrown(() => hold()).code).toBe("run_not_active");

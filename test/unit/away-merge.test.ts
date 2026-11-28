@@ -108,7 +108,7 @@ function okFacts(over: Partial<AwayMergeFacts> = {}): AwayMergeFacts {
   return {
     enabled: true,
     away: { since: NOW - HOUR },
-    run: { kind: "ship", state: "ready", sensitive: 1, stacked_on: null },
+    run: { kind: "ship", state: "ready", sensitive: 1, stacked_on: null, held_at: null },
     yolo: true,
     autonomyCovered: false,
     delivered: { head: HEAD },
@@ -159,6 +159,7 @@ describe("awayMergeRefusal: each check alone", () => {
     ["a project that needs approval", { yolo: false }, /not yolo/],
     ["unattended mode covers it", { autonomyCovered: true }, /unattended mode/],
     ["the run not ready", { run: { ...okFacts().run!, state: "running" } }, /not ready/],
+    ["held by the leader", { run: { ...okFacts().run!, held_at: NOW } }, /leader holds its task/],
     ["stacked", { run: { ...okFacts().run!, stacked_on: "t0" } }, /stacked/],
     ["nothing delivered", { delivered: null }, /nothing delivered/],
     ["no verify steps", { verify: "no_steps" }, /no verify steps/],
@@ -322,6 +323,26 @@ describe("a finished round", () => {
     tx(back.db, () => endAway(back.db, "back", NOW + 30_000));
     expect(apply(back, "j1", reply(PASS))?.state).toBe("advised");
     for (const f of [moved, back]) expect(f.db.query("SELECT 1 FROM approvals WHERE channel = ?1").get(AWAY_VALIDATOR_CHANNEL)).toBeNull();
+  });
+
+  test("a round whose ship the leader held mid-call only advises: no approval, no merge, no send-back, and no round used", () => {
+    const f = picked();
+    const holdRun = (held: boolean) => tx(f.db, () => f.db.query("UPDATE runs SET held_at = ?1 WHERE id = 'r1'").run(held ? NOW : null));
+    holdRun(true);
+    expect(apply(f, "j1", reply(PASS))?.state).toBe("advised");
+    expect(f.db.query("SELECT 1 FROM approvals WHERE channel = ?1").get(AWAY_VALIDATOR_CHANNEL)).toBeNull();
+    expect(liveAutoMerge(f.db, "r1")).toBeNull();
+    expect(pick(f)).toEqual([]);
+    holdRun(false);
+    for (let round = 2; round <= CFG.validator_rounds + 1; round++) {
+      expect(pick(f).map((p) => p.id)).toEqual([`j${round}`]);
+      holdRun(true);
+      expect(apply(f, `j${round}`, reply(CHANGES))?.state).toBe("advised");
+      holdRun(false);
+    }
+    expect(f.run().state).toBe("ready");
+    expect(f.db.query("SELECT 1 FROM events WHERE kind = 'away_merge.sent_back'").get()).toBeNull();
+    expect(pick(f).length).toBe(1);
   });
 
   test("rounds that did not pass stop at validator_rounds under one away", () => {

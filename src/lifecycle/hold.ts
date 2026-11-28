@@ -90,7 +90,7 @@ export function releaseRun(db: Db, run: RunRow, instructionText: string, by: str
   if (!isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is not held`, `flowryn show ${run.task_id}`);
   const instruction = sanitizeBlock(instructionText).trim();
   if (instruction.length === 0) throw new FlowrynError("bad_args", "the instruction for the worker goes in --body-file -");
-  db.query("UPDATE runs SET held_at = NULL, held_reason = NULL, updated_at = ?2 WHERE id = ?1").run(run.id, now);
+  db.query("UPDATE runs SET held_at = NULL, held_reason = NULL, waiting_since = CASE WHEN waiting_since IS NULL THEN NULL ELSE ?2 END, updated_at = ?2 WHERE id = ?1").run(run.id, now);
   const steer = isTerminal(run.state) ? null : createSteer(db, run, releaseSteer(instruction), now, null, false, false, by).id;
   appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length }, ts: now });
   return { steer };
