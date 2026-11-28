@@ -84,7 +84,7 @@ export interface VerifyConfig {
 export const DEFAULT_VERIFY_TIMEOUT_MIN = 30;
 
 // scope and account are read by src/config/accounts.ts, max_workers and review_model by src/config/workflows.ts, release by src/lifecycle/release.ts.
-const KNOWN = new Set(["verify", "verify_binary", "verify_timeout_min", "verify_step_timeout_min", "auto_merge", "auto_verify", "landing", "landing_train_depth", "light_verify", "batch_max", "gate_pass", "scope", "account", "max_workers", "review_model", "release"]);
+const KNOWN = new Set(["verify", "verify_binary", "verify_timeout_min", "verify_step_timeout_min", "auto_merge", "auto_verify", "landing", "landing_train_depth", "light_verify", "batch_max", "push_after_landing", "gate_pass", "scope", "account", "max_workers", "review_model", "release"]);
 
 /** `gate_pass`'s one value: the daemon passes a design or QA review gate on objective evidence. */
 export const GATE_PASS_EVIDENCE = "evidence";
@@ -217,6 +217,7 @@ export function verifyConfig(config: FlowrynConfig, projectId: string): VerifyCo
     if (raw.landing !== "batch") throw new FlowrynError("config_invalid", `${where} batch_max is the batch size of landing = "batch"; set landing = "batch" or remove it`);
     checkBatchMax(raw.batch_max, where);
   }
+  if (raw.push_after_landing !== undefined) checkPushRemote(raw.push_after_landing, where);
   parseRelease(raw.release, where);
   if (raw.verify === undefined) {
     // Without verify steps the merge gate passes a PR that has no checks: auto-merge would land anything.
@@ -398,6 +399,31 @@ function checkBatchMax(value: unknown, where: string): number {
     throw new FlowrynError("config_invalid", `${where} batch_max must be an integer from 1 (one branch per verify) to ${MAX_BATCH}`);
   }
   return value;
+}
+
+/** A git remote's name: no leading dash (never read as a flag), no URL, no refspec. */
+const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+function checkPushRemote(value: unknown, where: string): string {
+  if (typeof value !== "string" || !REMOTE_NAME.test(value)) {
+    throw new FlowrynError("config_invalid", `${where} push_after_landing must name one of the project's git remotes, such as "origin"`);
+  }
+  return value;
+}
+
+/**
+ * `[projects.<id>] push_after_landing` (docs/notes/2026-11-28-push-main-to-5z.md): the remote the
+ * daemon pushes the project's default branch to, fast-forward only, after each landing
+ * (src/verify/landing-push.ts); null when unset. Never throws: an invalid table was refused by the
+ * daemon, and nothing is pushed on it.
+ */
+export function pushAfterLanding(config: FlowrynConfig, projectId: string): string | null {
+  try {
+    const raw = projectTable(config, projectId).push_after_landing;
+    return raw === undefined ? null : checkPushRemote(raw, `[projects.${projectId}]`);
+  } catch {
+    return null;
+  }
 }
 
 /**
