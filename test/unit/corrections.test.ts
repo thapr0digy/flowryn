@@ -541,7 +541,68 @@ describe("the scout's checks become ships", () => {
     ]);
     expect(parseChecks("## Checks to ship\n### A\nLaw: not a row\nwords")[0]!.law).toBeNull();
   });
+
+  test.each(scoutFixtures())("a real scout's entry files as a ship: $task", ({ preamble, entry }) => {
+    const { project, task } = scoutPlan();
+    const filed = tx(db, () => fileChecks(db, { project, scoutTask: task, runId: "r-scout", plan: { preamble, sweep: false }, report: REPORT(entry), skillPath: null, now: NOW + DAY }))!;
+    expect(filed.refused).toEqual([]);
+    expect(filed.ships).toHaveLength(1);
+  });
+
+  test("the report-ready item names each refusal's reason on its one line", () => {
+    const { project, task, preamble } = scoutPlan();
+    const report = REPORT("### A one-off\nEvidence: q1\nWords.\n\n### No law row\nEvidence: q1, m1\nWords.");
+    const note = filedNote(tx(db, () => fileChecks(db, { project, scoutTask: task, runId: "r-scout", plan: { preamble, sweep: false }, report, skillPath: null, now: NOW + DAY })));
+    expect(note).toBe("; 0 checks filed as ships, 2 refused: A one-off: cites 1 correction; a class needs 2 · No law row: no Law: line (| rule | enforced by | proven on |)");
+    expect(note).not.toContain("\n");
+  });
 });
+
+/**
+ * The two appsec-signal scouts both refused (corrections-become-check-hs, 2026-11-27, and -rk,
+ * 2026-11-28): their `Checks to ship` entries verbatim, and the lines of their lists those cite.
+ * Enforced by named the Go package `ui` (a directory without a `/`), and hs's Proven on was `^1`.
+ */
+function scoutFixtures(): { task: string; preamble: string; entry: string }[] {
+  return [
+    {
+      task: "corrections-become-check-hs",
+      preamble: [
+        "- m1470 · steer · 2026-11-25 · phase-signal-says-hf · Conflicts with main in: ui/budgets/Asset.kb . Merge main: in ui/budgets/*.kb keep the larger number.",
+        "- m1471 · steer · 2026-11-25 · phase-server-edr-td · Conflicts with main in: ui/budgets/Asset.kb . Merge main: in ui/budgets/*.kb keep the larger number.",
+        "- m1472 · steer · 2026-11-25 · phase-assets-graph-7u · Conflicts with main in: ui/budgets/Graph.kb . Merge main: in ui/budgets/*.kb keep the larger number.",
+        "- m1440 · steer · 2026-11-25 · phase-running-versions-64 · Still conflicting with main, now on DESIGN.md and ui/budgets/Graph.kb.",
+        "- m1442 · steer · 2026-11-25 · an-attack-path-zx · Still conflicting with main, now on DESIGN.md and ui/budgets/Graph.kb.",
+      ].join("\n"),
+      entry: [
+        "### Same-screen budget conflicts resolve themselves: `ui/budgets/*.kb merge=union`, and the reader keeps the largest figure",
+        "Evidence: m1470, m1471, m1472, m1440, m1442",
+        "Enforcer: architecture",
+        "Past mistake: merge e22312206 (Asset.kb 313 vs 314, a hand-resolved conflict, as in m1470/m1471) and 99ee763af (Graph.kb 263 vs 265, m1472)",
+        "Law: | Two branches that raise the same screen's first-load budget merge with no conflict, and the larger figure holds | test: `ui` `TestBudgetMergeKeepsTheLargerFigure` | fails at `e22312206^1` |",
+        "What to build:",
+        "- Add `ui/budgets/*.kb merge=union` to `.gitattributes`.",
+      ].join("\n"),
+    },
+    {
+      task: "corrections-become-check-rk",
+      preamble: [
+        "- m1631 · steer · 2026-11-28 · a-product-audit-za · Leader: phase-say-it-qj marks the Identity row's ids as data-verbatim in Lookups.tsx whoRows so ui-check passes. That is a stopgap.",
+        '- m1633 · steer · 2026-11-28 · phase-say-it-qj · Leader: a-product-audit-za fixes the Identity row properly (names logins, or one "Cannot tell: <why>" line; no ids drawn).',
+      ].join("\n"),
+      entry: [
+        "### ui/safety_test.go refuses `data-verbatim` outside the files that draw a stored record",
+        "Evidence: m1631, m1633",
+        "Enforcer: lint (the static safety test's rule table, which is the project's lint for `ui/src`)",
+        'Past mistake: `9512fe376` (flowryn/phase-say-it-qj): `<span className="fact-line" data-verbatim=""><MonoList items={ids} …/>` in `ui/src/screens/triage/Lookups.tsx` whoRows',
+        "Law: | `data-verbatim` (ui-check's exemption for a stored record) is drawn only where a stored record is shown; an account's or person's id is said in words or \"Cannot tell\", never exempted (m1631, m1633) | test: `ui` `TestNoHTMLSinkOrUnsafeCodeOutsideTheOnePolicy`; `ui` `TestEachSafetyRuleFires` | fails at `9512fe376` |",
+        "",
+        "The check:",
+        "- **Rule.** Add a row to `rules` in `ui/safety_test.go`: name `data-verbatim outside a record file`.",
+      ].join("\n"),
+    },
+  ];
+}
 
 describe("plan phases of a scout workflow are scouts", () => {
   test("a built-in workflow ending in no merge gate is a scout's; any other, or none, a ship's", () => {

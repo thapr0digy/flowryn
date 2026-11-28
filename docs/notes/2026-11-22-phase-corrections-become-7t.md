@@ -74,7 +74,7 @@ At delivery (`deliver --report`), only for the scout of a plan filed by the week
 - The valid entries become one approved plan, `Checks from <scout task>`, filed by `corrections scout (<task>)`. Its phases are independent of each other (`after: []`) and use the project's workflow. Its shared brief is the scout's list, so each ship can read the words it cites.
 - Each ship's body is the entry, plus a line naming the correct skill's path: prove the check, and add the AGENTS.md row in the same change.
 
-The `corrections.ships_filed` event records the plan, the ships and each refusal with its reason. The report-ready item adds "N checks filed as ships (p<N>), M refused". A report with no such section files nothing and records nothing.
+The `corrections.ships_filed` event records the plan, the ships and each refusal with its reason. The report-ready item adds "N checks filed as ships (p<N>), M refused: <title>: <reason> · …", every refusal with its reason on the item's one line (each title cut at 60 characters). A report with no such section files nothing and records nothing.
 
 Why ships are filed approved: they only add checks, and each one still goes through build, verify and its merge gate. The pstack rule is the same ("advisory until a ship lands"). The plan's brief keeps every automatic decision in an event.
 
@@ -122,6 +122,7 @@ Both cite `ee082dca7^` as the past mistake. It left four classes unfiled, each w
   - sanitising and redaction;
   - the pass: one approved scout per project with its list as the brief, kind scout in the task policy and the backlog add, one event, not again within a week, an open scout skipped with its reason, one correction too few, removed projects passed over;
   - filing: independent approved ships, each refusal reason, the cap, no section files nothing, only a corrections scout files;
+  - the two appsec-signal scout entries both refused before (corrections-become-check-hs and -rk) file as ships. Their Law: rows named the Go package `` `ui` `` and Proven on `e22312206^1`, which the laws grammar now reads (docs/notes/2026-11-27-phase-the-laws-ib.md); the report-ready line names each refusal's reason;
   - parsing, an entry in the skill's format filed by `fileChecks` (round trip), `phaseKind`, the skill's budget, and the steer's `by`.
 - `test/integration/corrections.test.ts`: through a real daemon and the fake harness. `flowryn learn --correction` twice, then the pass. `dispatch --task` starts the phase as a scout of workflow `corrections`, and its task file names the correct skill's `SKILL.md`. The report's valid check becomes a ship, the one-off is refused, and the item says so.
 - `test/unit/upkeep.test.ts`: the pass runs on the loop's first pass, then not again within the week.

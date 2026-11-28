@@ -24,11 +24,11 @@ The cell is split into parts on `;`. Each part may name:
 | written | checked by |
 |---|---|
 | a bare path with a `/` and a file extension: `test/unit/db.test.ts` | the file is in the repository |
-| a code-span path: `` `internal/sqlcheck` ``, `` `.oxlintrc.json` `` | the file or directory is in the repository |
+| a code-span path: `` `internal/sqlcheck` ``, `` `.oxlintrc.json` ``, a top-level Go package `` `ui` `` | the file or directory is in the repository |
 | code spans after a path, in the same part: `` `TestName` ``, `` `no-shadow` ``, `` `never rebase` `` | the file holds each of these words. In a Go package, each must be a `func Name(` in its `_test.go` files |
 | `` `verify: <step>` `` | the step is one of the project's verify steps (compared as the verify policy normalizes it) |
 
-Other words are prose, and the step ignores them ("the hook,", "test:"). A code span that is not a path, comes before any path, and is not `verify:` fails the row. So a row cannot look enforced when nothing reads it. A row whose cell names nothing fails: "Enforced by names nothing verify can run or confirm".
+Other words are prose, and the step ignores them ("the hook,", "test:"). A code span that is not shaped like a path (`` `make lint` ``), comes before any path, and is not `verify:` fails the row. A one-word span such as `` `ui` `` is a path, so it fails the row when the repository has no such file or directory. So a row cannot look enforced when nothing reads it. A row whose cell names nothing fails: "Enforced by names nothing verify can run or confirm".
 
 Paths are relative and stay inside the checkout: an absolute path, a `..` segment or a symlink out of the repository fails the row.
 
@@ -42,7 +42,7 @@ The step runs every test enforcer itself. A `when_changed` glob or a `test-chang
 
 ### Proven on
 
-A row names the commit its enforcer fails at, such as `fails at 2f31e53, passes at HEAD`. Each sha prefix in the cell (7 to 40 hex digits, with an optional `^` or `~N`) must resolve to a commit of the repository. A cell that names no commit fails the row.
+A row names the commit its enforcer fails at, such as `fails at 2f31e53, passes at HEAD`. Each sha prefix in the cell (7 to 40 hex digits, with optional `^`, `^N` or `~N` suffixes, such as `e22312206^1`) must resolve to a commit of the repository. A cell that names no commit fails the row.
 
 `-` (or an empty cell) is allowed only on a row that the base's table already had: rows recorded before this change. The step reads `AGENTS.md` at the merge base with origin's copy of the PR's base branch, or with the local branch when origin has none (`mergeBaseOf`, `src/verify/changed.ts`). It matches rows by their Rule text, with whitespace collapsed. A new row with `-` fails: "a new law needs Proven on: the commit its enforcer fails at". A reworded old row counts as new. When the base cannot be read, a `-` row fails, because it cannot be told apart from a new one.
 
