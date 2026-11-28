@@ -78,10 +78,13 @@ flowryn approve <task>       # your word for a merge (code from /dev/tty); --gat
 flowryn merge <task>         # through the merge gate
 flowryn cleanup <task>       # remove a landed task's worktree through the cleanup guard
 flowryn drop <task|plan> --body-file -   # remove queued work that never started; the reason is kept
+flowryn timings web --since 2d   # how long work took: each stage, to ready, to landed; medians
+flowryn laws web             # the laws verify checks for a project, with their last results
 flowryn help                 # every verb; `flowryn <verb> --help` for one
 ```
 
 - Merges and review gates need your word: Claude's prompt, Pi's confirm, `flowryn approve` or the board. `flowryn away --autonomous` gives that word once for a night ([unattended mode](docs/notes/2026-11-05-unattended-mode-one-9e.md)).
+- Every `flowryn verify` checks the project's laws: the `## Rules and their checks` table in its AGENTS.md and the global laws, built in or in `~/.flowryn/laws.md` ([laws](docs/notes/2026-11-27-phase-the-laws-ib.md), [global laws](docs/notes/2026-11-27-phase-global-laws-iq.md)). [`flowryn timings`](docs/notes/2026-11-28-a-flowryn-verb-at.md) reads its numbers from the event log.
 - Output is TOON; `--json` for JSON. Exit codes: 0 ok, 2 policy refusal, 3 validation, 4 not found, 69 daemon down, 75 spooled, 76 protocol mismatch, 77 role refused.
 - Config: `~/.flowryn/config.toml` (`FLOWRYN_HOME` moves the home). `SIGHUP` reloads it. Each key is explained in the milestone notes and [`docs/notes/`](docs/notes/README.md); `bun run notes` lists them.
 
@@ -101,14 +104,14 @@ bunx oxlint                  # lint
 bun run test                 # unit, then integration, in parallel (bun test alone runs one file at a time)
 bun test --changed=origin/main   # only the tests your change affects
 bun run build                # dist/flowryn plus the dist/flowrynd link
-fixtures/cleanup-guard/run.sh --impl "bun $PWD/scripts/guard/landed-impl.ts"   # 21 landed-work fixtures
-fixtures/cleanup-order/run.sh --impl "bun $PWD/scripts/guard/cleanup-impl.ts"  # 23 cleanup-order fixtures
+fixtures/cleanup-guard/run.sh --impl "bun $PWD/scripts/guard/landed-impl.ts"   # landed-work fixtures
+fixtures/cleanup-order/run.sh --impl "bun $PWD/scripts/guard/cleanup-impl.ts"  # cleanup-order fixtures
 ```
 
 - Requires `jq` for the fixtures.
 - Run the tests outside any command sandbox: it starts daemons on Unix sockets, uses FSEvents, runs the real tasks-axi and drives a pty. It never reaches GitHub, Herdr or a real harness.
 - A rebuild from `origin/<default branch>` is applied by the daemon by itself (`[daemon] auto_restart`); `flowryn daemon restart` applies any build now.
-- CI runs on `ubuntu-latest`; macOS-only tests are skipped there, so run `bun run test` on the Mac before a PR. **CI is permanently off** ([why and what gates instead](docs/v1-status.md#ci-is-off-2026-10-07)).
+- **CI is permanently off** ([why](docs/v1-status.md#ci-is-off-2026-10-07)). The merge gate is `flowryn verify` on the Mac: install, typecheck, lint, build, contract checks when a worker path changed, the tests (`src/verify/recommended.ts`), then the built-in laws step.
 - Source layout follows section 4 of the design (`src/<component>`).
 
 ## Running the live runs
