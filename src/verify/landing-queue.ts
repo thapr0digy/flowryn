@@ -503,10 +503,10 @@ export class LandingQueue implements LandingHooks {
     if (auto.state === "held" || auto.state === "sent_back" || auto.state === "superseded") leave(db, row, auto.state === "held" ? `held:${auto.reason ?? "-"}` : auto.state, auto.detail ?? auto.state, now);
   }
 
-  /** A ready PR on a queue project that is routine, or that you approved in your shell, joins the line once per head. Call inside a transaction. */
+  /** A ready PR on a queue project that is routine, or that you approved in your shell, joins the line once per head; not while the leader holds it. Call inside a transaction. */
   private enqueueReady(now: number): void {
     const { db } = this.deps;
-    const ready = db.query("SELECT r.id FROM runs r WHERE r.state = 'ready' AND NOT EXISTS (SELECT 1 FROM landing_queue l WHERE l.run_id = r.id AND l.state IN ('waiting','landing'))").all() as { id: string }[];
+    const ready = db.query("SELECT r.id FROM runs r WHERE r.state = 'ready' AND r.held_at IS NULL AND NOT EXISTS (SELECT 1 FROM landing_queue l WHERE l.run_id = r.id AND l.state IN ('waiting','landing'))").all() as { id: string }[];
     for (const { id } of ready) {
       const run = getRunWithPolicy(db, id);
       if (!run || !landingQueued(this.deps.config(), run.project_id, run.delivery_mode)) continue;
