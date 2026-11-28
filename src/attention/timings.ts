@@ -25,7 +25,6 @@ export const PUSHED_KIND = "landing.pushed";
 const STAGE_ORDER = ["investigate", "design", "build", "review", "qa", "ship"];
 const KINDS = ["ship", "scout"] as const;
 const TITLE_CHARS = 60;
-const STAGE_END = new Set(["stage.done", "stage.delivered"]);
 
 interface RunIdentity {
   run: string;
@@ -69,6 +68,7 @@ function runsInWindow(db: Db, project: string, kind: string | null, since: numbe
        FROM runs r JOIN task_policy p ON p.task_id = r.task_id
        WHERE p.project_id = $project AND ($kind IS NULL OR p.kind = $kind)
          AND (r.started_at >= $since OR r.ended_at >= $since OR r.ended_at IS NULL)
+         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run_id = r.id AND e.kind = 'run.landed' AND e.ts < $since)
        ORDER BY r.started_at DESC LIMIT $limit`,
     )
     .all({ project, kind, since, limit: MAX_RUNS }) as RunFacts[];
@@ -96,8 +96,8 @@ function runEvents(db: Db, run: string): EventRow[] {
 
 /**
  * A run's timing from its events. A stage span opens at stage.started and
- * closes at that stage's stage.done or stage.delivered, the next
- * stage.started, or the run's end; one still open at `now` is counted to now
+ * closes at that stage's stage.done, any stage.delivered (delivery ends the
+ * run's stages), the next stage.started, or the run's end; one still open at `now` is counted to now
  * and marked open. Gate waits between stages count only in the total.
  */
 export function timeRun(facts: RunFacts, events: readonly EventRow[], pushes: readonly number[], now: number): RunTiming {
@@ -113,11 +113,9 @@ export function timeRun(facts: RunFacts, events: readonly EventRow[], pushes: re
     if (e.kind === "stage.started" && e.stage) {
       if (open) addSpan(open.stage, open.at, e.ts);
       open = { stage: e.stage, at: e.ts };
-    } else if (STAGE_END.has(e.kind)) {
-      if (open?.stage === e.stage) {
-        addSpan(open.stage, open.at, e.ts);
-        open = null;
-      }
+    } else if ((e.kind === "stage.done" && open?.stage === e.stage) || (e.kind === "stage.delivered" && open)) {
+      addSpan(open.stage, open.at, e.ts);
+      open = null;
     } else if (e.kind === "run.launched") launched ??= e.ts;
     else if (e.kind === "run.delivered") delivered ??= e.ts;
     else if (e.kind === "run.landed") landed ??= e.ts;

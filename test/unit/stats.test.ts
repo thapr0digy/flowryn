@@ -648,6 +648,28 @@ describe("flowryn timings", () => {
     expect(rowOf(read({}), "t14")).toMatchObject({ workflow: "scout" });
   });
 
+  test("a run that landed before the window is left out though its cleanup never ran, and lends its push to no one", () => {
+    addRun("t16", "r16", "web", "landed", null, { started: NOW - 12 * DAY });
+    ev("run.launched", NOW - 12 * DAY, "r16");
+    ev("run.delivered", NOW - 11 * DAY, "r16");
+    ev("run.landed", NOW - 10 * DAY, "r16");
+    ev(PUSHED_KIND, NOW - DAY, null, { project: "web" });
+    const data = read({});
+    expect(rowOf(data, "t16")).toBeUndefined();
+    expect(data.summary).toEqual([{ measure: "ready→landed", n: 0, median: "-", p90: "-" }]);
+  });
+
+  test("a delivery from an earlier stage, naming the workflow's last stage, still closes the open stage", () => {
+    const t0 = NOW - 3 * HOUR;
+    addRun("t17", "r17", "web", "landed", null, { started: t0 });
+    ev("run.launched", t0, "r17");
+    ev("stage.started", t0, "r17", { stage: "build" });
+    ev("run.delivered", t0 + HOUR, "r17");
+    ev("stage.delivered", t0 + HOUR, "r17", { stage: "ship" });
+    ev("run.landed", t0 + 2 * HOUR, "r17");
+    expect(rowOf(read({}), "t17")).toMatchObject({ build: "60m", to_landed: "60m", total: "2.0h" });
+  });
+
   test("an unknown project or kind is refused; the verb is project-scoped and read only", () => {
     expect(() => read({ project: "nope" })).toThrow("no project nope");
     expect(() => read({ kind: "fix" })).toThrow("--kind fix is not a task kind");

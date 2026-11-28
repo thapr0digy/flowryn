@@ -7,8 +7,8 @@
 
 ## What it prints
 
-- `tasks`: one row per run of the project that started, ended or is still open in the window, newest first (at most 200; a hit cap is a gap). Columns: task, title (from the backlog snapshot; the id once the task has left it), workflow, state, one column per stage seen in the window (investigate, design, build, review, qa, ship), `to_ready` (first `run.launched` → first `run.delivered`), `to_landed` (first `run.delivered` → `run.landed`), `to_pushed` (only when some run was pushed), `send_backs` (`verify.sent_back` events: a PR verify or a landing batch sent the work back) and `total` (run start → `run.landed`, so it includes waiting for a slot and gate waits).
-- A stage's time is the sum of its spans: `stage.started` to that stage's `stage.done`/`stage.delivered`, the next `stage.started`, or the run's end. Ship after a send-back adds to ship. A stage still running is counted to now and marked `+` (`1.5h+`).
+- `tasks`: one row per run of the project that started, ended or is still open in the window, newest first; a run that landed before the window is left out even if its cleanup never ran (at most 200; a hit cap is a gap). Columns: task, title (from the backlog snapshot; the id once the task has left it), workflow, state, one column per stage seen in the window (investigate, design, build, review, qa, ship), `to_ready` (first `run.launched` → first `run.delivered`), `to_landed` (first `run.delivered` → `run.landed`), `to_pushed` (only when some run was pushed), `send_backs` (`verify.sent_back` events: a PR verify or a landing batch sent the work back) and `total` (run start → `run.landed`, so it includes waiting for a slot and gate waits).
+- A stage's time is the sum of its spans: `stage.started` to that stage's `stage.done`, any `stage.delivered` (delivery ends the run's stages), the next `stage.started`, or the run's end. Ship after a send-back adds to ship. A stage still running is counted to now and marked `+` (`1.5h+`).
 - `summary`: median and p90 (nearest rank, as `flowryn stats`) of build time by workflow (finished build stages only), start→landed by workflow, ready→landed, and landed→pushed when present. `send_backs`: how many delivered runs were sent back at least once, the rate, and the count. Ready→landed, landed→pushed and the send-back rate count ship tasks only: a scout's report lands the moment it is delivered.
 - `gaps`: a hit row cap, or that no push events exist yet.
 
@@ -20,4 +20,4 @@
 
 ## Tests
 
-`test/unit/stats.test.ts` "flowryn timings": a fix with one send-back that landed and was pushed (stage sums, spans, push matched by project), a feature-ui run still building (open stage, left out of the build median), a scout (start→landed only), runs outside the project and window left out, `--kind`, the missing-push gap, and the refusals.
+`test/unit/stats.test.ts` "flowryn timings": a fix with one send-back that landed and was pushed (stage sums, spans, push matched by project), a feature-ui run still building (open stage, left out of the build median), a scout (start→landed only), runs outside the project and window left out (an old landed run never cleaned up too), a delivery that names a later stage, `--kind`, the missing-push gap, and the refusals.
