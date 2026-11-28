@@ -24,6 +24,7 @@ import {
   type Scope,
   type Wait,
 } from "../../src/attention/stats.ts";
+import { PUSHED_KIND, TIMINGS_VERBS } from "../../src/attention/timings.ts";
 import { dbLine, eventGrowth, MAX_EVENT_DAYS, readLatency, stateDirSizes, tableRows } from "../../src/attention/store-stats.ts";
 import { parseConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
@@ -58,12 +59,19 @@ beforeEach(() => {
   });
 });
 
-function addRun(task: string, run: string, project: string, state: string, ended: number | null): void {
-  db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, ?2, 'ship', 'local-only', 0, 'fix', 0)").run(task, project);
+interface RunOpts {
+  workflow?: string;
+  kind?: "ship" | "scout";
+  started?: number;
+}
+
+function addRun(task: string, run: string, project: string, state: string, ended: number | null, opts: RunOpts = {}): void {
+  const { workflow = "fix", kind = "ship", started = NOW - 9 * DAY } = opts;
+  db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, ?2, ?3, 'local-only', 0, ?4, 0)").run(task, project, kind, workflow);
   db.query(
     `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at, ended_at)
-     VALUES (?1, ?2, 'claude', '1', ?3, 'busy', 'fix', 'build', ?4, 'b', 'abc', 'h', ?5, ?6, ?7)`,
-  ).run(run, task, state, dir, NOW - 9 * DAY, ended ?? NOW - 9 * DAY, ended);
+     VALUES (?1, ?2, 'claude', '1', ?3, 'busy', ?4, 'build', ?5, 'b', 'abc', 'h', ?6, ?7, ?8)`,
+  ).run(run, task, state, workflow, dir, started, ended ?? started, ended);
 }
 
 afterEach(() => {
@@ -557,5 +565,93 @@ describe("the verb", () => {
     const gaps = stats.read!(ctx(), { since: "40d" }).data.gaps as string[];
     expect(gaps.some((g) => g.includes("pruned ([upkeep] explanations_keep_days)"))).toBe(true);
     expect((stats.read!(ctx(), {}).data.gaps as string[]).some((g) => g.includes("pruned"))).toBe(false);
+  });
+});
+
+const rowOf = (data: Record<string, unknown>, task: string) => (data.tasks as Record<string, unknown>[]).find((r) => r.task === task);
+
+/** A fix that built, shipped, was sent back once, shipped again, landed and was pushed. */
+function seedLanded(): void {
+  const t0 = NOW - 5 * HOUR;
+  addRun("t10", "r10", "web", "landed", null, { started: t0 });
+  ev("run.launched", t0 + MIN, "r10");
+  ev("stage.started", t0 + MIN, "r10", { stage: "build" });
+  ev("stage.done", t0 + HOUR, "r10", { stage: "build" });
+  ev("stage.started", t0 + HOUR, "r10", { stage: "ship" });
+  ev("run.delivered", t0 + 70 * MIN, "r10");
+  ev("stage.delivered", t0 + 70 * MIN, "r10", { stage: "ship" });
+  ev("verify.sent_back", t0 + 90 * MIN, "r10", { ref: "batch:web/lb1" });
+  ev("stage.started", t0 + 90 * MIN, "r10", { stage: "ship" });
+  ev("run.delivered", t0 + 100 * MIN, "r10");
+  ev("stage.delivered", t0 + 100 * MIN, "r10", { stage: "ship" });
+  ev("run.landed", t0 + 2 * HOUR, "r10");
+  ev(PUSHED_KIND, t0 + 130 * MIN, null, { project: "web" });
+  ev(PUSHED_KIND, t0 + 140 * MIN, null, { project: "api" });
+}
+
+/** A feature-ui run whose design closed and whose build is still going. */
+function seedBuilding(): void {
+  const t0 = NOW - 3 * HOUR;
+  addRun("t11", "r11", "web", "running", null, { workflow: "feature-ui", started: t0 });
+  ev("run.launched", t0, "r11");
+  ev("stage.started", t0, "r11", { stage: "design" });
+  ev("stage.done", t0 + 10 * MIN, "r11", { stage: "design" });
+  ev("stage.started", t0 + 20 * MIN, "r11", { stage: "build" });
+}
+
+/** `flowryn timings` (docs/notes/2026-11-28-a-flowryn-verb-at.md) over the same seeded home. */
+describe("flowryn timings", () => {
+  const timings = TIMINGS_VERBS.find((v) => v.name === "timings")!;
+  const read = (args: Record<string, string>) => timings.read!(ctx(), { project: "web", since: "2d", ...args }).data;
+
+  test("each run's stages, spans, send-backs and total; medians over finished spans only", () => {
+    seedLanded();
+    seedBuilding();
+    addRun("t12", "r12", "api", "landed", null, { started: NOW - HOUR });
+    addRun("t13", "r13", "web", "cleaned", NOW - 3 * DAY, { started: NOW - 4 * DAY });
+    // A scout's report lands at delivery: in start→landed by workflow, never in ready→landed or the send-back rate.
+    addRun("t15", "r15", "web", "landed", null, { kind: "scout", workflow: "scout", started: NOW - 2 * HOUR });
+    ev("run.launched", NOW - 2 * HOUR, "r15");
+    ev("stage.started", NOW - 2 * HOUR, "r15", { stage: "investigate" });
+    ev("run.delivered", NOW - HOUR, "r15");
+    ev("stage.delivered", NOW - HOUR, "r15", { stage: "investigate" });
+    ev("run.landed", NOW - HOUR, "r15");
+    const data = read({});
+    expect(Object.keys(data)).toEqual(["window", "tasks", "summary", "send_backs", "gaps"]);
+    expect(rowOf(data, "t10")).toEqual({
+      task: "t10", title: "t10", workflow: "fix", state: "landed", investigate: "-", design: "-", build: "59m", ship: "20m",
+      to_ready: "69m", to_landed: "50m", to_pushed: "10m", send_backs: 1, total: "2.0h",
+    });
+    expect(rowOf(data, "t11")).toMatchObject({ workflow: "feature-ui", design: "10m", build: "2.7h+", ship: "-", to_ready: "-", to_landed: "-", total: "-" });
+    expect(rowOf(data, "t15")).toMatchObject({ workflow: "scout", investigate: "60m", to_landed: "0s", to_pushed: "-", total: "60m" });
+    expect(rowOf(data, "t12")).toBeUndefined();
+    expect(rowOf(data, "t13")).toBeUndefined();
+    expect(data.summary).toEqual([
+      { measure: "build (fix)", n: 1, median: "59m", p90: "59m" },
+      { measure: "start→landed (fix)", n: 1, median: "2.0h", p90: "2.0h" },
+      { measure: "start→landed (scout)", n: 1, median: "60m", p90: "60m" },
+      { measure: "ready→landed", n: 1, median: "50m", p90: "50m" },
+      { measure: "landed→pushed", n: 1, median: "10m", p90: "10m" },
+    ]);
+    expect(data.send_backs).toBe("1 of 1 delivered ship runs sent back (100%); 1 send-backs");
+    expect(data.gaps).toEqual([]);
+  });
+
+  test("--kind keeps one task kind; without push events the column is left out and said", () => {
+    seedBuilding();
+    addRun("t14", "r14", "web", "running", null, { kind: "scout", workflow: "scout", started: NOW - HOUR });
+    const ships = read({ kind: "ship" });
+    expect(rowOf(ships, "t14")).toBeUndefined();
+    expect(rowOf(ships, "t11")).not.toHaveProperty("to_pushed");
+    expect(ships.gaps).toEqual([`no ${PUSHED_KIND} events: landed→pushed is left out`]);
+    expect(rowOf(read({ kind: "scout" }), "t11")).toBeUndefined();
+    expect(rowOf(read({}), "t14")).toMatchObject({ workflow: "scout" });
+  });
+
+  test("an unknown project or kind is refused; the verb is project-scoped and read only", () => {
+    expect(() => read({ project: "nope" })).toThrow("no project nope");
+    expect(() => read({ kind: "fix" })).toThrow("--kind fix is not a task kind");
+    expect(timings.scope).toEqual({ kind: "project", arg: "project" });
+    expect(timings.kind).toBe("read");
   });
 });
