@@ -350,8 +350,8 @@ function parseStage(raw: unknown, where: string, pools: Record<string, number>):
 }
 
 /** A verifier stage: its verdict, not the worker, decides where the run goes next, so no path skips it. */
-export function isVerifier(stage: Pick<StageDef, "verifier">): boolean {
-  return stage.verifier === true;
+export function isVerifier(def: Pick<StageDef, "verifier">): boolean {
+  return def.verifier === true;
 }
 
 /**
