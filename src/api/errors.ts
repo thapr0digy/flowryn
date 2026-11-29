@@ -143,6 +143,8 @@ export const ERROR_CODES = {
   task_started: EXIT.policy,
   tool_missing: EXIT.failure,
   unknown_verb: EXIT.validation,
+  // a verifier changed what it judges: HEAD moved or tracked files changed since its stage started
+  verifier_changed_tree: EXIT.policy,
   // a queued verify that never started: its PR closed, its head moved, its project lost its verify steps
   verify_cancelled: EXIT.policy,
   verify_failed: EXIT.policy,
@@ -150,8 +152,6 @@ export const ERROR_CODES = {
   verify_required: EXIT.policy,
   // a local verify at this head ran under another verify policy than today's (or none recorded)
   verify_stale: EXIT.policy,
-  // a verifier changed what it judges: HEAD moved or tracked files changed since its stage started
-  verifier_changed_tree: EXIT.policy,
   worker_token: EXIT.role,
   // flowryn drop: the task keeps a worktree
   worktree_kept: EXIT.policy,
