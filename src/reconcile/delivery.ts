@@ -324,9 +324,12 @@ export function noteMergedAfterEnd(db: Db, run: RunRow, delivered: Delivered, pr
  * observed here and flagged, never blocked: a pipeline gone active while the
  * run's last stage is not active and it holds no validation slot is a P1.
  * Runs open before M5 (legacy_m4) deliver under M4's contract and are exempt.
+ * Each pipeline run is judged once, at its first sighting (`seq`, its
+ * run.validating): one started under the granted stage and still in its ci
+ * step when the delivery is sent back did not start outside the cap.
  */
-function flagOutsideCap(db: Db, run: RunWithPolicy, nm: NmRun, now: number): void {
-  if (!pipelineNeedsLastStage(db, run)) return;
+function flagOutsideCap(db: Db, run: RunWithPolicy, nm: NmRun, seq: number, now: number): void {
+  if (!pipelineNeedsLastStage(db, run) || seenBefore(db, run.id, nm.id, seq)) return;
   const pos = positionOf(db, run, run.kind);
   if ((pos.last && run.stage_state === "active") || holdsLease(db, run.id, "validation")) return;
   if (findOpenRunItem(db, "validation_outside_cap", run.id)) return;
@@ -340,6 +343,11 @@ function flagOutsideCap(db: Db, run: RunWithPolicy, nm: NmRun, now: number): voi
     line: `Validation started outside the cap: ${taskTitle(db, run.task_id)} (${run.project_id}) runs no-mistakes in stage ${run.stage} (${run.stage_state}), before stage ${last.id} holds its slot; flowryn show ${run.task_id}`,
     now,
   });
+}
+
+/** Did an earlier run.validating of this run name pipeline run `nmId`? */
+function seenBefore(db: Db, runId: string, nmId: string, seq: number): boolean {
+  return db.query("SELECT 1 FROM events WHERE run_id = ?1 AND kind = 'run.validating' AND seq < ?2 AND json_extract(payload, '$.nm_run') = ?3 LIMIT 1").get(runId, seq, nmId) !== null;
 }
 
 /**
@@ -404,8 +412,8 @@ export function applyNmObservation(db: Db, run: RunWithPolicy, nm: NmRun | null,
   const active = nm !== null && nm.branch === run.branch && isActive(nm);
   if (active && run.state === "running") {
     db.query("UPDATE runs SET state = 'validating', updated_at = ?2 WHERE id = ?1").run(run.id, now);
-    appendEvent(db, { source: "nomistakes", kind: "run.validating", runId: run.id, taskId: run.task_id, payload: { nm_run: nm.id, status: nm.status }, ts: now });
-    flagOutsideCap(db, run, nm, now);
+    const { seq } = appendEvent(db, { source: "nomistakes", kind: "run.validating", runId: run.id, taskId: run.task_id, payload: { nm_run: nm.id, status: nm.status }, ts: now });
+    flagOutsideCap(db, run, nm, seq, now);
   } else if (!active && run.state === "validating") {
     db.query("UPDATE runs SET state = 'running', updated_at = ?2 WHERE id = ?1").run(run.id, now);
     appendEvent(db, { source: "nomistakes", kind: "run.validated", runId: run.id, taskId: run.task_id, payload: { nm_run: nm?.id ?? null, outcome: nm?.outcome ?? null, pr: nm?.pr ?? null }, ts: now });

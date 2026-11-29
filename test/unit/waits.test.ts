@@ -45,6 +45,9 @@ function config(text = ""): FlowrynConfig {
   return parseConfig(text, tempDir());
 }
 
+/** An 8 GB memory floor, set explicitly: the host waits below are measured against it. */
+const FLOOR_8 = "[capacity.host]\nmin_free_mem_gb = 8\n";
+
 function database(): Db {
   const db = openDb(join(tempDir(), "flowryn.db"));
   dbs.push(db);
@@ -85,7 +88,7 @@ function hostHeld(db: Db, since: number): void {
   seedRun(db, { id: "r1", task: "t1", waitingSince: since });
   tx(db, () => {
     setMeta(db, "sched_host", JSON.stringify({ ok: false, reason: "free memory 7.8 GB < 8 GB", since, free_mem_gb: 7.8, load_per_core: 0.4 }));
-    const why = hostRefusal({ ok: false, reason: "free memory 7.8 GB < 8 GB", since, free_mem_gb: 7.8, load_per_core: 0.4 }, DEFAULT_HOST, "free memory 7.8 GB < 8 GB", since);
+    const why = hostRefusal({ ok: false, reason: "free memory 7.8 GB < 8 GB", since, free_mem_gb: 7.8, load_per_core: 0.4 }, { ...DEFAULT_HOST, min_free_mem_gb: 8 }, "free memory 7.8 GB < 8 GB", since);
     explain(db, { run: { id: "r1", task_id: "t1", stage: "build" }, kind: "capacity", ...why, source: "daemon", now: since });
   });
 }
@@ -106,7 +109,7 @@ describe("[waits] deadlines", () => {
 describe("a host-held launch", () => {
   test("is recovered (the scheduler kicked) at 10 min, not 30, then itemized a pass later with the measured value, the floor and the key", () => {
     const db = database();
-    const cfg = config();
+    const cfg = config(FLOOR_8);
     hostHeld(db, 1_000);
     expect(pass(db, cfg, 1_000 + 9 * MIN).kicks).toEqual([]);
     const first = pass(db, cfg, 1_000 + 10 * MIN);
@@ -138,7 +141,7 @@ describe("a host-held launch", () => {
 
   test("a wait that ends resolves its item with a wait.cleared event; a new episode starts over", () => {
     const db = database();
-    const cfg = config();
+    const cfg = config(FLOOR_8);
     hostHeld(db, 1_000);
     pass(db, cfg, 1_000 + 10 * MIN);
     pass(db, cfg, 1_000 + 11 * MIN);
@@ -523,7 +526,7 @@ test("hostCause names every hold: memory with the floor's key, and memory free l
   const memFree = "system-wide memory free 12%, under 20%";
   const vm = "Docker VM CPU pressure 41.0% (some avg60), over 30%";
   setMeta(db, "sched_host", JSON.stringify({ ok: false, reason: `3.0 GB available, under 8 GB; ${memFree}; ${vm}`, since: 1, free_mem_gb: 3, load_per_core: 0.4, holds: ["memory", "mem_free", "vm_cpu"] }));
-  const { cause, fix } = hostCause(db, config());
+  const { cause, fix } = hostCause(db, config(FLOOR_8));
   expect(cause).toBe(`the host check fails: 3 GB free memory, under the 8 GB floor ([capacity.host] min_free_mem_gb); ${memFree}; ${vm}`);
   expect(fix).toContain("[capacity.host] min_free_mem_gb in config.toml");
 });

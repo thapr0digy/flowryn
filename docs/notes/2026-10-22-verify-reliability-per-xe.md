@@ -12,7 +12,7 @@ Scout finding 5 (report `scout-efficiency-and-fz`). In verifications v1 and v2, 
 
 1. `[projects.<id>] verify_step_timeout_min` (a positive integer of minutes) when it is set. It then applies to every step.
 2. Otherwise, the step's history in the project: **3 × the slowest of its last 5 clean passes, and at least 2 min**. A clean pass is a passed step that ran once and never hung. Steps are matched by their normalized command, so whitespace noise does not split a step's history. Failed steps, running rows and other projects do not count.
-3. With no clean pass yet, the step has no deadline of its own, and only the run's (`verify_timeout_min`) applies, as before.
+3. With no clean pass yet, the step gets 20 min (`DEFAULT_STEP_TIMEOUT_MIN`, docs/notes/2026-11-28-phase-tuned-defaults-5w.md); before that change it had no deadline of its own and only the run's (`verify_timeout_min`) applied.
 
 The user chose "on by default" in the design review (q75). The run's remaining time always caps a step's deadline. The deadline is recorded on the step (`deadline_ms`), and `flowryn verify show` lists it.
 
@@ -22,7 +22,7 @@ From flowryn's own history (v3–v10): install and typecheck get 2 min, the doct
 
 - **At either deadline** (the step's own or the run's), before the kill, the runner lists the step's process group into its log. It runs `/bin/ps -A -o pid,ppid,pgid,stat,etime,time,rss,command` through `runBounded` (5 s), keeps the rows of the step's group, and writes them after a `--- flowryn verify: killed at … ---` line. Logs are opened with `O_APPEND`, so the step's own late output cannot overwrite that block. If `ps` fails, the log says so and the kill still goes ahead. The kill is SIGTERM to the group, then SIGKILL after 5 s, as before.
 - **The step's own deadline** is a hang: the step runs once more with a fresh deadline, logging to `<n>-<slug>.retry.log`. A second hang, or a non-zero exit on the retry, fails the run. When the run has no time left, there is no retry.
-- **A non-zero exit is never retried as it is**, because a retry would hide a flaky test. The one exception keeps the flake visible: a landing batch's step with `rerun_failed` reruns only its failing tests once at the same head, and a pass there is recorded as a flake (`verify.flake`, a `flaky_tests` row, the briefing) with a fix task filed (docs/notes/2026-11-22-phase-flake-earns-a3.md). A red landing batch whose step log holds a test runner's own timeout line is verified again in full, up to twice per head (docs/notes/2026-11-21-landing-batches-one-27.md "Split and retry").
+- **A non-zero exit is never retried as it is**, because a retry would hide a flaky test. The one exception keeps the flake visible: a landing batch's or a leader's own task verify's step with `rerun_failed` reruns only its failing tests once at the same head, and a pass there is recorded as a flake (`verify.flake`, a `flaky_tests` row, the briefing) with a fix task filed (docs/notes/2026-11-22-phase-flake-earns-a3.md, docs/notes/2026-11-28-a-task-verify-5s.md). A red landing batch whose step log holds a test runner's own timeout line is verified again in full, up to twice per head (docs/notes/2026-11-21-landing-batches-one-27.md "Split and retry").
 - **The run's deadline is never retried**.
 - `detail` names the hang:
   - `hung once: killed at its 2 min deadline (it usually takes 1.3 s), process group in 2-bun-run-typecheck.log; passed on its retry`

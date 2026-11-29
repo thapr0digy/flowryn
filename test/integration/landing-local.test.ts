@@ -60,7 +60,7 @@ describe("the merge queue, local-only", () => {
     "two branches ready together land in sequence on local main with one verify each and no steer",
     async () => {
       const gate = gated();
-      env = await makeShipEnv({ mode: "local-only", yolo: true, extraConfig: `[projects.web]\nverify = ${JSON.stringify([gate.step])}\n` });
+      env = await makeShipEnv({ mode: "local-only", yolo: true, extraConfig: `[projects.web]\nverify = ${JSON.stringify([gate.step])}\nlanding = "queue"\n` });
       const e = env;
       const first = await ship(e, "one.txt", "one");
       const second = await ship(e, "two.txt", "two");
@@ -100,7 +100,7 @@ describe("the merge queue, local-only", () => {
   test(
     "not yolo: your approval and the merge verb put the branch in line, and the queue lands it",
     async () => {
-      env = await makeShipEnv({ mode: "local-only", extraConfig: `[projects.web]\nverify = ${JSON.stringify([PASS])}\n` });
+      env = await makeShipEnv({ mode: "local-only", extraConfig: `[projects.web]\nverify = ${JSON.stringify([PASS])}\nlanding = "queue"\n` });
       const e = env;
       const { task, run } = await ship(e, "solo.txt", "solo");
       // Not routine: nothing joins the line without your word.

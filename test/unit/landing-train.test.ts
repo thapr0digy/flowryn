@@ -131,8 +131,9 @@ describe("[projects.<id>] landing_train_depth", () => {
     expect(DEFAULT_TRAIN_DEPTH).toBe(2);
     expect(landingTrainDepth(config(4), "web", "direct-PR")).toBe(4);
     expect(landingTrainDepth(parseConfig(`[projects.web]\nverify = ["x"]\nlanding_train_depth = 3\n`, dir), "web", "direct-PR")).toBe(1);
-    // A local-only project queues by default, so its depth applies unset.
+    // A local-only project with landing unset queues when it writes a train depth, so the depth applies as before.
     expect(landingTrainDepth(parseConfig(`[projects.web]\nverify = ["x"]\nlanding_train_depth = 3\n`, dir), "web", "local-only")).toBe(3);
+    expect(landingTrainDepth(parseConfig(`[projects.web]\nverify = ["x"]\nlanding = "queue"\nlanding_train_depth = 3\n`, dir), "web", "local-only")).toBe(3);
     for (const bad of ["0", "6", "1.5", '"2"']) expect(() => verifyConfig(parseConfig(`${QUEUE}landing_train_depth = ${bad}\n`, dir), "web")).toThrow(/landing_train_depth must be an integer from 1/);
   });
 
