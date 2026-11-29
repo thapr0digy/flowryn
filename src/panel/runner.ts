@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { writeFileAtomic } from "../util/fsx.ts";
 import { readOnlyCall } from "../ask/read-only.ts";
 import { runAccount, workersFor } from "../config/accounts.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
@@ -195,14 +196,17 @@ async function harnessUntested(deps: PanelDeps, harness: HarnessId, seen: Map<Ha
   return held;
 }
 
-/** Where the builder reads the round's findings: under the task's report directory. */
+/**
+ * Where the builder reads the round's findings: under the task's report directory, by its real path. The worker can
+ * write there, so a write goes only to a directory that still resolves to itself (no symlink moves it).
+ */
 function reportDir(config: FlowrynConfig, round: RoundRow): string {
-  return join(reportDirFor(config, round.task_id), "panel", `${round.stage}-r${round.round_no}`);
+  return join(realpathSync(dirname(reportDirFor(config, round.task_id))), round.task_id, "panel", `${round.stage}-r${round.round_no}`);
 }
 
-/** The daemon's own directory for the round: the diff, each call's contract and Claude's empty cwd, each raw reply. A worker cannot write here. */
+/** The daemon's own directory for the round, by its real path: the diff, each call's contract and Claude's empty cwd, each raw reply. A worker cannot write here. */
 function privateDir(config: FlowrynConfig, round: Pick<RoundRow, "id">): string {
-  return join(config.state_dir, "panels", round.id);
+  return join(realpathSync(config.state_dir), "panels", round.id);
 }
 
 /**
@@ -224,12 +228,15 @@ async function prepare(deps: PanelDeps, run: RunWithPolicy, round: RoundRow): Pr
   const diff = await prDiff(deps.git, run.worktree_path, run.base_branch ?? project.default_branch);
   if ("error" in diff) return settle(`the panel could not read the change: ${diff.error}`, true);
   if (diff.diff.trim() === "") return settle(`the change has no diff over ${run.base_branch ?? project.default_branch}: nothing to review`, false);
-  const own = privateDir(deps.config(), round);
-  const dir = reportDir(deps.config(), round);
+  let dir: string;
   try {
-    mkdirSync(own, { recursive: true, mode: 0o700 });
-    writeFileSync(join(own, "diff.patch"), diff.diff, { mode: 0o600 });
+    mkdirSync(reportDirFor(deps.config(), round.task_id), { recursive: true, mode: 0o700 });
+    dir = reportDir(deps.config(), round);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (realpathSync(dir) !== dir) return settle(`the report directory ${dir} resolves elsewhere (a symlink); the panel writes nothing there`, true);
+    const own = privateDir(deps.config(), round);
+    mkdirSync(own, { recursive: true, mode: 0o700 });
+    writeFileAtomic(join(own, "diff.patch"), diff.diff);
   } catch (error) {
     return settle(`the round's directories could not be written: ${(error as Error).message}`, true);
   }
@@ -347,10 +354,14 @@ async function readDiff(own: string): Promise<string | null> {
   }
 }
 
-/** A file kept for people to read; the database is the record, so a write failure is logged by the caller's note only. */
+/**
+ * A file kept for people to read; the database is the record, so a write failure is logged by the caller's note only.
+ * Written by rename into a directory that still resolves to itself, so a symlink planted at the file or the directory is never followed.
+ */
 function writeQuietly(path: string, text: string): boolean {
   try {
-    writeFileSync(path, text, { mode: 0o600 });
+    if (realpathSync(dirname(path)) !== dirname(path)) return false;
+    writeFileAtomic(path, text);
     return true;
   } catch {
     return false;

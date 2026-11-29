@@ -137,7 +137,7 @@ export function panelRefusal(round: { id: string; created_at: number }, lenses: 
   const running = lenses.filter((l) => l.state === "running");
   return {
     rule: "capacity.review_panel",
-    reason: `the review panel is reading the change (${lensSummary(lenses, now)})`,
+    reason: `the review panel is reading the change (${lensSummary(lenses)})`,
     facts: [{ name: "panel round", value: round.id, at: round.created_at }, ...running.map((l) => ({ name: `lens ${l.lens}`, value: "running", at: l.started_at ?? now }))],
     unblock: [{ by: "flowryn", action: "starts the stage with the merged findings once every lens has ended" }],
   };

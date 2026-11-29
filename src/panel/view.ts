@@ -8,10 +8,13 @@ import { roundFindings, roundLenses, roundsOfTask, type LensRow, type RoundRow }
  * the brief.
  */
 
-/** How far a round's lenses are: "2 of 4 lenses ended; running security 60s; waiting tests" (fleet and the stage's wait reason). */
-export function lensSummary(lenses: readonly Pick<LensRow, "lens" | "state" | "started_at">[], now: number): string {
+/**
+ * How far a round's lenses are: "2 of 4 lenses ended; running security 60s; waiting tests". With `now` each running lens
+ * shows how long it has run (fleet); without it the text stays the same while lenses run (the stage's wait reason).
+ */
+export function lensSummary(lenses: readonly Pick<LensRow, "lens" | "state" | "started_at">[], now?: number): string {
   const ended = lenses.filter((l) => l.state === "done" || l.state === "failed" || l.state === "cancelled").length;
-  const running = lenses.filter((l) => l.state === "running").map((l) => `${l.lens} ${l.started_at !== null ? span(now - l.started_at) : ""}`.trim());
+  const running = lenses.filter((l) => l.state === "running").map((l) => `${l.lens} ${now !== undefined && l.started_at !== null ? span(now - l.started_at) : ""}`.trim());
   const queued = lenses.filter((l) => l.state === "queued").map((l) => l.lens);
   return [`${ended} of ${lenses.length} lenses ended`, ...(running.length > 0 ? [`running ${running.join(", ")}`] : []), ...(queued.length > 0 ? [`waiting ${queued.join(", ")}`] : [])].join("; ");
 }

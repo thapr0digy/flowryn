@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import { loadConfig, parseConfig } from "../../src/config/config.ts";
@@ -393,7 +393,7 @@ describe("answers", () => {
     tx(db, () => startLens(db, round, "security", CAPS, 2_000));
     expect(panelLines(db, 62_000, () => true)).toEqual(["t1 review panel (review r1): 0 of 4 lenses ended; running security 60s; waiting design-rules, tests, maintainability"]);
     expect(panelLines(db, 62_000, () => false)).toEqual([]);
-    expect(panelRefusal(round, roundLenses(db, round.id), 62_000).reason).toBe("the review panel is reading the change (0 of 4 lenses ended; running security 60s; waiting design-rules, tests, maintainability)");
+    expect(panelRefusal(round, roundLenses(db, round.id), 62_000).reason).toBe("the review panel is reading the change (0 of 4 lenses ended; running security; waiting design-rules, tests, maintainability)");
     tx(db, () => cancelRound(db, round, "test", 3_000));
     db.query("UPDATE runs SET stage = 'build' WHERE id = ?1").run(RUN);
     const settled = settledWith(1);
@@ -491,10 +491,10 @@ describe("the runner", () => {
     expect(existsSync(join(settled.dir!, "security.json"))).toBe(true);
     expect(liveCounts(db).worker ?? 0).toBe(0);
     // Nothing a lens runs in or the daemon reads back is in the report directory, which the worker can write.
-    const report = reportDirFor(loadConfig(h.home).config, TASK);
+    const report = realpathSync(reportDirFor(loadConfig(h.home).config, TASK));
     expect(settled.dir!.startsWith(report)).toBe(true);
     expect(cwds).toHaveLength(4);
-    expect(cwds.every((cwd) => cwd.startsWith(join(h.stateDir, "panels", round.id)) && !cwd.startsWith(report))).toBe(true);
+    expect(cwds.every((cwd) => cwd.startsWith(join(realpathSync(h.stateDir), "panels", round.id)) && !cwd.startsWith(report))).toBe(true);
     expect(existsSync(join(settled.dir!, "diff.patch"))).toBe(false);
     expect(settled).toMatchObject({ base_sha: "basesha456", diff_stat: " 1 file changed, 2 insertions(+)\n" });
     // Each lens reads the same diff, fenced, and the project's rules from the base, not the worker's branch.
@@ -503,6 +503,35 @@ describe("the runner", () => {
     expect(contracts.security).toContain(LENS_CONTRACT.split("\n")[0]!);
     expect(contracts.security).toContain("Lens: security.");
     expect(kinds().filter((k) => k === "panel.lens_started")).toHaveLength(4);
+  });
+
+  test("a symlink the worker planted in its report directory is never followed: its target stays as it was", async () => {
+    const finding = '{"findings": [{"file": "a.ts", "line": 1, "severity": "major", "finding": "token logged", "evidence": ""}]}';
+    const d = deps(async () => result(claude(finding)), fakeGit("+x\n").git);
+    const report = reportDirFor(loadConfig(h.home).config, TASK);
+    const outside = join(h.home, "outside");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "findings.md"), "the user's file\n");
+    // A symlinked findings.md inside the round's directory: replaced by a regular file, its target untouched.
+    mkdirSync(join(report, "panel", "review-r1"), { recursive: true });
+    symlinkSync(join(outside, "findings.md"), join(report, "panel", "review-r1", "findings.md"));
+    const first = enterReview();
+    await drainPanels(d);
+    await settledPanels();
+    await drainPanels(d);
+    const settled = getRound(db, first.id)!;
+    expect(settled).toMatchObject({ state: "settled", note: null });
+    expect(lstatSync(join(settled.dir!, "findings.md")).isFile()).toBe(true);
+    expect(readFileSync(join(outside, "findings.md"), "utf8")).toBe("the user's file\n");
+    // A symlinked round directory: the round settles with a note and writes nothing through it.
+    db.query("UPDATE runs SET stage = 'build' WHERE id = ?1").run(RUN);
+    symlinkSync(outside, join(report, "panel", "review-r2"));
+    const second = enterReview(10_000);
+    await drainPanels(d);
+    expect(getRound(db, second.id)).toMatchObject({ state: "settled", dir: null, note: expect.stringContaining("resolves elsewhere (a symlink)") });
+    await settledPanels();
+    expect(readFileSync(join(outside, "findings.md"), "utf8")).toBe("the user's file\n");
+    expect(existsSync(join(outside, "security.json"))).toBe(false);
   });
 
   test("lenses start only as worker slots free; the rest wait in the queue", async () => {
