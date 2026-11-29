@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { workflowsConfig } from "../config/workflows.ts";
 import type { FlowrynConfig } from "../config/config.ts";
@@ -31,7 +31,8 @@ import { getVerification, type Verification, type VerifyStep } from "./store.ts"
  * - Only Go (`--- FAIL: TestX` / `FAIL <package>`) and bun (`<file>:` / `(fail) name`) output is
  *   read. A log that names no failure, a build failure, an unhandled error, more than
  *   MAX_TARGETS packages or files, a name outside SAFE_TARGET, or a log longer than
- *   FAILURE_LOG_BYTES (its early failures would go unread) earns no rerun.
+ *   FAILURE_LOG_BYTES earns no rerun. The whole log is scanned, streaming, so an early failure
+ *   in a long log is never missed (docs/notes/2026-11-28-a-task-verify-5s.md).
  * - A test that flaked within FLAKE_WINDOW_MS earns another rerun only while the fix task filed
  *   for it is open. One fix task per test per FLAKE_WINDOW_MS.
  */
@@ -48,8 +49,15 @@ export const FLAKE_FAILED_KIND = "verify.flake_rerun_failed";
 /** A flake is a few tests: more than this many failing packages or files is a real break. */
 export const MAX_TARGETS = 10;
 const MAX_TESTS = 50;
-/** How much of the failed step's log is read for its failures. */
-const FAILURE_LOG_BYTES = 256 * 1024;
+/**
+ * The longest failed-step log scanned for its failures; a longer one earns no rerun. The scan
+ * streams (logLines), so this bounds time, not memory: Flowryn's own test logs are 0.5 to 1.5 MB.
+ */
+export const FAILURE_LOG_BYTES = 16 * 1024 * 1024;
+/** How much of the log is held at once while it is scanned. */
+const LOG_CHUNK_BYTES = 64 * 1024;
+/** A log line carried across chunks keeps only this much of its head: no pattern reads past 300 characters. */
+const MAX_LOG_LINE_CHARS = 4096;
 /** Lines of the failing run a fix task's brief carries. */
 const BRIEF_TAIL_LINES = 40;
 /** A Go package path or a test file: nothing the shell reads as more than one plain word. */
@@ -72,12 +80,18 @@ export interface FailedTests {
 
 /** The failing tests a step's output names, or null when it names none a rerun can retry faithfully. */
 export function failedTests(log: string): FailedTests | null {
+  return failedTestsIn(log.split("\n"));
+}
+
+/** failedTests over a log's lines, one at a time: holds only the names found, and stops at the first line that rules a rerun out. */
+function failedTestsIn(lines: Iterable<string>): FailedTests | null {
   const targets = new Set<string>();
   const tests = new Set<string>();
   let goPending: string[] = [];
   let bunFile: string | null = null;
   let bunSummary = false;
-  for (const raw of log.split("\n")) {
+  const tooMany = () => targets.size > MAX_TARGETS || tests.size > MAX_TESTS;
+  for (const raw of lines) {
     const line = raw.replace(/\r$/, "");
     if (NOT_A_FLAKE.test(line)) return null;
     const goTest = GO_TEST.exec(line);
@@ -91,6 +105,7 @@ export function failedTests(log: string): FailedTests | null {
       targets.add(pkg);
       for (const name of goPending.length > 0 ? goPending.map((t) => `${pkg} ${t}`) : [pkg]) tests.add(name);
       goPending = [];
+      if (tooMany()) return null;
       continue;
     }
     if (GO_OK.test(line)) {
@@ -113,10 +128,11 @@ export function failedTests(log: string): FailedTests | null {
       if (!bunFile) return null;
       targets.add(bunFile);
       tests.add(`${bunFile} > ${sanitizeLine(fail[1]!, 200)}`);
+      if (tooMany()) return null;
     }
   }
   const list = [...targets];
-  if (list.length === 0 || list.length > MAX_TARGETS || tests.size > MAX_TESTS || !list.every(safeTarget)) return null;
+  if (list.length === 0 || !list.every(safeTarget)) return null;
   return { targets: list, tests: [...tests] };
 }
 
@@ -129,19 +145,59 @@ export function rerunCommand(template: string, targets: readonly string[]): stri
   return template.split(FAILED_PLACEHOLDER).join(targets.join(" "));
 }
 
-/** The failures of a verification's failed step, read from its log: sanitised, secrets redacted. Null when the log is longer than what is read. */
+/**
+ * The failures of a verification's failed step, read from its whole log: sanitised, secrets
+ * redacted. Null when the log is past FAILURE_LOG_BYTES or cannot be read.
+ */
 export function failuresOf(v: Verification, step: VerifyStep): FailedTests | null {
   const path = join(v.dir, step.log);
-  if (logSize(path) > FAILURE_LOG_BYTES) return null;
-  return failedTests(redactSecrets(sanitizeBlock(readTail(path, FAILURE_LOG_BYTES))));
+  try {
+    if (statSync(path).size > FAILURE_LOG_BYTES) return null;
+    return failedTestsIn(logLines(path));
+  } catch {
+    return null;
+  }
 }
 
-function logSize(path: string): number {
+/**
+ * A log's lines, read LOG_CHUNK_BYTES at a time, each chunk's whole lines sanitised and redacted
+ * together. A line still unfinished past MAX_LOG_LINE_CHARS at a chunk's end keeps only its head
+ * (every pattern is anchored there), so memory stays at one chunk and one short line, whatever
+ * the log's size.
+ */
+function* logLines(path: string): Generator<string> {
+  const fd = openSync(path, "r");
   try {
-    return statSync(path).size;
-  } catch {
-    return 0;
+    const decoder = new TextDecoder();
+    const buffer = Buffer.alloc(LOG_CHUNK_BYTES);
+    let carry = "";
+    let overlong = false;
+    const next = () => readSync(fd, buffer, 0, buffer.length, null);
+    for (let n = next(); n > 0; n = next()) {
+      let text = decoder.decode(buffer.subarray(0, n), { stream: true });
+      if (overlong) {
+        const newline = text.indexOf("\n");
+        if (newline < 0) continue;
+        text = text.slice(newline);
+        overlong = false;
+      }
+      const lines = (carry + text).split("\n");
+      carry = lines.pop()!;
+      if (carry.length > MAX_LOG_LINE_CHARS) {
+        carry = carry.slice(0, MAX_LOG_LINE_CHARS);
+        overlong = true;
+      }
+      if (lines.length > 0) yield* cleanLines(lines);
+    }
+    carry += overlong ? "" : decoder.decode();
+    if (carry) yield* cleanLines([carry]);
+  } finally {
+    closeSync(fd);
   }
+}
+
+function cleanLines(lines: string[]): string[] {
+  return redactSecrets(sanitizeBlock(lines.join("\n"))).split("\n");
 }
 
 // --- the one rerun ---------------------------------------------------------------------------------
