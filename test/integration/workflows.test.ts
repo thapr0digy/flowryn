@@ -272,11 +272,13 @@ describe("workflow stages and review gates", () => {
       try {
         fleet = await makeFleetEnv({
           extraConfig: [
+            // Its own floor, not the default's (2 GB, at which setHost(2) holds nothing), and no reading reused across setHost.
             "[capacity.host]",
+            "min_free_mem_gb = 8",
             `probe = ${JSON.stringify(probe)}`,
             "[sched]",
             "pass_ms = 250",
-            "host_cache_ms = 50",
+            "host_cache_ms = 1",
             "[workflows.twopass]",
             'stages = [ { id = "build" }, { id = "check", fresh = true, pools = ["browser"] }, { id = "ship", gate = "merge" } ]',
           ].join("\n"),
@@ -291,6 +293,8 @@ describe("workflow stages and review gates", () => {
         await Bun.write(join(f.h.dataDir, task, "go"), "");
         // Waiting for its grant, the run is the scheduler's: the reconciler leaves its recorded worker alone.
         await f.waitRun(run, (r) => r.stage === "check" && r.stage_state === "waiting" && r.pending_launch === "stage", "the fresh stage waiting for the host");
+        await until(f, "the host check holding the fresh stage", () => one(f, "SELECT 1 FROM events WHERE kind = 'sched.host_blocked'") !== null);
+        expect(f.run(run)).toMatchObject({ stage: "check", stage_state: "waiting", pending_launch: "stage" });
         const identity = await waitForIdentity(stubborn.pid);
         const db = f.h.db();
         db.query("UPDATE runs SET proc_pid = ?2, proc_start = ?3, proc_exe = ?4 WHERE id = ?1").run(run, identity.pid, identity.start, identity.exe);
