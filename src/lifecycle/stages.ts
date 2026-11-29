@@ -926,7 +926,7 @@ interface StageDonePrepared {
   draft: DraftFile | null;
   head: string | null;
   /** A verifier stage: tracked files changed in the worktree (it must not change what it judges). */
-  changed?: string[];
+  touched?: string[];
 }
 
 /** What a verifier's finish reads from git first: HEAD and the tracked files that changed. A read git cut off refuses the call. */
@@ -937,8 +937,8 @@ async function verifierTree(ctx: HandlerCtx, run: RunWithPolicy): Promise<StageD
     const failed = head.code !== 0 ? head : status;
     throw new FlowrynError("internal", `could not read the worktree's state (git exit ${failed.code}): ${sanitizeLine(failed.stderr ?? "", 160)}`, "run stage done again");
   }
-  const changed = status.stdout.split("\n").map((l) => l.slice(3).trim()).filter((l) => l.length > 0);
-  return { draft: null, head: head.stdout.trim(), changed };
+  const touched = status.stdout.split("\n").map((l) => l.slice(3).trim()).filter((l) => l.length > 0);
+  return { draft: null, head: head.stdout.trim(), touched };
 }
 
 /**
@@ -957,9 +957,9 @@ function finishVerifier(ctx: HandlerCtx, run: RunWithPolicy, pos: StagePos, args
   if (!round) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} has no open claims round`, "$FLOWRYN_BIN report blocked --body-file - with what you see");
   if (!tree) throw new FlowrynError("wrong_stage", "your stage changed while the worktree was read", "run stage done again");
   const moved = round.head_sha !== null && tree.head !== round.head_sha ? [`HEAD is ${tree.head?.slice(0, 7)}, not ${round.head_sha.slice(0, 7)} where your stage started`] : [];
-  const changed = tree.changed ?? [];
-  if (moved.length > 0 || changed.length > 0) {
-    const what = [...moved, ...(changed.length > 0 ? [`tracked files changed: ${changed.slice(0, 10).map((f) => sanitizeLine(f, 80)).join(", ")}${changed.length > 10 ? ` and ${changed.length - 10} more` : ""}`] : [])].join("; ");
+  const touched = tree.touched ?? [];
+  if (moved.length > 0 || touched.length > 0) {
+    const what = [...moved, ...(touched.length > 0 ? [`tracked files changed: ${touched.slice(0, 10).map((f) => sanitizeLine(f, 80)).join(", ")}${touched.length > 10 ? ` and ${touched.length - 10} more` : ""}`] : [])].join("; ");
     throw new FlowrynError("verifier_changed_tree", `a verifier never changes what it judges: ${what}`, moved.length > 0 ? "history is never rewritten: $FLOWRYN_BIN report blocked --body-file - saying what you committed" : "restore them (git checkout -- <files>), then run stage done again");
   }
   const reportDir = reportDirFor(ctx.config(), run.task_id);

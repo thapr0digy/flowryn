@@ -377,6 +377,13 @@ describe("the claims file", () => {
     expect((await finishRefused([verdict("c1", "maybe"), verdict("c2", "untestable", { why: "x".repeat(501) })])).message).toMatch(/c1: verdict must be one of pass, fail, untestable.*c2: "why" must be 1 to 500 characters/);
   });
 
+  test("a blank why or how counts as none (models fill every key of the shape): fine on a pass, refused where it is owed", async () => {
+    const round = enterVerify();
+    evidence(round, "c1.txt");
+    expect((await finishRefused([verdict("c1", "pass", { why: "", evidence: ["c1.txt"] }), verdict("c2", "fail", { why: "  ", how: "x", evidence: ["c1.txt"] })])).message).toBe('c2: a fail says "why"');
+    expect((await finish([verdict("c1", "pass", { why: "", evidence: ["c1.txt"] }), verdict("c2", "untestable", { how: "" })])).data.outcome).toBe("passed");
+  });
+
   test("not JSON, not an object, or over 256 KB", async () => {
     enterVerify();
     expect((await refusedAsync(stageDone({ claims: "nope" }))).message).toContain("not JSON");
@@ -502,6 +509,8 @@ describe("where it shows", () => {
 
   test("assumption: the gate validator never auto-passes the page-less gate, even when its stage is opted in", () => {
     const facts = { gate: { kind: "review", state: "open", stage: "verify", opened_at: 0, page_path: null }, away: { since: 0 }, run: { state: "running", sensitive: 0, held_at: null }, autonomyCovered: false, pendingPlan: false } as unknown as GateFacts;
-    expect(validatorRefusal(facts, { default_gates: ["verify"], default_after_h: 0, validator_rounds: 2 }, 1)).toBe("no review page");
+    // [decisions] default_gates takes only design and qa, so the verifier's gate is never opted in; forced in here, it still has no page.
+    const forced = { default_gates: ["verify"], default_after_h: 0, validator_rounds: 2 } as unknown as Parameters<typeof validatorRefusal>[1];
+    expect(validatorRefusal(facts, forced, 1)).toBe("no review page");
   });
 });

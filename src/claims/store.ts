@@ -217,9 +217,9 @@ export function parseClaimsFile(text: string, round: ClaimRoundRow, reportDir: s
     if (derived.length === 0 || derived.length > MAX_DERIVED) problems.push(`the brief gave no claims: "derived" needs 1 to ${MAX_DERIVED} of your own, from its intent`);
     derived.slice(0, MAX_DERIVED).forEach((entry, i) => {
       const id = `d${i + 1}`;
-      const text = textOf(entry.claim, MAX_CLAIM_CHARS);
-      if (text === null) problems.push(`derived ${i + 1} needs "claim": the claim itself (1 to ${MAX_CLAIM_CHARS} characters)`);
-      judged.push(judge({ id, source: "derived", text: text ?? "" }, entry, dir, round, problems));
+      const claimText = textOf(entry.claim, MAX_CLAIM_CHARS);
+      if (claimText === null) problems.push(`derived ${i + 1} needs "claim": the claim itself (1 to ${MAX_CLAIM_CHARS} characters)`);
+      judged.push(judge({ id, source: "derived", text: claimText ?? "" }, entry, dir, round, problems));
     });
   }
   if (problems.length > 0) throw new FlowrynError("claims_invalid", problems.join("; "), help);
@@ -235,6 +235,10 @@ function listOf(value: unknown, key: string, problems: string[]): RawJudged[] {
   return value as RawJudged[];
 }
 
+function blank(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
+}
+
 function textOf(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
   const text = sanitizeLine(value, max + 1);
@@ -248,12 +252,15 @@ function judge(claim: Claim, entry: RawJudged, dir: string | null, round: ClaimR
     return claim;
   }
   const v = verdict as Verdict;
-  const how = entry.how === undefined ? null : textOf(entry.how, MAX_TEXT);
-  const why = entry.why === undefined ? null : textOf(entry.why, MAX_TEXT);
-  if (entry.how !== undefined && how === null) problems.push(`${claim.id}: "how" must be 1 to ${MAX_TEXT} characters`);
-  if (entry.why !== undefined && why === null) problems.push(`${claim.id}: "why" must be 1 to ${MAX_TEXT} characters`);
-  if (v !== "untestable" && how === null && entry.how === undefined) problems.push(`${claim.id}: a ${v} says "how": what you did to try to break it`);
-  if (v !== "pass" && why === null && entry.why === undefined) problems.push(`${claim.id}: a ${v} says "why"`);
+  // A blank optional text is no text: models fill every key of the shape they were shown (seen live).
+  const howRaw = blank(entry.how) ? undefined : entry.how;
+  const whyRaw = blank(entry.why) ? undefined : entry.why;
+  const how = howRaw === undefined ? null : textOf(howRaw, MAX_TEXT);
+  const why = whyRaw === undefined ? null : textOf(whyRaw, MAX_TEXT);
+  if (howRaw !== undefined && how === null) problems.push(`${claim.id}: "how" must be 1 to ${MAX_TEXT} characters`);
+  if (whyRaw !== undefined && why === null) problems.push(`${claim.id}: "why" must be 1 to ${MAX_TEXT} characters`);
+  if (v !== "untestable" && howRaw === undefined) problems.push(`${claim.id}: a ${v} says "how": what you did to try to break it`);
+  if (v !== "pass" && whyRaw === undefined) problems.push(`${claim.id}: a ${v} says "why"`);
   const paths = entry.evidence === undefined ? [] : entry.evidence;
   if (!Array.isArray(paths) || !paths.every((p) => typeof p === "string")) {
     problems.push(`${claim.id}: "evidence" must be a list of file names`);
