@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import { resolveRunItems } from "../../src/attention/items.ts";
 import { parseConfig } from "../../src/config/config.ts";
-import { capacityConfig, DEFAULT_WORKFLOWS, defaultAutonomy, schedTiming, styleBlock, workflowConfigProblems, workflowFor, workflowsConfig, type WorkflowDef } from "../../src/config/workflows.ts";
+import { capacityConfig, DEFAULT_WORKFLOWS, defaultAutonomy, freezeWorkflow, phaseKind, schedTiming, styleBlock, workflowConfigProblems, workflowFor, workflowsConfig, type WorkflowDef } from "../../src/config/workflows.ts";
 import { contractRevision } from "../../src/contracts/revision.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { deliveryLines, STYLE_BLOCK } from "../../src/harness/contract-text.ts";
@@ -31,13 +31,13 @@ afterEach(() => {
 describe("workflows (design section 11)", () => {
   test("the built-in workflows; only feature-ui carries visual QA, and a ship's ends in the merge gate", () => {
     const wf = workflowsConfig(cfg(""));
-    expect(Object.keys(wf).toSorted()).toEqual(["corrections", "draft", "feature", "feature-ui", "fix", "scout"]);
+    expect(Object.keys(wf).toSorted()).toEqual(["auto", "corrections", "draft", "feature", "feature-ui", "fix", "scout"]);
     // The weekly corrections scout: a scout whose one stage carries the correct skill.
     expect(flowLine(wf.corrections!)).toBe("investigate");
     expect(wf.corrections!.stages[0]).toMatchObject({ skill: "correct" });
     expect(workflowFor(cfg(""), "corrections", "scout").id).toBe("corrections");
     expect(flowLine(wf.feature!)).toBe("design (review) → build → ship (merge)");
-    expect(flowLine(wf["feature-ui"]!)).toBe("design (review) → build → qa (review) → ship (merge)");
+    expect(flowLine(wf["feature-ui"]!)).toBe("design (review) → build → review → qa (review) → ship (merge)");
     expect(flowLine(wf.fix!)).toBe("build → ship (merge)");
     expect(flowLine(wf.scout!)).toBe("investigate");
     // A notes project's: no validation slot, since a draft has nothing to test.
@@ -45,12 +45,47 @@ describe("workflows (design section 11)", () => {
     expect(wf.draft!.stages.map((s) => s.pools)).toEqual([[], []]);
     expect(wf.draft!.stages[0]).toMatchObject({ skill: "flowryn-draft" });
     expect(workflowFor(cfg(""), "draft", "ship").id).toBe("draft");
-    expect(wf["feature-ui"]!.stages[2]).toMatchObject({ id: "qa", skill: "flowryn-visual-qa", pools: ["docker_env", "browser"] });
+    expect(wf["feature-ui"]!.stages[3]).toMatchObject({ id: "qa", skill: "flowryn-visual-qa", pools: ["docker_env", "browser"] });
     expect(workflowFor(cfg(""), "feature", "ship").id).toBe("feature");
     expect(workflowFor(cfg(""), "feature-ui", "ship").id).toBe("feature-ui");
     expect(() => workflowFor(cfg(""), "scout", "ship")).toThrow("cannot ship");
     expect(() => workflowFor(cfg(""), "fix", "scout")).toThrow("delivers a report");
     expect(() => workflowFor(cfg(""), "nope", "ship")).toThrow("no workflow nope");
+  });
+
+  test("a fresh config gets feature-ui's fresh review stage before QA, on the project's review_model", () => {
+    const wf = workflowsConfig(cfg(""))["feature-ui"]!;
+    expect(wf.stages.map((s) => s.id)).toEqual(["design", "build", "review", "qa", "ship"]);
+    expect(wf.stages[2]).toEqual({ id: "review", skill: null, gate: "none", pools: [], fresh: true, review: true });
+    expect(wf.stages[3]!.gate).toBe("review");
+    expect(freezeWorkflow(wf, "claude-opus-5-5").stages[2]!.review_model).toBe("claude-opus-5-5");
+    expect(freezeWorkflow(wf, null)).toBe(wf);
+  });
+
+  test("a fresh config gets auto: an ungated design, then build and a merge-gated ship", () => {
+    const wf = workflowsConfig(cfg("")).auto!;
+    expect(flowLine(wf)).toBe("design → build → ship (merge)");
+    expect(wf.stages[0]).toMatchObject({ skill: "flowryn-design", gate: "none" });
+    expect(wf.stages[1]).toMatchObject({ skill: "flowryn-build-test" });
+    expect(wf.stages[2]).toMatchObject({ pools: ["validation"], gate: "merge" });
+    expect(workflowFor(cfg(""), "auto", "ship").id).toBe("auto");
+    expect(phaseKind("auto")).toBe("ship");
+  });
+
+  test("a config's own [workflows.signal-ui], [workflows.auto] and [workflows.feature-ui] tables still win over the built-ins", () => {
+    const text = [
+      "[workflows.auto]",
+      'stages = [ { id = "design", skill = "flowryn-design" }, { id = "build" }, { id = "ship", pools = ["validation"], gate = "merge" } ]',
+      "[workflows.signal-ui]",
+      'stages = [ { id = "design", skill = "flowryn-design", gate = "review" }, { id = "build", skill = "flowryn-build-test" }, { id = "review", fresh = true, review = true, effort = "high" }, { id = "qa", skill = "flowryn-visual-qa", pools = ["docker_env", "browser"] }, { id = "ship", pools = ["validation"], gate = "merge" } ]',
+      "[workflows.feature-ui]",
+      'stages = [ { id = "design", skill = "flowryn-design", gate = "review" }, { id = "build" }, { id = "qa", gate = "review" }, { id = "ship", gate = "merge" } ]',
+    ].join("\n");
+    const wf = workflowsConfig(cfg(text));
+    expect(wf.auto!.stages[1]).toEqual({ id: "build", skill: null, gate: "none", pools: [], fresh: false });
+    expect(wf["signal-ui"]!.stages[2]).toEqual({ id: "review", skill: null, gate: "none", pools: [], fresh: true, review: true, effort: "high" });
+    expect(wf["signal-ui"]!.stages[3]!.gate).toBe("none");
+    expect(flowLine(wf["feature-ui"]!)).toBe("design (review) → build → qa (review) → ship (merge)");
   });
 
   test("a [workflows.<id>] table adds or replaces one; its shape is checked", () => {
@@ -76,6 +111,15 @@ describe("workflows (design section 11)", () => {
     const feature = DEFAULT_WORKFLOWS.feature!;
     expect(feature.stages[changesTarget(feature, 2)]!.id).toBe("build");
     expect(feature.stages[changesTarget(feature, 0)]!.id).toBe("design");
+  });
+
+  test("changes at feature-ui's QA review skip the review stage and go back to build, so the fix is reviewed again", () => {
+    const ui = DEFAULT_WORKFLOWS["feature-ui"]!;
+    expect(ui.stages[changesTarget(ui, 3)]!.id).toBe("build");
+    expect(ui.stages[changesTarget(ui, 0)]!.id).toBe("design");
+    // Only review stages before the gate: the nearest of them, as before.
+    const onlyReview: WorkflowDef = { id: "x", stages: [{ id: "check", skill: null, gate: "none", pools: [], fresh: true, review: true }, { id: "qa", skill: null, gate: "review", pools: [], fresh: false }, { id: "ship", skill: null, gate: "merge", pools: [], fresh: false }] };
+    expect(changesTarget(onlyReview, 1)).toBe(0);
   });
 });
 
@@ -292,12 +336,12 @@ describe("stage text", () => {
     expect(Bun.file(join(files.claudePlugin, ".claude-plugin", "plugin.json")).size).toBeGreaterThan(10);
     const feature = DEFAULT_WORKFLOWS["feature-ui"]!;
     const delivery = { kind: "ship" as const, mode: "local-only" as const, defaultBranch: "main" };
-    const qa = stageInstructions({ def: feature, index: 2, stage: feature.stages[2]!, last: false }, { stateDir: dir, delivery });
-    expect(qa).toContain("Flowryn stage qa (3 of 4; workflow feature-ui");
+    const qa = stageInstructions({ def: feature, index: 3, stage: feature.stages[3]!, last: false }, { stateDir: dir, delivery });
+    expect(qa).toContain("Flowryn stage qa (4 of 5; workflow feature-ui");
     expect(qa).toContain(`read ${join(dir, "skills", "flowryn-visual-qa", "SKILL.md")} first`);
     expect(qa).toContain("slot of docker_env and browser");
     expect(qa).toContain("stage done --review <lavish url>");
-    const ship = stageInstructions({ def: feature, index: 3, stage: feature.stages[3]!, last: true }, { stateDir: dir, delivery });
+    const ship = stageInstructions({ def: feature, index: 4, stage: feature.stages[4]!, last: true }, { stateDir: dir, delivery });
     expect(ship).toContain("This is the last stage.");
     expect(ship).toContain("deliver --local");
   });
@@ -328,7 +372,7 @@ describe("stage text", () => {
   test("a run with no frozen workflow falls back to its workflow's default, and an unknown stage to the first", () => {
     const db = scratchDb();
     const pos = positionOf(db, { id: "r1", workflow: "feature-ui", stage: "qa" }, "ship");
-    expect(pos).toMatchObject({ index: 2, last: false });
+    expect(pos).toMatchObject({ index: 3, last: false });
     expect(positionOf(db, { id: "r1", workflow: "nope", stage: "zzz" }, "scout").stage.id).toBe("investigate");
     db.close();
   });
