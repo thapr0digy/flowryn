@@ -22,7 +22,7 @@ fixtures/cleanup-order/run.sh --impl "bun $PWD/scripts/guard/cleanup-impl.ts"
 - CI is off for good (docs/v1-status.md "CI is off"). The merge gate is local `flowryn verify`: install, typecheck + oxlint + build, contract checks (`doctor --contracts --verify-only`) when a worker path changed, then unit and integration tests. Its steps are in `src/verify/recommended.ts`.
 - Worker paths are `src/**`, `spikes/pi/lib/**`, `scripts/build.sh`, `package.json`, `bun.lock`, `bunfig.toml` and `tsconfig.json`. A change there runs the contract checks; docs, tests and scripts alone do not.
 - A cleanup-guard change must pass both fixture sets above before it lands.
-- Known load flakes are listed by `flowryn learnings`. If a lone test fails under the full suite, rerun it alone before you debug it.
+- Known load flakes are listed by `flowryn learnings`.
 
 ## Before you change things, read
 
@@ -100,6 +100,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | A worker cannot end its turn while its own background Bash job runs (bounded: its end, the 60 min cap, refusals per turn end) | test/unit/background-hold.test.ts | fails at a01bd23, passes at HEAD |
 | A Claude worker edits files with Edit or Write: `sed -i`, `perl -i` and a python/node/ruby/perl script that writes a file are refused | hook: script-edit; test/unit/toolkit.test.ts `rule: script-edit`; test/integration/toolkit.test.ts | fails at a6e350c, passes at HEAD |
 | Global laws are hook refusals: rebase, force-push, tag moves and non-vX.Y.Z tags, `.remember/` in a push, a worker on port 8081, writing the laws file | test/unit/global-laws.test.ts | fails at 9b2f521, passes at HEAD |
+| A task verify's lone failing test is rerun alone before it is reported red | test/unit/verify-route.test.ts | fails at c4bf23c, passes at HEAD |
 
 ## Maintaining this file
 

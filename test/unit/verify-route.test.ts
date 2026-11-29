@@ -9,8 +9,10 @@ import { appendEvent } from "../../src/db/events.ts";
 import { getRunWithPolicy, type RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { inertDelivery } from "../../src/policy/services.ts";
 import { AutoMerger, getAutoMerge, startAutoMerge, type AutoMergeRow } from "../../src/verify/auto-merge.ts";
+import { verifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { getRequest, insertRequest, markStarted } from "../../src/verify/queue.ts";
+import { admitRequest } from "../../src/verify/start.ts";
 import { cleanTail, MAX_VERIFY_SEND_BACKS, routeManualVerifies } from "../../src/verify/route.ts";
 import { TRAIN_RANK } from "../../src/verify/landing-queue.ts";
 import { initialSteps } from "../../src/verify/runner.ts";
@@ -349,6 +351,99 @@ describe("a leader's own flowryn verify", () => {
     routeManualVerifies({ db: f.db, config: () => f.cfg, now: () => NOW + 500_000, log: () => {}, kickScheduler: () => {} });
     expect(f.run().state).toBe("ready");
     expect(events(f.db, "verify.route_skipped")[0]).toMatchObject({ verification: v.id });
+  });
+});
+
+describe("a task verify's flake rerun (docs/notes/2026-11-28-a-task-verify-5s.md)", () => {
+  /** MANUAL with rerun_failed on the test step: the policy is the same (rerun_failed is not part of it). */
+  const FLAKY = `[projects.web]\nverify = [{ run = "bun test", rerun_failed = "bun test {failed}" }, "oxlint"]\nauto_verify = false\n`;
+  const RED_LOG = ["test/unit/a.test.ts:", "(pass) a > works [1.00ms]", "(fail) a > races [12.50ms]", "", "1 tests failed:", "(fail) a > races [12.50ms]", " 1 pass", " 1 fail"].join("\n");
+  const TEST = "test/unit/a.test.ts > a > races";
+  const COMMAND = "bun test test/unit/a.test.ts";
+  const route = (f: Fixture, at = NOW + 500_000) => routeManualVerifies({ db: f.db, config: () => f.cfg, now: () => at, log: () => {}, kickScheduler: () => {} });
+  /** The runner's admission of the rerun's request: the verification it runs. */
+  const admit = (f: Fixture, requestId: string) => tx(f.db, () => admitRequest(f.db, getRequest(f.db, requestId)!, verifyConfig(f.cfg, "web")!, { validation: 5 }, join(f.root, "v"), "/p", NOW + ++started));
+  /** Finish the rerun: every step passed, or its first (the rerun) failed with exit 1 and the rest never ran. */
+  const finish = (f: Fixture, v: Verification, state: "passed" | "failed") => {
+    const steps = v.steps.map((s, i): VerifyStep => (state === "passed" ? { ...s, state: "passed", exit: 0, ms: 5 } : i === 0 ? { ...s, state: "failed", exit: 1, ms: 5 } : s));
+    tx(f.db, () => finishVerification(f.db, v, { state, steps, tests: null, detail: null, binary: null }, NOW + ++started));
+  };
+
+  /** A leader's verify red at `bun test` with RED_LOG, routed once: the request of the rerun it queued ("" when none). */
+  function redVerify(f: Fixture): { red: Verification; request: string } {
+    const red = verification(f, HEAD, "cli");
+    fail(f, red, 0, { exit: 1 }, RED_LOG);
+    expect(route(f)).toEqual([red.id]);
+    const [rerun] = events(f.db, "verify.flake_rerun");
+    return { red, request: (rerun?.request as string | undefined) ?? "" };
+  }
+
+  test("A task verify's lone failing test is rerun alone before it is reported red", () => {
+    const f = fixture(FLAKY);
+    expect(verifyPolicyId(verifyConfig(f.cfg, "web")!)).toBe(POLICY);
+    const { red, request } = redVerify(f);
+    // Not sent back, not escalated: its failing test file reruns first, at the same head, as the leader's own request.
+    expect(f.run().state).toBe("ready");
+    expect(events(f.db, "verify.sent_back")).toEqual([]);
+    expect(events(f.db, "verify.escalated")).toEqual([]);
+    expect(events(f.db, "verify.flake_rerun")).toEqual([expect.objectContaining({ of_task: "t1", project: "web", ref: PR_URL, head: HEAD, of: red.id, step: "bun test", command: COMMAND, targets: ["test/unit/a.test.ts"], tests: [TEST], passes: 3 })]);
+    expect(getRequest(f.db, request)).toMatchObject({ state: "queued", source: "cli", head_sha: HEAD, policy_id: POLICY, path: "/opt/bin" });
+    // The runner runs only the failing file, 3 times, in the failed step's place.
+    const rerun = admit(f, request);
+    expect(rerun.steps[0]).toMatchObject({ name: "bun test", rerun: { of: red.id, command: COMMAND, passes: 3, tests: [TEST] } });
+    expect(rerun.steps.slice(1).every((s) => !s.rerun)).toBe(true);
+  });
+
+  test("green: the verify passes, with a verify.flake event, a flaky_tests row and one fix task, as for a batch", () => {
+    const f = fixture(FLAKY);
+    const { red, request } = redVerify(f);
+    const rerun = admit(f, request);
+    finish(f, rerun, "passed");
+    expect(route(f, NOW + 600_000)).toEqual([rerun.id]);
+    const [flake] = events(f.db, "verify.flake");
+    expect(flake).toMatchObject({ of_task: "t1", project: "web", head: HEAD, of: red.id, rerun: rerun.id, step: "bun test", command: COMMAND, tests: [TEST], rerun_passed: true });
+    const task = flake!.task as string;
+    expect(f.db.query("SELECT test, target, flakes, last_verification, task_id FROM flaky_tests").all()).toEqual([{ test: TEST, target: "test/unit/a.test.ts", flakes: 1, last_verification: red.id, task_id: task }]);
+    expect(f.db.query("SELECT filed_by FROM plans").all()).toEqual([{ filed_by: "daemon (flaky tests in the verify of task t1)" }]);
+    expect(f.run().state).toBe("ready");
+    expect(events(f.db, "verify.sent_back")).toEqual([]);
+    expect(events(f.db, "verify.flake_rerun_failed")).toEqual([]);
+    // Judged once.
+    expect(route(f, NOW + 700_000)).toEqual([]);
+    expect(events(f.db, "verify.flake")).toHaveLength(1);
+  });
+
+  test("red: the verify stays red and is sent back from the rerun, with no second rerun at that head", () => {
+    const f = fixture(FLAKY);
+    const { red, request } = redVerify(f);
+    const rerun = admit(f, request);
+    mkdirSync(join(f.root, rerun.id), { recursive: true });
+    writeFileSync(join(f.root, rerun.id, rerun.steps[0]!.log), `--- flowryn: flake rerun 1 of 3\n${RED_LOG}\n`);
+    finish(f, rerun, "failed");
+    expect(route(f, NOW + 600_000)).toEqual([rerun.id]);
+    expect(events(f.db, "verify.flake_rerun_failed")).toEqual([expect.objectContaining({ of_task: "t1", of: red.id, rerun: rerun.id, ran: true })]);
+    expect(events(f.db, "verify.flake")).toEqual([]);
+    expect(events(f.db, "verify.flake_rerun")).toHaveLength(1);
+    expect(events(f.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: rerun.id, step: "bun test", path: "manual" })]);
+    expect(f.run().state).toBe("running");
+    expect(f.db.query("SELECT COUNT(*) AS n FROM flaky_tests").get()).toEqual({ n: 0 });
+  });
+
+  test("no rerun: a log that names no test is refused and sent back; a step without rerun_failed is sent back as before", () => {
+    const f = fixture(FLAKY);
+    const v = verification(f, HEAD, "cli");
+    fail(f, v, 0, { exit: 1 }, "error: something broke\n");
+    route(f);
+    expect(events(f.db, "verify.flake_refused")).toEqual([expect.objectContaining({ of_task: "t1", of: v.id, tests: [] })]);
+    expect(events(f.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: v.id })]);
+
+    const plain = fixture(MANUAL);
+    const w = verification(plain, HEAD, "cli");
+    fail(plain, w, 0, { exit: 1 }, RED_LOG);
+    route(plain);
+    expect(events(plain.db, "verify.flake_rerun")).toEqual([]);
+    expect(events(plain.db, "verify.flake_refused")).toEqual([]);
+    expect(events(plain.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: w.id })]);
   });
 });
 
