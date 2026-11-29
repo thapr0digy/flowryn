@@ -18,8 +18,13 @@ const MAX_MERGED_EVIDENCE_CHARS = 2_000;
 const MAX_FILE_CHARS = 300;
 /** Two findings on the same file are at the same spot when their lines are this close (or either has none). */
 export const LINE_WINDOW = 3;
-/** Word overlap (Jaccard over words of 3+ letters) at or above which two findings at one spot are one. */
-export const SIMILARITY = 0.35;
+/**
+ * Word overlap (`similarity`) at or above which two findings at one spot are one. Tuned on a live panel's
+ * findings (scripts/lab/panel-live.ts, 2026-11-28): paraphrases of one problem scored 0.50 and 0.60, the
+ * closest distinct problems on the same lines 0.40. The same problem told two very different ways (0.25)
+ * stays two findings; the opt-in lead joins those.
+ */
+export const SIMILARITY = 0.45;
 
 export interface LensFinding {
   lens: string;
@@ -101,18 +106,27 @@ export function parseLensReply(lens: string, text: string): LensReply {
   return { ok: true, findings: findings.slice(0, MAX_FINDINGS_PER_LENS), notes };
 }
 
+/** Common words that say nothing about which problem a finding names. */
+const STOP_WORDS = new Set(
+  "the and for that this with from are was not but its into any can may has have will would should also than then them they their there which what when where who how all one new instead does".split(" "),
+);
+
 function words(text: string): Set<string> {
-  return new Set(text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
+  return new Set((text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []).filter((w) => !STOP_WORDS.has(w)));
 }
 
-/** Jaccard similarity of two texts' words of 3+ letters. */
+/**
+ * How much of the shorter finding's words the other shares (the overlap coefficient over words of 3+
+ * letters, common words left out). The shorter text's share, not Jaccard: lenses word one problem at very
+ * different lengths, and a short finding wholly inside a long one is the same problem.
+ */
 export function similarity(a: string, b: string): number {
   const x = words(a);
   const y = words(b);
-  if (x.size === 0 && y.size === 0) return 1;
+  if (x.size === 0 || y.size === 0) return x.size === y.size ? 1 : 0;
   let both = 0;
   for (const w of x) if (y.has(w)) both++;
-  return both / (x.size + y.size - both);
+  return both / Math.min(x.size, y.size);
 }
 
 function sameSpot(a: LensFinding, b: LensFinding): boolean {

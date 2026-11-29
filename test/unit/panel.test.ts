@@ -143,8 +143,26 @@ describe("merging findings", () => {
       ["f2", "a.ts", "minor", 1],
       ["f3", "z.ts", "minor", 1],
     ]);
-    expect(mergeFindings([...merged.map((m) => f(m.lenses[0]!, m.file, m.line, m.severity, m.finding))].toReversed(), order).map((m) => m.file)).toEqual(["m.ts", "a.ts", "z.ts"]);
+    expect(mergeFindings(merged.map((m) => f(m.lenses[0]!, m.file, m.line, m.severity, m.finding)).toReversed(), order).map((m) => m.file)).toEqual(["m.ts", "a.ts", "z.ts"]);
     expect(similarity("Missing auth check", "missing AUTH check!")).toBe(1);
+  });
+
+  test("assumption: the threshold joins real lenses' paraphrases and keeps distinct problems apart (findings from a live panel, 2026-11-28)", () => {
+    const live = {
+      noTestA: f("maintainability", "src/db.ts", 3, "major", "`lookupUser` is a new exported function, but the diff adds no unit test for it in `test/`. The project requires one for every exported function."),
+      noTestB: f("tests", "src/db.ts", 4, "major", "The new exported function `lookupUser` has no unit test. The brief's lookup-by-name behaviour is untested, so nothing would fail if it broke. `test/users.test.ts` exists but never references it."),
+      colourA: f("design-rules", "src/ui.css", 2, "blocker", "The new `.warning-banner` rule hard-codes the colour `#ff0000` instead of using a design token. DESIGN.md forbids hard-coded hex colours and lists only --accent, --danger and --text as colour tokens."),
+      colourB: f("maintainability", "src/ui.css", 2, "major", "`.warning-banner` hard-codes a hex colour. DESIGN.md requires colours to come from tokens only, and the file already uses `var(--danger)` for the equivalent `.error` rule. Hard-coding the value also means the banner will not follow theme changes."),
+      wrongHelper: f("maintainability", "src/db.ts", 4, "major", "`lookupUser` calls the duplicate `runQueryAgain` rather than the project's `runQuery` from `helpers.ts`. This is the wrong helper, and it leaves a second query path to maintain."),
+      anyType: f("maintainability", "src/db.ts", 3, "minor", "`lookupUser` takes `db: any`, which discards the typed `{ all(sql, params) }` contract that `runQuery` in `helpers.ts` already declares. Callers lose type checking on the database handle."),
+      bannerTest: f("tests", "src/ui.css", 2, "minor", "The brief's warning banner style is added with no test or check that the `.warning-banner` class exists or is applied where the banner is rendered. Nothing would fail if the style were removed."),
+    };
+    const merged = mergeFindings(Object.values(live), order);
+    expect(merged).toHaveLength(5);
+    expect(merged.filter((m) => m.lenses.length === 2).map((m) => [m.file, m.lenses])).toEqual([
+      ["src/ui.css", ["design-rules", "maintainability"]],
+      ["src/db.ts", ["tests", "maintainability"]],
+    ]);
   });
 
   test("a lead can only join: valid groups merge, unknown or repeated ids are ignored, nothing is dropped", () => {
