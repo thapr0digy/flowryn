@@ -13,6 +13,8 @@ Phase 1 of "Flowryn keeps what we learned" (plan p170): two workflow shapes that
 
 - The review stage runs on the project's `[projects.<id>] review_model` when set (frozen onto the stage at dispatch, `freezeWorkflow`), else on the builder's model, exactly as a configured review stage does.
 - `feature-ui`'s qa stage keeps its own review gate. Changes asked at it still go back to build, not to the review stage in between: `gate changes` (and the gate validator) now pick the nearest earlier ungated stage that is not a review stage (`changesTarget`, `src/lifecycle/stages.ts`), so the fix passes the review again on its way back to QA. A workflow whose only earlier ungated stages are review stages goes to the nearest of them, as before; `gate changes --to <stage>` still overrides.
+- A review stage without a skill of its own (the built-in one) gets its steps in the stage text (`REVIEW_STAGE_TEXT`, `src/lifecycle/stages.ts`): read the spec, the builder's handoff and the whole diff, run the affected checks, fix findings in new commits, report what it cannot fix.
+- A flowryn-design stage without a review gate (`auto`'s) gets `UNGATED_DESIGN_TEXT` in its stage text: skip the skill's questions, hosting and `stage done` steps, decide every question itself, and write no `plan.md` (a plan rides with a review gate, so later phases go in the spec's Approach as follow-ups), then `stage begin build`. Its spec is not checked by `stage done`, as for any ungated stage.
 - `auto`'s build stage carries the flowryn-build-test skill, like `feature`'s, so it writes the handoff the next stage reads.
 - `design_gate = "user"` is untouched: `auto` has no design gate at all, so it is for projects without visual design reviews; a project whose visual designs must wait for a person keeps `feature-ui`.
 
@@ -35,4 +37,4 @@ Now redundant, and safe to delete from a config once its pins are moved:
 
 ## Tests
 
-`test/unit/workflows.test.ts`: a fresh config resolves to feature-ui's five stages (review stage shape, review_model frozen onto it) and to `auto`; a config with `[workflows.auto]`, a feature-ui copy with a review stage under another id and its own `[workflows.feature-ui]` resolves exactly as before. `test/integration/completion.test.ts` lists `auto` and the `review` stage.
+`test/unit/workflows.test.ts`: a fresh config resolves to feature-ui's five stages (review stage shape, review_model frozen onto it) and to `auto`; a config with `[workflows.auto]`, a feature-ui copy with a review stage under another id and its own `[workflows.feature-ui]` resolves exactly as before. `test/unit/prompts-that-keep.test.ts`: the ungated design and skill-less review stage texts. `test/integration/completion.test.ts` lists `auto` and the `review` stage.

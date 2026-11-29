@@ -85,6 +85,22 @@ describe("build goes straight on", () => {
     expect(text(DEFAULT_WORKFLOWS.fix!, 0, local)).toContain("$FLOWRYN_BIN stage begin ship and go on");
   });
 
+  test("an ungated design stage drops the gated finish: no review, no plan, straight on to build", () => {
+    const design = text(DEFAULT_WORKFLOWS.auto!, 0, local);
+    expect(design).toContain("has no review gate");
+    expect(design).toContain("Write no plan.md");
+    expect(design).not.toContain(REVIEW_GATE_TEXT);
+    expect(design).toContain("$FLOWRYN_BIN stage begin build and go on");
+    expect(text(feature, 0)).not.toContain("has no review gate");
+  });
+
+  test("a skill-less review stage tells the fresh worker to review and fix the builder's work", () => {
+    const review = text(featureUi, 2, local);
+    expect(review).toContain("review the work the stage before wrote");
+    expect(review).toContain("Fix what you find in new commits");
+    expect(text(featureUi, 1, local)).not.toContain("review the work the stage before wrote");
+  });
+
   test("the build skill finishes with stage begin, with no 'going straight on instead' branch", () => {
     const body = skill("flowryn-build-test");
     expect(body).toContain("`$FLOWRYN_BIN stage begin <next stage> --handoff-file <file>` and go on at once");
