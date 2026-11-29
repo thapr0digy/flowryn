@@ -122,7 +122,7 @@ describe("home adopt assumptions", () => {
 
   test("an adopted plan phase keeps every column, its model and effort among them, under its new plan id", () => {
     const { db, config } = mainDb();
-    const phase: PhaseRow = { plan_id: "p1", phase_no: 1, task_id: "pinned-x1", title: "one", body: "one", workflow: "fix", harness: "claude", account: "claude-work", model: "sonnet", effort: "high", blocked_by: "[]" };
+    const phase: PhaseRow = { plan_id: "p1", phase_no: 1, task_id: "pinned-x1", title: "one", body: "one", workflow: "fix", harness: "claude", account: "claude-work", model: "sonnet", effort: "high", blocked_by: "[]", touches: '["src/api/**"]' };
     const payload = tx(db, () => adoptHome(db, config, oldHome([task("pinned-x1", "queued")], [phase]), undefined, 1));
     // SELECT * returns any column a later migration adds, so this fails until the copy carries it too.
     expect(db.query("SELECT * FROM plan_phases").all()).toEqual([{ ...phase, plan_id: payload.plans.p1! }]);

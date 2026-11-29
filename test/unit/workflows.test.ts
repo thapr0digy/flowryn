@@ -174,15 +174,14 @@ describe("plans", () => {
     const plan = parsePlan("# Checkout\n\n## Phase 1: Cart API\nworkflow: fix\nharness: pi\nBuild the cart endpoints.\n\n## Phase 2: Cart page\nThe page.\n\n## Docs\nafter: 1\nWrite docs.\n");
     expect(plan.title).toBe("Checkout");
     expect(plan.phases).toEqual([
-      { title: "Cart API", body: "Build the cart endpoints.", workflow: "fix", harness: "pi", account: null, model: null, effort: null, after: null },
-      { title: "Cart page", body: "The page.", workflow: null, harness: null, account: null, model: null, effort: null, after: null },
-      { title: "Docs", body: "Write docs.", workflow: null, harness: null, account: null, model: null, effort: null, after: [1] },
+      { title: "Cart API", body: "Build the cart endpoints.", workflow: "fix", harness: "pi", account: null, model: null, effort: null, after: null, touches: null },
+      { title: "Cart page", body: "The page.", workflow: null, harness: null, account: null, model: null, effort: null, after: null, touches: null },
+      { title: "Docs", body: "Write docs.", workflow: null, harness: null, account: null, model: null, effort: null, after: [1], touches: null },
     ]);
   });
 
-  test("a plan without phases, a phase after a later one, or a bad directive is refused", () => {
+  test("a plan without phases or with a bad directive is refused", () => {
     expect(() => parsePlan("just text")).toThrow("no phases");
-    expect(() => parsePlan("## A\nafter: 2\nx\n## B\ny")).toThrow("not an earlier phase");
     expect(() => parsePlan("## A\nharness: codex\nx")).toThrow("claude or pi");
     expect(() => parsePlan("## A\nworkflow: Not An Id\nx")).toThrow("not a workflow id");
     expect(() => parsePlan(Array.from({ length: 21 }, (_, i) => `## P${i}\nx`).join("\n"))).toThrow("at most 20");

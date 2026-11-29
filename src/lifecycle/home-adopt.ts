@@ -366,15 +366,15 @@ export function adoptHome(db: Db, config: FlowrynConfig, old: OldHome, requested
     planIds[plan.id] = id;
     // The old gate id names a gate of the old home, so it is not carried over.
     db.query(
-      "INSERT INTO plans (id, project_id, title, state, source_task, gate_id, filed_by, created_at, approved_at, approved_via, stack) VALUES (?1, ?2, ?3, 'approved', ?4, NULL, ?5, ?6, ?7, ?8, ?9)",
-    ).run(id, plan.project_id, plan.title, plan.source_task, plan.filed_by, plan.created_at, plan.approved_at, plan.approved_via, plan.stack ?? 0);
+      "INSERT INTO plans (id, project_id, title, state, source_task, gate_id, filed_by, created_at, approved_at, approved_via, stack, source_touches) VALUES (?1, ?2, ?3, 'approved', ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10)",
+    ).run(id, plan.project_id, plan.title, plan.source_task, plan.filed_by, plan.created_at, plan.approved_at, plan.approved_via, plan.stack ?? 0, plan.source_touches ?? null);
     for (const phase of phases) {
       const deps = JSON.parse(phase.blocked_by) as string[];
       for (const dep of deps.filter((d) => !moved.has(d))) {
         if (!dropped.some((e) => e.task === phase.task_id && e.blocked_by === dep)) dropped.push({ task: phase.task_id, blocked_by: dep, why: done.has(dep) ? "landed" : "not queued" });
       }
       db.query(
-        "INSERT INTO plan_phases (plan_id, phase_no, task_id, title, body, workflow, harness, blocked_by, account, model, effort) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO plan_phases (plan_id, phase_no, task_id, title, body, workflow, harness, blocked_by, account, model, effort, touches) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
       ).run(
         id,
         phase.phase_no,
@@ -387,6 +387,8 @@ export function adoptHome(db: Db, config: FlowrynConfig, old: OldHome, requested
         phase.account,
         phase.model,
         phase.effort,
+        // An older home has no touches column: undeclared.
+        phase.touches ?? null,
       );
     }
   }

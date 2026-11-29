@@ -15,7 +15,7 @@ import { checkStart, createRun, signInOf, storedBase, type StartDeps } from "../
 import { reviveReview, revivalBlocked, revivalsDue } from "../lifecycle/review-revival.ts";
 import { activeAutoAttempt, autoChecksOn, gateHarness, unverifiedVersion, type HarnessCheck } from "../lifecycle/harness-gate.ts";
 import type { LaunchMode } from "../lifecycle/launcher.ts";
-import type { PhaseRow } from "../lifecycle/plans.ts";
+import { shownPhase, type PhaseRow } from "../lifecycle/plans.ts";
 import { phaseReadiness } from "../lifecycle/stacks.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
@@ -840,9 +840,7 @@ export class Scheduler {
       if (probe) claimProbe(db, account.id, runId, t);
       if (moved) appendEvent(db, { source: "daemon", kind: "sched.overflow", runId, taskId: phase.task_id, payload: { from: moved.from, to: account.id, why: moved.why, at: "phase start" }, ts: t });
       resolveItems(db, "phase_blocked", phase.task_id, "phase.started", t);
-      // A plan a design handed in holds the phases after the design's own task, which is phase 1.
-      const offset = phase.source_task ? 1 : 0;
-      const [n, of] = [phase.phase_no + offset, phase.phases + offset];
+      const { no: n, of } = shownPhase(phase);
       const event = appendEvent(db, { source: "daemon", kind: "phase.started", runId, taskId: phase.task_id, payload: { plan: phase.plan_id, phase: n, of, ...(start.stackedOn ? { stacked_on: start.stackedOn } : {}) }, ts: t });
       const where = of > 1 ? `Phase ${n} of ${of} in "${phase.plan_title}"` : `Queued task "${phase.title}"`;
       const why = start.stackedOn ? `stacked on ${start.stackedOn}'s open PR` : "its blockers landed";
@@ -852,12 +850,13 @@ export class Scheduler {
   }
 
   /** A phase is ready but cannot start (no contract, Herdr down, a tangled checkout): one P1, until it starts. */
-  private phaseBlocked(phase: PhaseRow & { plan_title: string }, why: string): void {
+  private phaseBlocked(phase: StartablePhase, why: string): void {
     const { db, now } = this.deps;
     if (findOpenItem(db, "phase_blocked", phase.task_id)) return;
+    const { no } = shownPhase(phase);
     tx(db, () => {
-      const event = appendEvent(db, { source: "daemon", kind: "phase.blocked", taskId: phase.task_id, payload: { plan: phase.plan_id, phase: phase.phase_no, why }, ts: now() });
-      openItem(db, { kind: "phase_blocked", eventSeq: event.seq, taskId: phase.task_id, line: `Phase ${phase.phase_no} of "${phase.plan_title}" is ready but cannot start: ${why}`, now: now() });
+      const event = appendEvent(db, { source: "daemon", kind: "phase.blocked", taskId: phase.task_id, payload: { plan: phase.plan_id, phase: no, why }, ts: now() });
+      openItem(db, { kind: "phase_blocked", eventSeq: event.seq, taskId: phase.task_id, line: `Phase ${no} of "${phase.plan_title}" is ready but cannot start: ${why}`, now: now() });
     });
   }
 
