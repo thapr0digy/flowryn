@@ -7,6 +7,7 @@ import { appendEvent } from "../db/events.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
 import { sha256Hex } from "../util/hash.ts";
+import { escapeHtml } from "../util/sanitize.ts";
 import { reportDirFor } from "./launcher.ts";
 import { getRunWithPolicy, isTerminal, type RunWithPolicy } from "./runs.ts";
 
@@ -68,10 +69,6 @@ export async function readDraft(git: GitRunner, worktree: string, raw: string): 
   const blob = hashed.stdout.trim();
   if (hashed.code !== 0 || !/^[0-9a-f]{40,64}$/.test(blob)) throw new FlowrynError("draft_invalid", `git cannot hash ${path}: ${hashed.stderr.trim() || `exit ${hashed.code}`}`);
   return { path, text, blob };
-}
-
-function escapeHtml(text: string): string {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
 const LINK_SCHEMES = new Set(["http", "https", "mailto"]);

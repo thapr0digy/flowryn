@@ -80,12 +80,36 @@ export const VERIFIER_SKILL = "flowryn-verify-claims";
 export const REVIEW_PANEL_PRESET = "review-panel";
 export const REVIEW_PANEL_LENSES = ["security", "design-rules", "tests", "maintainability"] as const;
 
+/**
+ * The preset `fanout = "design-panel"` (docs/notes/2026-11-29-phase-a-design-9b.md): on a gated design stage, four
+ * read-only lenses try to break the design before a person reviews it. Their built-in texts are the design ones
+ * (src/skills/lenses.ts), not the review panel's.
+ */
+export const DESIGN_PANEL_PRESET = "design-panel";
+export const DESIGN_PANEL_LENSES = ["design-rules", "nothing-hidden", "code-truth", "claims"] as const;
+
+/** The design stage's skill: its stage writes the design page and build spec a review gate approves. */
+export const DESIGN_SKILL = "flowryn-design";
+
 function lensDef(lens: string, extra: Partial<LensDef> = {}): LensDef {
   return { lens, skill: null, model: null, lead: false, max_usd: LENS_MAX_USD, timeout_ms: LENS_TIMEOUT_MIN * 60_000, ...extra };
 }
 
 export function reviewPanel(): LensDef[] {
   return REVIEW_PANEL_LENSES.map((lens) => lensDef(lens));
+}
+
+export function designPanel(): LensDef[] {
+  return DESIGN_PANEL_LENSES.map((lens) => lensDef(lens));
+}
+
+/**
+ * A design panel stage: a gated design stage with a fan-out. Its lenses read the finished design page, spec and
+ * screenshots when the worker runs `stage done`, before the review gate opens, instead of reading earlier stages'
+ * change before the stage starts.
+ */
+export function readsDesign(def: Pick<StageDef, "skill" | "gate" | "fanout">): boolean {
+  return def.skill === DESIGN_SKILL && def.gate === "review" && (def.fanout?.length ?? 0) > 0;
 }
 
 export interface WorkflowDef {
@@ -111,7 +135,10 @@ function stage(id: string, extra: Partial<StageDef> = {}): StageDef {
  * `feature-ui` carries it, `feature` goes from build straight to ship
  * (no-mistakes already covers tests, lint and review there). `feature-ui`
  * also has a fresh review stage after build: a new session (on the project's
- * review_model) reads the builder's work before QA. `auto` is an autonomous
+ * review_model) reads the builder's work before QA, and its design stage
+ * has the design panel: read-only lenses try to break the design before the
+ * person's review opens (docs/notes/2026-11-29-phase-a-design-9b.md; a
+ * [workflows.feature-ui] table without the fanout turns it off). `auto` is an autonomous
  * project's: the design is written but not gated. `draft` is a notes
  * project's: the draft file reviewed, then landed as approved
  * (docs/notes/2026-11-28-phase-built-in-vt.md).
@@ -128,7 +155,7 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
   "feature-ui": {
     id: "feature-ui",
     stages: [
-      stage("design", { skill: "flowryn-design", gate: "review" }),
+      stage("design", { skill: "flowryn-design", gate: "review", fanout: designPanel() }),
       stage("build", { skill: "flowryn-build-test" }),
       stage("review", { fresh: true, review: true }),
       stage("qa", { skill: "flowryn-visual-qa", pools: ["docker_env", "browser"], gate: "review" }),
@@ -347,6 +374,7 @@ function parseStage(raw: unknown, where: string, pools: Record<string, number>):
   if (t.verifier !== undefined && typeof t.verifier !== "boolean") throw new FlowrynError("config_invalid", `${where} verifier must be true or false`);
   const verifier = t.verifier === true;
   if (verifier && t.fresh === false) throw new FlowrynError("config_invalid", `${where}: a verifier is always a fresh session; drop fresh = false`);
+  if (t.fanout !== undefined) checkPanelKind(t.fanout, skill === DESIGN_SKILL, gate, where);
   return {
     id: t.id,
     skill: (skill as string | null) ?? (verifier ? VERIFIER_SKILL : null),
@@ -384,10 +412,21 @@ function optionalStageKeys(t: Record<string, unknown>, where: string): Pick<Stag
   return { ...(effort !== null ? { effort } : {}), ...(model !== null ? { model } : {}), ...(t.review === true ? { review: true } : {}), ...(fanout !== null ? { fanout } : {}) };
 }
 
-/** A stage's `fanout`: the preset's name, or a list of lens tables. */
+/**
+ * Which panel a stage's fan-out is: on a design stage, a design panel, which needs the review gate it reads for
+ * (an ungated design has nobody to read it for) and design lenses; elsewhere, a review panel of the change.
+ */
+function checkPanelKind(value: unknown, designStage: boolean, gate: unknown, where: string): void {
+  if (designStage && gate !== "review") throw new FlowrynError("config_invalid", `${where}: a design panel reads a design before its review, so its stage needs gate = "review"`);
+  if (designStage && value === REVIEW_PANEL_PRESET) throw new FlowrynError("config_invalid", `${where}: a design stage's panel reads the design, not a change; use fanout = "${DESIGN_PANEL_PRESET}"`);
+  if (!designStage && value === DESIGN_PANEL_PRESET) throw new FlowrynError("config_invalid", `${where}: fanout = "${DESIGN_PANEL_PRESET}" reads a design page, so it goes on a stage with skill = "${DESIGN_SKILL}"`);
+}
+
+/** A stage's `fanout`: a preset's name, or a list of lens tables. */
 export function parseFanout(value: unknown, where: string): LensDef[] {
   if (value === REVIEW_PANEL_PRESET) return reviewPanel();
-  if (!Array.isArray(value)) throw new FlowrynError("config_invalid", `${where} fanout must be "${REVIEW_PANEL_PRESET}" or a list of lens tables`);
+  if (value === DESIGN_PANEL_PRESET) return designPanel();
+  if (!Array.isArray(value)) throw new FlowrynError("config_invalid", `${where} fanout must be "${REVIEW_PANEL_PRESET}", "${DESIGN_PANEL_PRESET}" or a list of lens tables`);
   if (value.length === 0 || value.length > MAX_LENSES) throw new FlowrynError("config_invalid", `${where} fanout takes 1 to ${MAX_LENSES} lenses`);
   const lenses = value.map((raw, i) => parseLens(raw, `${where} lens ${i + 1}`));
   const names = new Set<string>();
@@ -440,7 +479,8 @@ export function checkWorkflow(wf: WorkflowDef): void {
     if (s.gate === "merge" && i !== wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: only the last stage may have the merge gate`);
     if (s.gate === "review" && i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: the last stage ends in a delivery, not a review gate`);
     if (s.fanout && i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: the last stage ends in a delivery; put the fan-out on a stage before it`);
-    if (s.fanout && i === 0) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: a review panel reads earlier stages' work, so it cannot be the first stage`);
+    // A design panel reads its own stage's design page, so only it may be first.
+    if (s.fanout && i === 0 && !readsDesign(s)) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: a review panel reads earlier stages' work, so it cannot be the first stage`);
     if (isVerifier(s)) checkVerifier(wf, s, i);
   });
 }

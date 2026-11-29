@@ -35,6 +35,8 @@ export interface ReadOnlyCall {
   awaiting?: string;
   /** The checkout the call reads. */
   worktree: string;
+  /** More folders the call reads beside the checkout (a design panel's copy of the design). */
+  alsoReads?: readonly string[];
   /** The prompt, on stdin. */
   prompt: string;
   maxUsd: number;
@@ -60,7 +62,7 @@ export async function readOnlyCall(input: ReadOnlyCall): Promise<ReadOnlyResult>
     const claude = input.harness === "claude";
     const cwd = claude ? join(input.dir, `${prefix}cwd`) : input.worktree;
     if (claude) mkdirSync(cwd, { recursive: true, mode: 0o700 });
-    const argv = askArgs({ harness: input.harness, binary: input.binary, workers: input.workers, contractFile, maxUsd: input.maxUsd, ...(claude ? { tools: CLAUDE_REVIEW_TOOLS, addDirs: [input.worktree] } : { untrustedCwd: true }) });
+    const argv = askArgs({ harness: input.harness, binary: input.binary, workers: input.workers, contractFile, maxUsd: input.maxUsd, ...(claude ? { tools: CLAUDE_REVIEW_TOOLS, addDirs: [input.worktree, ...(input.alsoReads ?? [])] } : { untrustedCwd: true }) });
     const controller = new AbortController();
     input.signal?.addEventListener("abort", () => controller.abort(), { once: true });
     if (input.signal?.aborted) controller.abort();

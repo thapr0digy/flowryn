@@ -4,6 +4,7 @@ import { REPO_ROOT, realTasksAxi, waitUntil } from "../helpers/harness.ts";
 import { Pty } from "../helpers/pty.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
+import { designFinish, QUIET_DESIGN_PANEL } from "../helpers/design-page.ts";
 
 useIntegrationTimeout();
 
@@ -51,8 +52,9 @@ function backlogShow(e: ShipEnv, task: string): string {
 const PHASE_ONE = (name: string) =>
   [
     `Checkout ${name}`,
+    ...QUIET_DESIGN_PANEL,
     `FAKE: plan-phase ${name} phase two`,
-    `FAKE: stage-done --review lavish:${name}/design.html --plan-file $FLOWRYN_REPORT_DIR/plan.md`,
+    ...designFinish(`FAKE: stage-done --review lavish:${name}/design.html --plan-file $FLOWRYN_REPORT_DIR/plan.md`),
     `FAKE: commit ${name}-api.txt api`,
     "FAKE: stage-done",
     `FAKE: docker-up ${name}-web flowryn-${name}`,

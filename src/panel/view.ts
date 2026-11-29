@@ -1,6 +1,7 @@
 import type { Db } from "../db/db.ts";
 import { shortDuration as span } from "../reconcile/waits.ts";
-import { roundFindings, roundLenses, roundsOfTask, type FindingRow, type LensRow, type RoundRow } from "./store.ts";
+import { escapeHtml } from "../util/sanitize.ts";
+import { notReported, roundFindings, roundLenses, roundsOfTask, type FindingRow, type LensRow, type RoundRow } from "./store.ts";
 
 /**
  * How review panels show (docs/notes/2026-11-28-phase-fan-out-p9.md): one fleet line per round that is still
@@ -32,17 +33,19 @@ export function panelLines(db: Db, now: number, visible: (taskId: string) => boo
   return rows
     .filter((r) => visible(r.task_id))
     .map((r) => {
-      const where = `${r.task_id} review panel (${r.stage} r${r.round_no})`;
+      const design = r.design !== null;
+      const where = `${r.task_id} ${design ? "design" : "review"} panel (${r.stage} r${r.round_no})`;
       if (r.state !== "settled") return `${where}: ${lensSummary(roundLenses(db, r.id), now)}`;
       const open = roundFindings(db, r.id).filter((f) => f.answer === null).length;
-      return `${where}: ${open} finding${open === 1 ? "" : "s"} waiting for the builder's answers`;
+      return `${where}: ${open} finding${open === 1 ? "" : "s"} waiting for the ${design ? "designer" : "builder"}'s answers`;
     });
 }
 
 /** One finding as `show` and the worker's `stage show` list it: id, severity, file:line, lenses, text and its answer. */
 export function findingLine(f: FindingRow, line: (text: string, max: number) => string): string {
   const answer = f.answer ? ` → ${f.answer}: ${line(f.why ?? "", 100)}` : " → unanswered";
-  return `${f.id} ${f.severity} ${f.file}${f.line !== null ? `:${f.line}` : ""} [${(JSON.parse(f.lenses) as string[]).join(", ")}] ${line(f.finding, 500)}${answer}`;
+  const check = f.next_check ? ` (check: ${line(f.next_check, 200)})` : "";
+  return `${f.id} ${f.severity} ${f.file}${f.line !== null ? `:${f.line}` : ""} [${(JSON.parse(f.lenses) as string[]).join(", ")}] ${line(f.finding, 500)}${check}${answer}`;
 }
 
 /** A task's rounds for `show`, newest first: each lens's state, count and spend; each finding with its answer. */
@@ -62,6 +65,57 @@ export function panelView(db: Db, taskId: string, line: (text: string, max: numb
       ...(r.dir ? { dir: r.dir } : {}),
     };
   });
+}
+
+/** The design round whose answers opened this review gate, if any. */
+export function roundOfGate(db: Db, gateId: string): RoundRow | null {
+  return db.query("SELECT * FROM panel_rounds WHERE gate_id = ?1 ORDER BY round_no DESC LIMIT 1").get(gateId) as RoundRow | null;
+}
+
+function designTally(db: Db, round: Pick<RoundRow, "id">): { findings: FindingRow[]; missing: { lens: string; reason: string }[]; fixed: number } {
+  const findings = roundFindings(db, round.id);
+  return { findings, missing: notReported(db, round.id), fixed: findings.filter((f) => f.answer === "fixed").length };
+}
+
+/**
+ * The design review's gate_ready clause: what its panel round found and how it was answered, pointing at `flowryn show`,
+ * so a review whose page has no daemon copy (file://, without the findings section) still leads the reviewer to them.
+ */
+export function designPanelLine(db: Db, round: Pick<RoundRow, "id" | "task_id">): string {
+  const { findings, missing, fixed } = designTally(db, round);
+  const found = findings.length === 0 ? "design panel found nothing" : `${findings.length} design panel finding${findings.length === 1 ? "" : "s"} answered (${fixed} fixed)`;
+  const unread = missing.length > 0 ? `, ${missing.map((m) => m.lens).join(", ")} did not report` : "";
+  return `${found}${unread}: flowryn show ${round.task_id}`;
+}
+
+/**
+ * The folded "Panel findings" part the daemon adds to its copy of a design review page (src/lavish/snapshot.ts):
+ * who read the design, what did not report and why, and each finding with the designer's answer. Every word from a
+ * lens or the worker is escaped. Empty without a round (a gate no design panel round opened).
+ */
+export function designPanelSection(db: Db, round: Pick<RoundRow, "id"> | null): string {
+  if (!round) return "";
+  const lenses = roundLenses(db, round.id).filter((l) => l.is_lead === 0).map((l) => l.lens);
+  const { findings, missing, fixed } = designTally(db, round);
+  const counts = findings.length === 0 ? "none found" : `${findings.length}: ${fixed} fixed, ${findings.length - fixed} not a problem`;
+  const unread = missing.length > 0 ? `; ${missing.length} lens${missing.length === 1 ? "" : "es"} did not report` : "";
+  const items = findings.map((f) => {
+    const where = `${f.file}${f.line !== null ? `:${f.line}` : ""}`;
+    return [
+      `<li><p><strong>${escapeHtml(`${f.id} · ${f.severity} · ${where}`)}</strong> (${escapeHtml((JSON.parse(f.lenses) as string[]).join(", "))})</p>`,
+      `<p>${escapeHtml(f.finding)}</p>`,
+      ...(f.evidence.length > 0 ? [`<p>Evidence: ${escapeHtml(f.evidence)}</p>`] : []),
+      `<p>Check that would catch it: ${escapeHtml(f.next_check ?? "the lens named none")}</p>`,
+      `<p>Answer: <strong>${escapeHtml(f.answer ?? "unanswered")}</strong>${f.why ? `: ${escapeHtml(f.why)}` : ""}</p></li>`,
+    ].join("");
+  });
+  return [
+    `<details data-section="panel-findings"><summary>Panel findings (${counts}${unread})</summary>`,
+    `<p>Before this review, read-only lenses (${escapeHtml(lenses.join(", "))}) tried to break the design. Their findings are reviewers' output; each answer is the designer's, and a fixed answer says what changed.</p>`,
+    ...(missing.length > 0 ? [`<p><strong>Did not report:</strong> ${escapeHtml(missing.map((m) => `${m.lens} (${m.reason})`).join("; "))}. Nothing from ${missing.length === 1 ? "it" : "them"} was read.</p>`] : []),
+    findings.length > 0 ? `<ol>${items.join("")}</ol>` : "<p>The lenses that reported found nothing.</p>",
+    "</details>",
+  ].join("\n");
 }
 
 /** `show`'s panels field: present only when the task had a round. */

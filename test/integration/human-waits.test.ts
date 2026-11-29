@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { waitUntil } from "../helpers/harness.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
+import { designFinish, QUIET_DESIGN_PANEL } from "../helpers/design-page.ts";
 
 useIntegrationTimeout();
 
@@ -41,7 +42,7 @@ describe("waits on you or the leader", () => {
       envs.push(env);
       expect((await env.json(["project", "set", "web", "--workflow", "feature-ui"])).code).toBe(0);
       const asking = await env.dispatch("Ask\nFAKE: ask postgres,sqlite which database\nFAKE: sleep 120000", { kind: "ship" });
-      const reviewing = await env.dispatch("Design\nFAKE: stage-done --review lavish:design/design.html\nFAKE: sleep 120000", { kind: "ship" });
+      const reviewing = await env.dispatch(["Design", ...QUIET_DESIGN_PANEL, ...designFinish("FAKE: stage-done --review lavish:design/design.html"), "FAKE: sleep 120000"].join("\n"), { kind: "ship" });
 
       let waits: Why[] = [];
       await waitUntil(async () => (waits = await why(env, asking.task)).some((w) => w.rule === "decision.leader"), 20_000, "the question explained");

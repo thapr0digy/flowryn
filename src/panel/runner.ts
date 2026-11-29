@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../util/fsx.ts";
 import { readOnlyCall } from "../ask/read-only.ts";
@@ -19,12 +19,13 @@ import type { BoundedOptions, BoundedResult } from "../runtime/bounded.ts";
 import type { HostVerdict } from "../sched/host.ts";
 import { fullPools, holdsLease, OverCapacity } from "../sched/pools.ts";
 import { usageGate } from "../sched/usage.ts";
-import { LEAD_CONTRACT, LENS_CONTRACT, lensText } from "../skills/lenses.ts";
+import { DESIGN_LENS_CONTRACT, LEAD_CONTRACT, LENS_CONTRACT, lensText } from "../skills/lenses.ts";
 import { block, cut, MAX_DIFF_BYTES, prDiff } from "../verify/review.ts";
 import { WORKER_POOL } from "../config/workflows.ts";
-import { applyLeadGroups, findingsMarkdown, parseLensReply, type MergedFinding } from "./merge.ts";
+import { applyLeadGroups, findingsMarkdown, parseLensReply, uncheckedNote, type MergedFinding } from "./merge.ts";
 import {
   cancelRound,
+  designOf,
   endLens,
   getRound,
   latestRound,
@@ -34,12 +35,14 @@ import {
   mergedSoFar,
   notReported,
   openRounds,
+  panelDir,
   prepareRound,
   recoverLenses,
   reviewersEnded,
   roundLenses,
   settleRound,
   startLens,
+  type DesignRead,
   type LensEnd,
   type LensRow,
   type RoundRow,
@@ -204,10 +207,6 @@ function reportDir(config: FlowrynConfig, round: RoundRow): string {
   return join(realpathSync(dirname(reportDirFor(config, round.task_id))), round.task_id, "panel", `${round.stage}-r${round.round_no}`);
 }
 
-/** The daemon's own directory for the round, by its real path: the diff, each call's contract and Claude's empty cwd, each raw reply. A worker cannot write here. */
-function privateDir(config: FlowrynConfig, round: Pick<RoundRow, "id">): string {
-  return join(realpathSync(config.state_dir), "panels", round.id);
-}
 
 /**
  * Before the first lens: the head, base and stat recorded on the round, and the diff every lens reads written
@@ -228,10 +227,19 @@ async function prepare(deps: PanelDeps, run: RunWithPolicy, round: RoundRow): Pr
   const head = await deps.git(["rev-parse", "HEAD"], run.worktree_path);
   if (head.code !== 0) return settle(`git rev-parse HEAD failed in the worktree (exit ${head.code})`, true);
   const diff = await prDiff(deps.git, run.worktree_path, run.base_branch ?? project.default_branch);
+  const design = designOf(round);
+  if (design !== null) {
+    // A design panel reads the design's copy, not a diff: the base only says where the project's rules are read from.
+    if (!existsSync(design.page)) return settle("the design panel's copy of the design is gone", true);
+    const report = makeReportDir(deps.config(), round);
+    const base = "error" in diff ? head.stdout.trim() : diff.base;
+    tx(db, () => prepareRound(db, round, { head: head.stdout.trim(), base, stat: "", dir: report.dir, note: report.note }, deps.now()));
+    return true;
+  }
   if ("error" in diff) return settle(`the panel could not read the change: ${diff.error}`, true);
   if (diff.diff.trim() === "") return settle(`the change has no diff over ${run.base_branch ?? project.default_branch}: nothing to review`, false);
   try {
-    const own = privateDir(deps.config(), round);
+    const own = panelDir(deps.config(), round);
     mkdirSync(own, { recursive: true, mode: 0o700 });
     writeFileAtomic(join(own, "diff.patch"), diff.diff);
   } catch (error) {
@@ -277,6 +285,18 @@ export function lensPrompt(parts: { lens: string; brief: string; spec: string | 
   ].join("\n\n");
 }
 
+/** A design lens's prompt: the brief, the design page and spec, then the project's rules, each fenced; the folder holds the screenshots and mockups. */
+export function designLensPrompt(parts: { lens: string; brief: string; page: string; spec: string | null; folder: string; rules: readonly { name: string; text: string }[]; base: string; checkout: string }): string {
+  return [
+    `Lens: ${parts.lens}. Try to break this design through your lens. Its folder (the design page, its build spec, today's screenshots and the proposed mockups) is ${parts.folder}; the repository checkout with today's code is ${parts.checkout}.`,
+    block("The task's brief", cut(parts.brief.trim() || "(no brief was recorded)", MAX_RULE_BYTES)),
+    block("The design page", cut(parts.page, MAX_DIFF_BYTES)),
+    block("The build spec", cut(parts.spec?.trim() || "(the design has no build spec)", MAX_RULE_BYTES)),
+    ...parts.rules.map((r) => block(`The project's ${r.name}, from its main branch at ${parts.base.slice(0, 12)}`, r.text)),
+    "Reply with the JSON object only, as your instructions say.",
+  ].join("\n\n");
+}
+
 /** The lead's prompt: the merged findings, fenced. */
 export function leadPrompt(merged: readonly MergedFinding[]): string {
   return [block("The merged findings", JSON.stringify(merged.map((f) => ({ id: f.id, file: f.file, line: f.line, severity: f.severity, finding: f.finding, lenses: f.lenses })), null, 2)), 'Reply with {"same": [...]} only.'].join("\n\n");
@@ -315,12 +335,21 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
   // A lens's model and the project's review_model are Claude models (as a stage's is): a Pi run keeps its own.
   const model = (run.harness === "claude" ? (def.model ?? projectReviewModel(config, project.id)) : null) ?? run.model ?? account.model;
   const workers = workersFor(workersConfig(config), account, { model, effort: account.effort });
-  const own = privateDir(config, round);
+  const own = panelDir(config, round);
+  const design = designOf(round);
   let contract: string;
   let prompt: string;
   if (row.is_lead === 1) {
     contract = LEAD_CONTRACT;
     prompt = leadPrompt(mergedSoFar(deps.db, round.id));
+  } else if (design !== null) {
+    const text = lensText(config.state_dir, def.lens, def.skill, undefined, "design");
+    if (!text.ok) return { state: "failed", reason: text.reason, costUsd: null };
+    const read = readDesign(design);
+    if (read === null || round.base_sha === null) return { state: "failed", reason: "the design panel's copy of the design is gone", costUsd: null };
+    const rules = await rulesAtBase(deps.git, run.worktree_path, round.base_sha);
+    contract = `${DESIGN_LENS_CONTRACT}\n\n${cut(text.text, MAX_RULE_BYTES)}`;
+    prompt = designLensPrompt({ lens: def.lens, brief: dispatchedBody(deps.db, run.id), page: read.page, spec: read.spec, folder: dirname(design.page), rules, base: round.base_sha, checkout: run.worktree_path });
   } else {
     const text = lensText(config.state_dir, def.lens, def.skill);
     if (!text.ok) return { state: "failed", reason: text.reason, costUsd: null };
@@ -338,6 +367,7 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
     contract,
     dir: join(own, `${def.lens}-call`),
     worktree: run.worktree_path,
+    ...(design !== null ? { alsoReads: [dirname(design.page)] } : {}),
     prompt,
     maxUsd: def.max_usd,
     timeoutMs: def.timeout_ms,
@@ -355,6 +385,15 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
   if (!reply.ok) return { state: "retry", reason: reply.reason, costUsd: result.costUsd };
   if (round.dir !== null) writeQuietly(join(round.dir, `${def.lens}.json`), `${JSON.stringify({ findings: reply.findings, notes: reply.notes }, null, 2)}\n`);
   return { state: "done", findings: reply.findings, notes: reply.notes, costUsd: result.costUsd };
+}
+
+/** The design round's copy of the page and spec, as text; null when either is gone (the lens fails, saying so). */
+function readDesign(design: DesignRead): { page: string; spec: string | null } | null {
+  try {
+    return { page: readFileSync(design.page, "utf8"), spec: design.spec !== null ? readFileSync(design.spec, "utf8") : null };
+  } catch {
+    return null;
+  }
 }
 
 async function readDiff(own: string): Promise<string | null> {
@@ -390,8 +429,10 @@ function finish(deps: PanelDeps, round: RoundRow): void {
     merged = applied.findings;
     notes.push(applied.note ?? `lead: joined ${applied.applied} group${applied.applied === 1 ? "" : "s"} of findings`);
   }
+  const unchecked = round.design !== null ? uncheckedNote(merged) : null;
+  if (unchecked) notes.push(unchecked);
   const missing = notReported(db, round.id);
-  const markdown = findingsMarkdown({ stage: round.stage, head: round.head_sha, findings: merged, notReported: missing, notes });
+  const markdown = findingsMarkdown({ stage: round.stage, head: round.head_sha, findings: merged, notReported: missing, notes, design: round.design !== null });
   const wrote = round.dir !== null && writeQuietly(join(round.dir, "findings.md"), markdown) && writeQuietly(join(round.dir, "merged.json"), `${JSON.stringify(merged, null, 2)}\n`);
   tx(db, () => settleRound(db, round, merged, wrote ? null : (round.note ?? `the findings file could not be written to ${round.dir}; $FLOWRYN_BIN stage show and flowryn show ${round.task_id} list them`), deps.now(), missing.length > 0 || !wrote));
   deps.kick();

@@ -3,7 +3,9 @@ import { dirname, extname, join, relative, sep } from "node:path";
 import { itemLines } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
+import { designPanelSection, roundOfGate } from "../panel/view.ts";
 import { runBounded } from "../runtime/bounded.ts";
+import { sha256Hex } from "../util/hash.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
 import { lavishSessionKey, lavishUrlKey } from "./session-key.ts";
 import { WIDGET_FILE } from "./widget.ts";
@@ -351,6 +353,12 @@ export function sourceFingerprint(page: string): string | null {
   return [`${st.isFile() ? "f" : "x"}:${st.size}:${st.mtimeMs}:${st.ino}`, ...assets].join("|");
 }
 
+/** The bytes of the page's assets, the set a copy takes: a revised mockup, screenshot or stylesheet changes this. */
+export function assetsDigest(page: string): string {
+  const lines = listAssets(dirname(page), page).assets.map((a) => `${a.rel}:${sha256Hex(readRegular(a.path, MAX_ASSET_BYTES) ?? "-")}`);
+  return sha256Hex(lines.join("\n"));
+}
+
 export type Snapshot = { ok: true; page: string; changed: boolean } | { ok: false; problems: string[] };
 
 /**
@@ -359,14 +367,17 @@ export type Snapshot = { ok: true; page: string; changed: boolean } | { ok: fals
  * the worker's folder goes from the copy. The bytes checked are the bytes
  * written. Refused: nothing is written, and the last
  * good copy (if any) stays. Only what changed is written, so Lavish reloads
- * the tab only for a real revision.
+ * the tab only for a real revision. `appendix` is the daemon's own markup
+ * (a design panel's findings, src/panel/view.ts), added to the copy after the
+ * check, before the page's closing body tag.
  */
-export function takeSnapshot(source: string, dest: string): Snapshot {
-  const bytes = readRegular(source, MAX_PAGE_BYTES);
-  if (!bytes) return { ok: false, problems: [`${source} is not a regular file of at most 5 MB`] };
+export function takeSnapshot(source: string, dest: string, appendix = ""): Snapshot {
+  const read = readRegular(source, MAX_PAGE_BYTES);
+  if (!read) return { ok: false, problems: [`${source} is not a regular file of at most 5 MB`] };
+  const bytes = appendix === "" ? read : withAppendix(read, appendix);
   const root = dirname(source);
   const listed = listAssets(root, source);
-  const problems = [...reviewPageProblems(new TextDecoder().decode(bytes)), ...listed.problems];
+  const problems = [...reviewPageProblems(new TextDecoder().decode(read)), ...listed.problems];
   if (problems.length > 0) return { ok: false, problems };
   const destRoot = dirname(dest);
   let changed = false;
@@ -380,6 +391,13 @@ export function takeSnapshot(source: string, dest: string): Snapshot {
   if (removeStale(destRoot, dest, kept)) changed = true;
   if (writeIfChanged(dest, bytes)) changed = true;
   return { ok: true, page: realpathSync(dest), changed };
+}
+
+/** The page with the daemon's markup before its last closing body tag (or at its end when it has none). */
+function withAppendix(page: Buffer, appendix: string): Buffer {
+  const html = new TextDecoder().decode(page);
+  const at = html.toLowerCase().lastIndexOf("</body");
+  return Buffer.from(at < 0 ? `${html}\n${appendix}\n` : `${html.slice(0, at)}${appendix}\n${html.slice(at)}`);
 }
 
 /** What the review page refusal says, for `stage done` and the worker's steer. */
@@ -484,7 +502,7 @@ export type Refresh = { outcome: "same" | "updated" | "gone" } | { outcome: "ref
  */
 export function refreshSnapshot(db: Db, gate: Pick<SnapshotGate, "id" | "run_id" | "task_id" | "page_path" | "source_page">, now: number): Refresh {
   if (!existsSync(gate.source_page)) return { outcome: "gone" };
-  const taken = takeSnapshot(gate.source_page, gate.page_path);
+  const taken = takeSnapshot(gate.source_page, gate.page_path, designPanelSection(db, roundOfGate(db, gate.id)));
   if (!taken.ok) {
     appendEvent(db, { source: "daemon", kind: "gate.page_refused", runId: gate.run_id, taskId: gate.task_id, payload: { gate: gate.id, problems: taken.problems }, ts: now });
     return { outcome: "refused", problems: taken.problems };

@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import { FlowrynError } from "../api/errors.ts";
 import { openItem, resolveItems } from "../attention/items.ts";
 import type { LensDef } from "../config/workflows.ts";
@@ -38,6 +40,24 @@ export interface RoundRow {
   note: string | null;
   created_at: number;
   settled_at: number | null;
+  /** A design panel's round: what it reads, as JSON (DesignRead); null for a round that reads a change. */
+  design: string | null;
+  /** The review gate this design round's answers opened: the round is spent, and the next `stage done` starts another. */
+  gate_id: string | null;
+}
+
+/** What a design panel round reads: the daemon's copy of the design page and its spec, and their digest when sent. */
+export interface DesignRead {
+  /** The daemon's copy of the page (a worker cannot write it); its folder holds the spec, screenshots and mockups. */
+  page: string;
+  /** The copy of the build spec, when the design has one. */
+  spec: string | null;
+  /** sha256 of the worker's page, spec and folder assets as sent: `fixed` needs them changed since. */
+  digest: string;
+}
+
+export function designOf(round: Pick<RoundRow, "design">): DesignRead | null {
+  return round.design ? (JSON.parse(round.design) as DesignRead) : null;
 }
 
 export interface LensRow {
@@ -67,6 +87,15 @@ export interface FindingRow {
   answer: Answer | null;
   why: string | null;
   answered_at: number | null;
+  next_check: string | null;
+}
+
+/**
+ * The daemon's own directory for a round, by its real path: the diff or the design's copy, each call's contract and
+ * Claude's empty cwd, each raw reply. A worker cannot write here.
+ */
+export function panelDir(config: { state_dir: string }, round: Pick<RoundRow, "id">): string {
+  return join(realpathSync(config.state_dir), "panels", round.id);
 }
 
 /** The job lease a lens call holds: one per lens per round. */
@@ -87,6 +116,25 @@ export function getRound(db: Db, id: string): RoundRow | null {
 /** The run's newest round for a stage, in any state. */
 export function latestRound(db: Db, runId: string, stage: string): RoundRow | null {
   return db.query("SELECT * FROM panel_rounds WHERE run_id = ?1 AND stage = ?2 ORDER BY round_no DESC LIMIT 1").get(runId, stage) as RoundRow | null;
+}
+
+/**
+ * A design stage's round for this finish of the design: the newest, unless a review gate already opened on its
+ * answers (the user sent the design back since) or it was cancelled. Null: the next `stage done` sends the design.
+ */
+export function currentDesignRound(db: Db, runId: string, stage: string): RoundRow | null {
+  const round = latestRound(db, runId, stage);
+  return round && round.state !== "cancelled" && round.gate_id === null ? round : null;
+}
+
+/** Is the round still reading? */
+export function isReading(round: Pick<RoundRow, "state">): boolean {
+  return round.state === "queued" || round.state === "running";
+}
+
+/** The design round's answers opened this review gate (recorded in the gate.opened event's payload too). */
+export function markGated(db: Db, round: Pick<RoundRow, "id">, gateId: string): void {
+  db.query("UPDATE panel_rounds SET gate_id = ?2 WHERE id = ?1").run(round.id, gateId);
 }
 
 /** Rounds still reading, oldest first. */
@@ -113,7 +161,8 @@ export function lensDefOf(row: LensRow): LensDef {
 
 /**
  * A run entered a fan-out stage: a new round, every lens queued. The lens list is the frozen stage's,
- * so a config edit never reshapes a running run's panel.
+ * so a config edit never reshapes a running run's panel. A design round's `design` is set by `setDesign` once
+ * the round's id names the daemon's folder its copy goes in.
  */
 export function createRound(db: Db, run: { id: string; task_id: string }, stage: { id: string; fanout: readonly LensDef[] }, now: number): RoundRow {
   const last = db.query("SELECT MAX(round_no) AS n FROM panel_rounds WHERE run_id = ?1 AND stage = ?2").get(run.id, stage.id) as { n: number | null };
@@ -124,6 +173,12 @@ export function createRound(db: Db, run: { id: string; task_id: string }, stage:
   for (const lens of stage.fanout) insert.run(id, lens.lens, lens.lead ? 1 : 0, JSON.stringify(lens));
   appendEvent(db, { source: "daemon", kind: "panel.round_created", runId: run.id, taskId: run.task_id, payload: { round: id, stage: stage.id, round_no: roundNo, lenses: stage.fanout.map((l) => l.lens) }, ts: now });
   return getRound(db, id)!;
+}
+
+/** A design round's copy of the design it reads, recorded before its first lens. */
+export function setDesign(db: Db, round: Pick<RoundRow, "id" | "run_id" | "task_id">, design: DesignRead, now: number): void {
+  db.query("UPDATE panel_rounds SET design = ?2 WHERE id = ?1 AND state = 'queued'").run(round.id, JSON.stringify(design));
+  appendEvent(db, { source: "cli", kind: "panel.design_sent", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, digest: design.digest }, ts: now });
 }
 
 /** The round's head, base and diff stat, and its report directory (or the note on why it has none), recorded once before its first lens starts. */
@@ -216,8 +271,8 @@ export function lensNotes(db: Db, roundId: string): string[] {
 export function settleRound(db: Db, round: RoundRow, findings: readonly MergedFinding[], note: string | null, now: number, warn: boolean): void {
   const current = getRound(db, round.id);
   if (!current || (current.state !== "queued" && current.state !== "running")) return;
-  const insert = db.query("INSERT INTO panel_findings (round_id, id, lenses, file, line, severity, finding, evidence) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
-  for (const f of findings) insert.run(round.id, f.id, JSON.stringify(f.lenses), f.file, f.line, f.severity, f.finding, f.evidence);
+  const insert = db.query("INSERT INTO panel_findings (round_id, id, lenses, file, line, severity, finding, evidence, next_check) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)");
+  for (const f of findings) insert.run(round.id, f.id, JSON.stringify(f.lenses), f.file, f.line, f.severity, f.finding, f.evidence, f.check ?? null);
   db.query("UPDATE panel_rounds SET state = 'settled', settled_at = ?2, note = ?3 WHERE id = ?1").run(round.id, now, note);
   const missing = notReported(db, round.id);
   const lenses = roundLenses(db, round.id);
@@ -233,7 +288,8 @@ export function settleRound(db: Db, round: RoundRow, findings: readonly MergedFi
   if (warn) {
     const all = missing.length > 0 && missing.length === lenses.length;
     const what = note ?? (all ? `the panel did not report (every lens failed: ${missing.map((m) => `${m.lens}, ${m.reason}`).join("; ")})` : `lenses that did not report: ${missing.map((m) => `${m.lens} (${m.reason})`).join("; ")}`);
-    openItem(db, { kind: "panel_failed", eventSeq: event.seq, taskId: round.task_id, runId: round.run_id, line: `Review panel for ${round.task_id} (stage ${round.stage}) is partial: ${what}; the stage went on. flowryn show ${round.task_id}`, now });
+    const after = current.design !== null ? "the design's review page names what was not read" : "the stage went on";
+    openItem(db, { kind: "panel_failed", eventSeq: event.seq, taskId: round.task_id, runId: round.run_id, line: `${current.design !== null ? "Design" : "Review"} panel for ${round.task_id} (stage ${round.stage}) is partial: ${what}; ${after}. flowryn show ${round.task_id}`, now });
   }
 }
 
@@ -292,14 +348,20 @@ export function parseAnswers(text: string): AnswerInput[] {
 
 /**
  * Record answers for the round and check every finding has one. All or nothing: a refusal records nothing
- * (the caller's transaction rolls back). `headNow` is the worktree's HEAD: `fixed` needs a commit since the
- * panel read the change. Throws bad_args or panel_unanswered.
+ * (the caller's transaction rolls back). `seenNow` is what the worker would have changed: the worktree's HEAD
+ * (`fixed` needs a commit since the panel read the change), or for a design round the digest of the page and
+ * spec now (`fixed` needs them revised since the panel read them). Throws bad_args or panel_unanswered.
  */
-export function recordAnswers(db: Db, round: RoundRow, answers: readonly AnswerInput[], headNow: string | null, now: number): void {
+export function recordAnswers(db: Db, round: RoundRow, answers: readonly AnswerInput[], seenNow: string | null, now: number): void {
   const findings = roundFindings(db, round.id);
   const known = new Set(findings.map((f) => f.id));
   for (const a of answers) if (!known.has(a.id)) throw new FlowrynError("bad_args", `${a.id} is not a finding of this panel round (${findings.length > 0 ? `f1 to f${findings.length}` : "it has none"})`);
-  if (answers.some((a) => a.answer === "fixed") && round.head_sha !== null && headNow === round.head_sha) {
+  const fixed = answers.some((a) => a.answer === "fixed");
+  const design = designOf(round);
+  if (fixed && design !== null && seenNow === design.digest) {
+    throw new FlowrynError("bad_args", "you answered fixed, but the design page and its spec are unchanged since the panel read them", "revise the page, spec or a mockup first, or answer not-a-problem with why");
+  }
+  if (fixed && design === null && round.head_sha !== null && seenNow === round.head_sha) {
     throw new FlowrynError("bad_args", `you answered fixed, but nothing is committed since the panel read ${round.head_sha.slice(0, 7)}`, "commit your fixes first, or answer not-a-problem with why");
   }
   const update = db.query("UPDATE panel_findings SET answer = ?3, why = ?4, answered_at = ?5 WHERE round_id = ?1 AND id = ?2");

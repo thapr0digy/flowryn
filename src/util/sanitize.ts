@@ -28,6 +28,11 @@ export function sanitizeBlock(text: string): string {
   return text.replace(ANSI_ESCAPE, "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
 }
 
+/** Text made safe inside HTML element content or a double-quoted attribute. */
+export function escapeHtml(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
 /**
  * Cap text for storage, not display: keep it whole up to `max`, and past it
  * say how much was cut, so a reader never mistakes a cut question for the whole.
