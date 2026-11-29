@@ -2,6 +2,7 @@ import { autonomyLines } from "../attention/autonomy-report.ts";
 import { autonomyForDecision, getAutonomy, latestAutonomy, projectsShown } from "../policy/autonomy.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { askLines, askView } from "../ask/view.ts";
+import { panelLines, panelsField } from "../panel/view.ts";
 import { ASK_ID, getAsk } from "../ask/store.ts";
 import { latestVerification, verificationLine } from "../verify/store.ts";
 import { autoMergeLine, latestAutoMerge } from "../verify/auto-merge.ts";
@@ -529,6 +530,9 @@ const fleet: VerbSpec = {
     // Asks (src/ask/) still queued or running: one line each, since an ask has no run to list.
     const asks = askLines(ctx.db, ctx.now, (projectId) => lens.project(projectId));
     if (asks.length > 0) data.asks = asks;
+    // Review panels (src/panel/) reading a change, or waiting for the builder's answers.
+    const panels = panelLines(ctx.db, ctx.now, (taskId) => lens.task(taskId));
+    if (panels.length > 0) data.panels = panels;
     if (queued.length > 0) {
       data.queued = queued.slice(0, MAX_QUEUED_ROWS).map((q) => queuedRow(ctx, q));
       if (queued.length > MAX_QUEUED_ROWS) data.queued_more = `${queued.length - MAX_QUEUED_ROWS} more queued: backlog.md`;
@@ -1026,6 +1030,7 @@ const show: VerbSpec = {
         ...(run.stacked_on ? { stacked_on: `${run.stacked_on} (merges after it lands)` } : {}),
         artifacts,
         ...(deliveryView(ctx, run) ? { delivery: deliveryView(ctx, run) } : {}),
+        ...panelsField(ctx.db, run.task_id, (s, n) => text.line(s, n)),
         steers,
         decisions,
         ...(report ? { report } : {}),

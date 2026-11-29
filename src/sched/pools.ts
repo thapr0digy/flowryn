@@ -151,7 +151,7 @@ export function workersToRetire(db: Db, runId: string | null = null): { id: stri
  * its worktree are gone.
  */
 
-export type JobKind = "verify";
+export type JobKind = "verify" | "panel";
 
 export interface JobRef {
   kind: JobKind;
@@ -186,9 +186,12 @@ export function poolHolders(db: Db, pool: string): string {
   return [...runs.map((r) => `${r.task_id} (${r.stage})`), ...jobs.map((j) => `${j.job_id} (${j.kind})`)].join(", ");
 }
 
-/** Take one slot of `pool` for the job. Call inside a transaction; throws OverCapacity (and takes nothing) when the pool is full. */
-export function grantJobLease(db: Db, job: JobRef, pool: string, caps: Record<string, number>, now: number): void {
-  if (fullPools(db, caps, [pool]).length > 0) throw new OverCapacity(`no free slot in ${pool}`);
+/**
+ * Take one slot of `pool` for the job. Call inside a transaction; throws OverCapacity (and takes nothing) when the pool is full,
+ * unless `overCap`: a review panel's first lens borrowing the idle worker slot its waiting run holds (src/panel/runner.ts).
+ */
+export function grantJobLease(db: Db, job: JobRef, pool: string, caps: Record<string, number>, now: number, overCap = false): void {
+  if (!overCap && fullPools(db, caps, [pool]).length > 0) throw new OverCapacity(`no free slot in ${pool}`);
   db.query("INSERT INTO job_leases (pool, kind, job_id, task_id, granted_at) VALUES (?1, ?2, ?3, ?4, ?5)").run(pool, job.kind, job.id, job.taskId, now);
   appendEvent(db, { source: "daemon", kind: "pool.granted", taskId: job.taskId, payload: { job: job.id, kind: job.kind, pools: [pool] }, ts: now });
 }

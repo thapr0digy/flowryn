@@ -4,6 +4,8 @@ import { hostNeeds } from "./host.ts";
 import type { Db } from "../db/db.ts";
 import { harnessFacts, harnessUnblock, harnessWaitReason, type AutoAttempt, type HarnessCheck } from "../lifecycle/harness-gate.ts";
 import type { OperationRow } from "../lifecycle/operations.ts";
+import { lensSummary } from "../panel/view.ts";
+import type { LensRow } from "../panel/store.ts";
 import { liveCounts, projectWorkerHolders, type ProjectLimit } from "./pools.ts";
 import { quotaState } from "./quota.ts";
 import type { HostState } from "./scheduler.ts";
@@ -127,6 +129,17 @@ export function poolsRefusal(db: Db, caps: Record<string, number>, full: readonl
       { by: "flowryn", action: `grants when a slot in ${full.join(", ")} frees (a holder's stage, run or job ends)` },
       { by: "captain", action: `raise [capacity] ${full[0]} in config.toml` },
     ],
+  };
+}
+
+/** A fan-out stage waits for its review panel (docs/notes/2026-11-28-phase-fan-out-p9.md): how far the round is. */
+export function panelRefusal(round: { id: string; created_at: number }, lenses: readonly Pick<LensRow, "lens" | "state" | "started_at">[], now: number): Refusal {
+  const running = lenses.filter((l) => l.state === "running");
+  return {
+    rule: "capacity.review_panel",
+    reason: `the review panel is reading the change (${lensSummary(lenses)})`,
+    facts: [{ name: "panel round", value: round.id, at: round.created_at }, ...running.map((l) => ({ name: `lens ${l.lens}`, value: "running", at: l.started_at ?? now }))],
+    unblock: [{ by: "flowryn", action: "starts the stage with the merged findings once every lens has ended" }],
   };
 }
 

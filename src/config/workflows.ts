@@ -40,6 +40,43 @@ export interface StageDef {
   review?: boolean;
   /** The project's `review_model`, frozen onto a review stage when the run is dispatched (never a config key). */
   review_model?: string | null;
+  /**
+   * A fan-out stage's lenses (docs/notes/2026-11-28-phase-fan-out-p9.md): read-only reviewers the
+   * scheduler starts in parallel before the stage begins; absent on an ordinary stage.
+   */
+  fanout?: LensDef[];
+}
+
+/** One reviewer of a fan-out stage: a read-only print-mode call with its own skill text, model, cap and deadline. */
+export interface LensDef {
+  lens: string;
+  /** The skill whose SKILL.md is the lens's instructions; null: the built-in `lens-<lens>`. */
+  skill: string | null;
+  /** Its own Claude model; null: the project's review_model, else the run's model. */
+  model: string | null;
+  /** The lead runs after the others and may only join findings that are the same problem. */
+  lead: boolean;
+  max_usd: number;
+  timeout_ms: number;
+}
+
+/** The lens defaults: the verify review step's cap and deadline. */
+export const LENS_MAX_USD = 2;
+export const LENS_TIMEOUT_MIN = 10;
+const LENS_MAX_USD_LIMIT = 20;
+const LENS_TIMEOUT_MIN_LIMIT = 60;
+const MAX_LENSES = 8;
+
+/** The preset `fanout = "review-panel"`: four narrow reviewers, each with its built-in skill. */
+export const REVIEW_PANEL_PRESET = "review-panel";
+export const REVIEW_PANEL_LENSES = ["security", "design-rules", "tests", "maintainability"] as const;
+
+function lensDef(lens: string, extra: Partial<LensDef> = {}): LensDef {
+  return { lens, skill: null, model: null, lead: false, max_usd: LENS_MAX_USD, timeout_ms: LENS_TIMEOUT_MIN * 60_000, ...extra };
+}
+
+export function reviewPanel(): LensDef[] {
+  return REVIEW_PANEL_LENSES.map((lens) => lensDef(lens));
 }
 
 export interface WorkflowDef {
@@ -165,6 +202,7 @@ const STAGE_ID = /^[a-z][a-z0-9-]{0,23}$/;
 const WORKFLOW_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const SKILL_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const POOL_NAME = /^[a-z][a-z0-9_]{0,31}$/;
+const LENS_NAME = /^[a-z][a-z0-9-]{0,23}$/;
 
 function table(value: unknown, where: string): Record<string, unknown> {
   if (value === undefined) return {};
@@ -261,7 +299,7 @@ export function projectWorkerLimits(config: FlowrynConfig): { project: string; m
 
 function parseStage(raw: unknown, where: string, pools: Record<string, number>): StageDef {
   const t = table(raw, where);
-  unknownKeys(t, ["id", "skill", "gate", "pools", "fresh", "effort", "model", "review"], where);
+  unknownKeys(t, ["id", "skill", "gate", "pools", "fresh", "effort", "model", "review", "fanout"], where);
   if (typeof t.id !== "string" || !STAGE_ID.test(t.id)) throw new FlowrynError("config_invalid", `${where} id must be a stage id such as build`);
   const skill = t.skill === undefined ? null : t.skill;
   if (skill !== null && (typeof skill !== "string" || !SKILL_NAME.test(skill))) throw new FlowrynError("config_invalid", `${where} skill must be a skill name such as flowryn-design`);
@@ -278,11 +316,43 @@ function parseStage(raw: unknown, where: string, pools: Record<string, number>):
   return { id: t.id, skill: skill as string | null, gate: gate as GateKind, pools: [...new Set(stagePools as string[])], fresh: t.fresh === true, ...optionalStageKeys(t, where) };
 }
 
-/** `effort`, `model` and `review`, present only when set, so a stage without them reads as it always did. */
-function optionalStageKeys(t: Record<string, unknown>, where: string): Pick<StageDef, "effort" | "model" | "review"> {
+/** `effort`, `model`, `review` and `fanout`, present only when set, so a stage without them reads as it always did. */
+function optionalStageKeys(t: Record<string, unknown>, where: string): Pick<StageDef, "effort" | "model" | "review" | "fanout"> {
   const effort = stageEffortOf(t.effort, where);
   const model = stageModelOf(t.model, where);
-  return { ...(effort !== null ? { effort } : {}), ...(model !== null ? { model } : {}), ...(t.review === true ? { review: true } : {}) };
+  const fanout = t.fanout === undefined ? null : parseFanout(t.fanout, where);
+  return { ...(effort !== null ? { effort } : {}), ...(model !== null ? { model } : {}), ...(t.review === true ? { review: true } : {}), ...(fanout !== null ? { fanout } : {}) };
+}
+
+/** A stage's `fanout`: the preset's name, or a list of lens tables. */
+export function parseFanout(value: unknown, where: string): LensDef[] {
+  if (value === REVIEW_PANEL_PRESET) return reviewPanel();
+  if (!Array.isArray(value)) throw new FlowrynError("config_invalid", `${where} fanout must be "${REVIEW_PANEL_PRESET}" or a list of lens tables`);
+  if (value.length === 0 || value.length > MAX_LENSES) throw new FlowrynError("config_invalid", `${where} fanout takes 1 to ${MAX_LENSES} lenses`);
+  const lenses = value.map((raw, i) => parseLens(raw, `${where} lens ${i + 1}`));
+  const names = new Set<string>();
+  for (const l of lenses) {
+    if (names.has(l.lens)) throw new FlowrynError("config_invalid", `${where} fanout has two lenses named ${l.lens}`);
+    names.add(l.lens);
+  }
+  const leads = lenses.filter((l) => l.lead).length;
+  if (leads > 1) throw new FlowrynError("config_invalid", `${where} fanout takes at most one lead`);
+  if (leads === 1 && lenses.length === 1) throw new FlowrynError("config_invalid", `${where} fanout: a lead joins other lenses' findings, so it needs at least one other lens`);
+  return lenses;
+}
+
+function parseLens(raw: unknown, where: string): LensDef {
+  const t = table(raw, where);
+  unknownKeys(t, ["lens", "skill", "model", "lead", "max_usd", "timeout_min"], where);
+  if (typeof t.lens !== "string" || !LENS_NAME.test(t.lens)) throw new FlowrynError("config_invalid", `${where} lens must be a name such as security (lowercase letters, digits, dashes)`);
+  const skill = t.skill ?? null;
+  if (skill !== null && (typeof skill !== "string" || !SKILL_NAME.test(skill))) throw new FlowrynError("config_invalid", `${where} skill must be a skill name such as lens-security`);
+  if (t.lead !== undefined && typeof t.lead !== "boolean") throw new FlowrynError("config_invalid", `${where} lead must be true or false`);
+  const maxUsd = positiveNumber(t.max_usd, `${where} max_usd`, LENS_MAX_USD);
+  if (maxUsd > LENS_MAX_USD_LIMIT) throw new FlowrynError("config_invalid", `${where} max_usd is at most ${LENS_MAX_USD_LIMIT}`);
+  const minutes = t.timeout_min ?? LENS_TIMEOUT_MIN;
+  if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > LENS_TIMEOUT_MIN_LIMIT) throw new FlowrynError("config_invalid", `${where} timeout_min must be a whole number from 1 to ${LENS_TIMEOUT_MIN_LIMIT}`);
+  return lensDef(t.lens, { skill: skill as string | null, model: stageModelOf(t.model, where), lead: t.lead === true, max_usd: maxUsd, timeout_ms: minutes * 60_000 });
 }
 
 /** A stage's `model`: a Claude model name, checked as `review_model` is. */
@@ -309,6 +379,8 @@ export function checkWorkflow(wf: WorkflowDef): void {
     seen.add(s.id);
     if (s.gate === "merge" && i !== wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: only the last stage may have the merge gate`);
     if (s.gate === "review" && i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: the last stage ends in a delivery, not a review gate`);
+    if (s.fanout && i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: the last stage ends in a delivery; put the fan-out on a stage before it`);
+    if (s.fanout && i === 0) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: a review panel reads earlier stages' work, so it cannot be the first stage`);
   });
 }
 

@@ -30,7 +30,7 @@ import { PROTO } from "../version.ts";
 import { writeStageSkills } from "../skills/stages.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
 import { failRun, getRunWithPolicy, isTerminal, type RunWithPolicy } from "./runs.ts";
-import { lastStageOf, positionOf, stageInstructions } from "./stages.ts";
+import { lastStageOf, panelText, positionOf, stageInstructions } from "./stages.ts";
 import { contextBlock } from "./context-block.ts";
 import { markLost } from "./steers.ts";
 import { ensureRunTmp } from "./run-tmp.ts";
@@ -150,7 +150,7 @@ export function dispatchedTask(db: Db, runId: string): DispatchedTask | null {
 export function taskFileText(db: Db, run: RunWithPolicy, config: FlowrynConfig, delivery: ContractDelivery, withNote: boolean): string {
   const body = dispatchedBody(db, run.id).trim();
   const pos = positionOf(db, run, run.kind);
-  const header = stageInstructions(pos, { stateDir: config.state_dir, delivery });
+  const header = stageInstructions(pos, { stateDir: config.state_dir, delivery, panel: panelText(db, run, pos.stage) });
   const note = withNote && run.stage_note ? `\n\n${run.stage_note}` : "";
   const carried = carriedContext(db, run, config);
   return `${header}${note}${carried ? `\n\n${carried}` : ""}\n\n---\n\n${body}\n`;

@@ -14,6 +14,8 @@
  *     for a scout), fail <message>, overcap (Claude: its budget error; Pi: costly messages until
  *     stopped), cost <usd> (each Pi message's cost), sleep <ms> (before replying), argv (the
  *     reply is this call's argv, cwd and login env as JSON), big <bytes> (a reply that long).
+ *   - a review panel lens's call (its question opens `Lens: <name>.`; the lead's has none) reads
+ *     `ASK[<name>]: <directive>` lines first (`ASK[lead]: ...` for the lead), so one brief scripts every lens.
  * Every call appends {harness, argv, cwd, stdin} to the call log.
  */
 import { appendFileSync } from "node:fs";
@@ -22,9 +24,15 @@ const [harness, log, ...argv] = process.argv.slice(2);
 const question = await new Response(Bun.stdin.stream()).text();
 appendFileSync(log!, JSON.stringify({ harness, argv, cwd: process.cwd(), stdin: question }) + "\n");
 
+const lens = /^Lens: ([a-z0-9-]+)\./.exec(question)?.[1] ?? (question.includes("The merged findings") ? "lead" : null);
+
 function directive(name: string): string | null {
-  const line = question.split("\n").find((l) => l.startsWith(`ASK: ${name}`));
-  return line === undefined ? null : line.slice(`ASK: ${name}`.length).trim();
+  const prefixes = lens ? [`ASK[${lens}]: ${name}`, `ASK: ${name}`] : [`ASK: ${name}`];
+  for (const prefix of prefixes) {
+    const line = question.split("\n").find((l) => l.startsWith(prefix));
+    if (line !== undefined) return line.slice(prefix.length).trim();
+  }
+  return null;
 }
 
 function flag(name: string): string | null {
