@@ -51,6 +51,8 @@ export interface RunTiming extends RunIdentity {
   toPushed: number | null;
   sendBacks: number;
   total: number | null;
+  /** Review panel lens time, summed over every lens call (they run in parallel, so this is worker time, not wall time); null with none. */
+  panel: number | null;
 }
 
 interface EventRow {
@@ -59,7 +61,10 @@ interface EventRow {
   stage: string | null;
 }
 
-const READ_KINDS = ["run.launched", "run.delivered", "run.landed", "stage.started", "stage.done", "stage.delivered", SENT_BACK_KIND];
+/** A review panel lens's call (src/panel/store.ts): each start has one end, a retry's included. */
+export const LENS_STARTED_KIND = "panel.lens_started";
+export const LENS_ENDED_KIND = "panel.lens_ended";
+const READ_KINDS = ["run.launched", "run.delivered", "run.landed", "stage.started", "stage.done", "stage.delivered", SENT_BACK_KIND, LENS_STARTED_KIND, LENS_ENDED_KIND];
 
 function runsInWindow(db: Db, project: string, kind: string | null, since: number, gaps: string[]): RunFacts[] {
   const rows = db
@@ -109,7 +114,20 @@ export function timeRun(facts: RunFacts, events: readonly EventRow[], pushes: re
   let delivered: number | null = null;
   let landed: number | null = null;
   let sendBacks = 0;
+  // Lens calls overlap, so their total is the sum of the ends less the sum of the starts; one still open counts to the run's end or now.
+  let lensOpen = 0;
+  let lensMs: number | null = null;
   for (const e of events) {
+    if (e.kind === LENS_STARTED_KIND) {
+      lensOpen++;
+      lensMs = (lensMs ?? 0) - e.ts;
+      continue;
+    }
+    if (e.kind === LENS_ENDED_KIND && lensOpen > 0) {
+      lensOpen--;
+      lensMs = (lensMs ?? 0) + e.ts;
+      continue;
+    }
     if (e.kind === "stage.started" && e.stage) {
       if (open) addSpan(open.stage, open.at, e.ts);
       open = { stage: e.stage, at: e.ts };
@@ -125,6 +143,7 @@ export function timeRun(facts: RunFacts, events: readonly EventRow[], pushes: re
     if (facts.endedAt === null && landed === null) openStages.add(open.stage);
     addSpan(open.stage, open.at, landed ?? facts.endedAt ?? now);
   }
+  if (lensMs !== null && lensOpen > 0) lensMs += lensOpen * (facts.endedAt ?? now);
   const pushed = landed === null ? undefined : pushes.find((t) => t >= landed);
   return {
     run: facts.run,
@@ -139,6 +158,7 @@ export function timeRun(facts: RunFacts, events: readonly EventRow[], pushes: re
     toPushed: landed !== null && pushed !== undefined ? pushed - landed : null,
     sendBacks,
     total: landed !== null ? landed - facts.startedAt : null,
+    panel: lensMs,
   };
 }
 
@@ -201,7 +221,7 @@ function clip(text: string): string {
 }
 
 /** One table row per run: every row has the same keys, so it prints as one TOON table. */
-function taskRow(t: RunTiming, stageColumns: readonly string[], withPush: boolean, title: string): Record<string, string | number> {
+function taskRow(t: RunTiming, stageColumns: readonly string[], withPush: boolean, title: string, withPanel = false): Record<string, string | number> {
   const row: Record<string, string | number> = { task: t.task, title: clip(title), workflow: t.workflow, state: t.state };
   for (const stage of stageColumns) {
     const ms = t.stages.get(stage);
@@ -211,6 +231,7 @@ function taskRow(t: RunTiming, stageColumns: readonly string[], withPush: boolea
   row.to_landed = formatDuration(t.toLanded);
   if (withPush) row.to_pushed = formatDuration(t.toPushed);
   row.send_backs = t.sendBacks;
+  if (withPanel) row.panel = formatDuration(t.panel);
   row.total = formatDuration(t.total);
   return row;
 }
@@ -239,7 +260,7 @@ export function timingsReport(ctx: ReadCtx, project: string, sinceText: string, 
   if (!withPush) gaps.push(`no ${PUSHED_KIND} events: landed→pushed is left out`);
   return {
     window: { project, since: sinceText, kind: kind ?? "all" },
-    tasks: timings.map((t) => taskRow(t, stageColumns, withPush, named.get(t.task) ?? t.task)),
+    tasks: timings.map((t) => taskRow(t, stageColumns, withPush, named.get(t.task) ?? t.task, timings.some((r) => r.panel !== null))),
     summary,
     send_backs,
     gaps,

@@ -1,3 +1,5 @@
+import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
+
 /**
  * Reading lens replies and merging their findings (docs/notes/2026-11-28-phase-fan-out-p9.md). All plain
  * code: a lens's reply is untrusted model output, so its shape is checked and bounded here, and two
@@ -59,12 +61,9 @@ function safeFile(value: unknown): string | null {
   const file = value.trim().replace(/^\.\//, "");
   if (file.length === 0 || file.length > MAX_FILE_CHARS || file.startsWith("/") || file.startsWith("~") || /^[a-z]+:/i.test(file) || file.includes("\\")) return null;
   if (file.split("/").some((part) => part === ".." || part === "")) return null;
-  if (/[\u0000-\u001f]/.test(file)) return null;
+  // Control characters or escapes in a path: sanitizing changes it, so it is refused rather than rewritten.
+  if (sanitizeLine(file, MAX_FILE_CHARS) !== file) return null;
   return file;
-}
-
-function oneLine(text: string): string {
-  return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").trim();
 }
 
 /** Read one lens's reply: `{"findings": [{file, line, severity, finding, evidence}]}`. Never throws. */
@@ -88,13 +87,13 @@ export function parseLensReply(lens: string, text: string): LensReply {
     const f = item as Record<string, unknown>;
     const file = safeFile(f.file);
     const severity = typeof f.severity === "string" ? f.severity.toLowerCase() : "";
-    const finding = typeof f.finding === "string" ? oneLine(f.finding) : "";
+    const finding = typeof f.finding === "string" ? sanitizeLine(f.finding, MAX_FINDING_CHARS) : "";
     const line = f.line === null || f.line === undefined ? null : typeof f.line === "number" && Number.isInteger(f.line) && f.line > 0 ? f.line : undefined;
     if (file === null || !(SEVERITIES as readonly string[]).includes(severity) || finding.length === 0 || line === undefined) {
       dropped++;
       continue;
     }
-    const evidence = typeof f.evidence === "string" ? f.evidence.trim() : "";
+    const evidence = typeof f.evidence === "string" ? sanitizeBlock(f.evidence).trim() : "";
     findings.push({ lens, file, line, severity: severity as Severity, finding: cutChars(finding, MAX_FINDING_CHARS), evidence: cutChars(evidence, MAX_EVIDENCE_CHARS) });
   }
   if (findings.length > MAX_FINDINGS_PER_LENS) notes.push(`${findings.length - MAX_FINDINGS_PER_LENS} findings past the first ${MAX_FINDINGS_PER_LENS} were dropped`);
