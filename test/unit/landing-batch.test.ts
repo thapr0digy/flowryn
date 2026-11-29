@@ -18,7 +18,7 @@ import { inertDelivery } from "../../src/policy/services.ts";
 import { batchMembers, batchRef, getBatch, liveBatch, type BatchRow } from "../../src/verify/batch-store.ts";
 import { MAX_AUTO_RETRIES, RETRY_BACKOFF_MS } from "../../src/verify/batch-retry.ts";
 import { pendingIntents } from "../../src/journal/journal.ts";
-import { batchMax, landingBatched, landingMode, landingQueued, landingTrainDepth, lightVerifyConfig, MAX_BATCH, verifyConfig } from "../../src/verify/config.ts";
+import { batchMax, landingBatched, landingMode, landingQueued, landingTrainDepth, lightVerifyConfig, DEFAULT_BATCH_MAX, MAX_BATCH, verifyConfig } from "../../src/verify/config.ts";
 import { batchView, landingBoardLines } from "../../src/verify/landing-batch.ts";
 import { landingCell, landingProgress, LandingQueue, liveLanding, type LandingRow } from "../../src/verify/landing-queue.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
@@ -174,15 +174,37 @@ describe("config", () => {
     expect(fullPolicy(config("", true))).toBe(fullPolicy(config()));
   });
 
-  test("batch_max: an integer from 1 to 8, only with landing = \"batch\"; 8 when unset; shown in the effective config", () => {
-    expect(batchMax(config(), "web")).toBe(MAX_BATCH);
+  test("batch_max: an integer from 1 to 8, only with landing = \"batch\"; 4 when unset; shown in the effective config", () => {
+    expect(DEFAULT_BATCH_MAX).toBe(4);
+    expect(MAX_BATCH).toBe(8);
+    expect(batchMax(config(), "web")).toBe(DEFAULT_BATCH_MAX);
     expect(batchMax(config("batch_max = 3\n"), "web")).toBe(3);
     expect(verifyConfig(config("batch_max = 1\n"), "web")).not.toBeNull();
     for (const bad of ["0", "9", "2.5", '"4"']) expect(() => verifyConfig(config(`batch_max = ${bad}\n`), "web")).toThrow(/batch_max must be an integer from 1 \(one branch per verify\) to 8/);
     expect(() => verifyConfig(parseConfig(`[projects.web]\nverify = ["x"]\nbatch_max = 2\n`, dir), "web")).toThrow(/batch_max is the batch size of landing = "batch"/);
     // An invalid table never throws here: the daemon refused it already.
-    expect(batchMax(config("batch_max = 99\n"), "web")).toBe(MAX_BATCH);
+    expect(batchMax(config("batch_max = 99\n"), "web")).toBe(DEFAULT_BATCH_MAX);
     expect(effectiveConfig(config("batch_max = 2\n"), {}, { web: "local-only" })).toMatchObject({ sections: { projects: { web: { landing: "batch", batch_max: 2 } } } });
+  });
+
+  test("landing unset (docs/notes/2026-11-28-phase-tuned-defaults-5w.md): a local-only project with verify steps batches; an explicit landing still wins", () => {
+    const bare = (extra = "") => parseConfig(`[projects.web]\nverify = ["x"]\n${extra}`, dir);
+    expect(landingMode(bare(), "web", "local-only")).toBe("batch");
+    expect(batchMax(bare(), "web")).toBe(DEFAULT_BATCH_MAX);
+    expect(landingTrainDepth(bare(), "web", "local-only")).toBe(1);
+    // Batches are local-only, and with no verify steps there is nothing to verify one with: both stay manual.
+    expect(landingMode(bare(), "web", "direct-PR")).toBe("manual");
+    expect(landingMode(bare(), "web", null)).toBe("manual");
+    expect(landingMode(parseConfig("[projects.web]\n", dir), "web", "local-only")).toBe("manual");
+    // The old tables resolve exactly as before.
+    expect(landingMode(bare('landing = "queue"\n'), "web", "local-only")).toBe("queue");
+    expect(landingTrainDepth(bare('landing = "queue"\n'), "web", "local-only")).toBe(2);
+    // A written train depth with landing unset keeps the old default queue, so the depth still applies.
+    expect(landingMode(bare("landing_train_depth = 3\n"), "web", "local-only")).toBe("queue");
+    expect(landingTrainDepth(bare("landing_train_depth = 3\n"), "web", "local-only")).toBe(3);
+    expect(landingMode(bare("landing_train_depth = 3\n"), "web", "direct-PR")).toBe("manual");
+    expect(landingMode(bare('landing = "manual"\n'), "web", "local-only")).toBe("manual");
+    expect(batchMax(bare('landing = "batch"\nbatch_max = 8\n'), "web")).toBe(8);
   });
 
   test("batch_max = 1 builds batches of one branch, in line order", async () => {
@@ -404,7 +426,7 @@ describe("split on red (docs/notes/2026-11-21-landing-batches-one-27.md \"Split 
 
   test("one bad branch of eight: seven verifies, the green halves land on the way, the bad one goes back with its step and log, nobody is asked", async () => {
     const all = ships(8);
-    const lq = queue();
+    const lq = queue(config("batch_max = 8\n"));
     await lq.pass();
     const verified = await bisect(lq, new Set(["t6"]));
 

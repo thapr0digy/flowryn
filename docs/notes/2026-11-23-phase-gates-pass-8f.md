@@ -80,7 +80,7 @@ Task design-review-gates-2w. On 2026-11-28 a Signal design gate passed under una
 design_gate = "user"
 ```
 
-`"user"` is the only value; unset, design gates pass as before. Any other value is `config_invalid`. The setting is read on its own (`designGateForUser`, `src/verify/config.ts`), so a mistake elsewhere in the project's table never turns it off.
+`"user"` keeps them for the user; `"review"` passes them as other review gates. Unset, a run whose workflow has a visual QA stage (`flowryn-visual-qa`, as `feature-ui`) keeps them for the user and any other passes as before (docs/notes/2026-11-28-phase-tuned-defaults-5w.md). Any other value is `config_invalid`. The setting is read on its own (`designGateSetting`, `src/verify/config.ts`), so a mistake elsewhere in the project's table never turns it off, and an unreadable value falls back to the default.
 
 With it set, a review gate on a design stage (stage skill `flowryn-design`) passes only on a channel that carries the user's word: Approve on the review page, the user's answer to a chat question, `flowryn gate pass` after Claude's prompt (or Pi's confirm), or `flowryn approve --gate`. The rule sits in `recordGatePass` (`src/policy/gates.ts`), which every gate pass goes through. Its argument type makes a pass without the user's word (unattended mode, the validator, evidence) bring the config, so the setting is always read. A pass of that kind with no config is refused. The leader never passes a gate alone either way. QA gates and other stages are unchanged.
 

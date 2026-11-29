@@ -68,6 +68,9 @@
  *                                    backgroundTaskId <job>, as Claude's does
  *   FAKE: bg-end <job>               that job ends: its <task-notification> goes into the fake transcript, as the
  *                                    prompt of a woken turn
+ *   FAKE: in <stage> <step...>       run <step> only in a session launched at stage <stage> (its task file's stage);
+ *                                    any other session skips it. Scripts a fresh stage's session (a verifier) apart
+ *                                    from the builder's, which one dispatch body serves
  *   FAKE: stop-no-outcome            end the turn with no outcome. A turn-end reminder (appended to
  *                                    $FLOWRYN_REPORT_DIR/fake-reminders.txt) continues it: the steps after it run
  *                                    at once, so a report or stage-done next obeys it. With none, the turn ends and
@@ -142,6 +145,8 @@ const steps = taskText
   .map((l) => l.slice(5).trim());
 const stateFile = join(dirname(taskFile || "."), `fake-state-${session}.json`);
 const transcript = join(dirname(taskFile || "."), `fake-transcript-${session}.jsonl`);
+/** The stage this session was launched at, from its task file's first line ("Flowryn stage <id> (..."). */
+const launchStage = /^Flowryn stage (\S+) \(/.exec(taskText)?.[1] ?? null;
 const ignoreSteers = steps.includes("ignore-steers");
 const noWaiter = steps.includes("no-waiter");
 const cwdOverride = steps.find((s) => s.startsWith("cwd "))?.slice(4) ?? null;
@@ -303,6 +308,10 @@ let turnEnded = false;
 async function runStep(step: string): Promise<"continue" | "end-turn" | "await-steer"> {
   const [verb = "", ...rest] = step.split(/\s+/);
   switch (verb) {
+    case "in": {
+      const [stage = "", ...inner] = rest;
+      return stage === launchStage ? runStep(inner.join(" ")) : "continue";
+    }
     case "sleep":
       await tool(() => sleep(Number(rest[0] ?? 1000)));
       return interrupted ? "end-turn" : "continue";

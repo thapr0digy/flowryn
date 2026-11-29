@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../../src/config/config.ts";
 import { verifyConfig } from "../../src/verify/config.ts";
-import { failedTests, failuresOf, MAX_TARGETS, rerunCommand, withRerun, type BatchFlake } from "../../src/verify/flake.ts";
+import { failedTests, failuresOf, MAX_TARGETS, rerunCommand, withRerun, type FlakeRerun } from "../../src/verify/flake.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { initialSteps, repeatedCommand } from "../../src/verify/runner.ts";
 import type { Verification } from "../../src/verify/store.ts";
@@ -105,7 +105,7 @@ describe("the rerun command and its shell", () => {
 
   test("withRerun marks only the failed step, by its place and name", () => {
     const steps = initialSteps(["make vet", "make test-changed"]);
-    const flake: BatchFlake = { head: "h", of: "v1", index: 1, step: "make test-changed", command: "go test a/b", targets: ["a/b"], tests: ["a/b TestX"], state: "pending", verification: null };
+    const flake: FlakeRerun ={ head: "h", of: "v1", index: 1, step: "make test-changed", command: "go test a/b", targets: ["a/b"], tests: ["a/b TestX"], state: "pending", verification: null };
     expect(withRerun(steps, flake).map((s) => s.rerun ?? null)).toEqual([null, { of: "v1", command: "go test a/b", passes: 3, tests: ["a/b TestX"] }]);
     expect(withRerun(steps, { ...flake, step: "renamed" }).every((s) => !s.rerun)).toBe(true);
   });

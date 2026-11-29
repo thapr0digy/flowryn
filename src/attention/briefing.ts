@@ -295,17 +295,17 @@ function recordLines(db: Db): string[] {
 }
 
 /**
- * Flake reruns judged since the last briefing, each shown once (src/verify/flake.ts): a batch that
+ * Flake reruns judged since the last briefing, each shown once (src/verify/flake.ts), a landing batch's or a task verify's:
  * a rerun whose failing tests passed, with the tests that flaked and their fix task, or a rerun that failed or ended unrun.
  */
 function flakeLines(db: Db, lens: ScopeLens): string[] {
   const since = Number(getMeta(db, "last_briefing_at") ?? "0");
   const rows = db.query(`SELECT ts, kind, payload FROM events WHERE kind IN ('${FLAKE_KIND}', '${FLAKE_FAILED_KIND}') AND ts > ?1 ORDER BY seq`).all(since) as { ts: number; kind: string; payload: string }[];
   return rows
-    .map((r) => ({ ts: r.ts, kind: r.kind, ...(JSON.parse(r.payload) as { batch: string; project: string; tests?: string[]; passes?: number; task?: string | null; rerun: string | null; ran?: boolean; rerun_passed?: boolean }) }))
+    .map((r) => ({ ts: r.ts, kind: r.kind, ...(JSON.parse(r.payload) as { batch?: string; of_task?: string; project: string; tests?: string[]; passes?: number; task?: string | null; rerun: string | null; ran?: boolean; rerun_passed?: boolean }) }))
     .filter((r) => lens.project(r.project))
     .map((r) => {
-      const at = `Flake ${hhmm(r.ts)}: landing batch ${r.batch} (${r.project})`;
+      const at = `Flake ${hhmm(r.ts)}: ${r.batch ? `landing batch ${r.batch}` : `the verify of ${r.of_task}`} (${r.project})`;
       if (r.kind === FLAKE_FAILED_KIND) {
         if (r.ran) return `${at}: its failing tests failed again alone (${r.rerun}).`;
         if (r.rerun) return `${at}: its rerun ${r.rerun} ended before its failing tests ran.`;

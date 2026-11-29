@@ -3,6 +3,8 @@ import { autonomyForDecision, getAutonomy, latestAutonomy, projectsShown } from 
 import { FlowrynError } from "../api/errors.ts";
 import { askLines, askView } from "../ask/view.ts";
 import { panelLines, panelsField } from "../panel/view.ts";
+import { claimLines, claimsField } from "../claims/view.ts";
+import { reportDirFor } from "./launcher.ts";
 import { ASK_ID, getAsk } from "../ask/store.ts";
 import { latestVerification, verificationLine } from "../verify/store.ts";
 import { autoMergeLine, latestAutoMerge } from "../verify/auto-merge.ts";
@@ -533,6 +535,9 @@ const fleet: VerbSpec = {
     // Review panels (src/panel/) reading a change, or waiting for the builder's answers.
     const panels = panelLines(ctx.db, ctx.now, (taskId) => lens.task(taskId));
     if (panels.length > 0) data.panels = panels;
+    // Verifier stages (src/claims/) judging a change's claims.
+    const verifying = claimLines(ctx.db, (taskId) => lens.task(taskId));
+    if (verifying.length > 0) data.verifying = verifying;
     if (queued.length > 0) {
       data.queued = queued.slice(0, MAX_QUEUED_ROWS).map((q) => queuedRow(ctx, q));
       if (queued.length > MAX_QUEUED_ROWS) data.queued_more = `${queued.length - MAX_QUEUED_ROWS} more queued: backlog.md`;
@@ -1031,6 +1036,7 @@ const show: VerbSpec = {
         artifacts,
         ...(deliveryView(ctx, run) ? { delivery: deliveryView(ctx, run) } : {}),
         ...panelsField(ctx.db, run.task_id, (s, n) => text.line(s, n)),
+        ...claimsField(ctx.db, run.task_id, (s, n) => text.line(s, n), (task) => reportDirFor(ctx.config, task)),
         steers,
         decisions,
         ...(report ? { report } : {}),

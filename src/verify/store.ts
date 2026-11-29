@@ -42,7 +42,7 @@ export interface VerifyStep {
   /** A step kept from the interrupted verification this one resumes (its id): it passed (or was skipped) there and is not run again. */
   resumed_from?: string;
   /**
-   * A landing batch's flake rerun (src/verify/flake.ts): instead of its own command, the step ran
+   * A flake rerun, a landing batch's or a task verify's (src/verify/flake.ts): instead of its own command, the step ran
    * only the tests that failed in verification `of`, `passes` times in a row, with its `rerun_failed`
    * command (`command`, the failing packages or files filled in). It passes only when every run did.
    */

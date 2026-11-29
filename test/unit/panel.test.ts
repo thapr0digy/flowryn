@@ -544,7 +544,7 @@ describe("the runner", () => {
 
   test("lenses start only as worker slots free; the rest wait in the queue", async () => {
     const { git } = fakeGit("+x\n");
-    db.query("INSERT INTO job_leases (pool, kind, job_id, task_id, granted_at) SELECT 'worker', 'verify', 'v' || value, NULL, 0 FROM json_each('[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]')").run();
+    db.query("INSERT INTO job_leases (pool, kind, job_id, task_id, granted_at) SELECT 'worker', 'verify', 'v' || value, NULL, 0 FROM json_each('[1,2,3,4,5,6]')").run();
     const d = deps(async () => result(claude('{"findings": []}')), git);
     const round = enterReview();
     expect(await drainPanels(d)).toBe(2);
