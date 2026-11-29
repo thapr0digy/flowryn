@@ -36,6 +36,8 @@ describe("the AI attribution matcher", () => {
     ["a tab separator", "Co-authored-by:\tClaude Sonnet 5.5 <noreply@anthropic.com>"],
     ["the Claude Code PR line with emoji and link", "🤖 Generated with [Claude Code](https://claude.com/claude-code)"],
     ["the plain Claude Code line", "generated WITH claude code"],
+    ["the line quoted in Markdown", "> Generated with Claude Code"],
+    ["the plain co-author trailer", "Co-authored-by: Claude <noreply@anthropic.com>"],
   ])("matches %s", (_name, line) => {
     // A quoted line's control characters (a tab included) read as spaces.
     expect(aiAttributionLines(`fix: a thing\n\nbody\r\n${line}\r\n`)).toEqual([line.trim().replace(/\t/g, " ")]);
@@ -48,6 +50,7 @@ describe("the AI attribution matcher", () => {
     ["prose about Claude", "Claude helped find this bug; generated with care"],
     ["co-authored-by mid-sentence", "This was co-authored-by: Claude in spirit only"],
     ["Generated with Claude, not Claude Code", "Generated with Claude's help"],
+    ["Flowryn's stage sentence quoting the line", 'no AI Co-authored-by trailer, no "Generated with Claude Code" line (merge refuses them)'],
   ])("does not match %s", (_name, line) => {
     expect(aiAttributionLines(line)).toEqual([]);
   });

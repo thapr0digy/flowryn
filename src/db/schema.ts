@@ -1403,6 +1403,17 @@ CREATE TABLE claim_rounds (
 CREATE INDEX claim_rounds_task ON claim_rounds(task_id, created_at);
 `;
 
+/**
+ * Parallel plan phases (docs/notes/2026-11-29-phase-parallel-plan-8v.md): a
+ * phase's `touches:` globs (JSON array; NULL: not declared, never checked) and,
+ * on a plan a design handed in, the design task's own (`source_touches`). Two
+ * phases of one plan whose touches overlap never run at once.
+ */
+const PLAN_TOUCHES_SQL = /* sql */ `
+ALTER TABLE plan_phases ADD COLUMN touches TEXT;
+ALTER TABLE plans ADD COLUMN source_touches TEXT;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1478,6 +1489,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 72, name: "run-hold", sql: RUN_HOLD_SQL },
   { version: 73, name: "panel", sql: PANEL_SQL, rebuildsReferencedTable: true },
   { version: 74, name: "claims", sql: CLAIMS_SQL },
+  { version: 75, name: "plan-touches", sql: PLAN_TOUCHES_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

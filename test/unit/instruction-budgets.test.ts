@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { LEADER_RULES } from "../../src/bridges/files.ts";
 import { SKILL_BODY, SKILL_DESCRIPTION } from "../../src/bridges/skill.ts";
 import { DEFAULT_WORKFLOWS } from "../../src/config/workflows.ts";
 import { VERIFY_CLI_VERBS } from "../../src/cli/commands/verify.ts";
@@ -31,6 +32,10 @@ describe("instruction budgets", () => {
     expect(SKILL_DESCRIPTION.length).toBeLessThanOrEqual(240);
   });
 
+  test("assumption: the shipped leader rules in system-prompt.md stay within 500 tokens", () => {
+    expect(LEADER_RULES.length).toBeLessThanOrEqual(2_000);
+  });
+
   // 425 -> 435 tokens (docs/notes/2026-11-15-worker-questions-carry-gn.md): the ask line names each option's consequence.
   test("assumption: the worker contract stays under 435 tokens whole (its own lines: test/unit/harness.test.ts)", () => {
     const text = workerContract("claude", STYLE_BLOCK, { base: "release/2", defaultBranch: "main" });
@@ -52,6 +57,7 @@ describe("every rule the worker contract no longer carries has a home", () => {
     ["a waiting steer: inbox, act, ack", steerPointer("m1"), "Run $FLOWRYN_BIN inbox, act on it, then $FLOWRYN_BIN ack m1."],
     ["a blocked call is redone after an urgent steer", urgentBlockLine("m1", "x"), "redo it if it still applies"],
     ["a call cut short for a Pi urgent steer is redone", urgentCutLine("m1", "x"), "A tool call cut short for this: redo it if it still applies."],
+    ["review pages while away are private claude.ai artifacts (moved from the leader skill)", LEADER_RULES, "private claude.ai artifacts while away"],
     ["report progress is only recorded", help(WORKER_VERBS, "report"), "progress is only recorded"],
     ["a finding that needs a decision is a question", help(WORKER_VERBS, "report"), "A finding that needs a decision is a question: ask it instead"],
     ["ask returns at once; the answer is a steer", help(WORKER_VERBS, "ask"), "returns at once, the answer arrives as a steer"],

@@ -7,11 +7,12 @@ import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { deliveredOf, prEvidence, projectRepo } from "./delivery.ts";
 import { isDropped } from "./drop.ts";
 import { heldBlocker } from "./hold.ts";
-import { waitingOn } from "./plans.ts";
+import { getPlan, phasesOf, planAncestors, planNodes, waitingOn } from "./plans.ts";
 import { getProject } from "./projects.ts";
 import { getRunWithPolicy, runBase, taskTitle, type RunRow, type RunWithPolicy } from "./runs.ts";
 import { sendBack } from "./send-back.ts";
 import { createSteer } from "./steers.ts";
+import { touchesOverlap } from "./touches.ts";
 
 /**
  * Stacked plans (docs/notes/2026-10-27-stack-a-plan-4y.md, phase 2): a phase
@@ -36,8 +37,11 @@ export interface StackBase {
   ref: string;
 }
 
-/** Not ready: `held` names a blocker the leader holds (`flowryn hold`), which keeps it waiting even once landed. */
-export type Readiness = { ready: true; stack: StackBase | null } | { ready: false; waiting: string[]; why: string | null; held?: string };
+/**
+ * Not ready: `held` names a blocker the leader holds (`flowryn hold`), which keeps it waiting even once landed;
+ * `overlap` the two touches globs it shares with a running phase of its plan (`waiting`), which it waits for to land.
+ */
+export type Readiness = { ready: true; stack: StackBase | null } | { ready: false; waiting: string[]; why: string | null; held?: string; overlap?: [string, string] };
 
 const ENDED = ["landed", "cleaned", "failed", "cancelled"];
 
@@ -87,16 +91,45 @@ export function stackBaseFor(db: Db, taskId: string, blocker: string): StackBase
  * Is a queued phase ready to start? Ready when every blocker has landed; in a
  * stacked plan also when all have landed but one that can be stacked on
  * (stackBaseFor), and then it starts on that one. Never while a blocker is
- * held by the leader (src/lifecycle/hold.ts).
+ * held by the leader (src/lifecycle/hold.ts), nor while a running phase of
+ * its plan touches overlapping files (touchConflict).
  */
 export function phaseReadiness(db: Db, taskId: string, backlog: BacklogTask[] | null, planDeps: string[]): Readiness {
   const waiting = waitingOn(db, taskId, backlog, planDeps);
   const held = heldBlocker(db, [...new Set([...planDeps, ...waiting])]);
   if (held) return { ready: false, waiting: [held], why: `${held} is held by the leader`, held };
+  if (waiting.length > 1 || (waiting.length === 1 && !inStackedPlan(db, taskId))) return { ready: false, waiting, why: null };
+  const conflict = touchConflict(db, taskId, new Set([...planDeps, ...waiting]));
+  if (conflict) return { ready: false, waiting: [conflict.task], why: `touches ${conflict.overlap[0]}, which overlaps ${conflict.overlap[1]} of ${conflict.task}`, overlap: conflict.overlap };
   if (waiting.length === 0) return { ready: true, stack: null };
-  if (waiting.length !== 1 || !inStackedPlan(db, taskId)) return { ready: false, waiting, why: null };
   const base = stackBaseFor(db, taskId, waiting[0]!);
   return typeof base === "string" ? { ready: false, waiting, why: base } : { ready: true, stack: base };
+}
+
+/**
+ * Parallel plan phases (docs/notes/2026-11-29-phase-parallel-plan-8v.md): a
+ * phase that declares touches waits while another phase of its plan, or the
+ * design task the plan came from, has a live run (not landed, cleaned, failed
+ * or cancelled) whose declared touches overlap. Its own blockers, direct or
+ * not, are not checked: it waits for them anyway, and a stacked phase's branch
+ * already holds their work. A side that declares nothing is never checked.
+ */
+export function touchConflict(db: Db, taskId: string, blockers: ReadonlySet<string>): { task: string; overlap: [string, string] } | null {
+  const planId = (db.query("SELECT plan_id FROM plan_phases WHERE task_id = ?1").get(taskId) as { plan_id: string } | null)?.plan_id;
+  const plan = planId ? getPlan(db, planId) : null;
+  if (!plan) return null;
+  const nodes = planNodes(plan, phasesOf(db, plan.id));
+  const own = nodes.find((n) => n.task === taskId)!;
+  if (!own.touches) return null;
+  const ancestors = planAncestors(nodes).get(own.no)!;
+  for (const other of nodes) {
+    if (other === own || !other.touches || ancestors.has(other.no) || blockers.has(other.task)) continue;
+    const run = latestRun(db, other.task);
+    if (!run || ENDED.includes(run.state)) continue;
+    const overlap = touchesOverlap(own.touches, other.touches);
+    if (overlap) return { task: other.task, overlap };
+  }
+  return null;
 }
 
 /**

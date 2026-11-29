@@ -24,7 +24,7 @@ import { findPageForKey, lavishSessionKey, lavishUrlKey } from "../lavish/sessio
 import { REFUSAL_HINT, refusalText, snapshotPathFor, snapshotUrl, takeSnapshot } from "../lavish/snapshot.ts";
 import { checkReviewPage, dismissGateQuestions, gateAnswersNote, openGateQuestions } from "./gate-questions.ts";
 import { dispatchedBody, reportDirFor, rewriteTaskFile } from "./launcher.ts";
-import { approvePlan, discardPlansOfGate, fileWorkerPlan, parsePlan } from "./plans.ts";
+import { approvePlan, discardPlansOfGate, fileWorkerPlan, parsePlan, unguardedHint } from "./plans.ts";
 import { getProject } from "./projects.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type PendingLaunch, type RunRow, type RunWithPolicy } from "./runs.ts";
 import { summarizeReview } from "./review-chat.ts";
@@ -1155,7 +1155,8 @@ const stageDone: VerbSpec = {
       resolveRunItems(ctx.db, run.id, ["worker_idle"], "stage.done", now);
       const asking = asked.length > 0 ? ` with ${asked.length} question${asked.length === 1 ? "" : "s"} for you (${asked.join(", ")})` : "";
       openItem(ctx.db, { kind: "gate_ready", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `${pos.stage.id} ready for review (${gateId})${asking}: ${title} (${run.project_id}) ${sanitizeLine(gateReview, 120)}`, now });
-      const hints = ["end your turn; a steer brings the verdict and the user's answers"];
+      const unguarded = plan ? unguardedHint(ctx.db, plan) : null;
+      const hints = [...(unguarded ? [unguarded] : []), "end your turn; a steer brings the verdict and the user's answers"];
       return { data: { stage: pos.stage.id, gate: gateId, state: "review", plan: plan ?? "-", questions: asked }, hints };
     }
     if (planText !== undefined) throw new FlowrynError("bad_args", "a plan rides with a review gate (approving the design approves the plan); this stage has none");
