@@ -241,7 +241,7 @@ describe("rounds", () => {
     enterVerify();
     const config = loadConfig(h.home).config;
     const steps = taskFileText(db, run(), config, stageTextContext(db, config, run()).delivery, false);
-    expect(steps).toContain("Claims, from the brief (2): c1: Returns 400 on an empty name. | c2: The banner shows on a phone..");
+    expect(steps).toContain("Claims (2 from the brief): c1: Returns 400 on an empty name. | c2: The banner shows on a phone..");
     expect(steps).toContain("$FLOWRYN_REPORT_DIR/verify/r1/");
     expect(steps).toContain("$FLOWRYN_BIN stage done --claims-file <file>");
     expect(steps).toContain(`Follow the ${VERIFIER_SKILL} skill`);
@@ -462,7 +462,7 @@ describe("the claims file", () => {
   });
 
   test("a brief without claims makes an empty round with a note that the verifier states its own", () => {
-    const round = tx(db, () => createClaimRound(db, { id: RUN, task_id: TASK }, "verify", "Make it nicer.", 1_000));
+    const round = tx(db, () => createClaimRound(db, { id: RUN, task_id: TASK }, "verify", "Make it nicer.", { claims: [], cut: 0 }, 1_000));
     expect(claimsOf(round)).toEqual([]);
     expect(round.note).toContain("the verifier states its own claims");
   });

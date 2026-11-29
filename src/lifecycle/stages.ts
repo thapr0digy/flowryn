@@ -54,6 +54,7 @@ import {
 import { sha256Hex } from "../util/hash.ts";
 import { cancelClaimRound, createClaimRound, failedRoundsInARow, FAILED_ROUNDS_LIMIT, getClaimRound, latestClaimRound, openClaimRound, parseClaimsFile, settleClaimRound, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { failedNote, gateDetail, passedNote, verifierInstructions } from "../claims/view.ts";
+import { carriedClaims, claimsCheckedBy } from "../claims/carried.ts";
 
 /**
  * Workflow stages and gates (design section 11). A run moves through its
@@ -345,7 +346,7 @@ export function requestStage(db: Db, run: RunRow, def: WorkflowDef, index: numbe
   // a design panel's round starts only when the designer sends the finished design (stage done).
   if (stage.fanout && stage.fanout.length > 0 && run.stage !== stage.id && !readsDesign(stage)) createRound(db, run, { id: stage.id, fanout: stage.fanout }, now);
   // Entering a verifier stage freezes the brief's claims in a new round; leaving it otherwise ends its open round unjudged.
-  if (entersVerifier) createClaimRound(db, run, stage.id, dispatchedBody(db, run.id), now);
+  if (entersVerifier) createClaimRound(db, run, stage.id, dispatchedBody(db, run.id), carriedClaims(db, run.task_id), now);
   if (leavesVerifier) cancelClaimRound(db, run.id, leaving.id, `the run left stage ${leaving.id} for ${stage.id} before a verdict`, now);
   if (builder) {
     db.query("UPDATE runs SET agent_session = ?2, parked_session = NULL, transcript_path = NULL WHERE id = ?1").run(run.id, builder);
@@ -940,8 +941,10 @@ export const QA_SKILL = "flowryn-visual-qa";
  * as the skill says; a symlink there is refused rather than followed. Unless
  * the card says "Nothing visible.", the checklist the page was checked
  * against must sit beside it (`qa/checklist.md`), with at least one item.
+ * `designClaims`: the task's carried design claims QA checks (no verifier runs);
+ * the checklist must then cite each, even on a "Nothing visible." card.
  */
-export function checkQaPage(reportDir: string): string {
+export function checkQaPage(reportDir: string, designClaims = 0): string {
   const path = join(reportDir, "qa", "evidence.html");
   const hint = `copy ${QA_TEMPLATE_FILE} from the flowryn-visual-qa skill to ${path} and fill it`;
   let st;
@@ -962,12 +965,17 @@ export function checkQaPage(reportDir: string): string {
     if (error instanceof FlowrynError) throw new FlowrynError("qa_page_invalid", error.message, error.help);
     throw error;
   }
-  if (!qaNothingVisible(html)) checkQaChecklist(reportDir);
+  if (designClaims > 0 || !qaNothingVisible(html)) checkQaChecklist(reportDir, designClaims);
   return page;
 }
 
-/** The QA checklist: a regular file inside the report dir (a symlink is refused), at most 256 KB, with at least one item. */
-function checkQaChecklist(reportDir: string): void {
+/** How many carried design claims a QA review must cite: every one where no verifier checks them (src/claims/carried.ts), else none. */
+function qaDesignClaims(db: Db, taskId: string, def: WorkflowDef): number {
+  return claimsCheckedBy(def) === "qa" ? carriedClaims(db, taskId).claims.length : 0;
+}
+
+/** The QA checklist: a regular file inside the report dir (a symlink is refused), at most 256 KB, with at least one item, citing each design claim QA checks. */
+function checkQaChecklist(reportDir: string, designClaims: number): void {
   const path = join(reportDir, QA_CHECKLIST);
   const hint = `step 0 of the flowryn-visual-qa skill: write ${path} from DESIGN.md, the design page and its mockups, one numbered item per expectation ending "(source: …)"; a change with nothing to see says "Nothing visible." in the card instead`;
   let st;
@@ -980,7 +988,7 @@ function checkQaChecklist(reportDir: string): void {
   if (st.size > QA_CHECKLIST_MAX_BYTES) throw new FlowrynError("qa_page_invalid", `${path} is over ${QA_CHECKLIST_MAX_BYTES / 1024} KB`, hint);
   const rel = relative(realpathSync(reportDir), realpathSync(path));
   if (rel.startsWith("..") || isAbsolute(rel)) throw new FlowrynError("qa_page_invalid", `${path} resolves outside $FLOWRYN_REPORT_DIR`, hint);
-  const problems = qaChecklistProblems(readFileSync(path, "utf8"));
+  const problems = qaChecklistProblems(readFileSync(path, "utf8"), designClaims);
   if (problems.length > 0) throw new FlowrynError("qa_page_invalid", problems.join("; "), hint);
 }
 
@@ -1213,7 +1221,7 @@ const stageDone: VerbSpec = {
     let panelRound: RoundRow | null = null;
     if (pos.stage.gate === "review") {
       if (!review) throw new FlowrynError("bad_args", `stage ${pos.stage.id} has a review gate: pass --review <lavish url>`);
-      const qaPage = pos.stage.skill === QA_SKILL ? checkQaPage(reportDir) : null;
+      const qaPage = pos.stage.skill === QA_SKILL ? checkQaPage(reportDir, qaDesignClaims(ctx.db, run.task_id, pos.def)) : null;
       if (qaPage !== null && pagePath !== null && pagePath !== qaPage) throw new FlowrynError("bad_args", `the QA review page is ${qaPage}; --page names another`);
       const lavish = resolveTool(ctx.config(), "lavish_axi");
       const checked = checkReviewUrl(review, { page: qaPage ?? pagePath, reportDir, lavishInstalled: lavish !== null && existsSync(lavish) });

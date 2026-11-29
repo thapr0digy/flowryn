@@ -34,7 +34,7 @@ Goal: an honest verdict on every claim your stage steps list, each proved by evi
 
    ${CLAIMS_SHAPE}
 
-   Evidence names are relative to the round's directory. When the brief gave no claims, put 1 to 5 of your own from its intent under "derived", each with "claim" and its verdict, and leave "claims" empty.
+   Evidence names are relative to the round's directory. When the brief gave no claims, put 1 to 5 of your own from its intent under "derived", each with "claim" and its verdict; "claims" then holds only the design claims, if any. A "Design claim N" is a design-panel finding the design fixed (the build must not have the problem) or a change the design review asked for (the build must do it).
 8. Finish: \`$FLOWRYN_BIN stage done --claims-file $TMPDIR/claims.json\`, then end your turn. Flowryn checks the file (every claim judged, evidence present and made this round, the code unchanged) and routes the run: every claim held, on to the next stage; any failed, back to build with your evidence.
 
 Rules:

@@ -208,10 +208,25 @@ export function qaNothingVisible(html: string): boolean {
   return found !== null && textOf(found.body).startsWith(QA_NOTHING_VISIBLE);
 }
 
-/** What is wrong with a QA checklist's text; empty when it has at least one numbered item citing its source. */
-export function qaChecklistProblems(text: string): string[] {
-  if (QA_CHECKLIST_ITEM.test(text)) return [];
-  return [`${QA_CHECKLIST} has no checklist item: write numbered, testable expectations, each ending with its source, e.g. "1. The primary button uses the accent colour (source: DESIGN.md Colours)"`];
+/**
+ * What is wrong with a QA checklist's text; empty when it has at least one numbered item citing its source and,
+ * where QA checks the task's design claims (no verifier runs), an item citing each "design claim N" of 1..designClaims.
+ */
+export function qaChecklistProblems(text: string, designClaims = 0): string[] {
+  if (!QA_CHECKLIST_ITEM.test(text)) return [`${QA_CHECKLIST} has no checklist item: write numbered, testable expectations, each ending with its source, e.g. "1. The primary button uses the accent colour (source: DESIGN.md Colours)"`];
+  const missing = missingDesignClaims(text, designClaims);
+  if (missing.length === 0) return [];
+  return [`${QA_CHECKLIST} does not carry design claim${missing.length === 1 ? "" : "s"} ${missing.join(", ")} (your task file's "Acceptance claims from the design"): add each as a numbered item ending "(source: design claim N)" and check it`];
+}
+
+/** The design claims (1..count) no checklist item cites as "(source: design claim N)". */
+export function missingDesignClaims(text: string, count: number): number[] {
+  const cited = new Set<number>();
+  for (const line of text.split(/\r?\n/)) {
+    if (!QA_CHECKLIST_ITEM.test(line)) continue;
+    for (const m of line.matchAll(/\(source:[^)]*?\bdesign claim\s+(\d+)\b[^)]*\)/gi)) cited.add(Number(m[1]));
+  }
+  return Array.from({ length: count }, (_, i) => i + 1).filter((n) => !cited.has(n));
 }
 
 /** The markup of one card slot: from its opening tag to the next <dt> or the end of the list. */
