@@ -10,6 +10,7 @@ import { M4_SHIP_WORKFLOW } from "../../src/db/schema.ts";
 import { lavishSessionKey } from "../../src/lavish/session-key.ts";
 import { readIdentity, type ProcIdentity, type PsRunner } from "../../src/runtime/proc.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
+import { designFinish, QUIET_DESIGN_PANEL } from "../helpers/design-page.ts";
 
 useIntegrationTimeout();
 
@@ -54,7 +55,8 @@ async function until(e: FleetEnv, what: string, check: () => boolean, timeoutMs 
 const FEATURE = (name: string) =>
   [
     `Feature ${name}`,
-    `FAKE: stage-done --review lavish:${name}/design.html`,
+    ...QUIET_DESIGN_PANEL,
+    ...designFinish(`FAKE: stage-done --review lavish:${name}/design.html`),
     `FAKE: commit ${name}.txt built`,
     "FAKE: stage-done",
     "FAKE: stage-done",
@@ -129,7 +131,8 @@ describe("workflow stages and review gates", () => {
       expect(rows(f, "SELECT 1 FROM pool_leases WHERE run_id = ?1 AND released_at IS NULL", run)).toEqual([]);
       const events = f.events(run);
       const count = (kind: string) => events.filter((k) => k === kind).length;
-      expect([count("stage.started"), count("stage.done"), count("gate.opened"), count("gate.passed"), count("stage.delivered")]).toEqual([5, 4, 3, 3, 1]);
+      // The design stage starts twice: again once its design panel has read the design.
+      expect([count("stage.started"), count("stage.done"), count("gate.opened"), count("gate.passed"), count("stage.delivered")]).toEqual([6, 4, 3, 3, 1]);
       expect(count("run.fresh_worker")).toBe(1);
     },
     { timeout: 150_000 },
@@ -144,8 +147,9 @@ describe("workflow stages and review gates", () => {
       expect((await f.json(["project", "set", "web", "--workflow", "feature-ui"])).code).toBe(0);
       const steps = [
         "Feature two",
+        ...QUIET_DESIGN_PANEL,
         "FAKE: verb deliver --local",
-        "FAKE: stage-done --review lavish:two/design.html",
+        ...designFinish("FAKE: stage-done --review lavish:two/design.html"),
         "FAKE: commit two.txt first try",
         "FAKE: stage-done",
         "FAKE: stage-done",
@@ -205,7 +209,7 @@ describe("workflow stages and review gates", () => {
       expect((await f.json(["project", "set", "web", "--workflow", "feature-ui"])).code).toBe(0);
       const leader = await e.claude();
       await leader.start();
-      const steps = ["Feature three", "FAKE: stage-done --review lavish:three/design-1.html", "FAKE: stage-done --review lavish:three/design-2.html", "FAKE: sleep 120000"].join("\n");
+      const steps = ["Feature three", ...QUIET_DESIGN_PANEL, ...designFinish("FAKE: stage-done --review lavish:three/design-1.html"), ...designFinish("FAKE: stage-done --review lavish:three/design-2.html"), "FAKE: sleep 120000"].join("\n");
       const dispatched = await f.json(["dispatch", "web", "--kind", "ship", "--body-file", "-"], { env: { FLOWRYN_TOKEN: e.leaderToken() }, stdin: steps });
       const { task, run } = dispatched.reply.data as { task: string; run: string };
       await f.waitRun(run, (r) => r.stage_state === "review", "the first design review");

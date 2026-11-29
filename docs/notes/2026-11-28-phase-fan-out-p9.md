@@ -35,7 +35,7 @@ That change, Signal's, is the one a worker cannot make (config is outside its sa
 - `model`: the lens's Claude model. Default: the project's `review_model`, else the run's model.
 - `lead`: at most one, and never alone. It runs after the others, gets their merged findings, and may only reply `{"same": [["f2","f5"]]}`, groups that are one problem. Plain code joins valid groups. A lead can never drop, rewrite or downgrade a finding. If it fails, the deterministic merge stands. The preset has no lead.
 - `max_usd` (default 2, at most 20) and `timeout_min` (default 10, 1 to 60): each lens's spend cap and deadline, the same as the verify review step's.
-- Rules: 1 to 8 lenses; a fan-out stage is never the first stage (nothing to read yet) nor the last (it ends in a delivery).
+- Rules: 1 to 8 lenses; a fan-out stage is never the first stage (nothing to read yet) nor the last (it ends in a delivery). The exception is a gated design stage's design panel, which reads its own stage's design (docs/notes/2026-11-29-phase-a-design-9b.md).
 
 The worker's side: `stage begin <next>` from build replies `stage_waiting` while the panel reads. A steer then starts the stage, naming the findings file. The worker fixes what is real, commits, and leaves with
 

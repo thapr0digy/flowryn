@@ -1,3 +1,4 @@
+import { DESIGN_PANEL_LENSES } from "../../src/config/workflows.ts";
 import { DESIGN_GAP_CHECKS } from "../../src/skills/design-gap-check.ts";
 import { DESIGN_PLACEHOLDERS, DESIGN_TEMPLATE } from "../../src/skills/design-template.ts";
 
@@ -19,4 +20,16 @@ export function filledDesignPage(opts: { widget?: boolean } = {}): string {
   let page = DESIGN_TEMPLATE.replace("{{ASK}}", opts.widget ? `Answer the questions below. ${WIDGET}` : "Approve, or send changes.").replace("{{GAPS}}", cleanGapCheck());
   for (const slot of DESIGN_PLACEHOLDERS) page = page.replaceAll(slot, "Filled by the fake worker.");
   return page.replace(/\s*\n\s*/g, " ");
+}
+
+/**
+ * A built-in feature-ui design stage has the design panel (docs/notes/2026-11-29-phase-a-design-9b.md): brief lines
+ * that script each design lens to find nothing (test/helpers/fake-ask.ts), so a fake worker's design goes to review
+ * after one round. Its script then finishes the design twice: once to send it, once (after the steer) to open the review.
+ */
+export const QUIET_DESIGN_PANEL: readonly string[] = DESIGN_PANEL_LENSES.map((lens) => `ASK[${lens}]: reply {"findings": []}`);
+
+/** A fake worker's design finish under a design panel: the stage-done that sends it, then the one that opens its review. */
+export function designFinish(line: string): string[] {
+  return [line, line];
 }
