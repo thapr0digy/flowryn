@@ -25,11 +25,11 @@ import { ulid } from "../util/ulid.ts";
 import { reserveDecision } from "./decisions.ts";
 import { MAX_BACKLOG_BODY, mintTaskId } from "./ids.ts";
 import { autoChecksOn, autoWaitLine, gateHarness, harnessRefusal, unverifiedVersion, waitsOnAutoCheck } from "./harness-gate.ts";
-import { checkPhaseAccounts, getPlan, hasLanded, parsePlan, phaseOfTask, phasesOf, recordPlan, takenIds, waitingOn, type PhaseRow, type PlanRow } from "./plans.ts";
+import { checkPhaseAccounts, getPlan, hasLanded, parsePlan, phaseOfTask, phasesOf, planNodes, planWaves, recordPlan, takenIds, unguardedHint, waitingOn, type PhaseRow, type PlanNode, type PlanRow } from "./plans.ts";
 import { inStackedPlan, phaseReadiness, type StackBase } from "./stacks.ts";
 import { DELIVERY_MODES, requireActiveProject, type ProjectRow } from "./projects.ts";
 import { queuedTaskOf } from "./queued.ts";
-import { modelView, openRunForTask } from "./runs.ts";
+import { modelView, openRunForTask, taskTitle } from "./runs.ts";
 import { dropRecord, isDropped } from "./drop.ts";
 import { projectRepo } from "./delivery.ts";
 import { blockerLabel, openWatch, parseAfter, setWaiter, watchLabel, watchOfTask, type AfterEvent } from "./watches.ts";
@@ -690,7 +690,7 @@ export const planVerb: VerbSpec = {
   summary: "File a phased feature: one ship per ## section, each starting by itself once the one before it lands",
   positionals: [{ name: "project", required: true, help: "project id", complete: "project" }],
   flags: {
-    "body-file": { type: "string", help: "the plan: an optional # title, then one ## section per phase", fileFor: "body" },
+    "body-file": { type: "string", help: "the plan: an optional # title, then one ## section per phase; after: <n>|none and touches: <glob>, lines let independent phases run at once", fileFor: "body" },
     title: { type: "string", help: "the plan's title (default: its # heading)", placeholder: "text" },
     workflow: { type: "string", help: "the phases' workflow (default: the project's; a phase's workflow: line wins)", placeholder: "id", complete: "workflow" },
     harness: { type: "string", help: "claude or pi (default: the project's; a phase's harness: line wins)", placeholder: "harness", values: HARNESS_IDS },
@@ -720,7 +720,8 @@ export const planVerb: VerbSpec = {
     const now = ctx.now();
     const title = stringArg(args, "title") ?? parsed.title ?? parsed.phases[0]!.title;
     const stack = parsed.stack || boolArg(args, "stack");
-    const filed = recordPlan(ctx.db, { project, title, phases: parsed.phases, stack, sourceTask: null, gateId: null, workflow, harness, account, model, effort, filedBy: ctx.caller.role, state: "approved", now });
+    const filed = recordPlan(ctx.db, { project, title, phases: parsed.phases, stack, sourceTask: null, sourceTouches: parsed.sourceTouches, gateId: null, workflow, harness, account, model, effort, filedBy: ctx.caller.role, state: "approved", now });
+    const unguarded = unguardedHint(ctx.db, filed.id);
     if (brief) ctx.db.query("UPDATE plans SET preamble = ?2 WHERE id = ?1").run(filed.id, brief);
     const loose = stringArg(args, "loose");
     if (loose !== undefined) appendEvent(ctx.db, { source: "cli", kind: "brief.loose", runId: null, taskId: null, payload: { plan: filed.id, reason: sanitizeBlock(loose).trim(), by: ctx.caller.role }, ts: now });
@@ -732,7 +733,7 @@ export const planVerb: VerbSpec = {
         autonomy: project.autonomy,
         phases: phasesOf(ctx.db, filed.id).map((p) => ({ phase: p.phase_no, task: p.task_id, title: p.title, workflow: p.workflow, blocked_by: (JSON.parse(p.blocked_by) as string[]).join(" ") || "-" })),
       },
-      hints: project.autonomy === "plan" ? [`flowryn show ${filed.id}`] : [`autonomy is manual: flowryn dispatch ${project.id} --task <id>`],
+      hints: [...(project.autonomy === "plan" ? [`flowryn show ${filed.id}`] : [`autonomy is manual: flowryn dispatch ${project.id} --task <id>`]), ...(unguarded ? [unguarded] : [])],
     };
   },
   async settle(ctx, result) {
@@ -746,6 +747,7 @@ export const planVerb: VerbSpec = {
 function queuedLine(db: Db, stacked: boolean, ready: ReturnType<typeof phaseReadiness>): string {
   if (ready.ready) return ready.stack ? `queued, ready to stack on ${blockerLabel(db, ready.stack.task)} (${ready.stack.ref})` : "queued, ready";
   const waits = `queued, waits for ${ready.waiting.map((dep) => blockerLabel(db, dep)).join(", ")}`;
+  if (ready.overlap) return `${waits} to land: its touches ${ready.overlap[0]} overlaps ${ready.overlap[1]}`;
   return stacked && ready.waiting.length === 1 ? `${waits} to deliver its PR${ready.why ? ` (${ready.why})` : ""}` : waits;
 }
 
@@ -790,8 +792,13 @@ export function planView(db: Db, planId: string, now: number, bodies = false): R
   const plan = getPlan(db, planId);
   if (!plan) return null;
   const backlog = readSnapshot(db, "backlog")?.tasks ?? null;
-  const phases = phasesOf(db, planId).map((p) => ({ p, ...phaseAt(db, plan, p, backlog, now) }));
+  const rows = phasesOf(db, planId);
+  const phases = rows.map((p) => ({ p, ...phaseAt(db, plan, p, backlog, now) }));
   const finished = plan.state === "approved" && phases.length > 0 && phases.every((x) => x.over);
+  const nodes = planNodes(plan, rows);
+  const nodeOf = new Map(nodes.map((n) => [n.task, n]));
+  // A blocker outside the plan (dispatch --blocked-by) is named by its task id.
+  const afterOf = (p: PhaseRow): string => (JSON.parse(p.blocked_by) as string[]).map((t) => String(nodeOf.get(t)?.no ?? t)).join(", ") || "-";
   return {
     plan: plan.id,
     title: plan.title,
@@ -800,11 +807,41 @@ export function planView(db: Db, planId: string, now: number, bodies = false): R
     ...(plan.stack ? { stack: "on" } : {}),
     from: plan.source_task ? `${plan.source_task}${plan.gate_id ? ` (gate ${plan.gate_id})` : ""}` : `filed by ${plan.filed_by}`,
     phases: phases.map(({ p, at }) => ({
-      phase: p.phase_no,
+      phase: nodeOf.get(p.task_id)!.no,
       task: p.task_id,
       title: p.title,
+      after: afterOf(p),
+      ...(p.touches ? { touches: (JSON.parse(p.touches) as string[]).join(", ") } : {}),
       at,
       ...(bodies ? { body: sanitizeBlock(p.body) } : {}),
     })),
+    graph: planGraph(db, plan, nodes, new Map(phases.map(({ p, at }) => [p.task_id, { title: p.title, at }])), backlog),
   };
+}
+
+/**
+ * The plan's phase graph for `flowryn show <plan>`: one line per phase in waves (phases of a wave may run
+ * at once), each with what it waits for, what it touches and where it is. The design task a plan came from is phase 1.
+ */
+function planGraph(db: Db, plan: PlanRow, nodes: PlanNode[], phases: Map<string, { title: string; at: string }>, backlog: BacklogTask[] | null): string[] {
+  const waves = planWaves(nodes);
+  const lines: string[] = [];
+  let lastWave = 0;
+  for (const node of nodes.toSorted((a, b) => waves.get(a.no)! - waves.get(b.no)! || a.no - b.no)) {
+    const wave = waves.get(node.no)!;
+    const phase = phases.get(node.task);
+    const title = phase?.title ?? `${taskTitle(db, node.task)} (design)`;
+    const at = phase?.at ?? sourceAt(db, node.task, backlog);
+    const parts = [`${node.no} ${title}`, ...(node.after.length > 0 ? [`after ${node.after.join(", ")}`] : []), ...(node.touches ? [`touches ${node.touches.join(", ")}`] : []), at];
+    lines.push(`${wave === lastWave ? "       " : `wave ${wave}`.padEnd(7)}${parts.join(" · ")}`);
+    lastWave = wave;
+  }
+  return lines;
+}
+
+/** Where a plan's design task is: done once landed, else its latest run's state and stage. */
+function sourceAt(db: Db, taskId: string, backlog: BacklogTask[] | null): string {
+  if (hasLanded(db, taskId, backlog)) return "done";
+  const run = db.query("SELECT state, stage, stage_state FROM runs WHERE task_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1").get(taskId) as { state: string; stage: string; stage_state: string } | null;
+  return run ? `${run.state} · ${run.stage} ${run.stage_state}` : "not started";
 }

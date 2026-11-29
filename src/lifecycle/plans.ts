@@ -12,6 +12,7 @@ import { readSnapshot } from "../journal/snapshot.ts";
 import { sanitizeBlock } from "../util/sanitize.ts";
 import { MAX_BACKLOG_BODY, mintTaskId } from "./ids.ts";
 import type { ProjectRow } from "./projects.ts";
+import { parseTouches } from "./touches.ts";
 
 /**
  * Plans (design section 11): a phased feature is a plan, filed as ship tasks
@@ -34,8 +35,14 @@ export interface PlanPhase {
   /** The phase's own model and effort (`model:` and `effort:` lines); null: the plan's, else not chosen. */
   model?: string | null;
   effort?: string | null;
-  /** Earlier phases of the same plan this one waits for, by number (1-based); null: the one before it. */
+  /**
+   * Earlier phases of the same plan this one waits for, by number; null: the one before it; []: none
+   * (`after: none`). In a plan a design hands in, phase 1 is the design task and its first section is
+   * phase 2; otherwise phase 1 is the first section (`recordPlan`).
+   */
   after: number[] | null;
+  /** The repo paths the phase expects to change (`touches:` globs, src/lifecycle/touches.ts); null: not declared. */
+  touches?: string[] | null;
 }
 
 export interface PlanRow {
@@ -51,6 +58,8 @@ export interface PlanRow {
   created_at: number;
   approved_at: number | null;
   approved_via: string | null;
+  /** The design task's own touches (JSON array), on a plan a design handed in; null: not declared (absent in a home older than migration 75). */
+  source_touches?: string | null;
 }
 
 export interface PhaseRow {
@@ -65,14 +74,17 @@ export interface PhaseRow {
   model: string | null;
   effort: string | null;
   blocked_by: string;
+  /** JSON array of the phase's touches globs; null: not declared (absent in a home older than migration 75). */
+  touches?: string | null;
 }
 
 export const MAX_PHASES = 20;
 const MAX_PHASE_BODY = 64_000;
 const MAX_TITLE = 120;
-const DIRECTIVE = /^(workflow|harness|account|model|effort|after):\s*(.+)$/i;
+const DIRECTIVE = /^(workflow|harness|account|model|effort|after|touches):\s*(.+)$/i;
 const WORKFLOW_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const STACK_LINE = /^stack:\s*(.*?)\s*$/i;
+const TOUCHES_LINE = /^touches:\s*(.*?)\s*$/i;
 
 function cleanTitle(heading: string): string {
   const title = heading.replace(/^phase\s+\d+\s*[:.\-–—]\s*/i, "").replace(/\s+/g, " ").trim();
@@ -82,18 +94,22 @@ function cleanTitle(heading: string): string {
 /**
  * Parse a plan: an optional `# title`, then one `## <phase>` section per
  * phase. A section may start with `workflow: <id>`, `harness: claude|pi`,
- * `account: <id>`, `model: <model>`, `effort: <level>` and `after: <n>[, <n>]` lines; the rest is the phase's task. Each phase waits for
- * the one before it unless `after` says otherwise. A `stack: on` line before the first `##` stacks the plan.
+ * `account: <id>`, `model: <model>`, `effort: <level>`, `after: <n>[, <n>]|none`
+ * and `touches: <glob>[, <glob>]` lines; the rest is the phase's task. Each phase waits for
+ * the one before it unless `after` says otherwise. A `stack: on` line before the first `##` stacks the plan;
+ * a `touches:` line there declares the design task's own touches (a plan a design hands in).
+ * Phase numbers are checked against the plan's numbering by `recordPlan`, which knows whether phase 1 is a design task.
  */
-export function parsePlan(text: string): { title: string | null; phases: PlanPhase[]; stack: boolean } {
+export function parsePlan(text: string): { title: string | null; phases: PlanPhase[]; stack: boolean; sourceTouches: string[] | null } {
   const lines = sanitizeBlock(text).split("\n");
   let title: string | null = null;
   let stack = false;
+  let sourceTouches: string[] | null = null;
   const phases: PlanPhase[] = [];
   let current: { heading: string; lines: string[] } | null = null;
   const finish = () => {
     if (!current) return;
-    const out: PlanPhase = { title: cleanTitle(current.heading), body: "", workflow: null, harness: null, account: null, model: null, effort: null, after: null };
+    const out: PlanPhase = { title: cleanTitle(current.heading), body: "", workflow: null, harness: null, account: null, model: null, effort: null, after: null, touches: null };
     const rest = [...current.lines];
     while (rest.length > 0 && rest[0]!.trim() === "") rest.shift();
     while (rest.length > 0) {
@@ -116,9 +132,13 @@ export function parsePlan(text: string): { title: string | null; phases: PlanPha
       } else if (key!.toLowerCase() === "effort") {
         // Checked against the harness once the phase's account is known (checkPhaseAccounts).
         out.effort = v;
+      } else if (key!.toLowerCase() === "touches") {
+        out.touches = parseTouches(v, `plan phase "${out.title}"`);
+      } else if (v.toLowerCase() === "none") {
+        out.after = [];
       } else {
         const numbers = v.split(/[,\s]+/).filter(Boolean).map(Number);
-        if (numbers.length === 0 || numbers.some((n) => !Number.isInteger(n) || n < 1)) throw new FlowrynError("bad_args", `plan phase "${out.title}": after takes phase numbers, such as after: 1`);
+        if (numbers.length === 0 || numbers.some((n) => !Number.isInteger(n) || n < 1)) throw new FlowrynError("bad_args", `plan phase "${out.title}": after takes phase numbers, such as after: 1, or none`);
         out.after = numbers;
       }
     }
@@ -137,20 +157,95 @@ export function parsePlan(text: string): { title: string | null; phases: PlanPha
     else if (current) current.lines.push(line);
     else {
       const stackLine = STACK_LINE.exec(line.trim());
+      const touchesLine = TOUCHES_LINE.exec(line.trim());
       if (stackLine) {
         const v = stackLine[1]!.toLowerCase();
         if (v !== "on" && v !== "off") throw new FlowrynError("bad_args", `the plan's stack line takes on or off, not ${JSON.stringify(stackLine[1])}`);
         stack = v === "on";
-      }
+      } else if (touchesLine) sourceTouches = parseTouches(touchesLine[1]!, "the plan's design task");
     }
   }
   finish();
   if (phases.length === 0) throw new FlowrynError("bad_args", "the plan has no phases: one ## section per phase");
   if (phases.length > MAX_PHASES) throw new FlowrynError("bad_args", `a plan holds at most ${MAX_PHASES} phases`);
-  phases.forEach((p, i) => {
-    for (const n of p.after ?? []) if (n > i) throw new FlowrynError("bad_args", `plan phase ${i + 1} "${p.title}": after names phase ${n}, which is not an earlier phase`);
+  // The loosest bound (a design's plan, whose phase 1 is the design task); recordPlan checks the exact one.
+  phases.forEach((p, i) => checkAfter(p, i, 1));
+  return { title, phases, stack, sourceTouches };
+}
+
+/** A phase's `after` numbers name only earlier phases; `offset` is 1 when phase 1 is the design task the plan came from. */
+function checkAfter(phase: PlanPhase, index: number, offset: number): void {
+  for (const n of phase.after ?? []) {
+    if (n > index + offset) throw new FlowrynError("bad_args", `plan phase "${phase.title}": after names phase ${n}, which is not an earlier phase${offset === 1 ? " (phase 1 is the design task, its first section phase 2)" : ""}`);
+  }
+}
+
+/** 1 when phase 1 of the plan's numbering is the design task it came from (its first section is phase 2), else 0. */
+export function planOffset(sourceTask: string | null): number {
+  return sourceTask ? 1 : 0;
+}
+
+/** The plan's nodes in the numbering the user sees: the design task (when there is one) then each phase. */
+export interface PlanNode {
+  no: number;
+  task: string;
+  /** Blockers inside the plan, as node numbers. */
+  after: number[];
+  touches: string[] | null;
+}
+
+export function planNodes(plan: Pick<PlanRow, "source_task" | "source_touches">, phases: PhaseRow[]): PlanNode[] {
+  const offset = planOffset(plan.source_task);
+  const nodes: PlanNode[] = plan.source_task ? [{ no: 1, task: plan.source_task, after: [], touches: plan.source_touches ? (JSON.parse(plan.source_touches) as string[]) : null }] : [];
+  for (const phase of phases) nodes.push({ no: phase.phase_no + offset, task: phase.task_id, after: [], touches: phase.touches ? (JSON.parse(phase.touches) as string[]) : null });
+  const noOf = new Map(nodes.map((n) => [n.task, n.no]));
+  for (const phase of phases) {
+    const node = nodes.find((n) => n.task === phase.task_id)!;
+    node.after = (JSON.parse(phase.blocked_by) as string[]).map((t) => noOf.get(t)).filter((n): n is number => n !== undefined);
+  }
+  return nodes;
+}
+
+/** Each node's wave: 1 with no blocker in the plan, else one past its latest blocker's. Nodes run in number order, so blockers come first. */
+export function planWaves(nodes: PlanNode[]): Map<number, number> {
+  const wave = new Map<number, number>();
+  for (const node of nodes) wave.set(node.no, 1 + Math.max(0, ...node.after.map((n) => wave.get(n) ?? 0)));
+  return wave;
+}
+
+/**
+ * Pairs of nodes the plan lets run at once (neither waits, directly or not, for the other)
+ * where either side declares no touches: nothing checks them for overlap.
+ */
+export function unguardedPairs(nodes: PlanNode[]): [number, number][] {
+  const ancestors = new Map<number, Set<number>>();
+  for (const node of nodes) {
+    const set = new Set<number>();
+    for (const n of node.after) {
+      set.add(n);
+      for (const a of ancestors.get(n) ?? []) set.add(a);
+    }
+    ancestors.set(node.no, set);
+  }
+  const pairs: [number, number][] = [];
+  nodes.forEach((x, i) => {
+    for (const y of nodes.slice(i + 1)) {
+      if (ancestors.get(y.no)!.has(x.no) || ancestors.get(x.no)!.has(y.no)) continue;
+      if (x.touches === null || y.touches === null) pairs.push([x.no, y.no]);
+    }
   });
-  return { title, phases, stack };
+  return pairs;
+}
+
+/** The filing hint for a plan's unguarded pairs, or null when every pair that can run at once declares touches. */
+export function unguardedHint(db: Db, planId: string): string | null {
+  const plan = getPlan(db, planId);
+  if (!plan) return null;
+  const pairs = unguardedPairs(planNodes(plan, phasesOf(db, planId)));
+  if (pairs.length === 0) return null;
+  const shown = pairs.slice(0, 3).map(([a, b]) => `${a} and ${b}`).join(", ");
+  const more = pairs.length > 3 ? ` (and ${pairs.length - 3} more)` : "";
+  return `phases ${shown}${more} can run at once but do not both declare touches:, so nothing checks them for overlapping files`;
 }
 
 /** The next free plan id (`p<N>`), reserved as it is read. Call inside a transaction. */
@@ -178,6 +273,8 @@ export interface NewPlan {
   phases: PlanPhase[];
   /** The design task the plan came from: phase 1 waits for it to land. */
   sourceTask: string | null;
+  /** The design task's own touches (a `touches:` line before the first `##`); only with a sourceTask. */
+  sourceTouches?: string[] | null;
   gateId: string | null;
   workflow: string;
   harness?: "claude" | "pi" | null;
@@ -230,8 +327,11 @@ export function checkPhaseAccounts(
 /** Record a plan and its phases (task ids minted now, so a replay names the same tasks). Call inside a transaction. */
 export function recordPlan(db: Db, p: NewPlan): { id: string; phases: PhaseRow[] } {
   if (p.stack) checkStackable(p.project, p.override?.mode ?? p.project.delivery_mode);
+  if (p.sourceTouches && !p.sourceTask) throw new FlowrynError("bad_args", "a touches: line before the first ## declares a design task's own touches; this plan has no design task, so put touches: in each phase");
+  const offset = planOffset(p.sourceTask);
+  p.phases.forEach((phase, i) => checkAfter(phase, i, offset));
   const id = nextPlanId(db);
-  db.query("INSERT INTO plans (id, project_id, title, state, source_task, gate_id, filed_by, created_at, stack) VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8)").run(
+  db.query("INSERT INTO plans (id, project_id, title, state, source_task, gate_id, filed_by, created_at, stack, source_touches) VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9)").run(
     id,
     p.project.id,
     p.title,
@@ -240,18 +340,22 @@ export function recordPlan(db: Db, p: NewPlan): { id: string; phases: PhaseRow[]
     p.filedBy,
     p.now,
     p.stack ? 1 : 0,
+    p.sourceTouches ? JSON.stringify(p.sourceTouches) : null,
   );
   const taken = takenIds(db);
   const minted: string[] = [];
   const rows: PhaseRow[] = [];
+  // Phase n of the plan's numbering: the design task when offset is 1 and n is 1, else a minted section.
+  const taskOf = (n: number): string => (offset === 1 && n === 1 ? p.sourceTask! : minted[n - 1 - offset]!);
   p.phases.forEach((phase, i) => {
     const taskId = mintTaskId(phase.title, (candidate) => taken(candidate) || minted.includes(candidate));
     minted.push(taskId);
-    const deps = phase.after ? phase.after.map((n) => minted[n - 1]!) : i > 0 ? [minted[i - 1]!] : [...(p.sourceTask ? [p.sourceTask] : []), ...(p.blockedBy ?? [])];
+    // after: none waits for no phase of the plan, but still for the blockers the plan was filed behind (dispatch --blocked-by).
+    const deps = phase.after ? (phase.after.length > 0 ? phase.after.map(taskOf) : [...(p.blockedBy ?? [])]) : i > 0 ? [minted[i - 1]!] : [...(p.sourceTask ? [p.sourceTask] : []), ...(p.blockedBy ?? [])];
     const request = phaseAccount(phase, p);
     const pins = phasePins(phase, p);
-    const row: PhaseRow = { plan_id: id, phase_no: i + 1, task_id: taskId, title: phase.title, body: phase.body.length > 0 ? phase.body : phase.title, workflow: phase.workflow ?? p.workflow, harness: request.harness, account: request.account, model: pins.model, effort: pins.effort, blocked_by: JSON.stringify(deps) };
-    db.query("INSERT INTO plan_phases (plan_id, phase_no, task_id, title, body, workflow, harness, blocked_by, account, model, effort) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)").run(
+    const row: PhaseRow = { plan_id: id, phase_no: i + 1, task_id: taskId, title: phase.title, body: phase.body.length > 0 ? phase.body : phase.title, workflow: phase.workflow ?? p.workflow, harness: request.harness, account: request.account, model: pins.model, effort: pins.effort, blocked_by: JSON.stringify([...new Set(deps)]), touches: phase.touches ? JSON.stringify(phase.touches) : null };
+    db.query("INSERT INTO plan_phases (plan_id, phase_no, task_id, title, body, workflow, harness, blocked_by, account, model, effort, touches) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)").run(
       row.plan_id,
       row.phase_no,
       row.task_id,
@@ -263,16 +367,18 @@ export function recordPlan(db: Db, p: NewPlan): { id: string; phases: PhaseRow[]
       row.account,
       row.model,
       row.effort,
+      row.touches ?? null,
     );
     rows.push(row);
   });
-  appendEvent(db, { source: "cli", kind: "plan.filed", payload: { plan: id, project: p.project.id, phases: rows.map((r) => r.task_id), source: p.sourceTask, gate: p.gateId, by: p.filedBy, ...(p.stack ? { stack: true } : {}), ...(p.override ? { mode: p.override.mode, mode_reason: p.override.reason } : {}) }, ts: p.now });
+  const touches = p.sourceTouches != null || rows.some((r) => r.touches !== null);
+  appendEvent(db, { source: "cli", kind: "plan.filed", payload: { plan: id, project: p.project.id, phases: rows.map((r) => r.task_id), source: p.sourceTask, gate: p.gateId, by: p.filedBy, ...(p.stack ? { stack: true } : {}), ...(touches ? { touches: true } : {}), ...(p.override ? { mode: p.override.mode, mode_reason: p.override.reason } : {}) }, ts: p.now });
   if (p.state === "approved") approvePlan(db, id, p.filedBy, p.now);
   return { id, phases: rows };
 }
 
 /** A worker's plan, pending on its design's review gate. Call inside a transaction. */
-export function fileWorkerPlan(db: Db, config: FlowrynConfig, p: { project: ProjectRow; sourceTask: string; gateId: string; phases: { title: string | null; phases: PlanPhase[]; stack?: boolean }; workflow: string; now: number }): string {
+export function fileWorkerPlan(db: Db, config: FlowrynConfig, p: { project: ProjectRow; sourceTask: string; gateId: string; phases: { title: string | null; phases: PlanPhase[]; stack?: boolean; sourceTouches?: string[] | null }; workflow: string; now: number }): string {
   checkPhaseAccounts(config, p.project, p.phases.phases);
   // A new plan for the same gate replaces an earlier one (a worker that ran stage done twice).
   discardPlansOfGate(db, p.gateId, p.now);
@@ -282,6 +388,7 @@ export function fileWorkerPlan(db: Db, config: FlowrynConfig, p: { project: Proj
     phases: p.phases.phases,
     stack: p.phases.stack ?? false,
     sourceTask: p.sourceTask,
+    sourceTouches: p.phases.sourceTouches ?? null,
     gateId: p.gateId,
     workflow: p.workflow,
     filedBy: `worker (${p.sourceTask})`,
@@ -351,7 +458,12 @@ export function pendingPlanLine(db: Db, gateId: string): string | null {
   const phases = phasesOf(db, plan.id);
   const titles = phases.map((p) => p.title).join("; ");
   const count = `${phases.length} ${plan.stack ? "stacked " : ""}phase${phases.length === 1 ? "" : "s"}`;
-  const when = plan.stack ? "start by themselves once the task before each delivers its PR" : "start by themselves once this task lands";
+  const immediate = phases.filter((p) => (JSON.parse(p.blocked_by) as string[]).length === 0).length;
+  const when = plan.stack
+    ? "start by themselves once the task before each delivers its PR"
+    : immediate > 0
+      ? `start by themselves: ${immediate === phases.length ? "all" : immediate} on approval${immediate === phases.length ? "" : ", the rest once their blockers land"}`
+      : "start by themselves once this task lands";
   return `plan ${plan.id}, ${count} that ${when}: ${titles.length > 160 ? `${titles.slice(0, 159)}…` : titles}`;
 }
 
