@@ -87,7 +87,7 @@ export function failedTests(log: string): FailedTests | null {
   return failedTestsIn(log.split("\n"));
 }
 
-/** failedTests over a log's lines, one at a time: holds only the names found, and stops at the first line that rules a rerun out. */
+/** failedTests over a log's lines, one at a time, each redacted on its own: holds only the names found, and stops at the first line that rules a rerun out. */
 function failedTestsIn(lines: Iterable<string>): FailedTests | null {
   const targets = new Set<string>();
   const tests = new Set<string>();
@@ -96,7 +96,7 @@ function failedTestsIn(lines: Iterable<string>): FailedTests | null {
   let bunSummary = false;
   const tooMany = () => targets.size > MAX_TARGETS || tests.size > MAX_TESTS;
   for (const raw of lines) {
-    const line = raw.replace(/\r$/, "");
+    const line = redactSecrets(raw.replace(/\r$/, ""));
     if (NOT_A_FLAKE.test(line)) return null;
     const goTest = GO_TEST.exec(line);
     if (goTest) {
@@ -106,8 +106,8 @@ function failedTestsIn(lines: Iterable<string>): FailedTests | null {
     const goPackage = GO_PACKAGE.exec(line);
     if (goPackage) {
       const pkg = goPackage[1]!;
-      targets.add(redactSecrets(pkg));
-      for (const name of goPending.length > 0 ? goPending.map((t) => `${pkg} ${t}`) : [pkg]) tests.add(redactSecrets(name));
+      targets.add(pkg);
+      for (const name of goPending.length > 0 ? goPending.map((t) => `${pkg} ${t}`) : [pkg]) tests.add(name);
       goPending = [];
       if (tooMany()) return null;
       continue;
@@ -130,8 +130,8 @@ function failedTestsIn(lines: Iterable<string>): FailedTests | null {
     if (fail && !bunSummary) {
       // A failure no file header precedes cannot be rerun alone.
       if (!bunFile) return null;
-      targets.add(redactSecrets(bunFile));
-      tests.add(redactSecrets(`${bunFile} > ${sanitizeLine(fail[1]!, 200)}`));
+      targets.add(bunFile);
+      tests.add(`${bunFile} > ${sanitizeLine(fail[1]!, 200)}`);
       if (tooMany()) return null;
     }
   }
@@ -165,8 +165,8 @@ export function failuresOf(v: Verification, step: VerifyStep): FailedTests | nul
 
 /**
  * A log's lines, read LOG_CHUNK_BYTES at a time, each chunk's whole lines sanitised together. Lines
- * are not redacted: a lone PEM marker would redact the lines around it, failures included, so only
- * the names found are (failedTestsIn). A line still unfinished past MAX_LOG_LINE_CHARS at a chunk's
+ * are redacted one at a time (failedTestsIn), so a lone PEM marker blanks only the rest of its own
+ * line, never a failure on another. A line still unfinished past MAX_LOG_LINE_CHARS at a chunk's
  * end keeps only its head, so memory stays at one chunk and one short line, whatever the log's size.
  */
 function* logLines(path: string): Generator<string> {

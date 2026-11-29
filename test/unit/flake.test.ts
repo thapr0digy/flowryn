@@ -73,7 +73,7 @@ describe("the failing tests a log names", () => {
     }
   });
 
-  test("a lone PEM marker in a failing assertion's output hides no failure; only the names found are redacted", () => {
+  test("a lone PEM marker in a failing assertion's output hides no failure; a secret in a name is redacted, even one a name's length cut would split", () => {
     const dir = mkdtempSync(join(tmpdir(), "fl-flake-"));
     try {
       const step = { ...initialSteps(["bun run test:unit"])[0]! };
@@ -87,11 +87,12 @@ describe("the failing tests a log names", () => {
         "test/unit/c.test.ts:",
         "(fail) c > sends ghp_abcdefghijklmnopqrstuvwxyz0123 [3.00ms]",
         "(fail) c > sends ghp_ZYXWVUTSRQPONMLKJIHGFEDCBA9876 [3.00ms]",
+        `(fail) c > ${"l".repeat(170)} ghp_abcdefghijklmnopqrstuvwxyz0123456789 [4.00ms]`,
       ].join("\n");
       writeFileSync(join(dir, step.log), log);
       expect(failuresOf({ dir } as Verification, step)).toEqual({
         targets: ["test/unit/a.test.ts", "test/unit/redact.test.ts", "test/unit/c.test.ts"],
-        tests: ["test/unit/a.test.ts > a > before the end marker", "test/unit/redact.test.ts > redact > a lone begin marker", "test/unit/c.test.ts > c > sends [redacted]"],
+        tests: ["test/unit/a.test.ts > a > before the end marker", "test/unit/redact.test.ts > redact > a lone begin marker", "test/unit/c.test.ts > c > sends [redacted]", `test/unit/c.test.ts > c > ${"l".repeat(170)} [redacted]`],
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
