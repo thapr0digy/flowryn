@@ -80,7 +80,8 @@ describe("parallel plan phases", () => {
     "two independent phases run at once and land in one batch",
     async () => {
       const gate = gated();
-      env = await makeShipEnv({ mode: "local-only", yolo: true, extraConfig: `[projects.web]\nverify = ${JSON.stringify([gate.step])}\nlanding = "batch"\nbatch_max = 4\n` });
+      // Validation slots for the held landing verify and both phases: a fake worker does not redeliver after a ship-stage capacity wait.
+      env = await makeShipEnv({ mode: "local-only", yolo: true, extraConfig: `[capacity]\nvalidation = 4\n[projects.web]\nverify = ${JSON.stringify([gate.step])}\nlanding = "batch"\nbatch_max = 4\n` });
       const e = env;
       const first = await blocker(e);
       const { plan, tasks, hints } = await filePlan(e, ["# Two at once", phase("API", "src/api/**", "api.txt"), phase("Page", "src/ui/**", "page.txt")].join("\n"));
