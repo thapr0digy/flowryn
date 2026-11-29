@@ -31,7 +31,8 @@ import { forgetSignedOut, noteSignedIn, noteSignedOut, signedOutAccounts } from 
 import { loginCommand } from "../harness/sign-in.ts";
 import { closeExplanations, explain, sweepExplanations } from "../attention/explanations.ts";
 import { ensureLaunchOperation, getOperation, heldByEscalation, openOperation } from "../lifecycle/operations.ts";
-import { harnessRefusalOf, hostRefusal, operationModeRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, type Refusal } from "./wait-reasons.ts";
+import { harnessRefusalOf, hostRefusal, operationModeRefusal, panelRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, type Refusal } from "./wait-reasons.ts";
+import { createRound, latestRound, roundLenses } from "../panel/store.ts";
 
 /**
  * The scheduler (design sections 4 and 11): it grants stage starts against the
@@ -69,6 +70,8 @@ export interface SchedulerDeps {
   drainVerifies?(stopped: () => boolean): Promise<number>;
   /** Start queued asks while their slots are free (src/ask/runner.ts): they hold no pool lease, so they never wait on a stage. */
   drainAsks?(stopped: () => boolean): Promise<number>;
+  /** Start review panel lenses while worker slots are free, and settle finished rounds (src/panel/runner.ts). */
+  drainPanels?(stopped: () => boolean): Promise<number>;
 }
 
 /** A Queued phase autoDispatch may start; `kind` is its task policy's (a corrections scout's phase is a scout). */
@@ -424,6 +427,8 @@ export class Scheduler {
     // Drain before fill: a queued verify is nearer shipping than any stage, so it takes a free validation slot first.
     if (this.deps.drainVerifies && !this.stopped) await this.step("verify-queue", async () => void (await this.deps.drainVerifies!(() => this.stopped)));
     if (this.deps.drainAsks && !this.stopped) await this.step("ask-queue", async () => void (await this.deps.drainAsks!(() => this.stopped)));
+    // A review panel reads a change that is nearer shipping than any new stage, so its lenses take free worker slots next.
+    if (this.deps.drainPanels && !this.stopped) await this.step("panel-queue", async () => void (await this.deps.drainPanels!(() => this.stopped)));
     const config = this.deps.config();
     // Reviews, decisions and merges waiting on you or the leader (docs/notes/2026-10-29-why-waiting-covers-fy.md), then the sweep.
     await this.explainWaits();
@@ -476,6 +481,8 @@ export class Scheduler {
   private async tryGrant(c: Candidate, config: FlowrynConfig, pass: GrantPass, steer: boolean): Promise<boolean> {
     const { db, now } = this.deps;
     const capacity = capacityConfig(config);
+    const panel = this.panelHold(c);
+    if (panel) return this.refuse(c, panel);
     const firstLaunch = c.run.pending_launch === "fresh";
     const limit = projectLimit(config, c.run.project_id);
     let account = capacityAccount(config, c.run.account, c.run.harness);
@@ -590,6 +597,23 @@ export class Scheduler {
    * A refused grant: record why, unless the run already waits for the same
    * reason (docs/notes/2026-10-12-next-steps-md-wz.md). Returns false, the grant's result.
    */
+  /**
+   * A fan-out stage starts only once its review panel's round has settled (docs/notes/2026-11-28-phase-fan-out-p9.md).
+   * A waiting fan-out stage with no live round (its round was cancelled, or none was made) gets one here.
+   */
+  private panelHold(c: Candidate): Refusal | null {
+    const { db, now } = this.deps;
+    const fanout = c.pos.stage.fanout;
+    if (c.run.stage_state !== "waiting" || !fanout || fanout.length === 0) return null;
+    let round = latestRound(db, c.run.id, c.pos.stage.id);
+    if (round?.state === "settled") return null;
+    if (!round || round.state === "cancelled") {
+      round = tx(db, () => createRound(db, c.run, { id: c.pos.stage.id, fanout }, now()));
+      this.kick();
+    }
+    return panelRefusal(round, roundLenses(db, round.id), now());
+  }
+
   private refuse(c: Candidate, why: Refusal): false {
     const { db, now } = this.deps;
     tx(db, () => {

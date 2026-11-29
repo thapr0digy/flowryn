@@ -100,6 +100,8 @@ export const ERROR_CODES = {
   notify_failed: EXIT.failure,
   // a delivery or merge whose reads were overtaken by a newer change to the run (docs/notes/2026-10-13-next-steps-md-av.md)
   observation_stale: EXIT.policy,
+  // leaving a fan-out stage while its review panel's findings have no answer (docs/notes/2026-11-28-phase-fan-out-p9.md)
+  panel_unanswered: EXIT.policy,
   // flowryn drop: a phase of the plan has started
   phase_started: EXIT.policy,
   plist_drift: EXIT.policy,

@@ -380,6 +380,7 @@ export function checkWorkflow(wf: WorkflowDef): void {
     if (s.gate === "merge" && i !== wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: only the last stage may have the merge gate`);
     if (s.gate === "review" && i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: the last stage ends in a delivery, not a review gate`);
     if (s.fanout && i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: the last stage ends in a delivery; put the fan-out on a stage before it`);
+    if (s.fanout && i === 0) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: a review panel reads earlier stages' work, so it cannot be the first stage`);
   });
 }
 

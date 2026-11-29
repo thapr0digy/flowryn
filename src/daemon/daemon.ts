@@ -92,6 +92,7 @@ import { stopValidators, validatorPass } from "../attention/gate-validator.ts";
 import { evidencePass } from "../attention/evidence-pass.ts";
 import { awayMergePass } from "../attention/away-merge.ts";
 import { askRoot, drainAsks, recoverAsks, resetAskRunner, stopAsks, type AskDeps } from "../ask/runner.ts";
+import { drainPanels, recoverPanels, resetPanelRunner, stopPanels, type PanelDeps } from "../panel/runner.ts";
 import { verifyConfig } from "../verify/config.ts";
 import { projectReprover } from "../verify/reprove.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
@@ -592,8 +593,27 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     } catch (error) {
       log(`ask: startup recovery failed: ${(error as Error).message}`);
     }
+    // A review panel lens the last daemon was running: queued again once, else failed (src/panel/runner.ts).
+    try {
+      resetPanelRunner();
+      const lenses = recoverPanels(database, Date.now());
+      if (lenses.requeued.length + lenses.failed.length > 0) log(`panel: lenses left running by the last daemon: requeued ${lenses.requeued.join(", ") || "none"}; failed ${lenses.failed.join(", ") || "none"}`);
+    } catch (error) {
+      log(`panel: startup recovery failed: ${(error as Error).message}`);
+    }
     // Asks (src/ask/): headless read-only model calls, drained by the scheduler's pass.
     const askDeps: AskDeps = { db: database, config: () => config, now: Date.now, log, startDeps, kick: () => scheduler?.kick(), root: askRoot(config) };
+    // Review panels (src/panel/): fan-out stages' read-only lenses, drained by the scheduler's pass.
+    const panelDeps: PanelDeps = {
+      db: database,
+      config: () => config,
+      now: Date.now,
+      log,
+      startDeps,
+      git: deliveryGit,
+      host: async () => (await scheduler?.hostCheck()) ?? { ok: false, sample: null, reason: "the scheduler is not running", holds: [] },
+      kick: () => scheduler?.kick(),
+    };
     scheduler = new Scheduler({
       db: database,
       config: () => config,
@@ -625,6 +645,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
           host: async () => (await scheduler?.hostCheck()) ?? { ok: false, sample: null, reason: "the scheduler is not running", holds: [] },
         }).finally(() => autoMerger?.kick()),
       drainAsks: (isStopped) => drainAsks(askDeps, isStopped),
+      drainPanels: (isStopped) => drainPanels(panelDeps, isStopped),
     });
     // Yolo auto-merge (src/verify/auto-merge.ts): an opted-in project's deliveries verified and merged with no leader turn.
     // The landing queue (src/verify/landing-queue.ts): a queue project's PRs brought up to date and landed in turn, inside the auto-merger's pass.
@@ -1106,6 +1127,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     dashboard = null;
     stopVerifications();
     draining.push({ name: "asks", done: stopAsks() });
+    draining.push({ name: "panels", done: stopPanels() });
     draining.push({ name: "validators", done: stopValidators() });
     clearInterval(pass);
     clearInterval(steady);

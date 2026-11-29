@@ -1372,13 +1372,13 @@ CREATE TABLE panel_rounds (
   id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), task_id TEXT NOT NULL, stage TEXT NOT NULL,
   round_no INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('queued','running','settled','cancelled')),
-  head_sha TEXT, dir TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL, settled_at INTEGER,
+  head_sha TEXT, dir TEXT, note TEXT, created_at INTEGER NOT NULL, settled_at INTEGER,
   UNIQUE (run_id, stage, round_no));
 CREATE INDEX panel_rounds_open ON panel_rounds(state) WHERE state IN ('queued','running');
 CREATE TABLE panel_lenses (
   round_id TEXT NOT NULL REFERENCES panel_rounds(id), lens TEXT NOT NULL, is_lead INTEGER NOT NULL, def TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('queued','running','done','failed','cancelled')),
-  attempts INTEGER NOT NULL DEFAULT 0, reason TEXT, found INTEGER, cost_usd REAL, started_at INTEGER, ended_at INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0, reason TEXT, findings TEXT, notes TEXT, cost_usd REAL, started_at INTEGER, ended_at INTEGER,
   PRIMARY KEY (round_id, lens));
 CREATE TABLE panel_findings (
   round_id TEXT NOT NULL REFERENCES panel_rounds(id), id TEXT NOT NULL, lenses TEXT NOT NULL, file TEXT NOT NULL, line INTEGER,

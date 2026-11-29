@@ -95,6 +95,8 @@ export type ItemClass = "actionable" | "info";
  * Asks (src/ask/): answer_ready, an ask's answer, read with `show a<N>`;
  * ask_failed, an ask that ended without one (its cap, its deadline, an error,
  * or a scout it asked for that could not start).
+ * panel_failed: a review panel round settled with lenses that did not report (or
+ * no diff to read), so its findings are partial (src/panel/runner.ts).
  */
 export const LANE_TABLE = {
   worker_question_blocking: { lane: "P0", class: "actionable" },
@@ -107,6 +109,7 @@ export const LANE_TABLE = {
   report_ready: { lane: "P1", class: "actionable" },
   answer_ready: { lane: "P1", class: "actionable" },
   ask_failed: { lane: "P1", class: "actionable" },
+  panel_failed: { lane: "P1", class: "actionable" },
   worker_question: { lane: "P1", class: "actionable" },
   review_feedback: { lane: "P1", class: "actionable" },
   review_summary: { lane: "P1", class: "actionable" },
@@ -222,6 +225,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   report_ready: "act",
   answer_ready: "act",
   ask_failed: "act",
+  panel_failed: "act",
   worker_question: "question",
   review_feedback: "question",
   review_summary: "question",
