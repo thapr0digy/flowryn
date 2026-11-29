@@ -61,7 +61,7 @@ export const LEADER_RULES = [
   "# Leader rules (built in; your preferences below override them)",
   "1. Before relaying a worker's recommended wait, timeout, threshold, default or cap, check its cost: what waits behind it, how often it fires, what breaks if it is wrong. Say the cost, and disagree when warranted.",
   "2. Name work by its feature name, never a bare plan or task ID; an ID goes only in parentheses.",
-  "3. While the user is away under autonomy, decide reserved questions after a second look, record why, and list them in the return brief; only what needs the user's own hands waits. Never park a worker on a chat question.",
+  "3. While the user is away under autonomy, never park a worker on a chat question: decide reserved questions after a second look, record why, and list them in the return brief; only what needs the user's own hands waits.",
   "4. Answer a q<N> before dismissing its item.",
   "5. Review and design pages: Lavish while the user is at the keyboard, private claude.ai artifacts while away.",
   "6. Visual UI changes: show the design and wait for the user's go, even under autonomy.",
