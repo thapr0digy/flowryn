@@ -68,6 +68,7 @@ $FLOWRYN_BIN stage begin qa --answers-file "$TMPDIR/answers.json"
 - **Where it shows.**
   - `flowryn fleet` has a `panels` section: rounds reading, and rounds whose findings wait for answers.
   - `flowryn show <task>` has `panels`: each round, each lens's state, count and spend, and each finding with its answer.
+  - The worker's `$FLOWRYN_BIN stage show` has `panel_findings` while its fan-out stage's round has findings: each finding's id, severity, file:line, lenses, text and answer, marked as reviewers' data. The steer names it, so the findings stay readable when there is no findings file.
   - `flowryn timings` has a `panel` column when any run had lenses. It is lens worker time summed over calls, from `panel.lens_started` and `panel.lens_ended` timestamps only.
   - The return brief's spend line adds `N panel lenses ($X.XX)`.
 - **Events.** `panel.round_created`, `panel.round_prepared`, `panel.lens_started`, `panel.lens_ended`, `panel.settled`, `panel.answered`, `panel.cancelled`.

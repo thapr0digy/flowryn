@@ -1,6 +1,6 @@
 import type { Db } from "../db/db.ts";
 import { shortDuration as span } from "../reconcile/waits.ts";
-import { roundFindings, roundLenses, roundsOfTask, type LensRow, type RoundRow } from "./store.ts";
+import { roundFindings, roundLenses, roundsOfTask, type FindingRow, type LensRow, type RoundRow } from "./store.ts";
 
 /**
  * How review panels show (docs/notes/2026-11-28-phase-fan-out-p9.md): one fleet line per round that is still
@@ -39,6 +39,12 @@ export function panelLines(db: Db, now: number, visible: (taskId: string) => boo
     });
 }
 
+/** One finding as `show` and the worker's `stage show` list it: id, severity, file:line, lenses, text and its answer. */
+export function findingLine(f: FindingRow, line: (text: string, max: number) => string): string {
+  const answer = f.answer ? ` → ${f.answer}: ${line(f.why ?? "", 100)}` : " → unanswered";
+  return `${f.id} ${f.severity} ${f.file}${f.line !== null ? `:${f.line}` : ""} [${(JSON.parse(f.lenses) as string[]).join(", ")}] ${line(f.finding, 500)}${answer}`;
+}
+
 /** A task's rounds for `show`, newest first: each lens's state, count and spend; each finding with its answer. */
 export function panelView(db: Db, taskId: string, line: (text: string, max: number) => string): Record<string, unknown>[] {
   return roundsOfTask(db, taskId).map((r) => {
@@ -48,10 +54,7 @@ export function panelView(db: Db, taskId: string, line: (text: string, max: numb
       const why = l.reason && l.state !== "done" ? ` (${line(l.reason, 80)})` : "";
       return `${l.lens}${l.is_lead === 1 ? " (lead)" : ""}: ${l.state}${found}${cost}${why}`;
     });
-    const findings = roundFindings(db, r.id).map((f) => {
-      const answer = f.answer ? ` → ${f.answer}: ${line(f.why ?? "", 100)}` : " → unanswered";
-      return `${f.id} ${f.severity} ${f.file}${f.line !== null ? `:${f.line}` : ""} [${(JSON.parse(f.lenses) as string[]).join(", ")}] ${line(f.finding, 120)}${answer}`;
-    });
+    const findings = roundFindings(db, r.id).map((f) => findingLine(f, line));
     return {
       round: `${r.id} · stage ${r.stage} r${r.round_no} · ${r.state}${r.head_sha ? ` at ${r.head_sha.slice(0, 7)}` : ""}${r.note ? ` · ${line(r.note, 100)}` : ""}`,
       lenses,

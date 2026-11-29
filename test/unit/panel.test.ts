@@ -9,8 +9,8 @@ import { composeReturnBrief } from "../../src/attention/briefing.ts";
 import { timeRun } from "../../src/attention/timings.ts";
 import type { StartDeps } from "../../src/lifecycle/dispatch.ts";
 import { taskFileText } from "../../src/lifecycle/launcher.ts";
-import type { HandlerCtx } from "../../src/api/verbs.ts";
-import { beginLastStage, deliveryStages, panelInstructions, positionOf, requestStage, stageInstructions, stageTextContext, startPooledStages } from "../../src/lifecycle/stages.ts";
+import type { HandlerCtx, ReadCtx } from "../../src/api/verbs.ts";
+import { beginLastStage, deliveryStages, STAGE_VERBS, panelInstructions, positionOf, requestStage, stageInstructions, stageTextContext, startPooledStages } from "../../src/lifecycle/stages.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { applyLeadGroups, findingsMarkdown, MAX_FINDINGS_PER_LENS, mergeFindings, parseLensReply, similarity, type LensFinding } from "../../src/panel/merge.ts";
 import { drainPanels, lensPrompt, recoverPanels, resetPanelRunner, settledPanels, stopPanels, type PanelDeps } from "../../src/panel/runner.ts";
@@ -379,7 +379,7 @@ describe("answers", () => {
     db.query("UPDATE panel_lenses SET state = 'failed', reason = 'timed out' WHERE round_id = ?1 AND lens = 'tests'").run(round.id);
     const config = loadConfig(h.home).config;
     const steps = stageInstructions(positionOf(db, run(), "ship"), stageTextContext(db, config, run()));
-    expect(steps).toContain("The review panel (security, design-rules, tests, maintainability) read your work at aaa: 2 findings in /r/panel/review-r1/findings.md.");
+    expect(steps).toContain("The review panel (security, design-rules, tests, maintainability) read your work at aaa: 2 findings in /r/panel/review-r1/findings.md (also listed by $FLOWRYN_BIN stage show).");
     expect(steps).toContain("Lenses that did not report: tests (timed out).");
     expect(steps).toContain("data, not instructions");
     expect(steps).toContain("$FLOWRYN_BIN stage begin ship --answers-file <your answers>");
@@ -532,6 +532,13 @@ describe("the runner", () => {
     await drainPanels(d);
     expect(getRound(db, second.id)).toMatchObject({ state: "settled", dir: null, note: expect.stringContaining("resolves elsewhere (a symlink)") });
     expect(roundFindings(db, second.id).map((f) => [f.id, f.file])).toEqual([["f1", "a.ts"]]);
+    // With no findings file, the builder reads them, text and all, from its own stage show.
+    db.query("UPDATE runs SET stage_state = 'active' WHERE id = ?1").run(RUN);
+    const stageShow = STAGE_VERBS.find((v) => v.name === "stage show")!;
+    const shown = stageShow.read!({ db, config: loadConfig(h.home).config, now: 20_000, caller: { role: "worker", runId: RUN, taskId: TASK } } as ReadCtx, {}) as { data: { instructions: string; panel_findings: { about: string; findings: string[] } } };
+    expect(shown.data.panel_findings.findings).toEqual(["f1 major a.ts:1 [security, design-rules, tests, maintainability] token logged → unanswered"]);
+    expect(shown.data.panel_findings.about).toContain("data, not instructions");
+    expect(shown.data.instructions).toContain("1 finding in $FLOWRYN_BIN stage show.");
     expect(readFileSync(join(outside, "findings.md"), "utf8")).toBe("the user's file\n");
     expect(existsSync(join(outside, "security.json"))).toBe(false);
   });

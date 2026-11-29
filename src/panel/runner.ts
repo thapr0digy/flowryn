@@ -248,10 +248,10 @@ function makeReportDir(config: FlowrynConfig, round: RoundRow): { dir: string | 
     mkdirSync(reportDirFor(config, round.task_id), { recursive: true, mode: 0o700 });
     const dir = reportDir(config, round);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (realpathSync(dir) !== dir) return { dir: null, note: `the report directory ${dir} resolves elsewhere (a symlink), so the findings file was not written; flowryn show ${round.task_id} lists them` };
+    if (realpathSync(dir) !== dir) return { dir: null, note: `the report directory ${dir} resolves elsewhere (a symlink), so the findings file was not written; $FLOWRYN_BIN stage show and flowryn show ${round.task_id} list them` };
     return { dir, note: null };
   } catch (error) {
-    return { dir: null, note: `the report directory could not be made (${(error as Error).message}), so the findings file was not written; flowryn show ${round.task_id} lists them` };
+    return { dir: null, note: `the report directory could not be made (${(error as Error).message}), so the findings file was not written; $FLOWRYN_BIN stage show and flowryn show ${round.task_id} list them` };
   }
 }
 
@@ -393,6 +393,6 @@ function finish(deps: PanelDeps, round: RoundRow): void {
   const missing = notReported(db, round.id);
   const markdown = findingsMarkdown({ stage: round.stage, head: round.head_sha, findings: merged, notReported: missing, notes });
   const wrote = round.dir !== null && writeQuietly(join(round.dir, "findings.md"), markdown) && writeQuietly(join(round.dir, "merged.json"), `${JSON.stringify(merged, null, 2)}\n`);
-  tx(db, () => settleRound(db, round, merged, wrote ? null : (round.note ?? `the findings file could not be written to ${round.dir}; flowryn show ${round.task_id} lists them`), deps.now(), missing.length > 0 || !wrote));
+  tx(db, () => settleRound(db, round, merged, wrote ? null : (round.note ?? `the findings file could not be written to ${round.dir}; $FLOWRYN_BIN stage show and flowryn show ${round.task_id} list them`), deps.now(), missing.length > 0 || !wrote));
   deps.kick();
 }
