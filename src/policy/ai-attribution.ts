@@ -20,7 +20,8 @@ export interface AiAttributionHit {
 }
 
 const CO_AUTHOR = /^co-authored-by\s*:(.*)$/i;
-const GENERATED = /generated\s+with\s+\[?\s*claude\s+code\b/i;
+/** The phrase must open the line, after only non-word marks (emoji, `>`, `-`, `*`): a sentence quoting it is not a footer. */
+const GENERATED = /^[^\p{L}\p{N}]*generated\s+with\s+\[?\s*claude\s+code\b/iu;
 const AI_NAME = /\bclaude\b|noreply@anthropic\.com/i;
 const MAX_LINE = 120;
 

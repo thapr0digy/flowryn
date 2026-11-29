@@ -34,10 +34,10 @@ Every ship's delivery steps in the task file (`src/harness/contract-text.ts` `NO
 The matcher (`src/policy/ai-attribution.ts`) works line by line, trimmed and case-insensitive, CRLF and tabs included:
 
 - a line starting `Co-authored-by:` (any spacing round the colon) whose rest names `claude` as a word or `noreply@anthropic.com`;
-- `Generated with [Claude Code` / `Generated with Claude Code` (the emoji and link forms included);
+- a line opening with `Generated with [Claude Code` / `Generated with Claude Code`, after only non-letter, non-digit marks (the emoji, link, `>` quote and list forms included);
 - a commit whose author or committer email is `noreply@anthropic.com`: GitHub's squash adds a co-author line for a distinct commit author (added beyond the task text for that reason).
 
-Not matched: `Claude-Session:`, a human co-author, a name that merely contains "claude", prose about Claude, "co-authored-by" mid-sentence.
+Not matched: `Claude-Session:`, a human co-author, a name that merely contains "claude", prose about Claude, "co-authored-by" or "Generated with Claude Code" mid-sentence (a PR body quoting Flowryn's own rule, `no "Generated with Claude Code" line`, passes).
 
 A hit refuses with `ai_attribution` (exit 2), naming up to three hits (commit sha8 and the line, control characters dropped, cut to 120 characters) and the count of the rest. The fix in the refusal's help: a new commit cannot remove a trailer and Flowryn never force-pushes, so the worker branches afresh from `origin/<base>`, re-creates the work as new commits without the line (`git cherry-pick --no-commit`, then a clean message), delivers a new PR, and this one is declined. A hit only in the PR body asks for the description to be edited. Commits that cannot be listed refuse too, never pass: a forge error is `forge_unavailable` (a GitHub outage also notes its P1 as the other gate reads do), a PR with 250 or more commits (GitHub's list cap) is refused as `forge_unavailable` with a help to split the work or deliver a fresh branch, and notes no GitHub outage, and a git failure on a local delivery is `ai_attribution` "cannot list the commits".
 
