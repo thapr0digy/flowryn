@@ -181,7 +181,7 @@ function checkAfter(phase: PlanPhase, index: number, offset: number): void {
 }
 
 /** 1 when phase 1 of the plan's numbering is the design task it came from (its first section is phase 2), else 0. */
-export function planOffset(sourceTask: string | null): number {
+function planOffset(sourceTask: string | null): number {
   return sourceTask ? 1 : 0;
 }
 
@@ -217,7 +217,7 @@ export function planWaves(nodes: PlanNode[]): Map<number, number> {
  * Pairs of nodes the plan lets run at once (neither waits, directly or not, for the other)
  * where either side declares no touches: nothing checks them for overlap.
  */
-export function unguardedPairs(nodes: PlanNode[]): [number, number][] {
+function unguardedPairs(nodes: PlanNode[]): [number, number][] {
   const ancestors = new Map<number, Set<number>>();
   for (const node of nodes) {
     const set = new Set<number>();

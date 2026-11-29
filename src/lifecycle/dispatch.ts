@@ -690,7 +690,7 @@ export const planVerb: VerbSpec = {
   summary: "File a phased feature: one ship per ## section, each starting by itself once the one before it lands",
   positionals: [{ name: "project", required: true, help: "project id", complete: "project" }],
   flags: {
-    "body-file": { type: "string", help: "the plan: an optional # title, then one ## section per phase; after: <n>|none and touches: <glob>, lines let independent phases run at once", fileFor: "body" },
+    "body-file": { type: "string", help: "the plan: an optional # title, then one ## section per phase; a phase's after: <n>|none and touches: <globs> lines let independent phases run at once", fileFor: "body" },
     title: { type: "string", help: "the plan's title (default: its # heading)", placeholder: "text" },
     workflow: { type: "string", help: "the phases' workflow (default: the project's; a phase's workflow: line wins)", placeholder: "id", complete: "workflow" },
     harness: { type: "string", help: "claude or pi (default: the project's; a phase's harness: line wins)", placeholder: "harness", values: HARNESS_IDS },
