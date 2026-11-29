@@ -15,7 +15,7 @@ import { basename, shellCommands, type Command } from "./shell.ts";
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "process-kill", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "process-kill", "script-edit", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 
 export interface ToolkitVerdict {
@@ -97,6 +97,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   "scope-paths": "flowryn",
   "review-page": "$FLOWRYN_BIN review reply",
   "process-kill": "kill <pid>",
+  "script-edit": "the Edit or Write tool",
   rebase: "git merge origin/<base>",
   "force-push": "a plain git push",
   tags: "a new vMAJOR.MINOR.PATCH tag",
@@ -132,7 +133,7 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: PushFacts | null):
     }
     const law = globalLawHit(commands, call.role, facts);
     if (law) return deny(law.rule, call, law.what);
-    return processKillVerdict(commands, call) ?? scopeShellVerdict(commands, call, paths);
+    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? scopeShellVerdict(commands, call, paths);
   }
   if (FILE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
     const named = [call.toolInput.file_path, call.toolInput.path, call.toolInput.notebook_path].find((p): p is string => typeof p === "string" && p.length > 0);
@@ -188,6 +189,8 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
       return "Flowryn listens on your review page and hands you the user's words as a steer; answer them with $FLOWRYN_BIN review reply --body-file -.";
     case "process-kill":
       return PROCESS_KILL_GUIDANCE;
+    case "script-edit":
+      return SCRIPT_EDIT_GUIDANCE;
     default:
       return GUIDANCE[rule satisfies LawRule];
   }
@@ -246,6 +249,68 @@ function killsGroup(args: string[]): boolean {
   else if (args[0] !== undefined && args[0] !== "--" && args[0].startsWith("-")) i = 1;
   if (args[i] === "--") i++;
   return args.slice(i).some((a) => a.startsWith("-") || /^0+$/.test(a));
+}
+
+// --- a worker's file edits from the shell (docs/notes/2026-11-28-workers-heredoc-file-md.md) --------
+
+const SCRIPT_EDIT_GUIDANCE =
+  "edit files with the Edit or Write tool. Claude Code cannot read a file write inside a shell script, so it raises a confirmation dialog nobody answers and the run blocks. A script that only reads still runs.";
+
+/** Interpreters whose inline script (`-c`/`-e`, or a heredoc on stdin) the rule reads. */
+const SCRIPT_INTERPRETER = /^(?:python[\d.]*|node|nodejs|ruby|perl|bun|deno)$/;
+/** The flag whose next word is the script: python -c, node/bun -e/-p, ruby -e, perl -e/-E, in a cluster too (`perl -lne`). */
+const INLINE_SCRIPT_FLAG = /^(?:--eval|--print|-p|-[a-zA-Z0-9]*[ceE])$/;
+/** Commands with an in-place edit flag (editsInPlace). */
+const IN_PLACE_EDITORS = new Set(["sed", "gsed", "perl", "ruby"]);
+
+/** A script's file writes, in python, node, bun, deno, ruby and perl. Reads (open(p), readFileSync, File.read) match none. */
+const SCRIPT_WRITES: readonly RegExp[] = [
+  // open(p, 'w') / File.open(p, "a"): the second argument, after a path with one level of nested parens.
+  /\bopen\s*\((?:[^(),]|\([^()]*\))*,\s*['"][rbtU]*[wax+][rbtU+]*['"]/,
+  // open(p, encoding="utf-8", mode="r+")
+  /\bopen\s*\((?:[^()]|\([^()]*\))*?\bmode\s*=\s*['"][rbtU]*[wax+][rbtU+]*['"]/,
+  // perl open($fh, '>', $p) / open(FH, ">$p")
+  /\bopen\s*\(?\s*(?:my\s+)?[$\w]+\s*,\s*['"]\s*\+?>/,
+  /\.write_(?:text|bytes)\s*\(/,
+  /\binplace\s*=\s*True\b/,
+  /\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream)\s*\(/,
+  /\bBun\.write\s*\(/,
+  /\bDeno\.write(?:Text)?File(?:Sync)?\s*\(/,
+  /\b(?:File|IO)\.(?:write|binwrite)[\s(]/,
+];
+
+/**
+ * script-edit, Claude workers only (learning l90): `sed -i`, `perl -i`, `ruby -i`, and a python, node,
+ * bun, deno, ruby or perl script, inline (`-c`/`-e`) or a heredoc on stdin, whose text writes a file.
+ * A script read from a file on disk, a heredoc fed to one, and a `>` inside the script are not seen.
+ */
+function scriptEditVerdict(commands: Command[], call: ToolCall): ToolkitVerdict | null {
+  if (call.role !== "worker" || call.harness !== "claude") return null;
+  for (const c of commands) {
+    const args = c.argv.slice(1);
+    if (IN_PLACE_EDITORS.has(c.name) && args.some((a) => editsInPlace(c.name, a))) return deny("script-edit", call, `\`${c.argv.slice(0, 3).filter(Boolean).join(" ")}\``);
+    if (!SCRIPT_INTERPRETER.test(c.name)) continue;
+    if (inlineScripts(c.name, args, c.stdin).some((script) => SCRIPT_WRITES.some((write) => write.test(script)))) {
+      return deny("script-edit", call, `a ${c.name} script that writes files`);
+    }
+  }
+  return null;
+}
+
+/**
+ * The script texts an interpreter runs from its words: each inline-flag value, `deno eval`'s script, or
+ * stdin when it names no script file. bun and deno take a `run` subcommand before the script (`deno run -`).
+ */
+function inlineScripts(name: string, words: string[], stdin: string): string[] {
+  const args = (name === "bun" || name === "deno") && words[0] === "run" ? words.slice(1) : words;
+  if (name === "deno" && args[0] === "eval") {
+    const script = args.slice(1).find((a) => !a.startsWith("-"));
+    return script === undefined ? [] : [script];
+  }
+  const inline = args.flatMap((a, i) => (INLINE_SCRIPT_FLAG.test(a) && args[i + 1] !== undefined ? [args[i + 1]!] : []));
+  if (inline.length > 0) return inline;
+  const operands = args.filter((a) => !a.startsWith("-"));
+  return operands.length === 0 || operands[0] === "-" ? [stdin] : [];
 }
 
 // --- a leader's scope (docs/notes/2026-10-24-leader-scoping-and-vj.md) ----------------------------
@@ -544,12 +609,12 @@ function writtenFiles(c: Command): string[] {
   return files;
 }
 
-/** Short-flag letters after which the rest of a sed/perl cluster is the flag's value, not more flags. */
-const VALUED_SHORT_FLAGS: Record<string, string> = { sed: "efl", gsed: "efl", perl: "eEIMmdDx" };
+/** Short-flag letters after which the rest of a sed/perl/ruby cluster is the flag's value, not more flags. */
+const VALUED_SHORT_FLAGS: Record<string, string> = { sed: "efl", gsed: "efl", perl: "eEIMmdDx", ruby: "eIrCEFKx" };
 /** perl flags that take only an optional run of digits (-0 also a hex `xHH`, -C a letter list), after which the cluster goes on. */
 const DIGIT_SHORT_FLAGS: Record<string, RegExp> = { perl: /^(?:0(?:x[0-9a-fA-F]*|\d*)|l\d*|C(?:\d+|[IOESioDALa]*))/ };
 
-/** A sed/perl flag that edits in place: --in-place, or -i in a short-flag cluster before any value-taking letter. */
+/** A sed/perl/ruby flag that edits in place: --in-place, or -i in a short-flag cluster before any value-taking letter. */
 function editsInPlace(command: string, arg: string): boolean {
   if (arg.startsWith("--in-place")) return true;
   if (!/^-[^-]/.test(arg)) return false;

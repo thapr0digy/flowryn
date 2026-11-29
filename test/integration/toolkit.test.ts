@@ -74,6 +74,7 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
       { rule: "pipeline", tool: "no-mistakes axi run --wait", name: "Bash", input: { command: "no-mistakes axi run --intent 'ship it'", run_in_background: true } },
       { rule: "review-page", tool: "review reply", name: "Bash", input: { command: "lavish-axi poll design/design.html" } },
       { rule: "process-kill", tool: "kill <pid>", name: "Bash", input: { command: "pkill -f signal-dev-instance" } },
+      { rule: "script-edit", tool: "the Edit or Write tool", name: "Bash", input: { command: "python3 - <<'EOF'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF" } },
     ];
     for (const c of cases) {
       const decision = await preTool(env, token, c.name, c.input);
@@ -96,6 +97,8 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
     const byPort = await preTool(env, token, "Bash", { command: "kill $(lsof -ti tcp:8081)" });
     expect(byPort).toMatchObject({ permissionDecision: "deny" });
     expect(byPort!.permissionDecisionReason).toContain("record the pid when you start the process");
+    // A script that only reads still runs.
+    expect(await preTool(env, token, "Bash", { command: "python3 - <<'EOF'\nprint(open('package.json').read())\nEOF" })).toBeNull();
   }, 60_000);
 
   test("the daemon down: the hook process still denies (no daemon call needed)", async () => {

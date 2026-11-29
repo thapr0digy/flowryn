@@ -57,6 +57,7 @@ const FEATURE = (name: string) =>
     `FAKE: stage-done --review lavish:${name}/design.html`,
     `FAKE: commit ${name}.txt built`,
     "FAKE: stage-done",
+    "FAKE: stage-done",
     `FAKE: docker-up ${name}-web flowryn-${name}`,
     "FAKE: sleep 1500",
     `FAKE: docker-down ${name}-web`,
@@ -98,7 +99,7 @@ describe("workflow stages and review gates", () => {
       expect(yes).toMatchObject({ prompted: true, ran: true, code: 0 });
       expect(JSON.parse(yes.stdout).data).toMatchObject({ stage: "design", next: "build", channel: "claude-ask" });
 
-      // Build, then QA: the QA stage holds a Docker environment and a browser slot while it runs.
+      // Build, a fresh review session, then QA: the QA stage holds a Docker environment and a browser slot while it runs.
       await f.waitRun(run, (r) => r.stage === "qa" && r.stage_state === "active", "the QA stage");
       const held = rows<{ pool: string }>(f, "SELECT pool FROM pool_leases WHERE run_id = ?1 AND released_at IS NULL ORDER BY pool", run).map((l) => l.pool);
       expect(held).toEqual(["browser", "docker_env", "worker"]);
@@ -128,7 +129,8 @@ describe("workflow stages and review gates", () => {
       expect(rows(f, "SELECT 1 FROM pool_leases WHERE run_id = ?1 AND released_at IS NULL", run)).toEqual([]);
       const events = f.events(run);
       const count = (kind: string) => events.filter((k) => k === kind).length;
-      expect([count("stage.started"), count("stage.done"), count("gate.opened"), count("gate.passed"), count("stage.delivered")]).toEqual([4, 3, 3, 3, 1]);
+      expect([count("stage.started"), count("stage.done"), count("gate.opened"), count("gate.passed"), count("stage.delivered")]).toEqual([5, 4, 3, 3, 1]);
+      expect(count("run.fresh_worker")).toBe(1);
     },
     { timeout: 150_000 },
   );
@@ -146,12 +148,14 @@ describe("workflow stages and review gates", () => {
         "FAKE: stage-done --review lavish:two/design.html",
         "FAKE: commit two.txt first try",
         "FAKE: stage-done",
+        "FAKE: stage-done",
         "FAKE: verb stage done --review lavish:qa/evidence.html",
         "FAKE: qa-page works blocker",
         "FAKE: verb stage done --review lavish:qa/evidence.html",
         "FAKE: qa-page",
         "FAKE: stage-done --review lavish:qa/evidence.html",
         "FAKE: commit two.txt second try",
+        "FAKE: stage-done",
         "FAKE: stage-done",
         "FAKE: qa-page works-with-caveats",
         "FAKE: stage-done --review lavish:qa/evidence.html",
@@ -180,7 +184,7 @@ describe("workflow stages and review gates", () => {
       expect(changes.reply.data).toMatchObject({ state: "changes", to: "build" });
       const steer = one<{ body: string }>(f, "SELECT body FROM messages WHERE run_id = ?1 AND body LIKE '%off-screen%'", run)!;
       expect(steer.body).toContain("Changes requested at the qa review: The button is off-screen on a phone. Back to stage build.");
-      expect(steer.body).toContain("Flowryn stage build (2 of 4");
+      expect(steer.body).toContain("Flowryn stage build (2 of 5");
 
       await f.waitRun(run, (r) => r.stage === "qa" && r.stage_state === "review" && one(f, "SELECT 1 FROM gates WHERE run_id = ?1 AND stage = 'qa' AND state = 'open' AND (SELECT COUNT(*) FROM gates WHERE run_id = ?1 AND stage = 'qa') = 2", run) !== null, "the second QA review");
       expect((await e.approve(task, { gate: "qa" })).ok).toBe(true);
