@@ -25,7 +25,7 @@ Phase of "Flowryn keeps what we learned" (plan p170): ten general leader rules t
 |---|---|---|
 | 1 | Check the cost of a worker's recommended wait, timeout, threshold, default or cap before relaying it; say the cost, disagree when warranted | A relayed recommendation once blocked work for hours (a memory threshold that flipped at exactly its value) |
 | 2 | Name work by feature name; an ID only in parentheses | Bare plan/task IDs mean nothing to the user |
-| 3 | Away under autonomy: never park a worker on a chat question; decide reserved questions after a second look, record why, list them in the return brief; only hands-on items wait | A worker parked on a chat question sits idle until the user returns |
+| 3 | Away under autonomy: never park a worker on a chat question the grant covers; decide it after a second look, record why, list it in the return brief; questions outside the grant, visual changes and hands-on items wait | A worker parked on a chat question sits idle until the user returns |
 | 4 | Answer a q<N> before dismissing its item | Already a hook refusal (`test/unit/dismiss-open-question.test.ts`); the rule says why it is refused |
 | 5 | Review and design pages: Lavish at the keyboard, private claude.ai artifacts while away | A Lavish page on this machine is unreachable from a phone |
 | 6 | Visual UI changes: show the design, wait for the user's go, even under autonomy | The user approves every visual change; `design_gate = "user"` does the same in code |
