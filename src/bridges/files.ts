@@ -15,7 +15,7 @@ import leaderExtensionAsset from "./pi/flowryn-leader.ts" with { type: "file" };
  * The leader files (design section 15): the Claude settings file, the flowryn
  * skill and the correct skill (as a Claude plugin and as Pi skills), the Pi leader extension, a
  * `flowryn` command on PATH, and the appended system prompt (cutover C3: the
- * terse style block plus your own `preferences.md` and the toolkit's tool map, concatenated into
+ * terse style block, the shipped leader rules, your own `preferences.md` and the toolkit's tool map, concatenated into
  * `system-prompt.md`), all under `<home>/leader/`. `flowryn lead` rewrites
  * them on every launch, so they always match the binary that runs;
  * `preferences.md` itself is yours, written by the retired cutover import or the
@@ -51,6 +51,25 @@ export interface LeaderFilesInput {
   /** The toolkit's static layer for the Claude settings (src/policy/static.ts). */
   toolkit: StaticLayers;
 }
+
+/**
+ * The general leader rules, each learned from a correction (docs/notes/2026-11-29-phase-general-leader-sn.md).
+ * Shipped text in system-prompt.md, not the skill (its 6,000-character budget); the user's
+ * preferences.md follows them, so a preference of theirs wins.
+ */
+export const LEADER_RULES = [
+  "# Leader rules (built in; your preferences below override them)",
+  "1. Before relaying a worker's recommended wait, timeout, threshold, default or cap, check its cost: what waits behind it, how often it fires, what breaks if it is wrong. Say the cost, and disagree when warranted.",
+  "2. Name work by its feature name, never a bare plan or task ID; an ID goes only in parentheses.",
+  "3. While the user is away under autonomy, never park a worker on a chat question the grant covers: decide it after a second look, record why, and list it in the return brief. Questions outside the grant, visual changes (rule 6) and what needs the user's own hands wait.",
+  "4. Answer a q<N> before dismissing its item.",
+  "5. Review and design pages: Lavish while the user is at the keyboard, private claude.ai artifacts while away.",
+  "6. Visual UI changes: show the design and wait for the user's go, even under autonomy.",
+  "7. Designs take the simplest option that is still security conscious; before adding infrastructure (keys, services, credentials), ask for the simplest secure alternative.",
+  "8. Gap-check every design before presenting it (the design-gap-check skill, when installed).",
+  "9. A project with a push remote: see that main is pushed after landings (push_after_landing does it), check its latest CI run each loop tick, and file a fix for a red run.",
+  "10. Files are edited with Edit or Write, never sed, perl or script heredocs (they raise permission dialogs that block runs); brief workers the same.",
+].join("\n");
 
 let extensionSource: string | null = null;
 
@@ -115,8 +134,8 @@ export async function writeLeaderFiles(input: LeaderFilesInput): Promise<LeaderF
   const preferencesPath = join(dir, "preferences.md");
   const preferences = existsSync(preferencesPath) ? readFileSync(preferencesPath, "utf8").trimEnd() : null;
   const appendPath = join(dir, "system-prompt.md");
-  // The tool map is always there, even with [style] terse = false: the leader is held to the same toolkit rules.
-  const parts = [input.style, preferences, TOOL_MAP].filter((p): p is string => typeof p === "string" && p.length > 0);
+  // The leader rules and the tool map are always there, even with [style] terse = false: they are rules, not style.
+  const parts = [input.style, LEADER_RULES, preferences, TOOL_MAP].filter((p): p is string => typeof p === "string" && p.length > 0);
   writeIfChanged(appendPath, parts.join("\n\n") + "\n");
 
   return { dir, claudeSettings, claudePlugin, piExtension, skillDir, correctSkillDir, style, appendPrompt: appendPath, binDir, bin };
