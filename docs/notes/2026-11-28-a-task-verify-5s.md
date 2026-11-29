@@ -1,7 +1,6 @@
 # A task verify's lone failing test is rerun alone before it is reported red
 
 - Status: done
-- Open: flowryn's own verify gains nothing yet: its test steps have no `rerun_failed`, and its unit log (~540 KB, a `(pass)` line per test) is past the 256 KiB the parser reads, so it would be refused. Turning it on needs both
 - Config: none new (the step key `rerun_failed`, docs/notes/2026-11-22-phase-flake-earns-a3.md)
 
 A law from the weekly corrections scout (corrections-become-check-i9, corrections m1280 and m1347): verifies v968, v973 and v1111 each went red on one test the leader then had to run alone by hand to show it was load. Flakes earn one rerun (docs/notes/2026-11-22-phase-flake-earns-a3.md) gave that rerun to landing batches only. A task's own `flowryn verify` now earns the same one, with the same parser (`failedTests`), `FLAKE_PASSES`, weekly rule, `flaky_tests` rows, fix task and events. The AGENTS.md prose "rerun it alone before you debug it" is replaced by this check.
@@ -18,6 +17,10 @@ A law from the weekly corrections scout (corrections-become-check-i9, correction
 
 The router now also reads passed verifications whose steps carry `rerun`, so a green rerun is judged. Every other passed verify is still never routed.
 
+## Long logs
+
+`failuresOf` scans the failed step's whole log, streaming (a-task-verify-qq): 64 KiB at a time, each chunk's lines sanitised together, a line carried across chunks cut to its first 4,096 characters (the name patterns read a line's head; an `Unhandled error` or `[build failed]` past that on such a line is missed, which bun and Go never print). Each line is redacted on its own before it is parsed: redacting a whole chunk let a lone PEM marker in a failing assertion's output blank the lines around it, a `(fail)` line included, and that test dropped out of the rerun. A secret is removed before any name is captured or cut to length, so no part of it reaches `flake.tests`. Memory is one chunk and one line, whatever the log's size; the parser stops at the first line that rules a rerun out or once past `MAX_TARGETS`/`MAX_TESTS`. `FAILURE_LOG_BYTES` (16 MiB) caps the scan's time: a longer log earns no rerun. Flowryn's own logs (unit ~550 KB, integration up to ~1.4 MB, a `(pass)` line per test) are read whole, so an early failure is never missed and the summary bun repeats is still not attributed to the last file. Before, only logs up to 256 KiB were read and Flowryn's own verify was refused (`verify.flake_refused`).
+
 ## Why this shape
 
 - **The router, not the runner.** Routing a red leader verify already lives in one place; the rerun is one more rule there, before the send-back. The runner only learns which request is a rerun, as for a batch.
@@ -27,3 +30,5 @@ The router now also reads passed verifications whose steps carry `rerun`, so a g
 ## Tests
 
 `test/unit/verify-route.test.ts`, "a task verify's flake rerun": the law case (a red leader verify on one bun test file queues a rerun instead of a send-back, and admission narrows the step); green (verify.flake, flaky_tests row, one fix task, no send-back, judged once); red (verify.flake_rerun_failed, sent back from the rerun, no second rerun); and no rerun for a log naming no test or a step without `rerun_failed`. The law case fails at c4bf23c (the red is sent back: the run is `running`) and passes at HEAD.
+
+`test/unit/flake.test.ts`: a log past 256 KiB is scanned whole (an early Go failure and a 300 KiB line), a log past `FAILURE_LOG_BYTES` earns none, and a v1685-shaped bun log (~550 KB of `(pass)` lines, one failure inline and again in the summary) yields exactly that one test. Both rows fail at 1d2d1f6 and pass at HEAD. A lone PEM marker in a failing assertion's output (an END before a `(fail)` line, a BEGIN after a file header) hides none of the failures around it, and a secret in a test name is redacted (two names that differ only by a secret count once).

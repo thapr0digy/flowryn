@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../../src/config/config.ts";
 import { verifyConfig } from "../../src/verify/config.ts";
-import { failedTests, failuresOf, MAX_TARGETS, rerunCommand, withRerun, type FlakeRerun } from "../../src/verify/flake.ts";
+import { FAILURE_LOG_BYTES, failedTests, failuresOf, MAX_TARGETS, rerunCommand, withRerun, type FlakeRerun } from "../../src/verify/flake.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { initialSteps, repeatedCommand } from "../../src/verify/runner.ts";
 import type { Verification } from "../../src/verify/store.ts";
@@ -55,7 +55,7 @@ describe("the failing tests a log names", () => {
     expect(failedTests(log)).toEqual({ targets: ["test/unit/a.test.ts", "test/integration/b.test.ts"], tests: ["test/unit/a.test.ts > a > races", "test/integration/b.test.ts > b > breaks"] });
   });
 
-  test("a step log longer than what is read earns no rerun: an early failure there would go unread", () => {
+  test("a step log is scanned whole, past 256 KiB, an early failure and an overlong line included; past FAILURE_LOG_BYTES it earns no rerun", () => {
     const dir = mkdtempSync(join(tmpdir(), "fl-flake-"));
     try {
       const tail = "--- FAIL: TestX (0.00s)\nFAIL\texample.com/app/pkg/b\t0.01s\n";
@@ -64,7 +64,77 @@ describe("the failing tests a log names", () => {
       const v = { dir } as Verification;
       expect(failuresOf(v, step)).toEqual({ targets: ["example.com/app/pkg/b"], tests: ["example.com/app/pkg/b TestX"] });
       writeFileSync(join(dir, step.log), `FAIL\texample.com/app/pkg/a\t0.01s\n${"x".repeat(300 * 1024)}\n${tail}`);
+      expect(failuresOf(v, step)).toEqual({ targets: ["example.com/app/pkg/a", "example.com/app/pkg/b"], tests: ["example.com/app/pkg/a", "example.com/app/pkg/b TestX"] });
+      writeFileSync(join(dir, step.log), `FAIL\texample.com/app/pkg/a\t0.01s\n${"x\n".repeat(FAILURE_LOG_BYTES / 2)}${tail}`);
       expect(failuresOf(v, step)).toBeNull();
+      expect(failuresOf({ dir: join(dir, "gone") } as Verification, step)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a lone PEM marker in a failing assertion's output hides no failure; a secret in a name is redacted, even one a name's length cut would split", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fl-flake-"));
+    try {
+      const step = { ...initialSteps(["bun run test:unit"])[0]! };
+      const log = [
+        "test/unit/a.test.ts:",
+        "(fail) a > before the end marker [1.00ms]",
+        'Received: "...\\n-----END RSA PRIVATE KEY-----"',
+        "test/unit/redact.test.ts:",
+        'Received: "-----BEGIN RSA PRIVATE KEY-----\\nMIIE..."',
+        "(fail) redact > a lone begin marker [2.00ms]",
+        "test/unit/c.test.ts:",
+        "(fail) c > sends ghp_abcdefghijklmnopqrstuvwxyz0123 [3.00ms]",
+        "(fail) c > sends ghp_ZYXWVUTSRQPONMLKJIHGFEDCBA9876 [3.00ms]",
+        `(fail) c > ${"l".repeat(170)} ghp_abcdefghijklmnopqrstuvwxyz0123456789 [4.00ms]`,
+      ].join("\n");
+      writeFileSync(join(dir, step.log), log);
+      expect(failuresOf({ dir } as Verification, step)).toEqual({
+        targets: ["test/unit/a.test.ts", "test/unit/redact.test.ts", "test/unit/c.test.ts"],
+        tests: ["test/unit/a.test.ts > a > before the end marker", "test/unit/redact.test.ts > redact > a lone begin marker", "test/unit/c.test.ts > c > sends [redacted]", `test/unit/c.test.ts > c > ${"l".repeat(170)} [redacted]`],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("bun: a v1685-shaped log (~550 KB of (pass) lines, one failure inline and in the summary) yields exactly that one test", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fl-flake-"));
+    try {
+      const step = { ...initialSteps(["bun run test:integration"])[0]! };
+      const passes = Array.from({ length: 4000 }, (_, i) => `test/integration/f${i % 90}.test.ts:\n(pass) group ${i} > does its thing, with a longer name like the real ones — ü [${i}.25ms]\n`).join("\n");
+      const failure = "(fail) the same resume request twice > concurrent, and replayed after a restart, it starts exactly one worker";
+      const log = [
+        "$ bun test --parallel=8 --timeout=30000 test/integration",
+        "bun test v1.4.4 (5d9cc0f4f) 8x PARALLEL",
+        "",
+        passes,
+        "test/integration/operations.test.ts:",
+        "457 |   throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);",
+        "                  ^",
+        "error: timed out after 15000 ms waiting for the restarted daemon to reattach the worker",
+        "      at waitUntil (test/helpers/harness.ts:457:13)",
+        `${failure} [16945.41ms]`,
+        "",
+        passes,
+        "test/integration/pane-shell.test.ts:",
+        "(pass) a launch whose harness never appears fails naming the pane's last lines [4264.45ms]",
+        "",
+        "1 tests failed:",
+        `${failure} [16945.41ms]`,
+        "",
+        " 577 pass",
+        " 1 fail",
+        "Ran 578 tests across 96 files. [260.32s]",
+        'error: script "test:integration" exited with code 1',
+      ].join("\n");
+      expect(log.length).toBeGreaterThan(512 * 1024);
+      writeFileSync(join(dir, step.log), log);
+      expect(failuresOf({ dir } as Verification, step)).toEqual({
+        targets: ["test/integration/operations.test.ts"],
+        tests: ["test/integration/operations.test.ts > the same resume request twice > concurrent, and replayed after a restart, it starts exactly one worker"],
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
