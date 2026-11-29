@@ -95,11 +95,6 @@ export const DESIGN_GATE_USER = "user";
 export const DESIGN_GATE_REVIEW = "review";
 export type DesignGate = typeof DESIGN_GATE_USER | typeof DESIGN_GATE_REVIEW;
 
-/** What to paste for a bun project, shown when a project has no verify steps. */
-export function verifySnippet(projectId: string): string {
-  return `[projects.${projectId}]\nverify = ["bun install --frozen-lockfile", ["bun run typecheck", "npx oxlint", "bun run build"], "bun test"]`;
-}
-
 function projectTable(config: FlowrynConfig, projectId: string): Record<string, unknown> {
   const projects = table(config.extra.projects, "[projects]");
   return table(projects[projectId], `[projects.${projectId}]`);

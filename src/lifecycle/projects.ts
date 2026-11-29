@@ -10,7 +10,8 @@ import type { FlowrynConfig } from "../config/config.ts";
 import { lensFor, projectScopeById, requireInScope } from "../leader/scope.ts";
 import { normalizeRemote } from "../config/accounts.ts";
 import { relinkWorktrees } from "./relink.ts";
-import { landingMode } from "../verify/config.ts";
+import { landingMode, verifyConfig } from "../verify/config.ts";
+import { suggestProjectVerify } from "../verify/recommended.ts";
 
 export const DELIVERY_MODES = ["no-mistakes", "direct-PR", "local-only"] as const;
 export const HARNESSES = ["claude", "pi"] as const;
@@ -223,6 +224,14 @@ const projectAdd: VerbSpec = {
     insertProject(ctx.db, row);
     // A scoped leader registers only its own scope's projects; refusing rolls the insert back.
     requireInScope(ctx.config(), ctx.caller, projectScopeById(ctx.db, ctx.config(), id), `project ${id}`);
+    // A code project with no verify steps yet gets the lean block for its stack; config.toml stays the user's to edit.
+    if (kind === "code" && !verifyConfig(ctx.config(), id)) {
+      const suggestion = suggestProjectVerify(row);
+      return {
+        data: { project: projectView(row), stack: suggestion.stacks.join(", ") || "unknown", verify_suggestion: suggestion.toml },
+        hints: ["add verify_suggestion to config.toml, then reload: flowryn daemon restart", `flowryn project set ${id} --mode <mode>`],
+      };
+    }
     return { data: { project: projectView(row) }, hints: ["flowryn project list", `flowryn project set ${id} --mode <mode>`] };
   },
 };

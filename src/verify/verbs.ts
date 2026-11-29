@@ -13,7 +13,8 @@ import { isForgeOutage, noteForgeDown } from "../reconcile/forge-health.ts";
 import { capacityConfig } from "../config/workflows.ts";
 import type { HostVerdict } from "../sched/host.ts";
 import { tx } from "../db/db.ts";
-import { verifyConfig, verifySnippet, type VerifyConfig } from "./config.ts";
+import { verifyConfig, type VerifyConfig } from "./config.ts";
+import { suggestProjectVerify } from "./recommended.ts";
 import { LandingBatches } from "./landing-batch.ts";
 import { lineOps } from "./landing-queue.ts";
 import { verifyPolicyId } from "./policy.ts";
@@ -168,7 +169,7 @@ const verifyStart: VerbSpec = {
     const target = resolveTarget(ctx.db, stringArg(args, "target")!, stringArg(args, "project"), github.web_url);
     const config = verifyConfig(ctx.config(), target.project.id);
     if (!config) {
-      throw new FlowrynError("not_configured", `project ${target.project.id} has no verify steps; add them to config.toml:\n${verifySnippet(target.project.id)}`, "then reload the config: flowryn daemon restart, or send flowrynd SIGHUP");
+      throw new FlowrynError("not_configured", `project ${target.project.id} has no verify steps; add them to config.toml:\n${suggestProjectVerify(target.project).toml}`, "then reload the config: flowryn daemon restart, or send flowrynd SIGHUP");
     }
     // Local-only work: the worktree HEAD, the head its merge would land; there is no PR to read.
     if (!target.ref) {

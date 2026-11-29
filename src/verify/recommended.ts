@@ -1,9 +1,14 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
 /**
- * The recommended `[projects.flowryn] verify` block for this repository
- * (docs/notes/2026-11-08-adopt-the-parallel-vi.md). Pure data: the note prints
- * it, and test/unit/verify-recommended.test.ts checks the note against it and
- * the contract checks' globs against the code they gate. The leader applies it
- * to config.toml; nothing reads it at runtime.
+ * Recommended verify steps. First, the `[projects.flowryn] verify` block for this
+ * repository (docs/notes/2026-11-08-adopt-the-parallel-vi.md): pure data the note
+ * prints, and test/unit/verify-recommended.test.ts checks the note against it and
+ * the contract checks' globs against the code they gate. Second, the lean block
+ * `project add` and `flowryn verify` suggest for any repository by its stack
+ * (suggestVerify, docs/notes/2026-11-29-phase-lean-verify-rs.md). The leader
+ * applies either to config.toml; neither runs on its own.
  */
 
 /**
@@ -50,4 +55,146 @@ export function recommendedVerifyToml(jobs = VERIFY_TEST_JOBS): string {
     'verify_binary = "dist/flowryn"',
     `verify_timeout_min = ${VERIFY_TIMEOUT_MIN}`,
   ].join("\n");
+}
+
+/** What suggestVerify reads of a checkout, by paths relative to its top level: a file's text (null: none), and whether a binary is on PATH. */
+export interface RepoProbe {
+  read(path: string): string | null;
+  which(binary: string): string | null;
+}
+
+/** A probe of the checkout at `root` and of the daemon's PATH. */
+export function checkoutProbe(root: string, which: (binary: string) => string | null = (binary) => Bun.which(binary)): RepoProbe {
+  return {
+    read(path) {
+      const file = join(root, path);
+      return existsSync(file) ? readFileSync(file, "utf8") : null;
+    },
+    which,
+  };
+}
+
+/** The ref a suggested step diffs against: origin's copy of the default branch, or the local branch for a project with no remote. */
+export function verifyBase(project: { repo_url: string; default_branch: string }): string {
+  return project.repo_url ? `origin/${project.default_branch}` : project.default_branch;
+}
+
+type SuggestedStep = string | { run: string; when_changed: string[] };
+
+interface PackageManager {
+  name: string;
+  lockfiles: string[];
+  install: string;
+  run: string;
+}
+
+/** By lockfile, so the install the suggestion names is the one the repository pins. */
+const PACKAGE_MANAGERS: PackageManager[] = [
+  { name: "bun", lockfiles: ["bun.lock", "bun.lockb"], install: "bun install --frozen-lockfile", run: "bun run" },
+  { name: "pnpm", lockfiles: ["pnpm-lock.yaml"], install: "pnpm install --frozen-lockfile", run: "pnpm run" },
+  { name: "yarn", lockfiles: ["yarn.lock"], install: "yarn install --frozen-lockfile", run: "yarn run" },
+  { name: "npm", lockfiles: ["package-lock.json"], install: "npm ci", run: "npm run" },
+];
+
+/** Folders that hold a separate web front end, checked only when a file in them changed. */
+export const UI_DIRS = ["ui", "web", "frontend"] as const;
+
+/** package.json scripts a suggestion runs, in order, when the repository defines them: a format check, then the build-time checks. */
+const FORMAT_SCRIPTS = ["format:check", "fmt:check"];
+const CHECK_SCRIPTS = ["typecheck", "lint", "build"];
+
+const GO_GLOBS = ["**/*.go"];
+
+/** The Go files the change adds or modifies against `base`. */
+const changedGo = (base: string) => `git diff --name-only --diff-filter=d ${base}...HEAD -- '*.go'`;
+
+interface JsProject {
+  manager: PackageManager;
+  scripts: Set<string>;
+}
+
+/** The package in `dir` ("" for the top level), when it has a package.json and a lockfile that names its manager. */
+function jsProject(probe: RepoProbe, dir: string): JsProject | null {
+  const at = (file: string) => (dir ? `${dir}/${file}` : file);
+  const manifest = probe.read(at("package.json"));
+  if (manifest === null) return null;
+  const manager = PACKAGE_MANAGERS.find((m) => m.lockfiles.some((lockfile) => probe.read(at(lockfile)) !== null));
+  if (!manager) return null;
+  let scripts: unknown;
+  try {
+    scripts = (JSON.parse(manifest) as { scripts?: unknown }).scripts;
+  } catch {
+    scripts = undefined;
+  }
+  return { manager, scripts: new Set(typeof scripts === "object" && scripts !== null ? Object.keys(scripts) : []) };
+}
+
+export interface VerifySuggestion {
+  /** The stacks found, such as ["go", "bun (ui)"]; empty: none known. */
+  stacks: string[];
+  /** The `[projects.<id>]` block to paste into config.toml, with a comment line for each thing it could not suggest. */
+  toml: string;
+}
+
+/**
+ * A lean verify block for the repository `probe` reads (docs/notes/2026-11-29-phase-lean-verify-rs.md):
+ * format check, gitleaks over the commits since `base`, build, only the tests the change touches,
+ * and a UI build only when the UI folder changed. Never a full test suite.
+ */
+export function suggestVerify(projectId: string, base: string, probe: RepoProbe): VerifySuggestion {
+  const stacks: string[] = [];
+  const comments: string[] = [];
+  const setup: string[] = [];
+  const checks: SuggestedStep[] = [];
+  const tests: SuggestedStep[] = [];
+  const ui: SuggestedStep[] = [];
+
+  if (probe.read("go.mod") !== null) {
+    stacks.push("go");
+    checks.push({ run: `out=$(gofmt -l $(${changedGo(base)})); [ -z "$out" ] || { echo "not gofmt-formatted: $out"; exit 1; }`, when_changed: GO_GLOBS });
+    checks.push("go build ./...");
+    tests.push({ run: `pkgs=$(${changedGo(base)} | sed -e 's|/[^/]*$||' -e 's|^[^/]*\\.go$|.|' | sort -u | sed 's|^|./|'); [ -z "$pkgs" ] || go test $pkgs`, when_changed: GO_GLOBS });
+  }
+
+  const js = jsProject(probe, "");
+  if (js) {
+    stacks.push(js.manager.name);
+    setup.push(js.manager.install);
+    const format = FORMAT_SCRIPTS.find((script) => js.scripts.has(script));
+    const scripts = [...(format ? [format] : []), ...CHECK_SCRIPTS.filter((script) => js.scripts.has(script))];
+    checks.push(...scripts.map((script) => `${js.manager.run} ${script}`));
+    if (!format) comments.push(`# package.json has no ${FORMAT_SCRIPTS.join(" or ")} script: add your format check`);
+    if (js.manager.name === "bun") tests.push(`bun test --changed=${base}`);
+    else comments.push(`# ${js.manager.name} has no built-in changed-only test run: add one that runs only the tests the change touches (never the full suite)`);
+  }
+
+  for (const dir of UI_DIRS) {
+    const app = jsProject(probe, dir);
+    const build = app && ["build", "typecheck"].find((script) => app.scripts.has(script));
+    if (!app || !build) continue;
+    stacks.push(`${app.manager.name} (${dir})`);
+    ui.push({ run: `cd ${dir} && ${app.manager.install} && ${app.manager.run} ${build}`, when_changed: [`${dir}/**`] });
+  }
+
+  if (stacks.length === 0) comments.push("# no known stack (go.mod, or package.json with a lockfile): add its format check, build and the tests the change touches");
+  if (!probe.which("gitleaks")) comments.push("# gitleaks is not on PATH: install it (brew install gitleaks), or its step fails every verify");
+  checks.push(`gitleaks git --redact --no-banner --log-opts=${base}..HEAD`);
+
+  const items: (SuggestedStep | SuggestedStep[])[] = [...setup, checks.length === 1 ? checks[0]! : checks, ...tests, ...ui];
+  return { stacks, toml: [`[projects.${projectId}]`, ...comments, "verify = [", ...items.flatMap(tomlItem), "]"].join("\n") };
+}
+
+/** The suggestion for a registered project's checkout, as `project add` and `flowryn verify` show it. */
+export function suggestProjectVerify(project: { id: string; path: string; repo_url: string; default_branch: string }): VerifySuggestion {
+  return suggestVerify(project.id, verifyBase(project), checkoutProbe(project.path));
+}
+
+function tomlStep(step: SuggestedStep): string {
+  if (typeof step === "string") return quote(step);
+  return `{ run = ${quote(step.run)}, when_changed = [${step.when_changed.map(quote).join(", ")}] }`;
+}
+
+function tomlItem(item: SuggestedStep | SuggestedStep[]): string[] {
+  if (!Array.isArray(item)) return [`  ${tomlStep(item)},`];
+  return ["  [", ...item.map((step) => `    ${tomlStep(step)},`), "  ],"];
 }
