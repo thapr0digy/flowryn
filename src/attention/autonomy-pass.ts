@@ -129,12 +129,12 @@ export interface GateFacts {
   current: boolean;
   /** The gate's stage is a flowryn-design one: it owes a pinned build spec. */
   designStage: boolean;
-  /** A design review of a `design_gate = "user"` project: only the user passes it. */
+  /** A design review the user keeps (designGateIsUsers): only the user passes it. */
   usersDesign: boolean;
 }
 
 /** Why a user-kept design review is parked: the item tells the leader to show the user the page. */
-export const USERS_DESIGN_WHY = 'design_gate = "user": show the user the page (a private artifact while away); only they pass it';
+export const USERS_DESIGN_WHY = "the user's design review (design_gate): show the user the page (a private artifact while away); only they pass it";
 
 export type GateVerdict = { action: "pass" } | { action: "park"; why: string } | { action: "skip"; why: string };
 

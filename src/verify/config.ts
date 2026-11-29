@@ -89,8 +89,11 @@ const KNOWN = new Set(["verify", "verify_binary", "verify_timeout_min", "verify_
 /** `gate_pass`'s one value: the daemon passes a design or QA review gate on objective evidence. */
 export const GATE_PASS_EVIDENCE = "evidence";
 
-/** `design_gate`'s one value: every design review gate waits for the user, even under unattended mode. */
+/** `design_gate = "user"`: every design review gate waits for the user, even under unattended mode. */
 export const DESIGN_GATE_USER = "user";
+/** `design_gate = "review"`: design review gates pass as other review gates do, even in a workflow with a visual QA stage. */
+export const DESIGN_GATE_REVIEW = "review";
+export type DesignGate = typeof DESIGN_GATE_USER | typeof DESIGN_GATE_REVIEW;
 
 /** What to paste for a bun project, shown when a project has no verify steps. */
 export function verifySnippet(projectId: string): string {
@@ -213,7 +216,9 @@ export function verifyConfig(config: FlowrynConfig, projectId: string): VerifyCo
   if (raw.auto_merge !== undefined && typeof raw.auto_merge !== "boolean") throw new FlowrynError("config_invalid", `${where} auto_merge must be true or false`);
   if (raw.auto_verify !== undefined && typeof raw.auto_verify !== "boolean") throw new FlowrynError("config_invalid", `${where} auto_verify must be true or false`);
   if (raw.gate_pass !== undefined && raw.gate_pass !== GATE_PASS_EVIDENCE) throw new FlowrynError("config_invalid", `${where} gate_pass must be "${GATE_PASS_EVIDENCE}" (or unset: every review gate waits for you)`);
-  if (raw.design_gate !== undefined && raw.design_gate !== DESIGN_GATE_USER) throw new FlowrynError("config_invalid", `${where} design_gate must be "${DESIGN_GATE_USER}" (or unset: design gates pass as review gates do)`);
+  if (raw.design_gate !== undefined && raw.design_gate !== DESIGN_GATE_USER && raw.design_gate !== DESIGN_GATE_REVIEW) {
+    throw new FlowrynError("config_invalid", `${where} design_gate must be "${DESIGN_GATE_USER}" or "${DESIGN_GATE_REVIEW}" (or unset: "${DESIGN_GATE_USER}" in a workflow with a visual QA stage, else "${DESIGN_GATE_REVIEW}")`);
+  }
   if (raw.landing !== undefined && !LANDING_MODES.includes(raw.landing as LandingMode)) throw new FlowrynError("config_invalid", `${where} landing must be "queue", "batch" or "manual"`);
   if (raw.light_verify !== undefined && raw.landing !== "batch") throw new FlowrynError("config_invalid", `${where} light_verify is the light check of landing = "batch"; set landing = "batch" or remove it`);
   if (raw.landing_train_depth !== undefined) checkTrainDepth(raw.landing_train_depth, where);
@@ -297,16 +302,19 @@ export function gatePassOnEvidence(config: FlowrynConfig, projectId: string): bo
 }
 
 /**
- * `[projects.<id>] design_gate = "user"` (docs/notes/2026-11-23-phase-gates-pass-8f.md): the
+ * `[projects.<id>] design_gate` (docs/notes/2026-11-23-phase-gates-pass-8f.md): "user" has the
  * project's design review gates pass only on a human channel, even under unattended mode, the
- * away validator or `gate_pass = "evidence"` (src/policy/gates.ts). Read on its own, so a
- * mistake elsewhere in the table never turns it off: the rule fails closed. Never throws.
+ * away validator or `gate_pass = "evidence"` (src/policy/gates.ts); "review" passes them as other
+ * review gates; null when unset or unreadable, and the run's workflow decides (designGateIsUsers,
+ * docs/notes/2026-11-28-phase-tuned-defaults-5w.md). Read on its own, so a mistake elsewhere in
+ * the table never turns it off: the rule fails closed. Never throws.
  */
-export function designGateForUser(config: FlowrynConfig, projectId: string): boolean {
+export function designGateSetting(config: FlowrynConfig, projectId: string): DesignGate | null {
   try {
-    return projectTable(config, projectId).design_gate === DESIGN_GATE_USER;
+    const raw = projectTable(config, projectId).design_gate;
+    return raw === DESIGN_GATE_USER || raw === DESIGN_GATE_REVIEW ? raw : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -333,12 +341,14 @@ export function autoMergeEnabled(config: FlowrynConfig, projectId: string, proje
  * `[projects.<id>] landing` (docs/notes/2026-10-30-landing-queue-the-65.md):
  * "queue" has the daemon land the project's approved and routine work one at a
  * time, merging its base into each first (src/verify/landing-queue.ts);
- * "manual" leaves landing to the merge verb. Unset, a local-only project with
- * verify steps queues (docs/notes/2026-11-15-local-only-auto-x9.md) and any
- * other project is manual. "batch" (docs/notes/2026-11-21-landing-batches-one-27.md)
+ * "manual" leaves landing to the merge verb. "batch" (docs/notes/2026-11-21-landing-batches-one-27.md)
  * lands a local-only project's ready branches together, one verify per batch
  * (src/verify/landing-batch.ts); it is a queue too, so every "does this project
- * queue" check holds for it. `deliveryMode` is the project's (or the run's)
+ * queue" check holds for it. Unset, a local-only project with verify steps
+ * batches (docs/notes/2026-11-28-phase-tuned-defaults-5w.md: one verify for
+ * several ready branches) and any other project is manual: batches are
+ * local-only, and with no steps there is nothing to verify a batch or a queue
+ * entry with. `deliveryMode` is the project's (or the run's)
  * delivery mode; null reads the config alone. Throws config_invalid like
  * verifyConfig (a queue is refused without verify steps), and for "batch" on a
  * project known not to be local-only.
@@ -346,7 +356,7 @@ export function autoMergeEnabled(config: FlowrynConfig, projectId: string, proje
 export function landingMode(config: FlowrynConfig, projectId: string, deliveryMode: string | null): LandingMode {
   if (!verifyConfig(config, projectId)) return "manual";
   const written = projectTable(config, projectId).landing;
-  if (written === undefined) return deliveryMode === "local-only" ? "queue" : "manual";
+  if (written === undefined) return deliveryMode === "local-only" ? "batch" : "manual";
   if (written === "batch") {
     if (deliveryMode !== null && deliveryMode !== "local-only") throw new FlowrynError("config_invalid", `[projects.${projectId}] landing = "batch" is for local-only projects; this one delivers ${deliveryMode}`);
     return "batch";
@@ -409,8 +419,10 @@ export function landingBatched(config: FlowrynConfig, projectId: string, deliver
 /** Times one landing entry (or batch) is rebuilt on a base that moved under it before it is held. */
 export const MAX_INTEGRATIONS = 3;
 
-/** The most branches one landing batch takes, and `batch_max`'s default and upper bound. */
+/** The most branches one landing batch takes: `batch_max`'s upper bound. */
 export const MAX_BATCH = 8;
+/** `batch_max` when unset: a failing batch of 4 bisects in two rounds, and one bad branch holds back at most 3 others. */
+export const DEFAULT_BATCH_MAX = 4;
 
 function checkBatchMax(value: unknown, where: string): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > MAX_BATCH) {
@@ -446,14 +458,14 @@ export function pushAfterLanding(config: FlowrynConfig, projectId: string): stri
 
 /**
  * `[projects.<id>] batch_max` (docs/notes/2026-11-21-landing-batches-one-27.md): the most branches
- * one landing batch of the project takes, MAX_BATCH when unset. Never throws: an invalid table was
+ * one landing batch of the project takes, DEFAULT_BATCH_MAX when unset. Never throws: an invalid table was
  * refused by the daemon, and no batch forms on it.
  */
 export function batchMax(config: FlowrynConfig, projectId: string): number {
   try {
     const raw = projectTable(config, projectId).batch_max;
-    return raw === undefined ? MAX_BATCH : checkBatchMax(raw, `[projects.${projectId}]`);
+    return raw === undefined ? DEFAULT_BATCH_MAX : checkBatchMax(raw, `[projects.${projectId}]`);
   } catch {
-    return MAX_BATCH;
+    return DEFAULT_BATCH_MAX;
   }
 }

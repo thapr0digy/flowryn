@@ -17,7 +17,7 @@ import type { GateRow } from "../../src/lifecycle/stages.ts";
 import type { Channel } from "../../src/policy/approvals.ts";
 import { designGateIsUsers, recordGatePass, type GateApproval } from "../../src/policy/gates.ts";
 import { DESIGN_TEMPLATE, DESIGN_PLACEHOLDERS } from "../../src/skills/design-template.ts";
-import { designGateForUser, verifyConfig } from "../../src/verify/config.ts";
+import { designGateSetting, verifyConfig } from "../../src/verify/config.ts";
 import { cleanGapCheck } from "../helpers/design-page.ts";
 import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
 
@@ -31,6 +31,8 @@ import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
 const HEAD = "c".repeat(40);
 const HOUR = 3_600_000;
 const USERS = '[projects.web]\nverify = ["true"]\ndesign_gate = "user"\n';
+const REVIEWS = '[projects.web]\nverify = ["true"]\ndesign_gate = "review"\n';
+const PLAIN = '[projects.web]\nverify = ["true"]\n';
 
 let h: TestHome;
 let db: Db;
@@ -48,13 +50,13 @@ function designPage(): string {
   return page;
 }
 
-/** A feature run at its open review gate of `stage`, on a home whose config carries `extra`. */
-function setup(extra: string, stage = "design", openedAt = Date.now() - 4 * HOUR): void {
+/** A run of `workflow` at its open review gate of `stage`, on a home whose config carries `extra`. */
+function setup(extra: string, stage = "design", openedAt = Date.now() - 4 * HOUR, workflow = "feature-ui"): void {
   h = makeHome({ extraConfig: extra });
   ({ runId, taskId } = seedRun(h));
   db = h.db();
-  db.query("UPDATE runs SET workflow = 'feature-ui', stage = ?2, stage_state = 'review' WHERE id = ?1").run(runId, stage);
-  db.query("UPDATE task_policy SET workflow = 'feature-ui' WHERE task_id = ?1").run(taskId);
+  db.query("UPDATE runs SET workflow = ?3, stage = ?2, stage_state = 'review' WHERE id = ?1").run(runId, stage, workflow);
+  db.query("UPDATE task_policy SET workflow = ?2 WHERE task_id = ?1").run(taskId, workflow);
   const dir = join(h.dataDir, taskId, stage);
   mkdirSync(dir, { recursive: true });
   const page = join(dir, `${stage}.html`);
@@ -95,17 +97,49 @@ const PASS = { verdict: "pass", findings: [], questions: [] };
 const claude = (obj: unknown) => async () => ({ code: 0, stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, result: JSON.stringify(obj), total_cost_usd: 0.04 }), stderr: "", timedOut: false, aborted: false, spawnError: null, truncated: false }) as never;
 
 describe('[projects.<id>] design_gate = "user"', () => {
-  test('"user" is the one value; unset is off; anything else is refused', () => {
-    expect(designGateForUser(parseConfig(USERS, "/tmp/h"), "web")).toBe(true);
-    expect(designGateForUser(parseConfig('[projects.web]\nverify = ["true"]\n', "/tmp/h"), "web")).toBe(false);
-    expect(designGateForUser(parseConfig(USERS, "/tmp/h"), "api")).toBe(false);
-    expect(() => verifyConfig(parseConfig('[projects.web]\nverify = ["true"]\ndesign_gate = "leader"\n', "/tmp/h"), "web")).toThrow(/design_gate must be "user"/);
+  test('"user" and "review" are its values; unset reads null (the workflow decides); anything else is refused', () => {
+    expect(designGateSetting(parseConfig(USERS, "/tmp/h"), "web")).toBe("user");
+    expect(designGateSetting(parseConfig(REVIEWS, "/tmp/h"), "web")).toBe("review");
+    expect(designGateSetting(parseConfig('[projects.web]\nverify = ["true"]\n', "/tmp/h"), "web")).toBeNull();
+    expect(designGateSetting(parseConfig(USERS, "/tmp/h"), "api")).toBeNull();
+    expect(() => verifyConfig(parseConfig('[projects.web]\nverify = ["true"]\ndesign_gate = "leader"\n', "/tmp/h"), "web")).toThrow(/design_gate must be "user" or "review"/);
   });
 
   test("assumption: a mistake elsewhere in the project's table never turns the rule off (it fails closed)", () => {
     const broken = parseConfig('[projects.web]\nverify = ["true"]\ndesign_gate = "user"\nnot_a_setting = 1\n', "/tmp/h");
     expect(() => verifyConfig(broken, "web")).toThrow(/not a known setting/);
-    expect(designGateForUser(broken, "web")).toBe(true);
+    expect(designGateSetting(broken, "web")).toBe("user");
+  });
+});
+
+describe("the default (docs/notes/2026-11-28-phase-tuned-defaults-5w.md)", () => {
+  const isUsers = () => designGateIsUsers(db, config(), getRunWithPolicy(db, runId)!, gate());
+
+  test("unset, a workflow with a visual QA stage keeps its design review for the user", () => {
+    setup(PLAIN);
+    expect(isUsers()).toBe(true);
+    const error = thrown(() => pass({ channel: "autonomous", actor: "daemon", head: HEAD, config: config() }));
+    expect(error.code).toBe("approval_required");
+    expect(error.message).toContain('its workflow has a visual QA stage; [projects.web] design_gate = "review" opts out');
+  });
+
+  test("unset, a workflow without a visual QA stage passes its design review as other review gates", () => {
+    setup(PLAIN, "design", Date.now() - 4 * HOUR, "feature");
+    expect(isUsers()).toBe(false);
+  });
+
+  test('an explicit value overrides the workflow: "review" opts a visual workflow out, "user" opts any in', () => {
+    setup(REVIEWS);
+    expect(isUsers()).toBe(false);
+    db.close();
+    h.cleanup();
+    setup(USERS, "design", Date.now() - 4 * HOUR, "feature");
+    expect(isUsers()).toBe(true);
+  });
+
+  test("assumption: an unreadable value falls back to the default, so a visual workflow stays the user's", () => {
+    setup('[projects.web]\nverify = ["true"]\ndesign_gate = "leader"\n');
+    expect(isUsers()).toBe(true);
   });
 });
 
@@ -138,12 +172,12 @@ describe("the gate pass itself", () => {
     }
   });
 
-  test("only design reviews: a QA review, or a design review of a project without the setting, is not this rule's", () => {
+  test('only design reviews: a QA review, or a design review of a design_gate = "review" project, is not this rule\'s', () => {
     setup(USERS, "qa");
     expect(designGateIsUsers(db, config(), getRunWithPolicy(db, runId)!, gate())).toBe(false);
     db.close();
     h.cleanup();
-    setup('[projects.web]\nverify = ["true"]\n');
+    setup(REVIEWS);
     expect(designGateIsUsers(db, config(), getRunWithPolicy(db, runId)!, gate())).toBe(false);
     expect(pass({ channel: "autonomous", actor: "daemon", head: HEAD, config: config() }).channel).toBe("autonomous");
   });
@@ -181,8 +215,8 @@ describe("the daemon's passes leave a user-kept design review open", () => {
     expect(gate().state).toBe("open");
   });
 
-  test("assumption: without the setting the same validator does start a round (the test above is not vacuous)", async () => {
-    setup('[projects.web]\nverify = ["true"]\n\n[decisions]\ndefault_gates = ["design"]\ndefault_after_h = 1\n');
+  test('assumption: with design_gate = "review" the same validator does start a round (the test above is not vacuous)', async () => {
+    setup(`${REVIEWS}\n[decisions]\ndefault_gates = ["design"]\ndefault_after_h = 1\n`);
     tx(db, () => startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: "human", now: Date.now() - HOUR }));
     expect(await validatorPass(deps({ call: claude(PASS) }))).toEqual(["j1"]);
     await settledValidators();

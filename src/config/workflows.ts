@@ -149,7 +149,11 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
 /** Every run holds a slot of this pool for as long as it has a live worker. */
 export const WORKER_POOL = "worker";
 
-export const DEFAULT_POOLS: Record<string, number> = { worker: 20, validation: 5, docker_env: 5, browser: 5 };
+/**
+ * What a real fleet settled on (docs/notes/2026-11-28-phase-tuned-defaults-5w.md): 8 workers and
+ * 2 validation slots on one machine, so verifies are not starved by builders or by each other.
+ */
+export const DEFAULT_POOLS: Record<string, number> = { worker: 8, validation: 2, docker_env: 5, browser: 5 };
 
 export interface HostCheckConfig {
   /** No new grant while the host has less memory available than this (GB). */
@@ -177,7 +181,12 @@ export interface CapacityConfig {
   quota: QuotaConfig;
 }
 
-export const DEFAULT_HOST: HostCheckConfig = { min_free_mem_gb: 8, max_load_per_core: 1.5, probe: null, pressure: true };
+/**
+ * 2 GB, not more: macOS keeps most memory as cache, and a 4 GB floor sat at exactly 4.0 GB and held
+ * verifies for about 7 hours; the memory free level and Docker VM pressure catch real shortage.
+ * 1.25 load per core (down from 1.5): a loaded host stops granting a little sooner.
+ */
+export const DEFAULT_HOST: HostCheckConfig = { min_free_mem_gb: 2, max_load_per_core: 1.25, probe: null, pressure: true };
 export const DEFAULT_QUOTA: QuotaConfig = { floor: 5 };
 
 export const AUTONOMY_MODES = ["plan", "manual"] as const;
