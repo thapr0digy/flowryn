@@ -78,6 +78,8 @@ export interface RunRow {
   /** A leader's hold (`flowryn hold`): when it was taken, null when not held, and its reason. */
   held_at: number | null;
   held_reason: string | null;
+  /** The builder's session while a verifier stage's fresh session works; resumed when the run leaves that stage. */
+  parked_session: string | null;
 }
 
 export const STAGE_STATES = ["waiting", "active", "review", "done"] as const;

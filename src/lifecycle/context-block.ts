@@ -129,7 +129,7 @@ function scoutReports(db: Db, taskId: string, reportDirFor: (task: string) => st
  * names a task's report directory; `contextDir` is where an oversized
  * document goes (the run's own `context/` directory).
  */
-export function contextBlock(db: Db, taskId: string, opts: { reportDirFor: (task: string) => string; contextDir: string }): ContextBlock {
+export function contextBlock(db: Db, taskId: string, opts: { reportDirFor: (task: string) => string; contextDir: string; handoffs?: boolean }): ContextBlock {
   const docs: Doc[] = [];
   const notes: string[] = [];
   const source = designSource(db, taskId);
@@ -148,7 +148,8 @@ export function contextBlock(db: Db, taskId: string, opts: { reportDirFor: (task
   const preamble = db.query("SELECT pl.preamble, pl.id FROM plan_phases ph JOIN plans pl ON pl.id = ph.plan_id WHERE ph.task_id = ?1 AND pl.preamble IS NOT NULL").get(taskId) as { preamble: string; id: string } | null;
   if (preamble) docs.push({ title: `Plan ${preamble.id}'s shared brief`, file: `plan-${preamble.id}.md`, text: preamble.preamble, source: "the brief every phase of this plan shares" });
   docs.push(...scoutReports(db, taskId, opts.reportDirFor));
-  const handoffs = handoffsOf(db, taskId);
+  // A verifier stage reads no handoffs: they are the builder's reasoning (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md).
+  const handoffs = opts.handoffs === false ? [] : handoffsOf(db, taskId);
   if (docs.length === 0 && notes.length === 0 && handoffs.length === 0) return { text: "", files: [] };
 
   const parts: string[] = [CONTEXT_HEADING, "Flowryn assembled this from its own records; it is rebuilt on every start, resume and stage change. Documents are fenced: their headings are theirs, not Flowryn's."];

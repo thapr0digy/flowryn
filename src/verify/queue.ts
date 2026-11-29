@@ -140,6 +140,31 @@ export function insertRequest(db: Db, r: NewRequest): VerifyRequest {
   return getRequest(db, id)!;
 }
 
+/**
+ * One more verify of a verification's head under `policy`, made as its own request was (same
+ * PR, branch, worktree and PATH; a leader's stays a leader's), or the request already queued for
+ * that head and policy. Call inside a transaction.
+ */
+export function requeue(db: Db, v: { id: string; project_id: string; pr_url: string; task_id: string | null; head_sha: string }, policy: string, now: number): VerifyRequest {
+  const from = requestOf(db, v.id);
+  return (
+    findQueued(db, v.pr_url, v.head_sha, policy) ??
+    insertRequest(db, {
+      project_id: v.project_id,
+      pr_url: v.pr_url,
+      task_id: v.task_id,
+      head_sha: v.head_sha,
+      policy_id: policy,
+      pr_number: from?.pr_number ?? null,
+      head_ref: from?.head_ref ?? null,
+      worktree: from?.worktree ?? null,
+      source: from?.source === "cli" ? "cli" : "auto",
+      path: from?.path ?? null,
+      now,
+    })
+  );
+}
+
 /** The request started as this verification. Call inside a transaction; false when it was no longer queued. */
 export function markStarted(db: Db, request: VerifyRequest, verificationId: string, now: number): boolean {
   const changed = db.query("UPDATE verify_queue SET state = 'started', verification_id = ?2, ended_at = ?3 WHERE id = ?1 AND state = 'queued'").run(request.id, verificationId, now).changes;

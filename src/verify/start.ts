@@ -13,7 +13,7 @@ import { fullPools, grantJobLease, liveCounts, OverCapacity, poolHolders } from 
 import { hostState } from "../sched/scheduler.ts";
 import { BASE_REF_PREFIX, BATCH_REF_PREFIX, liveBaselineAt, liveBatchAt } from "./batch-store.ts";
 import { lightVerifyConfig, verifyConfig, type VerifyConfig } from "./config.ts";
-import { pendingFlakeAt, withRerun } from "./flake.ts";
+import { pendingFlakeFor, withRerun } from "./flake.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { cancelRequest, clearWaiting, getRequest, markStarted, markWaiting, positionOf, queuedRequests, type OwnWait, type VerifyRequest } from "./queue.ts";
 import { initialSteps, isSlotPath, runVerification, slotPath, type VerifyDeps, type VerifyPlan } from "./runner.ts";
@@ -92,8 +92,8 @@ export function resumeSteps(from: Verification, steps: readonly VerifyStep[]): V
 export function admitRequest(db: Db, request: VerifyRequest, config: VerifyConfig, caps: Record<string, number>, root: string, projectPath: string, now: number): Verification {
   const policy = verifyPolicyId(config);
   const steps = initialSteps(config.steps, config.when_changed, config.laws === true);
-  // A landing batch's flake rerun (src/verify/flake.ts): the failed step runs only its failing tests.
-  const flake = request.policy_id === policy ? pendingFlakeAt(db, request.pr_url, request.head_sha) : null;
+  // A flake rerun, a landing batch's or a task verify's (src/verify/flake.ts): the failed step runs only its failing tests.
+  const flake = request.policy_id === policy ? pendingFlakeFor(db, request) : null;
   const fresh = flake ? withRerun(steps, flake) : steps;
   const source = resumableFrom(db, root, request.pr_url, request.head_sha, policy, fresh);
   const resumed = source ? resumeSteps(source, fresh) : null;

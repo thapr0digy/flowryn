@@ -1387,6 +1387,22 @@ CREATE TABLE panel_findings (
   PRIMARY KEY (round_id, id));
 `;
 
+/**
+ * Verifier stages (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md): a round per entry into a verifier
+ * stage, its claims (frozen from the brief, then judged) as JSON, since they are only ever read whole; and the
+ * builder's session parked while a fresh verifier works, resumed when the run leaves the stage.
+ */
+const CLAIMS_SQL = /* sql */ `
+ALTER TABLE runs ADD COLUMN parked_session TEXT;
+CREATE TABLE claim_rounds (
+  id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), task_id TEXT NOT NULL, stage TEXT NOT NULL,
+  round_no INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open','passed','failed','untested','cancelled')),
+  head_sha TEXT, tree_sha TEXT, claims TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL, settled_at INTEGER,
+  UNIQUE (run_id, stage, round_no));
+CREATE INDEX claim_rounds_task ON claim_rounds(task_id, created_at);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1461,6 +1477,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 71, name: "verify-reuse", sql: VERIFY_REUSE_SQL },
   { version: 72, name: "run-hold", sql: RUN_HOLD_SQL },
   { version: 73, name: "panel", sql: PANEL_SQL, rebuildsReferencedTable: true },
+  { version: 74, name: "claims", sql: CLAIMS_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
