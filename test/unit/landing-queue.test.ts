@@ -143,9 +143,10 @@ describe("[projects.<id>] landing", () => {
     expect(JSON.stringify(effectiveConfig(config(QUEUE)))).toContain('"landing":"queue"');
   });
 
-  test("unset, a local-only project with verify steps queues; manual opts it out; without verify steps it is manual", () => {
+  test("unset, a local-only project with verify steps batches (docs/notes/2026-11-28-phase-tuned-defaults-5w.md); queue and manual opt out; without verify steps it is manual", () => {
     const steps = `[projects.web]\nverify = ["bun test"]\n`;
-    expect(landingMode(config(steps), "web", "local-only")).toBe("queue");
+    expect(landingMode(config(steps), "web", "local-only")).toBe("batch");
+    expect(landingMode(config(`${steps}landing = "queue"\n`), "web", "local-only")).toBe("queue");
     expect(landingMode(config(`${steps}landing = "manual"\n`), "web", "local-only")).toBe("manual");
     expect(landingMode(config(`[projects.web]\nmax_workers = 2\n`), "web", "local-only")).toBe("manual");
     for (const mode of ["direct-PR", "no-mistakes", null]) expect(landingMode(config(steps), "web", mode)).toBe("manual");

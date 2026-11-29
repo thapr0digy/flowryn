@@ -29,7 +29,8 @@ import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
  */
 
 const HEAD = "b".repeat(40);
-const CONFIG = '[projects.web]\nverify = ["true"]\ngate_pass = "evidence"\n';
+// design_gate = "review": feature-ui has a visual QA stage, so unset its design reviews would be the user's.
+const CONFIG = '[projects.web]\nverify = ["true"]\ngate_pass = "evidence"\ndesign_gate = "review"\n';
 
 let h: TestHome;
 let db: Db;

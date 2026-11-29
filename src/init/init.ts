@@ -9,14 +9,17 @@ import { canCreateOrWrite, ensureDir, writeFileAtomic } from "../util/fsx.ts";
 import { PINNED_TASKS_AXI } from "../version.ts";
 import { commandLine, INSTALL_HINTS, INSTALLERS } from "./install.ts";
 
-/** Defaults for the sections later milestones read; written once so they are there to edit. */
+/**
+ * Defaults for the sections later milestones read; written once so they are there to edit.
+ * [capacity] is not written: its values are the code's defaults (DEFAULT_POOLS, DEFAULT_HOST),
+ * and a copy in config.toml would pin a fresh install to today's numbers.
+ */
 export const LATER_SECTION_DEFAULTS: Record<string, unknown> = {
   workers: {
     claude: { model: "opus", effort: "high", permission_mode: "bypassPermissions" },
     pi: { effort: "medium" },
   },
   style: { terse: true },
-  capacity: { worker: 20, validation: 5, docker_env: 5, browser: 5, host: { min_free_mem_gb: 8, max_load_per_core: 1.5 } },
   autonomy: { default: "plan" },
   notify: { macos: true, herdr: true, min_interval_min: 30, p0_coalesce_s: 60 },
 };

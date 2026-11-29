@@ -331,7 +331,7 @@ describe("capacity: a scheduler wait", () => {
     blocked.stop();
     const open = openExplanations(db, "r2");
     expect(open.map((r) => [r.rule, r.reason])).toEqual([["capacity.host_check", "the host check fails: free memory 1 GB under 8 GB"]]);
-    expect(JSON.parse(open[0]!.unblock)).toEqual([{ by: "flowryn", action: "grants once the host check passes (8 GB free, load per core under 1.5, system-wide memory free over 20%, Docker VM CPU pressure under 30%)" }]);
+    expect(JSON.parse(open[0]!.unblock)).toEqual([{ by: "flowryn", action: "grants once the host check passes (2 GB free, load per core under 1.25, system-wide memory free over 20%, Docker VM CPU pressure under 30%)" }]);
   });
 
   test("the host check is recorded when what holds it changes, so flowryn capacity names memory or VM pressure; each check gets the last verdict", async () => {

@@ -48,9 +48,9 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** Unset `landing`: a local-only project with verify steps queues by default. */
+/** A local-only project that queues (unset, it batches: docs/notes/2026-11-28-phase-tuned-defaults-5w.md). */
 function config(depth: number | null = null): FlowrynConfig {
-  return parseConfig(`[projects.web]\nverify = ${JSON.stringify(STEPS)}\n${depth === null ? "" : `landing_train_depth = ${depth}\n`}`, dir);
+  return parseConfig(`[projects.web]\nverify = ${JSON.stringify(STEPS)}\nlanding = "queue"\n${depth === null ? "" : `landing_train_depth = ${depth}\n`}`, dir);
 }
 
 interface Ship {

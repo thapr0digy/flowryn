@@ -7,7 +7,7 @@ On a local-only project every landing used to make every other ready branch "not
 
 ## On by default
 
-`[projects.<id>] landing` unset now means `"queue"` on a local-only project with verify steps (`landingMode` in `src/verify/config.ts` takes the project's delivery mode); `landing = "manual"` opts out. Without verify steps a local-only project stays manual, and PR projects are unchanged (unset is manual). The train depth is `landing_train_depth`, 2 when unset. `flowryn config` reads the config alone, so it shows `landing` only where it is written.
+`[projects.<id>] landing` unset now means `"queue"` on a local-only project with verify steps (since docs/notes/2026-11-28-phase-tuned-defaults-5w.md, `"batch"`; write `landing = "queue"` for the queue described here) (`landingMode` in `src/verify/config.ts` takes the project's delivery mode); `landing = "manual"` opts out. Without verify steps a local-only project stays manual, and PR projects are unchanged (unset is manual). The train depth is `landing_train_depth`, 2 when unset. `flowryn config` reads the config alone, so it shows `landing` only where it is written.
 
 Deliveries already being merged when a project starts queueing finish the old way (a live direct auto-merge is left alone); a held one joins the line.
 

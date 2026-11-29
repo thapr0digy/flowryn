@@ -86,7 +86,7 @@ export function readProbes(dir: string): { name: string; text: string }[] | stri
   return out;
 }
 
-/** What the gate's stage is judged by: the QA rule, the design rule, or none (a design review of a `design_gate = "user"` project is the user's). */
+/** What the gate's stage is judged by: the QA rule, the design rule, or none (a design review the user keeps, designGateIsUsers, is theirs). */
 function stageRule(db: Db, config: FlowrynConfig, run: RunWithPolicy, gate: GateRow): "qa" | "design" | null {
   const skill = stageSkill(db, run, gate.stage);
   if (skill === QA_SKILL) return "qa";
