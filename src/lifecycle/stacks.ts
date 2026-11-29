@@ -7,7 +7,7 @@ import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { deliveredOf, prEvidence, projectRepo } from "./delivery.ts";
 import { isDropped } from "./drop.ts";
 import { heldBlocker } from "./hold.ts";
-import { waitingOn } from "./plans.ts";
+import { getPlan, phasesOf, planAncestors, planNodes, waitingOn } from "./plans.ts";
 import { getProject } from "./projects.ts";
 import { getRunWithPolicy, runBase, taskTitle, type RunRow, type RunWithPolicy } from "./runs.ts";
 import { sendBack } from "./send-back.ts";
@@ -110,23 +110,24 @@ export function phaseReadiness(db: Db, taskId: string, backlog: BacklogTask[] | 
  * Parallel plan phases (docs/notes/2026-11-29-phase-parallel-plan-8v.md): a
  * phase that declares touches waits while another phase of its plan, or the
  * design task the plan came from, has a live run (not landed, cleaned, failed
- * or cancelled) whose declared touches overlap. Its own blockers are not
- * checked: it waits for them anyway. A side that declares nothing is never checked.
+ * or cancelled) whose declared touches overlap. Its own blockers, direct or
+ * not, are not checked: it waits for them anyway, and a stacked phase's branch
+ * already holds their work. A side that declares nothing is never checked.
  */
 export function touchConflict(db: Db, taskId: string, blockers: ReadonlySet<string>): { task: string; overlap: [string, string] } | null {
-  const own = db.query("SELECT ph.plan_id, ph.touches, pl.source_task, pl.source_touches FROM plan_phases ph JOIN plans pl ON pl.id = ph.plan_id WHERE ph.task_id = ?1").get(taskId) as
-    | { plan_id: string; touches: string | null; source_task: string | null; source_touches: string | null }
-    | null;
-  if (!own?.touches) return null;
-  const mine = JSON.parse(own.touches) as string[];
-  const others = db.query("SELECT task_id, touches FROM plan_phases WHERE plan_id = ?1 AND task_id != ?2 AND touches IS NOT NULL ORDER BY phase_no").all(own.plan_id, taskId) as { task_id: string; touches: string }[];
-  if (own.source_task && own.source_touches) others.unshift({ task_id: own.source_task, touches: own.source_touches });
-  for (const other of others) {
-    if (blockers.has(other.task_id)) continue;
-    const run = latestRun(db, other.task_id);
+  const planId = (db.query("SELECT plan_id FROM plan_phases WHERE task_id = ?1").get(taskId) as { plan_id: string } | null)?.plan_id;
+  const plan = planId ? getPlan(db, planId) : null;
+  if (!plan) return null;
+  const nodes = planNodes(plan, phasesOf(db, plan.id));
+  const own = nodes.find((n) => n.task === taskId)!;
+  if (!own.touches) return null;
+  const ancestors = planAncestors(nodes).get(own.no)!;
+  for (const other of nodes) {
+    if (other === own || !other.touches || ancestors.has(other.no) || blockers.has(other.task)) continue;
+    const run = latestRun(db, other.task);
     if (!run || ENDED.includes(run.state)) continue;
-    const overlap = touchesOverlap(mine, JSON.parse(other.touches) as string[]);
-    if (overlap) return { task: other.task_id, overlap };
+    const overlap = touchesOverlap(own.touches, other.touches);
+    if (overlap) return { task: other.task, overlap };
   }
   return null;
 }

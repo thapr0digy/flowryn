@@ -7,8 +7,10 @@ Phase 4 of plan p169 (swarm stages). A plan can mark phases independent and say 
 
 ## Plan syntax
 
+A plan a design hands in, whose first line (before the first `##`) declares the design task's own touches:
+
 ```markdown
-touches: src/core/**          # before the first ##: the design task's own (a plan a design hands in)
+touches: src/core/**
 
 ## Phase 2: Cart API
 after: none
@@ -32,7 +34,7 @@ Wire it together.
 
 ## When a phase waits for overlap
 
-`phaseReadiness` (`src/lifecycle/stacks.ts`), the rule the scheduler, `dispatch --task`, `show`, the queue and the stuck-wait alarm all read, adds one check: a phase that declares touches is not ready while another phase of its plan, or the plan's design task, has a live run (not landed, cleaned, failed or cancelled) whose declared touches overlap. Its own blockers are skipped (it waits for them anyway). The scheduler walks phases in plan order, so of two ready phases that overlap the lower-numbered one starts first and the other waits for it to land. A side that declares no touches is never checked: plans without the new lines, and the corrections scout's independent checks, behave as before. Filing (`flowryn plan`, `stage done --plan-file`) returns a hint naming each pair that can run at once without both declaring touches.
+`phaseReadiness` (`src/lifecycle/stacks.ts`), the rule the scheduler, `dispatch --task`, `show`, the queue and the stuck-wait alarm all read, adds one check: a phase that declares touches is not ready while another phase of its plan, or the plan's design task, has a live run (not landed, cleaned, failed or cancelled) whose declared touches overlap. Its own blockers, direct or not, are skipped: it waits for them anyway, and a stacked phase's branch already holds their work. The scheduler walks phases in plan order, so of two ready phases that overlap the lower-numbered one starts first and the other waits for it to land. A side that declares no touches is never checked: plans without the new lines, and the corrections scout's independent checks, behave as before. Filing (`flowryn plan`, `stage done --plan-file`) returns a hint naming each pair that can run at once without both declaring touches.
 
 `show <task>` and `show <plan>` say why: `queued, waits for <task> to land: its touches src/api/README.md overlaps src/api/**`. A touch wait is waiting, not stuck, so no `phase_blocked` alarm opens for it. The queue lists it as waiting on that task, and `dispatch --task` refuses it with `blockers_not_landed` until that task lands. Every phase number shown (`show`, the queue, `phase.started`/`phase.blocked`) uses the plan's numbering, where a design's own task is phase 1.
 
@@ -45,9 +47,9 @@ Nothing new: phases that deliver while the others wait in the landing queue fall
 `flowryn show <plan>` gains, per phase, `after` (phase numbers, or a task id for an outside blocker; `-` for none) and `touches`, and a `graph` field: the phases in waves (a wave's phases may run at once), each line `<n> <title> · after … · touches … · <where it is>`:
 
 ```
-wave 1 1 phase-x-ab (design) · running · build working
-wave 2 2 Cart API · after 1 · touches src/api/** · queued, ready
-       3 Cart page · after 1 · touches src/ui/cart/** · queued, ready
+wave 1 1 phase-x-ab (design) · touches src/core/** · running · build working
+       2 Cart API · touches src/api/**, src/db/schema.ts · running · build working
+wave 2 3 Cart page · after 1 · touches src/ui/cart/** · queued, waits for …
 wave 3 4 Wire-up · after 2, 3 · queued, waits for …
 ```
 
@@ -59,5 +61,5 @@ Migration 75 `plan-touches`: `plan_phases.touches` and `plans.source_touches`, J
 
 ## Tests
 
-- `test/unit/parallel-plans.test.ts`: glob overlap (exact for `*`, `?`, `**`, subtree rule), glob refusals, `after: none`, the numbering in design and leader plans, unchanged blockers for plain plan text, the overlap wait by run state, the design task's own touches, own blockers skipped, the graph, the approve line and the filing hint.
+- `test/unit/parallel-plans.test.ts`: glob overlap (exact for `*`, `?`, `**`, subtree rule), glob refusals, `after: none`, the numbering in design and leader plans, unchanged blockers for plain plan text, the overlap wait by run state, the design task's own touches, own blockers (direct or not) skipped, the graph, the approve line and the filing hint.
 - `test/integration/parallel-plans.test.ts`: two independent phases of one plan start before either delivers and land in one batch; two whose touches overlap take turns, the second starting only after the first's landing, with no wait alarm.

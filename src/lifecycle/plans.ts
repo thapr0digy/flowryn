@@ -219,11 +219,8 @@ export function planWaves(nodes: PlanNode[]): Map<number, number> {
   return wave;
 }
 
-/**
- * Pairs of nodes the plan lets run at once (neither waits, directly or not, for the other)
- * where either side declares no touches: nothing checks them for overlap.
- */
-function unguardedPairs(nodes: PlanNode[]): [number, number][] {
+/** Each node's blockers in the plan, direct or not. Nodes run in number order, so blockers come first. */
+export function planAncestors(nodes: PlanNode[]): Map<number, Set<number>> {
   const ancestors = new Map<number, Set<number>>();
   for (const node of nodes) {
     const set = new Set<number>();
@@ -233,6 +230,15 @@ function unguardedPairs(nodes: PlanNode[]): [number, number][] {
     }
     ancestors.set(node.no, set);
   }
+  return ancestors;
+}
+
+/**
+ * Pairs of nodes the plan lets run at once (neither waits, directly or not, for the other)
+ * where either side declares no touches: nothing checks them for overlap.
+ */
+function unguardedPairs(nodes: PlanNode[]): [number, number][] {
+  const ancestors = planAncestors(nodes);
   const pairs: [number, number][] = [];
   nodes.forEach((x, i) => {
     for (const y of nodes.slice(i + 1)) {
