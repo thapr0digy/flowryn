@@ -80,7 +80,8 @@ describe("build goes straight on", () => {
     const build = text(feature, 1);
     expect(build).toContain("When it is done: $FLOWRYN_BIN stage begin ship --handoff-file <your handoff> and go on at once with the steps its reply gives; end your turn only on stage_waiting");
     expect(build).not.toContain("a steer starts the next stage");
-    expect(text(featureUi, 1, local)).toContain("$FLOWRYN_BIN stage begin qa --handoff-file <your handoff>");
+    expect(text(featureUi, 1, local)).toContain("$FLOWRYN_BIN stage begin review --handoff-file <your handoff>");
+    expect(text(featureUi, 2, local)).toContain("$FLOWRYN_BIN stage begin qa and go on");
     expect(text(DEFAULT_WORKFLOWS.fix!, 0, local)).toContain("$FLOWRYN_BIN stage begin ship and go on");
   });
 
