@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliJson, makeHome, realTasksAxi, seedLeader, seedRun, startDaemon, type DaemonProc, type TestHome } from "../helpers/harness.ts";
@@ -117,6 +117,9 @@ describe("flowryn export and import", () => {
     rmSync(a.dataDir, { recursive: true, force: true });
     const imported = await cliJson(a, ["import", bundle]);
     expect(imported.code).toBe(0);
+    const replaced = (imported.reply.data as { replaced?: string[] }).replaced ?? [];
+    expect(replaced.filter((p) => p.startsWith(a.dataDir))).toEqual([]);
+    expect(readdirSync(a.dataDir).filter((name) => name.includes(".replaced-"))).toEqual([]);
     expect(readFileSync(join(a.dataDir, "report.md"), "utf8")).toBe("a report\n");
     expect(existsSync(join(a.stateDir, "flowryn.db"))).toBe(true);
   });

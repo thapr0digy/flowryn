@@ -1,6 +1,6 @@
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { FlowrynError } from "../api/errors.ts";
 import { leaderDir } from "../bridges/files.ts";
 import { loadConfig, parseConfig, type FlowrynConfig } from "../config/config.ts";
@@ -247,6 +247,11 @@ function isEmptyDir(path: string): boolean {
   return !existsSync(path) || (statSync(path).isDirectory() && readdirSync(path).length === 0);
 }
 
+function isWithin(dir: string, path: string): boolean {
+  const rel = relative(dir, path);
+  return rel !== "" && rel.split(sep)[0] !== ".." && !isAbsolute(rel);
+}
+
 /** Move `path` aside to `<path><suffix>` when it exists; returns the new name. */
 function moveAside(path: string, suffix: string): string | null {
   if (!existsSync(path)) return null;
@@ -259,7 +264,8 @@ function moveAside(path: string, suffix: string): string | null {
  * state directory's lock, when that directory already has a database (or,
  * with a data directory in the bundle, a non-empty data_dir) unless `force`,
  * and for a database from a newer migration than this build. Whatever is
- * replaced is kept beside it, never deleted. The caller checks the daemon's
+ * replaced is kept beside it, never deleted; a file inside a data directory
+ * this import just placed came from the same bundle and is overwritten. The caller checks the daemon's
  * socket first (src/cli/commands/bundle.ts).
  */
 export async function importHome(home: string, bundle: string, options: { force: boolean; now?: number }): Promise<ImportResult> {
@@ -311,7 +317,12 @@ export async function importHome(home: string, bundle: string, options: { force:
       const suffix = `.replaced-${options.now ?? Date.now()}`;
       const replaced: string[] = [];
       const imported: string[] = [];
+      const placedData = dataStage !== null ? config.data_dir : null;
       const aside = (path: string): void => {
+        if (placedData !== null && isWithin(placedData, path)) {
+          rmSync(path, { force: true });
+          return;
+        }
         const moved = moveAside(path, suffix);
         if (moved) replaced.push(moved);
       };

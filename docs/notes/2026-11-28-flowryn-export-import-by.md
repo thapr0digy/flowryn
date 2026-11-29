@@ -28,7 +28,7 @@ Import places the files at the paths the bundle's own config.toml names, so it w
 
 - It refuses while a daemon answers on the socket or holds the state directory's lock, in an agent pane (both verbs are your terminal's alone: the bundle holds every scope), and when the state directory already has a database (or, with data in the bundle, data_dir is not empty) unless `--force`.
 - It refuses a database from a newer migration than this build, by the manifest and by the file itself. An older one migrates on the daemon's first start, as any database does.
-- Whatever it replaces is renamed to `<path>.replaced-<ms>`, never deleted, and listed under `replaced`.
+- Whatever it replaces is renamed to `<path>.replaced-<ms>`, never deleted, and listed under `replaced`. A file inside a data directory the same import just placed (a backlog kept in data_dir, say) came from the bundle, so it is overwritten, not listed.
 - Absolute paths in config.toml that do not exist on this machine (project paths, tools, a run temp root) are listed under `missing_paths`: edit config.toml before you start the daemon. A different username on the new machine means every such path; the import does not rewrite them.
 
 ## Security
