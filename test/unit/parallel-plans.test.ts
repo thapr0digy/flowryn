@@ -141,6 +141,15 @@ describe("parallel phases in the database", () => {
     const leader = file("## A\nx\n## B\nafter: 1\ny");
     expect(deps(leader)).toEqual([[], [leader.phases[0]!.task_id]]);
     expect(() => file("## A\nx\n## B\nafter: 2\ny")).toThrow("not an earlier phase");
+    const refusal = (() => {
+      try {
+        file("## A\nx\n## B\nafter: 5\ny");
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return null;
+    })();
+    expect(refusal).toBe('plan phase "B": after names phase 5, which is not an earlier phase');
   });
 
   test("after: none waits for no phase of the plan, but keeps the blockers the plan was filed behind", () => {
@@ -221,6 +230,14 @@ describe("parallel phases in the database", () => {
     expect(graph[1]).toStartWith("wave 2 2 API · after 1 · touches src/api/** · queued");
     expect(graph[2]).toStartWith("       3 Page · after 1 · touches src/ui/** · queued");
     expect(graph[3]).toStartWith("wave 3 4 Wire-up · after 2, 3 · queued, waits for");
+  });
+
+  test("graph wave labels stay apart from node numbers from wave 10 on", () => {
+    const chain = file(Array.from({ length: 11 }, (_, i) => `## P${i + 1}\nx`).join("\n"));
+    const graph = planView(db, chain.id, now)!.graph as string[];
+    expect(graph[0]).toStartWith("wave 1  1 P1 · queued");
+    expect(graph[9]).toStartWith("wave 10 10 P10 · after 9 · queued");
+    expect(graph[10]).toStartWith("wave 11 11 P11 · after 10 · queued");
   });
 
   test("the approve line counts the phases that start on approval", () => {

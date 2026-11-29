@@ -168,8 +168,6 @@ export function parsePlan(text: string): { title: string | null; phases: PlanPha
   finish();
   if (phases.length === 0) throw new FlowrynError("bad_args", "the plan has no phases: one ## section per phase");
   if (phases.length > MAX_PHASES) throw new FlowrynError("bad_args", `a plan holds at most ${MAX_PHASES} phases`);
-  // The loosest bound (a design's plan, whose phase 1 is the design task); recordPlan checks the exact one.
-  phases.forEach((p, i) => checkAfter(p, i, 1));
   return { title, phases, stack, sourceTouches };
 }
 

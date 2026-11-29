@@ -180,9 +180,8 @@ describe("plans", () => {
     ]);
   });
 
-  test("a plan without phases, a phase after a later one, or a bad directive is refused", () => {
+  test("a plan without phases or with a bad directive is refused", () => {
     expect(() => parsePlan("just text")).toThrow("no phases");
-    expect(() => parsePlan("## A\nafter: 2\nx\n## B\ny")).toThrow("not an earlier phase");
     expect(() => parsePlan("## A\nharness: codex\nx")).toThrow("claude or pi");
     expect(() => parsePlan("## A\nworkflow: Not An Id\nx")).toThrow("not a workflow id");
     expect(() => parsePlan(Array.from({ length: 21 }, (_, i) => `## P${i}\nx`).join("\n"))).toThrow("at most 20");

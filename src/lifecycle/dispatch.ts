@@ -825,6 +825,7 @@ export function planView(db: Db, planId: string, now: number, bodies = false): R
  */
 function planGraph(db: Db, plan: PlanRow, nodes: PlanNode[], phases: Map<string, { title: string; at: string }>, backlog: BacklogTask[] | null): string[] {
   const waves = planWaves(nodes);
+  const labelWidth = `wave ${Math.max(0, ...waves.values())} `.length;
   const lines: string[] = [];
   let lastWave = 0;
   for (const node of nodes.toSorted((a, b) => waves.get(a.no)! - waves.get(b.no)! || a.no - b.no)) {
@@ -833,7 +834,7 @@ function planGraph(db: Db, plan: PlanRow, nodes: PlanNode[], phases: Map<string,
     const title = phase?.title ?? `${taskTitle(db, node.task)} (design)`;
     const at = phase?.at ?? sourceAt(db, node.task, backlog);
     const parts = [`${node.no} ${title}`, ...(node.after.length > 0 ? [`after ${node.after.join(", ")}`] : []), ...(node.touches ? [`touches ${node.touches.join(", ")}`] : []), at];
-    lines.push(`${wave === lastWave ? "       " : `wave ${wave}`.padEnd(7)}${parts.join(" · ")}`);
+    lines.push(`${(wave === lastWave ? "" : `wave ${wave}`).padEnd(labelWidth)}${parts.join(" · ")}`);
     lastWave = wave;
   }
   return lines;
