@@ -47,6 +47,8 @@ export const ERROR_CODES = {
   bundle_invalid: EXIT.validation,
   challenge_failed: EXIT.validation,
   checks_pending: EXIT.policy,
+  // a verifier's claims file (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md): a missing verdict, bad evidence, bad JSON
+  claims_invalid: EXIT.validation,
   cleanup_refused: EXIT.policy,
   config_invalid: EXIT.failure,
   contract_unverified: EXIT.policy,
@@ -146,6 +148,8 @@ export const ERROR_CODES = {
   task_started: EXIT.policy,
   tool_missing: EXIT.failure,
   unknown_verb: EXIT.validation,
+  // a verifier changed what it judges: HEAD moved or tracked files changed since its stage started
+  verifier_changed_tree: EXIT.policy,
   // a queued verify that never started: its PR closed, its head moved, its project lost its verify steps
   verify_cancelled: EXIT.policy,
   verify_failed: EXIT.policy,

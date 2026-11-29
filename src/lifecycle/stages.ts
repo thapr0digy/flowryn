@@ -2,12 +2,12 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FlowrynError } from "../api/errors.ts";
-import { stringArg, type HandlerCtx, type ReadCtx, type VerbSpec } from "../api/verbs.ts";
+import { stringArg, type Args, type HandlerCtx, type ReadCtx, type VerbSpec } from "../api/verbs.ts";
 import { openItem, resolveRunItems, settleAutonomyParked } from "../attention/items.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
 import { stageEffort, stageModel } from "../config/model-choice.ts";
 import { reviewConfig } from "../config/leader.ts";
-import { capacityConfig, DEFAULT_WORKFLOWS, projectMaxWorkers, WORKER_POOL, type StageDef, type WorkflowDef } from "../config/workflows.ts";
+import { buildStageBefore, capacityConfig, DEFAULT_WORKFLOWS, isVerifier, projectMaxWorkers, WORKER_POOL, type StageDef, type WorkflowDef } from "../config/workflows.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta, tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
@@ -23,7 +23,7 @@ import { MOUNT_SNIPPET, pageMountsWidget } from "../lavish/widget.ts";
 import { findPageForKey, lavishSessionKey, lavishUrlKey } from "../lavish/session-key.ts";
 import { REFUSAL_HINT, refusalText, snapshotPathFor, snapshotUrl, takeSnapshot } from "../lavish/snapshot.ts";
 import { checkReviewPage, dismissGateQuestions, gateAnswersNote, openGateQuestions } from "./gate-questions.ts";
-import { reportDirFor, rewriteTaskFile } from "./launcher.ts";
+import { dispatchedBody, reportDirFor, rewriteTaskFile } from "./launcher.ts";
 import { approvePlan, discardPlansOfGate, fileWorkerPlan, parsePlan } from "./plans.ts";
 import { getProject } from "./projects.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type PendingLaunch, type RunRow, type RunWithPolicy } from "./runs.ts";
@@ -35,6 +35,8 @@ import { pinDesign, readDesignSpec, requireSpecLinked, specAsShown, type DesignS
 import { checkHandoff, HANDOFF_REQUIRED_SKILL, handoffNote, recordHandoff, startedUnderRichBriefs } from "./handoffs.ts";
 import { findingLine } from "../panel/view.ts";
 import { createRound, latestRound, notReported, parseAnswers, recordAnswers, requireAnswered, roundFindings, roundLenses } from "../panel/store.ts";
+import { cancelClaimRound, createClaimRound, failedRoundsInARow, FAILED_ROUNDS_LIMIT, getClaimRound, latestClaimRound, openClaimRound, parseClaimsFile, settleClaimRound, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
+import { failedNote, gateDetail, passedNote, verifierInstructions } from "../claims/view.ts";
 
 /**
  * Workflow stages and gates (design section 11). A run moves through its
@@ -103,6 +105,8 @@ export interface StageTextContext {
   delivery: ContractDelivery;
   /** The fan-out stage's settled review panel round, when the run's stage has one. */
   panel?: PanelText | null;
+  /** A verifier stage's paragraph: its claims, evidence directory and how it ends (verifierText). */
+  verifier?: string | null;
 }
 
 /** What the builder's steer says of a settled review panel round (docs/notes/2026-11-28-phase-fan-out-p9.md). */
@@ -121,6 +125,16 @@ export const ANSWERS_SHAPE = '[{"id": "f1", "answer": "fixed|not-a-problem", "wh
 /** A fan-out stage: its review panel reads the change before it starts, and leaving it needs every finding answered, so no path skips it. */
 function hasPanel(stage: StageDef): boolean {
   return (stage.fanout?.length ?? 0) > 0;
+}
+
+/** A stage no delivery or `stage begin` may skip: a review panel's (its findings need answers) or a verifier's (its verdict routes the run). */
+function unskippable(stage: StageDef): boolean {
+  return hasPanel(stage) || isVerifier(stage);
+}
+
+/** The verifier paragraph of a run's stage, when that stage is a verifier (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md). */
+export function verifierText(db: Db, run: Pick<RunRow, "id">, stage: StageDef): string | null {
+  return isVerifier(stage) ? verifierInstructions(db, latestClaimRound(db, run.id, stage.id)) : null;
 }
 
 /** The fan-out paragraph of a stage's steps: what the panel found, where, and how to answer. */
@@ -220,6 +234,11 @@ export function stageInstructions(pos: StagePos, ctx: StageTextContext): string 
   if (stage.review === true && !stage.skill) parts.push(REVIEW_STAGE_TEXT);
   if (stage.pools.length > 0) parts.push(`You hold a slot of ${stage.pools.join(" and ")} until this stage ends.`);
   if (stage.fanout && stage.fanout.length > 0) parts.push(panelInstructions(ctx.panel));
+  // A verifier's stage ends only with its claims file; plain code picks the next stage from the verdict.
+  if (isVerifier(stage)) {
+    parts.push(ctx.verifier ?? "You are the verifier; $FLOWRYN_BIN stage show lists your claims.");
+    return parts.join(" ");
+  }
   if (pos.last) {
     parts.push(`This is the last stage. ${deliveryLines({ ...ctx.delivery, inLastStage: true }).map((l) => l.replace(/^-\s*/, "").trim()).join(" ")}`);
     return parts.join(" ");
@@ -247,6 +266,7 @@ export function stageTextContext(db: Db, config: FlowrynConfig, run: RunWithPoli
     stateDir: config.state_dir,
     delivery: { kind: run.kind, mode: run.delivery_mode as ContractDelivery["mode"], defaultBranch: project?.default_branch ?? "main", base: run.base_branch, lastStage: lastStageOf(db, run), harness: run.harness },
     panel: panelText(db, run, positionOf(db, run, run.kind).stage),
+    verifier: verifierText(db, run, positionOf(db, run, run.kind).stage),
   };
 }
 
@@ -259,18 +279,40 @@ export function stageTextContext(db: Db, config: FlowrynConfig, run: RunWithPoli
  */
 export function requestStage(db: Db, run: RunRow, def: WorkflowDef, index: number, note: string | null, now: number): void {
   const stage = def.stages[index]!;
-  const launch: PendingLaunch | null = run.pending_launch ?? stageLaunch(run, def, stage);
+  const leaving = def.stages.find((s) => s.id === run.stage);
+  const leavesVerifier = leaving !== undefined && isVerifier(leaving) && leaving.id !== stage.id;
+  // Leaving a verifier stage, by its verdict or any other way, resumes the builder's session it parked (relaunch).
+  const builder = leavesVerifier ? run.parked_session : null;
+  const entersVerifier = isVerifier(stage) && run.stage !== stage.id;
+  // A verifier never sees the builder's reasoning: whatever note led here (a handoff, a review's words) is replaced.
+  const stageNote = entersVerifier ? handoffNote(run.stage, null) : note;
+  const launch: PendingLaunch | null = builder ? "relaunch" : (run.pending_launch ?? stageLaunch(run, def, stage));
   // Entering a fan-out stage from another stage (a send-back from a later one included) starts a new review panel round.
   if (stage.fanout && stage.fanout.length > 0 && run.stage !== stage.id) createRound(db, run, { id: stage.id, fanout: stage.fanout }, now);
+  // Entering a verifier stage freezes the brief's claims in a new round; leaving it otherwise ends its open round unjudged.
+  if (entersVerifier) createClaimRound(db, run, stage.id, dispatchedBody(db, run.id), now);
+  if (leavesVerifier) cancelClaimRound(db, run.id, leaving.id, `the run left stage ${leaving.id} for ${stage.id} before a verdict`, now);
+  if (builder) {
+    db.query("UPDATE runs SET agent_session = ?2, parked_session = NULL, transcript_path = NULL WHERE id = ?1").run(run.id, builder);
+    run.agent_session = builder;
+    run.parked_session = null;
+  }
   db.query(
     `UPDATE runs SET stage = ?2, stage_state = 'waiting', waiting_since = ?3, stage_note = ?4, stage_started_at = NULL,
        pending_launch = ?5, updated_at = ?3 WHERE id = ?1`,
-  ).run(run.id, stage.id, now, note, launch);
-  appendEvent(db, { source: "daemon", kind: "stage.requested", runId: run.id, taskId: run.task_id, payload: { stage: stage.id, index, from: run.stage, pools: stage.pools, fresh: launch === "stage", ...(launch === "relaunch" ? { relaunch: true } : {}) }, ts: now });
+  ).run(run.id, stage.id, now, stageNote, launch);
+  appendEvent(db, {
+    source: "daemon",
+    kind: "stage.requested",
+    runId: run.id,
+    taskId: run.task_id,
+    payload: { stage: stage.id, index, from: run.stage, pools: stage.pools, fresh: launch === "stage", ...(launch === "relaunch" ? { relaunch: true } : {}), ...(builder ? { builder_resumed: true } : {}) },
+    ts: now,
+  });
   run.stage = stage.id;
   run.stage_state = "waiting";
   run.waiting_since = now;
-  run.stage_note = note;
+  run.stage_note = stageNote;
   run.pending_launch = launch;
 }
 
@@ -474,6 +516,8 @@ export function passReviewGate(db: Db, run: RunWithPolicy, gate: GateRow, approv
  * review again on its way back); else the nearest one without a review gate; else the gated stage itself.
  */
 export function changesTarget(def: WorkflowDef, index: number): number {
+  // A verifier stage's own gate sends the run back to its build stage, not to the pooled QA before it.
+  if (isVerifier(def.stages[index]!)) return buildStageBefore(def, index) ?? index;
   let nearestUngated = index;
   for (let i = index - 1; i >= 0; i--) {
     const s = def.stages[i]!;
@@ -516,8 +560,9 @@ export function deliveryStages(db: Db, run: RunWithPolicy): string[] {
   if (run.stage_state === "waiting") throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} has not started; it waits for capacity`, "end your turn; a steer says when it starts");
   if (run.stage_state === "review") throw new FlowrynError("wrong_stage", `the ${pos.stage.id} review gate is open`, "end your turn; a steer brings the verdict");
   if (pos.last) return [];
+  if (isVerifier(pos.stage)) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} is a verifier: it ends with your verdict, not a delivery`, "$FLOWRYN_BIN stage done --claims-file <file>");
   const later = pos.def.stages.slice(pos.index + 1);
-  const gated = [pos.stage, ...later.slice(0, -1)].find((s) => s.gate === "review") ?? later.slice(0, -1).find(hasPanel);
+  const gated = [pos.stage, ...later.slice(0, -1)].find((s) => s.gate === "review") ?? later.slice(0, -1).find(unskippable);
   if (gated) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} comes before the ${gated.id} review; you cannot deliver yet`, stageDoneHelp(pos));
   const round = hasPanel(pos.stage) ? latestRound(db, run.id, pos.stage.id) : null;
   if (round?.state === "settled") requireAnswered(db, round, `answer each in a JSON file ${ANSWERS_SHAPE} and leave the stage with it first: $FLOWRYN_BIN stage begin ${later[0]!.id} --answers-file <your answers>`);
@@ -675,8 +720,9 @@ export async function beginLastStage(ctx: HandlerCtx, runId: string, target: str
     }
     if (run.stage_state === "waiting") throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} has not started; it waits for capacity`, "end your turn; a steer says when it starts");
     if (run.stage_state === "review") throw new FlowrynError("wrong_stage", `the ${pos.stage.id} review gate is open`, "end your turn; a steer brings the verdict");
+    if (isVerifier(pos.stage)) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} is a verifier: Flowryn picks the next stage from your verdict`, "$FLOWRYN_BIN stage done --claims-file <file>");
     const before = pos.def.stages.slice(pos.index, targetIndex);
-    const gated = before.find((s) => s.gate === "review") ?? before.slice(1).find(hasPanel);
+    const gated = before.find((s) => s.gate === "review") ?? before.slice(1).find(unskippable);
     if (gated) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} comes before the ${gated.id} review; you cannot begin ${begun.id} yet`, stageDoneHelp(pos));
     const pooled = before.slice(1).find((s) => s.pools.length > 0);
     if (pooled) throw new FlowrynError("wrong_stage", `stage ${pooled.id} comes first and holds a slot of ${pooled.pools.join(" and ")}`, stageDoneHelp(pos));
@@ -738,6 +784,7 @@ function takeHandoff(text: string | undefined, owed: StageDef | null, command: s
 }
 
 function stageDoneHelp(pos: StagePos): string {
+  if (isVerifier(pos.stage)) return "$FLOWRYN_BIN stage done --claims-file <file>";
   return pos.stage.gate === "review" ? "$FLOWRYN_BIN stage done --review <lavish url> --page <its .html file>" : "$FLOWRYN_BIN stage done";
 }
 
@@ -907,6 +954,81 @@ export function checkDesignPage(page: string, opts: { widget: boolean }): void {
 interface StageDonePrepared {
   draft: DraftFile | null;
   head: string | null;
+  /** A verifier stage: tracked files changed in the worktree (it must not change what it judges). */
+  touched?: string[];
+  /** A verifier stage: the hash of the worktree's tracked changes, compared with the round's start. */
+  treeSha?: string;
+}
+
+/** What a verifier's finish reads from git first: HEAD, the tracked files that changed and their diff's hash. A read git cut off refuses the call. */
+async function verifierTree(ctx: HandlerCtx, run: RunWithPolicy): Promise<StageDonePrepared> {
+  const head = await ctx.delivery.git(["rev-parse", "HEAD"], run.worktree_path);
+  const status = await ctx.delivery.git(["status", "--porcelain", "--untracked-files=no"], run.worktree_path);
+  const diff = await ctx.delivery.git(TRACKED_DIFF_ARGS, run.worktree_path);
+  const failed = [head, status, diff].find((r) => r.code !== 0);
+  if (failed) throw new FlowrynError("internal", `could not read the worktree's state (git exit ${failed.code}): ${sanitizeLine(failed.stderr ?? "", 160)}`, "run stage done again");
+  const touched = status.stdout.split("\n").map((l) => l.slice(3).trim()).filter((l) => l.length > 0);
+  return { draft: null, head: head.stdout.trim(), touched, treeSha: trackedDiffSha(diff.stdout) };
+}
+
+/**
+ * A verifier stage's finish (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md): its claims file checked and
+ * recorded, then plain code routes the run: every claim held, the next stage; one failed, back to build with the
+ * evidence; the third failed round in a row, or nothing shown running, a review gate a person passes or sends back.
+ * Leaving the stage resumes the builder's parked session (requestStage). Call inside the verb's transaction.
+ */
+function finishVerifier(ctx: HandlerCtx, run: RunWithPolicy, pos: StagePos, args: Args, tree: StageDonePrepared | null, now: number): { data: Record<string, unknown>; hints: string[] } {
+  for (const flag of ["review", "plan", "page", "questions", "answers", "handoff"] as const) {
+    if (stringArg(args, flag) !== undefined) throw new FlowrynError("bad_args", `a verifier stage ends with --claims-file alone; drop --${flag === "review" || flag === "page" ? flag : `${flag}-file`}`);
+  }
+  const text = stringArg(args, "claims");
+  if (text === undefined) throw new FlowrynError("bad_args", `stage ${pos.stage.id} is a verifier: finish it with your verdicts`, "$FLOWRYN_BIN stage done --claims-file <file>");
+  const round = openClaimRound(ctx.db, run.id, pos.stage.id);
+  if (!round) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} has no open claims round`, "$FLOWRYN_BIN report blocked --body-file - with what you see");
+  if (!tree) throw new FlowrynError("wrong_stage", "your stage changed while the worktree was read", "run stage done again");
+  const moved = round.head_sha !== null && tree.head !== round.head_sha ? [`HEAD is ${tree.head?.slice(0, 7)}, not ${round.head_sha.slice(0, 7)} where your stage started`] : [];
+  const touched = tree.touched ?? [];
+  const treeChanged = round.tree_sha !== null ? tree.treeSha !== round.tree_sha : touched.length > 0;
+  if (moved.length > 0 || treeChanged) {
+    const files = `${touched.slice(0, 10).map((f) => sanitizeLine(f, 80)).join(", ")}${touched.length > 10 ? ` and ${touched.length - 10} more` : ""}`;
+    const what = [...moved, ...(treeChanged ? [`the tracked changes differ from where your stage started (changed now: ${files || "none"})`] : [])].join("; ");
+    throw new FlowrynError(
+      "verifier_changed_tree",
+      `a verifier never changes what it judges: ${what}`,
+      moved.length > 0 ? "history is never rewritten: $FLOWRYN_BIN report blocked --body-file - saying what you committed" : "restore only the files you changed during your stage (leave the changes it started with), then run stage done again",
+    );
+  }
+  const reportDir = reportDirFor(ctx.config(), run.task_id);
+  const judged = parseClaimsFile(text, round, reportDir);
+  releaseLeases(ctx.db, run.id, run.task_id, { keepWorker: true }, `stage ${pos.stage.id} done`, now);
+  const outcome = settleClaimRound(ctx.db, round, judged, tree.head, now);
+  const settled = getClaimRound(ctx.db, round.id)!;
+  appendEvent(ctx.db, { source: "cli", kind: "stage.done", runId: run.id, taskId: run.task_id, payload: { stage: pos.stage.id, via: ctx.via, claims: round.id, outcome }, ts: now });
+  resolveRunItems(ctx.db, run.id, ["worker_idle"], "stage.done", now);
+  const inARow = outcome === "failed" ? failedRoundsInARow(ctx.db, run.id, pos.stage.id) : 0;
+  const hints = ["end your turn: Flowryn routes the run from your verdict"];
+  if (outcome === "untested" || inARow >= FAILED_ROUNDS_LIMIT) {
+    const gate = openVerifierGate(ctx.db, run, pos.stage.id, gateDetail(outcome === "untested" ? "untested" : "failed", inARow), now);
+    return { data: { stage: pos.stage.id, round: round.id, outcome, gate, state: "review" }, hints };
+  }
+  const target = outcome === "passed" ? pos.index + 1 : buildStageBefore(pos.def, pos.index)!;
+  requestStage(ctx.db, run, pos.def, target, outcome === "passed" ? passedNote(settled) : failedNote(settled, reportDir), now);
+  return { data: { stage: pos.stage.id, round: round.id, outcome, next: pos.def.stages[target]!.id, state: "requested" }, hints };
+}
+
+/**
+ * The review gate a verifier stage waits at when its verdict cannot route the run (three failed rounds in a row,
+ * or nothing shown running): no page; `flowryn show <task>` lists the claims. A person (or the leader under an
+ * autonomy grant) passes it to the next stage or sends it back to build. Call inside a transaction.
+ */
+function openVerifierGate(db: Db, run: RunWithPolicy, stage: string, detail: string, now: number): string {
+  const gateId = nextGateId(db);
+  db.query("INSERT INTO gates (id, run_id, stage, kind, review_url, state, opened_at, open_state, open_detail) VALUES (?1, ?2, ?3, 'review', NULL, 'open', ?4, 'off', ?5)").run(gateId, run.id, stage, now, detail);
+  db.query("UPDATE runs SET stage_state = 'review', updated_at = ?2 WHERE id = ?1").run(run.id, now);
+  const event = appendEvent(db, { source: "daemon", kind: "gate.opened", runId: run.id, taskId: run.task_id, payload: { gate: gateId, stage, kind: "review", review: null, verifier: detail }, ts: now });
+  appendEvent(db, { source: "daemon", kind: "claims.escalated", runId: run.id, taskId: run.task_id, payload: { gate: gateId, stage, why: detail }, ts: now });
+  openItem(db, { kind: "gate_ready", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `${stage} waits for you (${gateId}): ${detail}: ${taskTitle(db, run.task_id)} (${run.project_id}); the claims: flowryn show ${run.task_id}; pass it or send it back to build`, now });
+  return gateId;
 }
 
 const stageDone: VerbSpec = {
@@ -920,6 +1042,7 @@ const stageDone: VerbSpec = {
     "questions-file": { type: "string", help: "what only the user can answer, as JSON (with --page); each becomes a decision reserved for them", fileFor: "questions" },
     "handoff-file": { type: "string", help: "your handoff to the next stage (## Done, ## Deviations, ## Risks; $FLOWRYN_BIN template handoff); required after build", fileFor: "handoff" },
     "answers-file": { type: "string", help: `your answer to each review panel finding, as JSON ${ANSWERS_SHAPE}; required to leave a fan-out stage with findings`, fileFor: "answers" },
+    "claims-file": { type: "string", help: "a verifier stage's verdicts: one per claim with how, why and evidence, as JSON (its stage steps show the shape); required to finish one", fileFor: "claims" },
   },
   kind: "mutation",
   roles: ["worker"],
@@ -930,6 +1053,7 @@ const stageDone: VerbSpec = {
   async prepare(ctx, args) {
     const run = workerRun(ctx);
     const pos = positionOf(ctx.db, run, run.kind);
+    if (isVerifier(pos.stage) && run.stage_state === "active") return verifierTree(ctx, run);
     // A fan-out stage's answers check the HEAD too: fixed needs a commit since the panel read the change.
     if (pos.stage.fanout && pos.stage.gate !== "review" && run.stage_state === "active") return { draft: null, head: await panelHead(ctx, run.id) } satisfies StageDonePrepared;
     if (pos.stage.gate !== "review" || run.stage_state !== "active") return null;
@@ -953,6 +1077,8 @@ const stageDone: VerbSpec = {
     if (run.stage_state === "done") throw new FlowrynError("wrong_stage", "you delivered already");
     if (pos.last) throw new FlowrynError("wrong_stage", `${pos.stage.id} is the last stage; it ends with your delivery`, run.kind === "scout" ? "$FLOWRYN_BIN deliver --report <path>" : "$FLOWRYN_BIN deliver");
     if (pos.stage.skill === DRAFT_SKILL && pos.stage.gate === "review" && !draft) throw new FlowrynError("wrong_stage", "your stage changed while its draft was checked", "run stage done again");
+    if (isVerifier(pos.stage)) return finishVerifier(ctx, run, pos, args, prepared as StageDonePrepared | null, now);
+    if (stringArg(args, "claims") !== undefined) throw new FlowrynError("bad_args", `stage ${pos.stage.id} is not a verifier; drop --claims-file`);
     const review = stringArg(args, "review");
     const planText = stringArg(args, "plan");
     const page = stringArg(args, "page");
