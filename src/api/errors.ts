@@ -42,6 +42,9 @@ export const ERROR_CODES = {
   binary_broken: EXIT.policy,
   blockers_not_landed: EXIT.policy,
   brief_invalid: EXIT.validation,
+  // flowryn export / import (docs/notes/2026-11-28-flowryn-export-import-by.md): tar failed, or a bundle it did not write
+  bundle_failed: EXIT.failure,
+  bundle_invalid: EXIT.validation,
   challenge_failed: EXIT.validation,
   checks_pending: EXIT.policy,
   cleanup_refused: EXIT.policy,
@@ -69,6 +72,8 @@ export const ERROR_CODES = {
   head_not_on_remote: EXIT.policy,
   herdr_unavailable: EXIT.failure,
   human_only: EXIT.role,
+  // flowryn import: a daemon runs, the target already has state (without --force), or the bundle is from a newer build
+  import_refused: EXIT.policy,
   internal: EXIT.failure,
   interrupt_refused: EXIT.policy,
   invalid_project: EXIT.validation,
