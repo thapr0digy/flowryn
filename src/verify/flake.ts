@@ -106,8 +106,8 @@ function failedTestsIn(lines: Iterable<string>): FailedTests | null {
     const goPackage = GO_PACKAGE.exec(line);
     if (goPackage) {
       const pkg = goPackage[1]!;
-      targets.add(pkg);
-      for (const name of goPending.length > 0 ? goPending.map((t) => `${pkg} ${t}`) : [pkg]) tests.add(name);
+      targets.add(redactSecrets(pkg));
+      for (const name of goPending.length > 0 ? goPending.map((t) => `${pkg} ${t}`) : [pkg]) tests.add(redactSecrets(name));
       goPending = [];
       if (tooMany()) return null;
       continue;
@@ -130,14 +130,14 @@ function failedTestsIn(lines: Iterable<string>): FailedTests | null {
     if (fail && !bunSummary) {
       // A failure no file header precedes cannot be rerun alone.
       if (!bunFile) return null;
-      targets.add(bunFile);
-      tests.add(`${bunFile} > ${sanitizeLine(fail[1]!, 200)}`);
+      targets.add(redactSecrets(bunFile));
+      tests.add(redactSecrets(`${bunFile} > ${sanitizeLine(fail[1]!, 200)}`));
       if (tooMany()) return null;
     }
   }
-  const list = [...targets].map(redactSecrets);
+  const list = [...targets];
   if (list.length === 0 || !list.every(safeTarget)) return null;
-  return { targets: list, tests: [...tests].map(redactSecrets) };
+  return { targets: list, tests: [...tests] };
 }
 
 function safeTarget(target: string): boolean {

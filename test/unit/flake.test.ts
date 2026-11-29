@@ -86,6 +86,7 @@ describe("the failing tests a log names", () => {
         "(fail) redact > a lone begin marker [2.00ms]",
         "test/unit/c.test.ts:",
         "(fail) c > sends ghp_abcdefghijklmnopqrstuvwxyz0123 [3.00ms]",
+        "(fail) c > sends ghp_ZYXWVUTSRQPONMLKJIHGFEDCBA9876 [3.00ms]",
       ].join("\n");
       writeFileSync(join(dir, step.log), log);
       expect(failuresOf({ dir } as Verification, step)).toEqual({
