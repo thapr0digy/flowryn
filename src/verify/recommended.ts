@@ -107,12 +107,13 @@ const CHECK_SCRIPTS = ["typecheck", "lint", "build"];
 
 const GO_GLOBS = ["**/*.go"];
 
-/** The Go files the change adds or modifies against `base`, leaving out `testdata/` fixtures, which Go itself ignores. */
-const changedGo = (base: string) => `git diff --name-only --diff-filter=d ${base}...HEAD -- '*.go' ':!testdata/*' ':!*/testdata/*'`;
+/** The Go files the change touches against `base` (`deleted: false`: only those still present), leaving out `testdata/` fixtures, which Go itself ignores. */
+const changedGo = (base: string, { deleted }: { deleted: boolean }) =>
+  `git diff --name-only${deleted ? "" : " --diff-filter=d"} ${base}...HEAD -- '*.go' ':!testdata/*' ':!*/testdata/*'`;
 
-/** The packages of the changed Go files that `go test` accepts: no build-tag-only folder, no folder of a nested module. */
+/** The packages the change touches, a deleted file's included, that `go test` accepts: no removed folder, no build-tag-only folder, no folder of a nested module. */
 const changedGoPackages = (base: string) =>
-  `dirs=$(${changedGo(base)} | sed -e 's|/[^/]*$||' -e 's|^[^/]*\\.go$|.|' | sort -u | sed 's|^|./|'); ` +
+  `dirs=$(${changedGo(base, { deleted: true })} | sed -e 's|/[^/]*$||' -e 's|^[^/]*\\.go$|.|' | sort -u | sed 's|^|./|'); ` +
   `[ -z "$dirs" ] || pkgs=$(go list -e -f '{{if not .Error}}{{.ImportPath}}{{end}}' $dirs) || exit 1`;
 
 interface JsProject {
@@ -159,7 +160,7 @@ export function suggestVerify(projectId: string, base: string, probe: RepoProbe)
 
   if (probe.exists("go.mod")) {
     stacks.push("go");
-    checks.push({ run: `files=$(${changedGo(base)}); out=$([ -z "$files" ] || gofmt -l $files); [ -z "$out" ] || { echo "not gofmt-formatted: $out"; exit 1; }`, when_changed: GO_GLOBS });
+    checks.push({ run: `files=$(${changedGo(base, { deleted: false })}); out=$([ -z "$files" ] || gofmt -l $files); [ -z "$out" ] || { echo "not gofmt-formatted: $out"; exit 1; }`, when_changed: GO_GLOBS });
     checks.push("go build ./...");
     tests.push({ run: `${changedGoPackages(base)}; [ -z "$pkgs" ] || go test $pkgs`, when_changed: GO_GLOBS });
   }

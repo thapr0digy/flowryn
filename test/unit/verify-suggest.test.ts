@@ -124,11 +124,13 @@ describe("the Go changed-packages step in a real checkout", () => {
   };
 
   // Real go and gofmt: what go list accepts as a package is the contract the step relies on.
-  test.skipIf(!Bun.which("go") || !Bun.which("gofmt"))("the Go steps name each changed package once and skip testdata, build-tag-only folders, nested modules and deleted files", () => {
+  test.skipIf(!Bun.which("go") || !Bun.which("gofmt"))("the Go steps name each changed package once and skip testdata, build-tag-only folders, nested modules and removed folders, and keep a package that only lost a file", () => {
     run(["git", "init", "-q", "-b", "main"]);
     write("go.mod", "module x\n");
     write("gone/a.go", "package gone\n");
     write("same/a.go", "package same\n");
+    write("lib/a.go", "package lib\n");
+    write("lib/helper.go", "package lib\n");
     write("nested/go.mod", "module y\n");
     run(["git", "add", "."]);
     run(["git", "commit", "-qm", "base"]);
@@ -140,6 +142,7 @@ describe("the Go changed-packages step in a real checkout", () => {
     write("tools/tools.go", "//go:build tools\n\npackage tools\n");
     write("nested/sub/s.go", "package sub\n");
     rmSync(join(dir, "gone/a.go"));
+    rmSync(join(dir, "lib/helper.go"));
     run(["git", "add", "-A"]);
     run(["git", "commit", "-qm", "change"]);
 
@@ -155,7 +158,7 @@ describe("the Go changed-packages step in a real checkout", () => {
     expect({ code: format.exitCode, out: format.stdout.toString() }).toEqual({ code: 0, out: "" });
     const goTestRun = sh(goTest);
     expect(goTestRun.exitCode).toBe(0);
-    expect(goTestRun.stdout.toString().trim()).toBe("go test x x/cmd/x");
+    expect(goTestRun.stdout.toString().trim()).toBe("go test x x/cmd/x x/lib");
   });
 });
 
