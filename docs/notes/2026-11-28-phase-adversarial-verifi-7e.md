@@ -100,7 +100,14 @@ $FLOWRYN_BIN stage done --claims-file "$TMPDIR/claims.json"
 
 `bun scripts/lab/verifier-live.ts` uses a scratch directory with a 20-line Bun HTTP server on 127.0.0.1:8083 and a brief with three numbered requirements. Requirement 2 is false: an empty name answers 500, where the brief says 400. A real Claude (`claude-haiku-5-5`, $0.50 cap) gets the verify-claims skill and the claims Flowryn extracted, with Bash, Read and Write in the scratch directory. Flowryn's own `parseClaimsFile` then reads its answer.
 
-LIVE_RESULTS
+- **First run, before two fixes.** The call ran into its 10-minute deadline: the model started the server in the foreground, which held its shell. It had written its claims file by then, and that file carried `"why": ""` on its passes, which the check refused. Both changed the build:
+  - a blank `why` or `how` now counts as none, and the check still refuses one where it is owed (a unit test);
+  - the skill now says to start a dev server in the background and wait for its port.
+- **After the fixes**, three runs (23 to 29 s, $0.006 each):
+  - Two runs printed in full, and both were right. c1 and c3 passed, each with its saved curl response. c2 failed with four response files, and its reason named the 500, where it was thrown, and the generic error handler.
+  - Both runs went past the brief on c2 without being asked. They tried a missing name, malformed JSON and a whitespace-only name, and reported that a blank name is accepted with 201.
+  - The other run's verdict lines were cut off by an output filter in the command that ran it. Its call ended with a reply, but its verdicts are not recorded here.
+- Noise was nil on this fixture. A real Signal screen, with a browser and Docker, will say more about leniency.
 
 ## Tests
 
