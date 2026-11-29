@@ -16,16 +16,17 @@ import { getRunWithPolicy, isTerminal, type RunWithPolicy } from "../lifecycle/r
 import type { GitRunner } from "../policy/landed.ts";
 import type { BoundedOptions, BoundedResult } from "../runtime/bounded.ts";
 import type { HostVerdict } from "../sched/host.ts";
-import { fullPools, OverCapacity } from "../sched/pools.ts";
+import { fullPools, holdsLease, OverCapacity } from "../sched/pools.ts";
 import { usageGate } from "../sched/usage.ts";
 import { LEAD_CONTRACT, LENS_CONTRACT, lensText } from "../skills/lenses.ts";
 import { block, cut, MAX_DIFF_BYTES, prDiff } from "../verify/review.ts";
 import { WORKER_POOL } from "../config/workflows.ts";
 import { applyLeadGroups, findingsMarkdown, parseLensReply, type MergedFinding } from "./merge.ts";
 import {
-  cancelRoundsOf,
+  cancelRound,
   endLens,
   getRound,
+  latestRound,
   lensDefOf,
   lensJob,
   lensNotes,
@@ -82,7 +83,7 @@ export function activeLenses(): string[] {
   return [...active.keys()];
 }
 
-/** Daemon stop: end every call and leave its row running, so the next start queues it again once. */
+/** Daemon stop: end every call; each records its end as a retry, so the next start queues it again once. */
 export async function stopPanels(): Promise<void> {
   stopping = true;
   for (const controller of active.values()) controller.abort();
@@ -110,16 +111,19 @@ function abortAll(jobs: readonly string[]): void {
   for (const job of jobs) active.get(job)?.abort();
 }
 
-/** Why a round no longer belongs to its run: the run ended, or left the stage. Null while it still does. */
-function orphaned(run: RunWithPolicy | null, round: RoundRow): string | null {
+/** Why a round no longer belongs to its run: the run ended, left the stage, or entered it again. Null while it still does. */
+function orphaned(db: Db, run: RunWithPolicy | null, round: RoundRow): string | null {
   if (!run || isTerminal(run.state)) return `the run ${run ? `is ${run.state}` : "is gone"}`;
   if (run.stage !== round.stage) return `the run left stage ${round.stage}`;
+  const newest = latestRound(db, round.run_id, round.stage);
+  if (newest && newest.id !== round.id) return `round ${newest.id} replaced it`;
   return null;
 }
 
 /**
- * Start what the open rounds can start now, and settle the ones whose lenses have all ended. A pool that is
- * full stops the drain (nothing else can start); a usage pause or an untested harness holds only that round.
+ * Start what the open rounds can start now, and settle the ones whose lenses have all ended. A full worker pool
+ * holds a round, except that a round with no lens running may lend its waiting run's own idle worker slot to one
+ * lens, so a full pool never wedges a panel; a usage pause or an untested harness holds only that round.
  * Returns how many lenses started.
  */
 export async function drainPanels(deps: PanelDeps, stopped: () => boolean = () => false): Promise<number> {
@@ -130,9 +134,9 @@ export async function drainPanels(deps: PanelDeps, stopped: () => boolean = () =
   for (const listed of openRounds(db)) {
     if (stopped() || stopping) break;
     const run = getRunWithPolicy(db, listed.run_id);
-    const gone = orphaned(run, listed);
+    const gone = orphaned(db, run, listed);
     if (gone) {
-      abortAll(tx(db, () => cancelRoundsOf(db, listed.run_id, gone, deps.now())));
+      abortAll(tx(db, () => cancelRound(db, listed, gone, deps.now())));
       continue;
     }
     let round = listed;
@@ -154,19 +158,21 @@ export async function drainPanels(deps: PanelDeps, stopped: () => boolean = () =
     if (usageGate(db, deps.now(), run!.account ?? run!.harness, null) !== "open") continue;
     if (await harnessUntested(deps, run!.harness, untested)) continue;
     const caps = capacityConfig(deps.config()).pools;
-    if (fullPools(db, caps, [WORKER_POOL]).length > 0) break;
+    let lend = fullPools(db, caps, [WORKER_POOL]).length > 0;
+    if (lend && (lenses.some((l) => l.state === "running") || !holdsLease(db, run!.id, WORKER_POOL))) continue;
     host ??= await deps.host();
     if (!host.ok) break;
     for (const lens of startable) {
       if (stopped() || stopping) break;
       let took: boolean;
       try {
-        took = tx(db, () => startLens(db, round, lens.lens, caps, deps.now()));
+        took = tx(db, () => startLens(db, round, lens.lens, caps, deps.now(), lend));
       } catch (error) {
-        if (error instanceof OverCapacity) return started;
+        if (error instanceof OverCapacity) break;
         throw error;
       }
       if (!took) continue;
+      lend = false;
       launch(deps, run!, round, lens);
       started++;
     }
@@ -189,13 +195,20 @@ async function harnessUntested(deps: PanelDeps, harness: HarnessId, seen: Map<Ha
   return held;
 }
 
-function roundDir(config: FlowrynConfig, round: RoundRow): string {
+/** Where the builder reads the round's findings: under the task's report directory. */
+function reportDir(config: FlowrynConfig, round: RoundRow): string {
   return join(reportDirFor(config, round.task_id), "panel", `${round.stage}-r${round.round_no}`);
 }
 
+/** The daemon's own directory for the round: the diff, each call's contract and Claude's empty cwd, each raw reply. A worker cannot write here. */
+function privateDir(config: FlowrynConfig, round: Pick<RoundRow, "id">): string {
+  return join(config.state_dir, "panels", round.id);
+}
+
 /**
- * Before the first lens: the head and the diff every lens reads, written once to the round's directory. An
- * empty or unreadable diff settles the round at once (nothing to read), unreadable with a note and an item.
+ * Before the first lens: the head, base and stat recorded on the round, and the diff every lens reads written
+ * once to the daemon's own directory. An empty or unreadable diff settles the round at once (nothing to read),
+ * unreadable with a note and an item.
  */
 async function prepare(deps: PanelDeps, run: RunWithPolicy, round: RoundRow): Promise<boolean> {
   const { db } = deps;
@@ -211,15 +224,16 @@ async function prepare(deps: PanelDeps, run: RunWithPolicy, round: RoundRow): Pr
   const diff = await prDiff(deps.git, run.worktree_path, run.base_branch ?? project.default_branch);
   if ("error" in diff) return settle(`the panel could not read the change: ${diff.error}`, true);
   if (diff.diff.trim() === "") return settle(`the change has no diff over ${run.base_branch ?? project.default_branch}: nothing to review`, false);
-  const dir = roundDir(deps.config(), round);
+  const own = privateDir(deps.config(), round);
+  const dir = reportDir(deps.config(), round);
   try {
+    mkdirSync(own, { recursive: true, mode: 0o700 });
+    writeFileSync(join(own, "diff.patch"), diff.diff, { mode: 0o600 });
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(dir, "diff.patch"), diff.diff, { mode: 0o600 });
-    writeFileSync(join(dir, "base"), `${diff.base}\n${diff.stat}`, { mode: 0o600 });
   } catch (error) {
-    return settle(`the round's directory could not be written: ${(error as Error).message}`, true);
+    return settle(`the round's directories could not be written: ${(error as Error).message}`, true);
   }
-  tx(db, () => prepareRound(db, round, { head: head.stdout.trim(), dir }, deps.now()));
+  tx(db, () => prepareRound(db, round, { head: head.stdout.trim(), base: diff.base, stat: diff.stat, dir }, deps.now()));
   return true;
 }
 
@@ -256,13 +270,12 @@ function launch(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, lens: Lens
   active.set(job, controller);
   const done = runLens(deps, run, round, lens, controller)
     .then((end) => {
-      // A daemon stop leaves the row running for the next start; a cancel already ended it.
-      if (end === null || stopping) return;
-      tx(deps.db, () => endLens(deps.db, round, lens.lens, end, deps.now()));
+      // A cancel already ended the row, so this records nothing; a daemon stop queues the lens again once.
+      tx(deps.db, () => endLens(deps.db, round, lens.lens, end ?? { state: "retry", reason: "the daemon stopped during this lens", costUsd: null }, deps.now()));
     })
     .catch((error: unknown) => {
       deps.log(`panel ${job}: ${(error as Error).message}`);
-      if (!stopping) tx(deps.db, () => endLens(deps.db, round, lens.lens, { state: "failed", reason: `the runner failed: ${(error as Error).message}`, costUsd: null }, deps.now()));
+      tx(deps.db, () => endLens(deps.db, round, lens.lens, { state: "failed", reason: `the runner failed: ${(error as Error).message}`, costUsd: null }, deps.now()));
     })
     .finally(() => {
       active.delete(job);
@@ -284,7 +297,7 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
   // A lens's model and the project's review_model are Claude models (as a stage's is): a Pi run keeps its own.
   const model = (run.harness === "claude" ? (def.model ?? projectReviewModel(config, project.id)) : null) ?? run.model ?? account.model;
   const workers = workersFor(workersConfig(config), account, { model, effort: account.effort });
-  const dir = round.dir!;
+  const own = privateDir(config, round);
   let contract: string;
   let prompt: string;
   if (row.is_lead === 1) {
@@ -293,11 +306,11 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
   } else {
     const text = lensText(config.state_dir, def.lens, def.skill);
     if (!text.ok) return { state: "failed", reason: text.reason, costUsd: null };
-    const diff = await prDiffFromRound(dir);
-    if (!diff) return { state: "failed", reason: "the round's diff file is gone", costUsd: null };
-    const rules = await rulesAtBase(deps.git, run.worktree_path, diff.base);
+    const diff = await readDiff(own);
+    if (diff === null || round.base_sha === null) return { state: "failed", reason: "the round's diff is gone", costUsd: null };
+    const rules = await rulesAtBase(deps.git, run.worktree_path, round.base_sha);
     contract = `${LENS_CONTRACT}\n\n${cut(text.text, MAX_RULE_BYTES)}`;
-    prompt = lensPrompt({ lens: def.lens, brief: dispatchedBody(deps.db, run.id), spec: approvedSpec(deps.db, run.task_id)?.text ?? null, rules, diff: diff.diff, base: diff.base, stat: diff.stat, checkout: run.worktree_path });
+    prompt = lensPrompt({ lens: def.lens, brief: dispatchedBody(deps.db, run.id), spec: approvedSpec(deps.db, run.task_id)?.text ?? null, rules, diff, base: round.base_sha, stat: round.diff_stat ?? "", checkout: run.worktree_path });
   }
   const result = await readOnlyCall({
     label: `panel ${round.id} ${def.lens}`,
@@ -305,7 +318,7 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
     binary,
     workers,
     contract,
-    dir: join(dir, `${def.lens}-call`),
+    dir: join(own, `${def.lens}-call`),
     worktree: run.worktree_path,
     prompt,
     maxUsd: def.max_usd,
@@ -318,19 +331,17 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
     if (result.aborted) return null;
     return { state: result.spawnFailed ? "retry" : "failed", reason: result.reason, costUsd: result.costUsd };
   }
-  writeQuietly(join(dir, `${def.lens}.raw.txt`), result.text);
+  writeQuietly(join(own, `${def.lens}.raw.txt`), result.text);
   if (row.is_lead === 1) return { state: "done", findings: [], notes: [], costUsd: result.costUsd, stored: result.text };
   const reply = parseLensReply(def.lens, result.text);
   if (!reply.ok) return { state: "retry", reason: reply.reason, costUsd: result.costUsd };
-  writeQuietly(join(dir, `${def.lens}.json`), `${JSON.stringify({ findings: reply.findings, notes: reply.notes }, null, 2)}\n`);
+  if (round.dir !== null) writeQuietly(join(round.dir, `${def.lens}.json`), `${JSON.stringify({ findings: reply.findings, notes: reply.notes }, null, 2)}\n`);
   return { state: "done", findings: reply.findings, notes: reply.notes, costUsd: result.costUsd };
 }
 
-async function prDiffFromRound(dir: string): Promise<{ diff: string; base: string; stat: string } | null> {
+async function readDiff(own: string): Promise<string | null> {
   try {
-    const diff = await Bun.file(join(dir, "diff.patch")).text();
-    const [base = "", ...stat] = (await Bun.file(join(dir, "base")).text()).split("\n");
-    return { diff, base: base.trim(), stat: stat.join("\n") };
+    return await Bun.file(join(own, "diff.patch")).text();
   } catch {
     return null;
   }

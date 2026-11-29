@@ -1,6 +1,6 @@
 import type { Db } from "../db/db.ts";
 import { shortDuration as span } from "../reconcile/waits.ts";
-import { roundFindings, roundLenses, roundsOfTask, type RoundRow } from "./store.ts";
+import { roundFindings, roundLenses, roundsOfTask, type LensRow, type RoundRow } from "./store.ts";
 
 /**
  * How review panels show (docs/notes/2026-11-28-phase-fan-out-p9.md): one fleet line per round that is still
@@ -8,8 +8,8 @@ import { roundFindings, roundLenses, roundsOfTask, type RoundRow } from "./store
  * the brief.
  */
 
-function lensState(db: Db, round: RoundRow, now: number): string {
-  const lenses = roundLenses(db, round.id);
+/** How far a round's lenses are: "2 of 4 lenses ended; running security 60s; waiting tests" (fleet and the stage's wait reason). */
+export function lensSummary(lenses: readonly Pick<LensRow, "lens" | "state" | "started_at">[], now: number): string {
   const ended = lenses.filter((l) => l.state === "done" || l.state === "failed" || l.state === "cancelled").length;
   const running = lenses.filter((l) => l.state === "running").map((l) => `${l.lens} ${l.started_at !== null ? span(now - l.started_at) : ""}`.trim());
   const queued = lenses.filter((l) => l.state === "queued").map((l) => l.lens);
@@ -30,7 +30,7 @@ export function panelLines(db: Db, now: number, visible: (taskId: string) => boo
     .filter((r) => visible(r.task_id))
     .map((r) => {
       const where = `${r.task_id} review panel (${r.stage} r${r.round_no})`;
-      if (r.state !== "settled") return `${where}: ${lensState(db, r, now)}`;
+      if (r.state !== "settled") return `${where}: ${lensSummary(roundLenses(db, r.id), now)}`;
       const open = roundFindings(db, r.id).filter((f) => f.answer === null).length;
       return `${where}: ${open} finding${open === 1 ? "" : "s"} waiting for the builder's answers`;
     });

@@ -9,12 +9,13 @@ import { composeReturnBrief } from "../../src/attention/briefing.ts";
 import { timeRun } from "../../src/attention/timings.ts";
 import type { StartDeps } from "../../src/lifecycle/dispatch.ts";
 import { taskFileText } from "../../src/lifecycle/launcher.ts";
-import { panelInstructions, positionOf, requestStage, stageInstructions, stageTextContext } from "../../src/lifecycle/stages.ts";
+import type { HandlerCtx } from "../../src/api/verbs.ts";
+import { beginLastStage, deliveryStages, panelInstructions, positionOf, requestStage, stageInstructions, stageTextContext, startPooledStages } from "../../src/lifecycle/stages.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { applyLeadGroups, findingsMarkdown, MAX_FINDINGS_PER_LENS, mergeFindings, parseLensReply, similarity, type LensFinding } from "../../src/panel/merge.ts";
-import { drainPanels, lensPrompt, recoverPanels, resetPanelRunner, settledPanels, type PanelDeps } from "../../src/panel/runner.ts";
+import { drainPanels, lensPrompt, recoverPanels, resetPanelRunner, settledPanels, stopPanels, type PanelDeps } from "../../src/panel/runner.ts";
 import {
-  cancelRoundsOf,
+  cancelRound,
   createRound,
   endLens,
   getRound,
@@ -31,6 +32,8 @@ import { panelLines, panelView } from "../../src/panel/view.ts";
 import type { GitResult, GitRunner } from "../../src/policy/landed.ts";
 import type { BoundedOptions, BoundedResult } from "../../src/runtime/bounded.ts";
 import { liveCounts, liveJobLeases } from "../../src/sched/pools.ts";
+import { panelRefusal } from "../../src/sched/wait-reasons.ts";
+import { reportDirFor } from "../../src/lifecycle/launcher.ts";
 import { lensText, LENS_CONTRACT } from "../../src/skills/lenses.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 
@@ -232,6 +235,23 @@ function kinds(): string[] {
   return (db.query("SELECT kind FROM events WHERE kind LIKE 'panel.%' ORDER BY seq").all() as { kind: string }[]).map((e) => e.kind);
 }
 
+function handlerCtx(): HandlerCtx {
+  const config = loadConfig(h.home).config;
+  const git: GitRunner = async () => ({ code: 0, stdout: "headsha123\n", stderr: "" }) as GitResult;
+  const sched = { grantNow: async () => false, kick: () => {} };
+  return { db, config: () => config, now: () => 5_000, via: "socket", caller: { role: "worker", runId: RUN, taskId: TASK }, sched, delivery: { git } } as unknown as HandlerCtx;
+}
+
+async function refusedAsync(promise: Promise<unknown>): Promise<FlowrynError> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof FlowrynError) return error;
+    throw error;
+  }
+  throw new Error("expected a refusal");
+}
+
 const CAPS = { worker: 20, validation: 5, docker_env: 5, browser: 5 };
 
 describe("the store", () => {
@@ -291,13 +311,22 @@ describe("the store", () => {
     expect((db.query("SELECT state FROM items WHERE kind = 'panel_failed'").get() as { state: string }).state).toBe("resolved");
   });
 
-  test("cancelling a run's rounds releases its slots and names the calls to abort", () => {
+  test("cancelling a round releases its slots and names the calls to abort", () => {
     const round = enterReview();
     tx(db, () => startLens(db, round, "security", CAPS, 2_000));
-    expect(tx(db, () => cancelRoundsOf(db, RUN, "the run is cancelled", 3_000))).toEqual(["pr1/security"]);
+    expect(tx(db, () => cancelRound(db, round, "the run is cancelled", 3_000))).toEqual(["pr1/security"]);
     expect(getRound(db, round.id)!.state).toBe("cancelled");
     expect(roundLenses(db, round.id).every((l) => l.state === "cancelled")).toBe(true);
     expect(liveCounts(db).worker ?? 0).toBe(0);
+  });
+
+  test("a cancelled running lens records its end, so timings stop counting it when the run goes on", () => {
+    const round = enterReview();
+    tx(db, () => startLens(db, round, "security", CAPS, 2_000));
+    tx(db, () => cancelRound(db, round, "the run left stage review", 3_000));
+    const events = db.query("SELECT kind, ts, NULL AS stage FROM events WHERE kind IN ('panel.lens_started','panel.lens_ended') ORDER BY seq").all() as { kind: string; ts: number; stage: null }[];
+    const facts = { run: RUN, task: TASK, kind: "ship", workflow: "panel", state: "running", startedAt: 0, endedAt: null };
+    expect(timeRun(facts, events, [], 1_000_000).panel).toBe(1_000);
   });
 
   test("a daemon restart queues a running lens once more, then fails it, and releases its slot each time", () => {
@@ -364,7 +393,8 @@ describe("answers", () => {
     tx(db, () => startLens(db, round, "security", CAPS, 2_000));
     expect(panelLines(db, 62_000, () => true)).toEqual(["t1 review panel (review r1): 0 of 4 lenses ended; running security 60s; waiting design-rules, tests, maintainability"]);
     expect(panelLines(db, 62_000, () => false)).toEqual([]);
-    tx(db, () => cancelRoundsOf(db, RUN, "test", 3_000));
+    expect(panelRefusal(round, roundLenses(db, round.id), 62_000).reason).toBe("the review panel is reading the change (0 of 4 lenses ended; running security 60s; waiting design-rules, tests, maintainability)");
+    tx(db, () => cancelRound(db, round, "test", 3_000));
     db.query("UPDATE runs SET stage = 'build' WHERE id = ?1").run(RUN);
     const settled = settledWith(1);
     expect(panelLines(db, 70_000, () => true)).toEqual(["t1 review panel (review r2): 1 finding waiting for the builder's answers"]);
@@ -431,9 +461,11 @@ describe("the runner", () => {
     let peak = 0;
     const prompts: Record<string, string> = {};
     const contracts: Record<string, string> = {};
+    const cwds: string[] = [];
     const d = deps(async (argv, opts) => {
       const lens = lensOf(opts);
       prompts[lens] = String(opts.stdin);
+      cwds.push(String(opts.cwd));
       contracts[lens] = readFileSync(argv[argv.indexOf("--append-system-prompt-file") + 1]!, "utf8");
       inFlight++;
       peak = Math.max(peak, inFlight);
@@ -458,6 +490,13 @@ describe("the runner", () => {
     expect(readFileSync(join(settled.dir!, "findings.md"), "utf8")).toContain("### f1 · blocker · src/db.ts:4 · security, maintainability");
     expect(existsSync(join(settled.dir!, "security.json"))).toBe(true);
     expect(liveCounts(db).worker ?? 0).toBe(0);
+    // Nothing a lens runs in or the daemon reads back is in the report directory, which the worker can write.
+    const report = reportDirFor(loadConfig(h.home).config, TASK);
+    expect(settled.dir!.startsWith(report)).toBe(true);
+    expect(cwds).toHaveLength(4);
+    expect(cwds.every((cwd) => cwd.startsWith(join(h.stateDir, "panels", round.id)) && !cwd.startsWith(report))).toBe(true);
+    expect(existsSync(join(settled.dir!, "diff.patch"))).toBe(false);
+    expect(settled).toMatchObject({ base_sha: "basesha456", diff_stat: " 1 file changed, 2 insertions(+)\n" });
     // Each lens reads the same diff, fenced, and the project's rules from the base, not the worker's branch.
     expect(prompts.security).toContain("SELECT * FROM t WHERE id");
     expect(prompts["design-rules"]).toContain("The project's DESIGN.md, from its main branch at basesha456");
@@ -473,6 +512,64 @@ describe("the runner", () => {
     const round = enterReview();
     expect(await drainPanels(d)).toBe(2);
     expect(roundLenses(db, round.id).map((l) => l.state)).toEqual(["running", "running", "queued", "queued"]);
+  });
+
+  test("a full worker pool still starts one lens at a time on the waiting run's own idle slot, and the round settles", async () => {
+    const { git } = fakeGit("+x\n");
+    let inFlight = 0;
+    let peak = 0;
+    const d = deps(async () => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await Bun.sleep(5);
+      inFlight--;
+      return result(claude('{"findings": []}'));
+    }, git);
+    db.query("INSERT INTO job_leases (pool, kind, job_id, task_id, granted_at) SELECT 'worker', 'verify', 'v' || value, NULL, 0 FROM json_each('[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]')").run();
+    const round = enterReview();
+    // A run that holds no worker slot has none to lend.
+    expect(await drainPanels(d)).toBe(0);
+    db.query("UPDATE job_leases SET released_at = 1 WHERE job_id = 'v20'").run();
+    db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('worker', ?1, 'build', 0)").run(RUN);
+    expect(liveCounts(db).worker).toBe(20);
+    for (let i = 0; i < 4; i++) {
+      expect(await drainPanels(d)).toBe(1);
+      expect(await drainPanels(d)).toBe(0);
+      await settledPanels();
+    }
+    await drainPanels(d);
+    expect(peak).toBe(1);
+    expect(getRound(db, round.id)!.state).toBe("settled");
+    expect(liveCounts(db).worker).toBe(20);
+  });
+
+  test("a run sent back and entering the stage again before a drain: the next drain cancels the old round and aborts its calls", async () => {
+    const { git } = fakeGit("+x\n");
+    const aborted: string[] = [];
+    const d = deps(
+      (_argv, opts) =>
+        new Promise<BoundedResult>((resolve) => {
+          const stop = () => {
+            aborted.push(String(opts.label));
+            resolve(result("", { aborted: true }));
+          };
+          if (opts.signal!.aborted) stop();
+          else opts.signal!.addEventListener("abort", stop, { once: true });
+        }),
+      git,
+    );
+    const first = enterReview();
+    expect(await drainPanels(d)).toBe(4);
+    db.query("UPDATE runs SET stage = 'ship' WHERE id = ?1").run(RUN);
+    tx(db, () => requestStage(db, run(), WF, 1, "changes", 3_000));
+    const second = latestRound(db, RUN, "review")!;
+    expect(second.id).not.toBe(first.id);
+    expect(await drainPanels(d)).toBe(4);
+    expect(getRound(db, first.id)).toMatchObject({ state: "cancelled", note: `round ${second.id} replaced it` });
+    for (let i = 0; i < 100 && aborted.length < 4; i++) await Bun.sleep(10);
+    expect(aborted.toSorted()).toEqual(REVIEW_PANEL_LENSES.map((lens) => `panel ${first.id} ${lens}`).toSorted());
+    expect(liveJobLeases(db, "panel").map((l) => l.job_id.split("/")[0])).toEqual([second.id, second.id, second.id, second.id]);
+    await stopPanels();
   });
 
   test("a garbled reply is tried once more; a timeout fails the lens; the round settles partial with an item", async () => {
@@ -552,6 +649,28 @@ describe("the runner", () => {
     expect(lensText(h.stateDir, "security", null)).toMatchObject({ ok: true, text: expect.stringContaining("Lens: security.") });
     expect(lensText(h.stateDir, "perf", null)).toEqual({ ok: false, reason: "lens perf has no built-in text; give it a skill" });
     expect(lensText(h.stateDir, "perf", "my-perf", h.home)).toMatchObject({ ok: false, reason: expect.stringContaining("skill my-perf not found") });
+  });
+});
+
+describe("no path leaves or skips a fan-out stage unanswered", () => {
+  test("from build, stage begin <last> and a delivery are refused while the fan-out stage lies between; no round is made", async () => {
+    db.query("UPDATE runs SET stage_state = 'active' WHERE id = ?1").run(RUN);
+    const begun = await refusedAsync(beginLastStage(handlerCtx(), RUN, "ship"));
+    expect(begun).toMatchObject({ code: "wrong_stage", message: "stage build comes before the review review; you cannot begin ship yet" });
+    expect(() => deliveryStages(db, run())).toThrow("stage build comes before the review review; you cannot deliver yet");
+    expect(latestRound(db, RUN, "review")).toBeNull();
+    expect(run()).toMatchObject({ stage: "build", stage_state: "active" });
+  });
+
+  test("from the fan-out stage, a delivery is refused with panel_unanswered while a finding has no answer, and nothing moves", async () => {
+    const round = enterReview();
+    tx(db, () => settleRound(db, round, mergeFindings([{ lens: "security", file: "a.ts", line: 1, severity: "major", finding: "token logged", evidence: "" }], ["security"]), null, 2_000, false));
+    db.query("UPDATE runs SET stage_state = 'active' WHERE id = ?1").run(RUN);
+    const delivered = await refusedAsync(startPooledStages(handlerCtx(), RUN));
+    expect(delivered).toMatchObject({ code: "panel_unanswered", message: "the review panel's findings f1 have no answer" });
+    expect(delivered.help).toContain("$FLOWRYN_BIN stage begin ship --answers-file");
+    expect(run()).toMatchObject({ stage: "review", stage_state: "active" });
+    expect(liveCounts(db).validation ?? 0).toBe(0);
   });
 });
 

@@ -4,6 +4,8 @@ import { hostNeeds } from "./host.ts";
 import type { Db } from "../db/db.ts";
 import { harnessFacts, harnessUnblock, harnessWaitReason, type AutoAttempt, type HarnessCheck } from "../lifecycle/harness-gate.ts";
 import type { OperationRow } from "../lifecycle/operations.ts";
+import { lensSummary } from "../panel/view.ts";
+import type { LensRow } from "../panel/store.ts";
 import { liveCounts, projectWorkerHolders, type ProjectLimit } from "./pools.ts";
 import { quotaState } from "./quota.ts";
 import type { HostState } from "./scheduler.ts";
@@ -131,14 +133,11 @@ export function poolsRefusal(db: Db, caps: Record<string, number>, full: readonl
 }
 
 /** A fan-out stage waits for its review panel (docs/notes/2026-11-28-phase-fan-out-p9.md): how far the round is. */
-export function panelRefusal(round: { id: string; created_at: number }, lenses: readonly { lens: string; state: string; started_at: number | null }[], now: number): Refusal {
-  const reported = lenses.filter((l) => l.state === "done" || l.state === "failed" || l.state === "cancelled").length;
+export function panelRefusal(round: { id: string; created_at: number }, lenses: readonly Pick<LensRow, "lens" | "state" | "started_at">[], now: number): Refusal {
   const running = lenses.filter((l) => l.state === "running");
-  const queued = lenses.filter((l) => l.state === "queued");
-  const parts = [`${reported} of ${lenses.length} lenses ended`, ...(running.length > 0 ? [`${running.map((l) => l.lens).join(", ")} running`] : []), ...(queued.length > 0 ? [`${queued.map((l) => l.lens).join(", ")} waiting for a worker slot`] : [])];
   return {
     rule: "capacity.review_panel",
-    reason: `the review panel is reading the change (${parts.join("; ")})`,
+    reason: `the review panel is reading the change (${lensSummary(lenses, now)})`,
     facts: [{ name: "panel round", value: round.id, at: round.created_at }, ...running.map((l) => ({ name: `lens ${l.lens}`, value: "running", at: l.started_at ?? now }))],
     unblock: [{ by: "flowryn", action: "starts the stage with the merged findings once every lens has ended" }],
   };

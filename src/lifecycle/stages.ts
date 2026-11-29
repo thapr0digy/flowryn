@@ -33,7 +33,7 @@ import { checkDraftPage, DRAFT_SKILL, draftPageDigest, type DraftFile } from "./
 import { briefsConfig } from "../config/briefs.ts";
 import { pinDesign, readDesignSpec, requireSpecLinked, specAsShown, type DesignSpec } from "./design-spec.ts";
 import { checkHandoff, HANDOFF_REQUIRED_SKILL, handoffNote, recordHandoff, startedUnderRichBriefs } from "./handoffs.ts";
-import { createRound, latestRound, notReported, parseAnswers, recordAnswers, roundFindings, roundLenses } from "../panel/store.ts";
+import { createRound, latestRound, notReported, parseAnswers, recordAnswers, requireAnswered, roundFindings, roundLenses } from "../panel/store.ts";
 
 /**
  * Workflow stages and gates (design section 11). A run moves through its
@@ -116,6 +116,11 @@ export interface PanelText {
 
 /** The answers file's shape, as the steer and the refusal show it. */
 export const ANSWERS_SHAPE = '[{"id": "f1", "answer": "fixed|not-a-problem", "why": "..."}]';
+
+/** A fan-out stage: its review panel reads the change before it starts, and leaving it needs every finding answered, so no path skips it. */
+function hasPanel(stage: StageDef): boolean {
+  return (stage.fanout?.length ?? 0) > 0;
+}
 
 /** The fan-out paragraph of a stage's steps: what the panel found, where, and how to answer. */
 export function panelInstructions(panel: PanelText | null | undefined): string {
@@ -472,7 +477,8 @@ export function sendBack(db: Db, run: RunWithPolicy, gate: GateRow, words: strin
 
 /**
  * May the run deliver now? From its last stage, once that stage runs; from an
- * earlier stage only when every stage after it lacks a review gate. A stage it
+ * earlier stage only when every stage after it lacks a review gate and a review
+ * panel, and a fan-out stage's findings are all answered. A stage it
  * would skip that holds pools is never finished for free (the caps are the
  * contract): startPooledStages requests it through the scheduler first, and
  * the delivery waits for its grant. The rest the delivery finishes at once.
@@ -484,8 +490,10 @@ export function deliveryStages(db: Db, run: RunWithPolicy): string[] {
   if (run.stage_state === "review") throw new FlowrynError("wrong_stage", `the ${pos.stage.id} review gate is open`, "end your turn; a steer brings the verdict");
   if (pos.last) return [];
   const later = pos.def.stages.slice(pos.index + 1);
-  const gated = [pos.stage, ...later.slice(0, -1)].find((s) => s.gate === "review");
+  const gated = [pos.stage, ...later.slice(0, -1)].find((s) => s.gate === "review") ?? later.slice(0, -1).find(hasPanel);
   if (gated) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} comes before the ${gated.id} review; you cannot deliver yet`, stageDoneHelp(pos));
+  const round = hasPanel(pos.stage) ? latestRound(db, run.id, pos.stage.id) : null;
+  if (round?.state === "settled") requireAnswered(db, round, `answer each in a JSON file ${ANSWERS_SHAPE} and leave the stage with it first: $FLOWRYN_BIN stage begin ${later[0]!.id} --answers-file <your answers>`);
   const pooled = later.find((s) => s.pools.length > 0);
   if (pooled) throw stageWaiting(pooled);
   return later.map((s) => s.id);
@@ -641,7 +649,7 @@ export async function beginLastStage(ctx: HandlerCtx, runId: string, target: str
     if (run.stage_state === "waiting") throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} has not started; it waits for capacity`, "end your turn; a steer says when it starts");
     if (run.stage_state === "review") throw new FlowrynError("wrong_stage", `the ${pos.stage.id} review gate is open`, "end your turn; a steer brings the verdict");
     const before = pos.def.stages.slice(pos.index, targetIndex);
-    const gated = before.find((s) => s.gate === "review");
+    const gated = before.find((s) => s.gate === "review") ?? before.slice(1).find(hasPanel);
     if (gated) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} comes before the ${gated.id} review; you cannot begin ${begun.id} yet`, stageDoneHelp(pos));
     const pooled = before.slice(1).find((s) => s.pools.length > 0);
     if (pooled) throw new FlowrynError("wrong_stage", `stage ${pooled.id} comes first and holds a slot of ${pooled.pools.join(" and ")}`, stageDoneHelp(pos));

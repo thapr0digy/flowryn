@@ -30,6 +30,10 @@ export interface RoundRow {
   round_no: number;
   state: RoundState;
   head_sha: string | null;
+  /** The merge base the panel diffed from, and the diff's stat: the daemon reads them back, so they are never in a file a worker can write. */
+  base_sha: string | null;
+  diff_stat: string | null;
+  /** The report directory the builder reads (findings.md, merged.json, each lens's JSON); set once the round is prepared. */
   dir: string | null;
   note: string | null;
   created_at: number;
@@ -122,18 +126,18 @@ export function createRound(db: Db, run: { id: string; task_id: string }, stage:
   return getRound(db, id)!;
 }
 
-/** The round's head and directory, recorded once before its first lens starts. */
-export function prepareRound(db: Db, round: RoundRow, prepared: { head: string; dir: string }, now: number): void {
-  db.query("UPDATE panel_rounds SET head_sha = ?2, dir = ?3 WHERE id = ?1 AND state = 'queued'").run(round.id, prepared.head, prepared.dir);
+/** The round's head, base, diff stat and report directory, recorded once before its first lens starts. */
+export function prepareRound(db: Db, round: RoundRow, prepared: { head: string; base: string; stat: string; dir: string }, now: number): void {
+  db.query("UPDATE panel_rounds SET head_sha = ?2, base_sha = ?3, diff_stat = ?4, dir = ?5 WHERE id = ?1 AND state = 'queued'").run(round.id, prepared.head, prepared.base, prepared.stat, prepared.dir);
   appendEvent(db, { source: "daemon", kind: "panel.round_prepared", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, head: prepared.head }, ts: now });
 }
 
-/** Take a worker slot for the lens and mark it running. Throws OverCapacity (taking nothing) when the pool is full. */
-export function startLens(db: Db, round: RoundRow, lens: string, caps: Record<string, number>, now: number): boolean {
+/** Take a worker slot for the lens and mark it running. Throws OverCapacity (taking nothing) when the pool is full, unless `overCap` (grantJobLease). */
+export function startLens(db: Db, round: RoundRow, lens: string, caps: Record<string, number>, now: number, overCap = false): boolean {
   const row = db.query("SELECT state FROM panel_lenses WHERE round_id = ?1 AND lens = ?2").get(round.id, lens) as { state: LensState } | null;
   const current = getRound(db, round.id);
   if (!row || row.state !== "queued" || !current || (current.state !== "queued" && current.state !== "running")) return false;
-  grantJobLease(db, lensJob(round, lens), WORKER_POOL, caps, now);
+  grantJobLease(db, lensJob(round, lens), WORKER_POOL, caps, now, overCap);
   db.query("UPDATE panel_lenses SET state = 'running', attempts = attempts + 1, started_at = ?3, reason = NULL WHERE round_id = ?1 AND lens = ?2").run(round.id, lens, now);
   db.query("UPDATE panel_rounds SET state = 'running' WHERE id = ?1 AND state = 'queued'").run(round.id);
   appendEvent(db, { source: "daemon", kind: "panel.lens_started", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, lens }, ts: now });
@@ -233,20 +237,24 @@ export function settleRound(db: Db, round: RoundRow, findings: readonly MergedFi
   }
 }
 
-/** The run ended or left the stage for good: queued and running lenses cancelled, their slots released, the round cancelled. Returns the lens jobs to abort. */
-export function cancelRoundsOf(db: Db, runId: string, reason: string, now: number): string[] {
-  const rounds = db.query("SELECT * FROM panel_rounds WHERE run_id = ?1 AND state IN ('queued','running')").all(runId) as RoundRow[];
+/**
+ * The round no longer belongs to its run (the run ended, left the stage, or a newer round replaced it): queued and
+ * running lenses cancelled, their slots released, a running lens's end recorded, the round cancelled. Returns the lens jobs to abort.
+ */
+export function cancelRound(db: Db, round: RoundRow, reason: string, now: number): string[] {
+  const current = getRound(db, round.id);
+  if (!current || (current.state !== "queued" && current.state !== "running")) return [];
   const aborted: string[] = [];
-  for (const round of rounds) {
-    for (const lens of roundLenses(db, round.id)) {
-      if (lens.state !== "queued" && lens.state !== "running") continue;
-      if (lens.state === "running") aborted.push(lensJob(round, lens.lens).id);
-      releaseJobLeases(db, lensJob(round, lens.lens), reason, now);
-      db.query("UPDATE panel_lenses SET state = 'cancelled', reason = ?3, ended_at = ?4 WHERE round_id = ?1 AND lens = ?2").run(round.id, lens.lens, reason, now);
-    }
-    db.query("UPDATE panel_rounds SET state = 'cancelled', settled_at = ?2, note = ?3 WHERE id = ?1").run(round.id, now, reason);
-    appendEvent(db, { source: "daemon", kind: "panel.cancelled", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, reason }, ts: now });
+  for (const lens of roundLenses(db, round.id)) {
+    if (lens.state !== "queued" && lens.state !== "running") continue;
+    releaseJobLeases(db, lensJob(round, lens.lens), reason, now);
+    db.query("UPDATE panel_lenses SET state = 'cancelled', reason = ?3, ended_at = ?4 WHERE round_id = ?1 AND lens = ?2").run(round.id, lens.lens, reason, now);
+    if (lens.state !== "running") continue;
+    aborted.push(lensJob(round, lens.lens).id);
+    appendEvent(db, { source: "daemon", kind: "panel.lens_ended", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, lens: lens.lens, state: "cancelled", reason, cost_usd: null }, ts: now });
   }
+  db.query("UPDATE panel_rounds SET state = 'cancelled', settled_at = ?2, note = ?3 WHERE id = ?1").run(round.id, now, reason);
+  appendEvent(db, { source: "daemon", kind: "panel.cancelled", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, reason }, ts: now });
   return aborted;
 }
 
@@ -296,14 +304,17 @@ export function recordAnswers(db: Db, round: RoundRow, answers: readonly AnswerI
   }
   const update = db.query("UPDATE panel_findings SET answer = ?3, why = ?4, answered_at = ?5 WHERE round_id = ?1 AND id = ?2");
   for (const a of answers) update.run(round.id, a.id, a.answer, a.why, now);
-  const open = roundFindings(db, round.id).filter((f) => f.answer === null);
-  if (open.length > 0) {
-    throw new FlowrynError("panel_unanswered", `the review panel's findings ${open.map((f) => f.id).join(", ")} have no answer`, `answer each in a JSON file [{"id": "f1", "answer": "fixed|not-a-problem", "why": "..."}] and pass it with --answers-file`);
-  }
+  requireAnswered(db, round, `answer each in a JSON file [{"id": "f1", "answer": "fixed|not-a-problem", "why": "..."}] and pass it with --answers-file`);
   if (answers.length > 0) {
     appendEvent(db, { source: "daemon", kind: "panel.answered", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, fixed: answers.filter((a) => a.answer === "fixed").map((a) => a.id), not_a_problem: answers.filter((a) => a.answer === "not-a-problem").map((a) => a.id) }, ts: now });
   }
   resolveItems(db, "panel_failed", round.task_id, "answered", now);
+}
+
+/** Every finding of the round has an answer. Throws panel_unanswered, with `help`, naming those that do not. */
+export function requireAnswered(db: Db, round: Pick<RoundRow, "id">, help: string): void {
+  const open = roundFindings(db, round.id).filter((f) => f.answer === null);
+  if (open.length > 0) throw new FlowrynError("panel_unanswered", `the review panel's findings ${open.map((f) => f.id).join(", ")} have no answer`, help);
 }
 
 /** Startup: a lens left running by a daemon that is gone is queued again once, else failed; its slot is released either way. */

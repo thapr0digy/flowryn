@@ -1372,7 +1372,7 @@ CREATE TABLE panel_rounds (
   id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), task_id TEXT NOT NULL, stage TEXT NOT NULL,
   round_no INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('queued','running','settled','cancelled')),
-  head_sha TEXT, dir TEXT, note TEXT, created_at INTEGER NOT NULL, settled_at INTEGER,
+  head_sha TEXT, base_sha TEXT, diff_stat TEXT, dir TEXT, note TEXT, created_at INTEGER NOT NULL, settled_at INTEGER,
   UNIQUE (run_id, stage, round_no));
 CREATE INDEX panel_rounds_open ON panel_rounds(state) WHERE state IN ('queued','running');
 CREATE TABLE panel_lenses (
