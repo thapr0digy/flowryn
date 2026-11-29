@@ -16,7 +16,6 @@ import { applyLeadGroups, findingsMarkdown, MAX_FINDINGS_PER_LENS, mergeFindings
 import { drainPanels, lensPrompt, recoverPanels, resetPanelRunner, settledPanels, stopPanels, type PanelDeps } from "../../src/panel/runner.ts";
 import {
   cancelRound,
-  createRound,
   endLens,
   getRound,
   latestRound,
