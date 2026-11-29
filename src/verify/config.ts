@@ -346,7 +346,8 @@ export function autoMergeEnabled(config: FlowrynConfig, projectId: string, proje
  * (src/verify/landing-batch.ts); it is a queue too, so every "does this project
  * queue" check holds for it. Unset, a local-only project with verify steps
  * batches (docs/notes/2026-11-28-phase-tuned-defaults-5w.md: one verify for
- * several ready branches) and any other project is manual: batches are
+ * several ready branches), or queues when it writes `landing_train_depth` (the
+ * train it names applies as before), and any other project is manual: batches are
  * local-only, and with no steps there is nothing to verify a batch or a queue
  * entry with. `deliveryMode` is the project's (or the run's)
  * delivery mode; null reads the config alone. Throws config_invalid like
@@ -355,8 +356,12 @@ export function autoMergeEnabled(config: FlowrynConfig, projectId: string, proje
  */
 export function landingMode(config: FlowrynConfig, projectId: string, deliveryMode: string | null): LandingMode {
   if (!verifyConfig(config, projectId)) return "manual";
-  const written = projectTable(config, projectId).landing;
-  if (written === undefined) return deliveryMode === "local-only" ? "batch" : "manual";
+  const table = projectTable(config, projectId);
+  const written = table.landing;
+  if (written === undefined) {
+    if (deliveryMode !== "local-only") return "manual";
+    return table.landing_train_depth === undefined ? "batch" : "queue";
+  }
   if (written === "batch") {
     if (deliveryMode !== null && deliveryMode !== "local-only") throw new FlowrynError("config_invalid", `[projects.${projectId}] landing = "batch" is for local-only projects; this one delivers ${deliveryMode}`);
     return "batch";

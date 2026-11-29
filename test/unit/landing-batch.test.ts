@@ -199,6 +199,10 @@ describe("config", () => {
     // The old tables resolve exactly as before.
     expect(landingMode(bare('landing = "queue"\n'), "web", "local-only")).toBe("queue");
     expect(landingTrainDepth(bare('landing = "queue"\n'), "web", "local-only")).toBe(2);
+    // A written train depth with landing unset keeps the old default queue, so the depth still applies.
+    expect(landingMode(bare("landing_train_depth = 3\n"), "web", "local-only")).toBe("queue");
+    expect(landingTrainDepth(bare("landing_train_depth = 3\n"), "web", "local-only")).toBe(3);
+    expect(landingMode(bare("landing_train_depth = 3\n"), "web", "direct-PR")).toBe("manual");
     expect(landingMode(bare('landing = "manual"\n'), "web", "local-only")).toBe("manual");
     expect(batchMax(bare('landing = "batch"\nbatch_max = 8\n'), "web")).toBe(8);
   });
