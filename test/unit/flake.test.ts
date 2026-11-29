@@ -73,6 +73,30 @@ describe("the failing tests a log names", () => {
     }
   });
 
+  test("a lone PEM marker in a failing assertion's output hides no failure; only the names found are redacted", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fl-flake-"));
+    try {
+      const step = { ...initialSteps(["bun run test:unit"])[0]! };
+      const log = [
+        "test/unit/a.test.ts:",
+        "(fail) a > before the end marker [1.00ms]",
+        'Received: "...\\n-----END RSA PRIVATE KEY-----"',
+        "test/unit/redact.test.ts:",
+        'Received: "-----BEGIN RSA PRIVATE KEY-----\\nMIIE..."',
+        "(fail) redact > a lone begin marker [2.00ms]",
+        "test/unit/c.test.ts:",
+        "(fail) c > sends ghp_abcdefghijklmnopqrstuvwxyz0123 [3.00ms]",
+      ].join("\n");
+      writeFileSync(join(dir, step.log), log);
+      expect(failuresOf({ dir } as Verification, step)).toEqual({
+        targets: ["test/unit/a.test.ts", "test/unit/redact.test.ts", "test/unit/c.test.ts"],
+        tests: ["test/unit/a.test.ts > a > before the end marker", "test/unit/redact.test.ts > redact > a lone begin marker", "test/unit/c.test.ts > c > sends [redacted]"],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("bun: a v1685-shaped log (~550 KB of (pass) lines, one failure inline and in the summary) yields exactly that one test", () => {
     const dir = mkdtempSync(join(tmpdir(), "fl-flake-"));
     try {

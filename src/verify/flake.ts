@@ -56,7 +56,11 @@ const MAX_TESTS = 50;
 export const FAILURE_LOG_BYTES = 16 * 1024 * 1024;
 /** How much of the log is held at once while it is scanned. */
 const LOG_CHUNK_BYTES = 64 * 1024;
-/** A log line carried across chunks keeps only this much of its head: no pattern reads past 300 characters. */
+/**
+ * A log line carried across chunks keeps only this much of its head. The name patterns are anchored
+ * there; a NOT_A_FLAKE marker past it on such a line is missed, which bun and Go never print (they
+ * put those markers on short lines of their own).
+ */
 const MAX_LOG_LINE_CHARS = 4096;
 /** Lines of the failing run a fix task's brief carries. */
 const BRIEF_TAIL_LINES = 40;
@@ -78,7 +82,7 @@ export interface FailedTests {
   tests: string[];
 }
 
-/** The failing tests a step's output names, or null when it names none a rerun can retry faithfully. */
+/** The failing tests a step's output names, secrets redacted, or null when it names none a rerun can retry faithfully. */
 export function failedTests(log: string): FailedTests | null {
   return failedTestsIn(log.split("\n"));
 }
@@ -131,9 +135,9 @@ function failedTestsIn(lines: Iterable<string>): FailedTests | null {
       if (tooMany()) return null;
     }
   }
-  const list = [...targets];
+  const list = [...targets].map(redactSecrets);
   if (list.length === 0 || !list.every(safeTarget)) return null;
-  return { targets: list, tests: [...tests] };
+  return { targets: list, tests: [...tests].map(redactSecrets) };
 }
 
 function safeTarget(target: string): boolean {
@@ -146,8 +150,8 @@ export function rerunCommand(template: string, targets: readonly string[]): stri
 }
 
 /**
- * The failures of a verification's failed step, read from its whole log: sanitised, secrets
- * redacted. Null when the log is past FAILURE_LOG_BYTES or cannot be read.
+ * The failures of a verification's failed step, read from its whole log, sanitised. Null when
+ * the log is past FAILURE_LOG_BYTES or cannot be read.
  */
 export function failuresOf(v: Verification, step: VerifyStep): FailedTests | null {
   const path = join(v.dir, step.log);
@@ -160,10 +164,10 @@ export function failuresOf(v: Verification, step: VerifyStep): FailedTests | nul
 }
 
 /**
- * A log's lines, read LOG_CHUNK_BYTES at a time, each chunk's whole lines sanitised and redacted
- * together. A line still unfinished past MAX_LOG_LINE_CHARS at a chunk's end keeps only its head
- * (every pattern is anchored there), so memory stays at one chunk and one short line, whatever
- * the log's size.
+ * A log's lines, read LOG_CHUNK_BYTES at a time, each chunk's whole lines sanitised together. Lines
+ * are not redacted: a lone PEM marker would redact the lines around it, failures included, so only
+ * the names found are (failedTestsIn). A line still unfinished past MAX_LOG_LINE_CHARS at a chunk's
+ * end keeps only its head, so memory stays at one chunk and one short line, whatever the log's size.
  */
 function* logLines(path: string): Generator<string> {
   const fd = openSync(path, "r");
@@ -197,7 +201,7 @@ function* logLines(path: string): Generator<string> {
 }
 
 function cleanLines(lines: string[]): string[] {
-  return redactSecrets(sanitizeBlock(lines.join("\n"))).split("\n");
+  return sanitizeBlock(lines.join("\n")).split("\n");
 }
 
 // --- the one rerun ---------------------------------------------------------------------------------
