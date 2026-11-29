@@ -523,13 +523,15 @@ describe("the runner", () => {
     expect(settled).toMatchObject({ state: "settled", note: null });
     expect(lstatSync(join(settled.dir!, "findings.md")).isFile()).toBe(true);
     expect(readFileSync(join(outside, "findings.md"), "utf8")).toBe("the user's file\n");
-    // A symlinked round directory: the round settles with a note and writes nothing through it.
+    // A symlinked round directory: the lenses still run and their findings are stored; nothing is written through it.
     db.query("UPDATE runs SET stage = 'build' WHERE id = ?1").run(RUN);
     symlinkSync(outside, join(report, "panel", "review-r2"));
     const second = enterReview(10_000);
+    expect(await drainPanels(d)).toBe(4);
+    await settledPanels();
     await drainPanels(d);
     expect(getRound(db, second.id)).toMatchObject({ state: "settled", dir: null, note: expect.stringContaining("resolves elsewhere (a symlink)") });
-    await settledPanels();
+    expect(roundFindings(db, second.id).map((f) => [f.id, f.file])).toEqual([["f1", "a.ts"]]);
     expect(readFileSync(join(outside, "findings.md"), "utf8")).toBe("the user's file\n");
     expect(existsSync(join(outside, "security.json"))).toBe(false);
   });

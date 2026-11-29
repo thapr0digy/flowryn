@@ -141,7 +141,7 @@ export async function drainPanels(deps: PanelDeps, stopped: () => boolean = () =
       continue;
     }
     let round = listed;
-    if (round.dir === null) {
+    if (round.head_sha === null) {
       const ready = await prepare(deps, run!, round);
       if (!ready) continue;
       round = getRound(db, round.id)!;
@@ -211,8 +211,10 @@ function privateDir(config: FlowrynConfig, round: Pick<RoundRow, "id">): string 
 
 /**
  * Before the first lens: the head, base and stat recorded on the round, and the diff every lens reads written
- * once to the daemon's own directory. An empty or unreadable diff settles the round at once (nothing to read),
- * unreadable with a note and an item.
+ * once to the daemon's own directory. An empty or unreadable diff, or a diff the daemon cannot keep, settles the
+ * round at once (nothing to read), unreadable with a note and an item. A report directory that cannot be made, or
+ * resolves elsewhere (a symlink the worker planted), only loses the copies people read: the lenses still run, and
+ * the round's note says why it has no directory.
  */
 async function prepare(deps: PanelDeps, run: RunWithPolicy, round: RoundRow): Promise<boolean> {
   const { db } = deps;
@@ -228,20 +230,29 @@ async function prepare(deps: PanelDeps, run: RunWithPolicy, round: RoundRow): Pr
   const diff = await prDiff(deps.git, run.worktree_path, run.base_branch ?? project.default_branch);
   if ("error" in diff) return settle(`the panel could not read the change: ${diff.error}`, true);
   if (diff.diff.trim() === "") return settle(`the change has no diff over ${run.base_branch ?? project.default_branch}: nothing to review`, false);
-  let dir: string;
   try {
-    mkdirSync(reportDirFor(deps.config(), round.task_id), { recursive: true, mode: 0o700 });
-    dir = reportDir(deps.config(), round);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (realpathSync(dir) !== dir) return settle(`the report directory ${dir} resolves elsewhere (a symlink); the panel writes nothing there`, true);
     const own = privateDir(deps.config(), round);
     mkdirSync(own, { recursive: true, mode: 0o700 });
     writeFileAtomic(join(own, "diff.patch"), diff.diff);
   } catch (error) {
-    return settle(`the round's directories could not be written: ${(error as Error).message}`, true);
+    return settle(`the round's diff could not be kept: ${(error as Error).message}`, true);
   }
-  tx(db, () => prepareRound(db, round, { head: head.stdout.trim(), base: diff.base, stat: diff.stat, dir }, deps.now()));
+  const report = makeReportDir(deps.config(), round);
+  tx(db, () => prepareRound(db, round, { head: head.stdout.trim(), base: diff.base, stat: diff.stat, dir: report.dir, note: report.note }, deps.now()));
   return true;
+}
+
+/** The round's report directory, or null with why: it could not be made, or it resolves elsewhere (a symlink). */
+function makeReportDir(config: FlowrynConfig, round: RoundRow): { dir: string | null; note: string | null } {
+  try {
+    mkdirSync(reportDirFor(config, round.task_id), { recursive: true, mode: 0o700 });
+    const dir = reportDir(config, round);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (realpathSync(dir) !== dir) return { dir: null, note: `the report directory ${dir} resolves elsewhere (a symlink), so the findings file was not written; flowryn show ${round.task_id} lists them` };
+    return { dir, note: null };
+  } catch (error) {
+    return { dir: null, note: `the report directory could not be made (${(error as Error).message}), so the findings file was not written; flowryn show ${round.task_id} lists them` };
+  }
 }
 
 /** The project's rules as its default branch has them at the change's base: the worker cannot rewrite them. */
@@ -382,6 +393,6 @@ function finish(deps: PanelDeps, round: RoundRow): void {
   const missing = notReported(db, round.id);
   const markdown = findingsMarkdown({ stage: round.stage, head: round.head_sha, findings: merged, notReported: missing, notes });
   const wrote = round.dir !== null && writeQuietly(join(round.dir, "findings.md"), markdown) && writeQuietly(join(round.dir, "merged.json"), `${JSON.stringify(merged, null, 2)}\n`);
-  tx(db, () => settleRound(db, round, merged, wrote ? null : `the findings file could not be written to ${round.dir}; flowryn show ${round.task_id} lists them`, deps.now(), missing.length > 0 || !wrote));
+  tx(db, () => settleRound(db, round, merged, wrote ? null : (round.note ?? `the findings file could not be written to ${round.dir}; flowryn show ${round.task_id} lists them`), deps.now(), missing.length > 0 || !wrote));
   deps.kick();
 }

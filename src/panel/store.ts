@@ -33,7 +33,7 @@ export interface RoundRow {
   /** The merge base the panel diffed from, and the diff's stat: the daemon reads them back, so they are never in a file a worker can write. */
   base_sha: string | null;
   diff_stat: string | null;
-  /** The report directory the builder reads (findings.md, merged.json, each lens's JSON); set once the round is prepared. */
+  /** The report directory the builder reads (findings.md, merged.json, each lens's JSON); null until the round is prepared, or when it could not be used (the note says why). */
   dir: string | null;
   note: string | null;
   created_at: number;
@@ -126,9 +126,9 @@ export function createRound(db: Db, run: { id: string; task_id: string }, stage:
   return getRound(db, id)!;
 }
 
-/** The round's head, base, diff stat and report directory, recorded once before its first lens starts. */
-export function prepareRound(db: Db, round: RoundRow, prepared: { head: string; base: string; stat: string; dir: string }, now: number): void {
-  db.query("UPDATE panel_rounds SET head_sha = ?2, base_sha = ?3, diff_stat = ?4, dir = ?5 WHERE id = ?1 AND state = 'queued'").run(round.id, prepared.head, prepared.base, prepared.stat, prepared.dir);
+/** The round's head, base and diff stat, and its report directory (or the note on why it has none), recorded once before its first lens starts. */
+export function prepareRound(db: Db, round: RoundRow, prepared: { head: string; base: string; stat: string; dir: string | null; note: string | null }, now: number): void {
+  db.query("UPDATE panel_rounds SET head_sha = ?2, base_sha = ?3, diff_stat = ?4, dir = ?5, note = ?6 WHERE id = ?1 AND state = 'queued'").run(round.id, prepared.head, prepared.base, prepared.stat, prepared.dir, prepared.note);
   appendEvent(db, { source: "daemon", kind: "panel.round_prepared", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, head: prepared.head }, ts: now });
 }
 
