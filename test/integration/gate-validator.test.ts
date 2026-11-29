@@ -122,7 +122,7 @@ describe("the review-gate validator", () => {
     expect(reopened.ok).toBe(true);
     expect(reopened.data).toMatchObject({ gate: "g1", state: "reopened", to: "design" });
     expect(q("SELECT stage FROM runs WHERE id = ?1", run.runId)).toEqual({ stage: "design" });
-    expect(q("SELECT 1 AS n FROM events WHERE kind = 'gate.reopened'")).toEqual({ n: 1 });
+    expect(q("SELECT json_extract(payload, '$.words') AS words FROM events WHERE kind = 'gate.reopened'")).toEqual({ words: "Keep the old trigger as an option." });
   });
 
   test("an automatic away never starts the validator", async () => {

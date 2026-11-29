@@ -54,7 +54,7 @@ $FLOWRYN_BIN stage done --claims-file "$TMPDIR/claims.json"
 
 ## Behaviour
 
-- **Claims** (`src/claims/extract.ts`). They come from the brief as dispatched, frozen when the run enters the stage from another stage. A send-back from a later stage counts. A same-stage request (a nudge, a dead verifier's restart) reuses the open round. Plain code takes:
+- **Claims** (`src/claims/extract.ts`). They come from the brief as dispatched, followed by the task's design claims (docs/notes/2026-11-29-phase-findings-travel-24.md), frozen when the run enters the stage from another stage. A send-back from a later stage counts. A same-stage request (a nudge, a dead verifier's restart) reuses the open round. Plain code takes:
   - each numbered item (`1.` or `1)`, wrapped lines joined) under a `## Requirements`, `## Acceptance` or `## Acceptance criteria` heading;
   - each clause of the text after an `Acceptance:` to its paragraph's end, split on `; ` and on sentence ends. This is how a plan phase writes its acceptance, so this phase's own brief gives three claims.
 

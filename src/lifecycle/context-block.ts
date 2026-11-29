@@ -10,8 +10,8 @@ import { handoffsOf } from "./handoffs.ts";
 /**
  * The context Flowryn carries into a task file (docs/notes/2026-11-05-workers-get-rich-hx.md):
  * the approved build spec and design page, the review's answers and recorded
- * choices, the scout report(s) the task came from, a leader plan's shared
- * brief, and the stages' handoffs. Built from Flowryn's own records on every
+ * choices, the acceptance claims the design produced (`claims`, src/claims/carried.ts),
+ * the scout report(s) the task came from, a leader plan's shared brief, and the stages' handoffs. Built from Flowryn's own records on every
  * task file write (fresh, resume, relaunch, stage start, fresh stage worker),
  * so it survives any of them. A task with nothing to carry gets no block, so
  * its task file reads as before. Plain assembly: no model.
@@ -129,9 +129,10 @@ function scoutReports(db: Db, taskId: string, reportDirFor: (task: string) => st
  * names a task's report directory; `contextDir` is where an oversized
  * document goes (the run's own `context/` directory).
  */
-export function contextBlock(db: Db, taskId: string, opts: { reportDirFor: (task: string) => string; contextDir: string; handoffs?: boolean }): ContextBlock {
+export function contextBlock(db: Db, taskId: string, opts: { reportDirFor: (task: string) => string; contextDir: string; handoffs?: boolean; claims?: string | null }): ContextBlock {
   const docs: Doc[] = [];
   const notes: string[] = [];
+  if (opts.claims) notes.push(opts.claims);
   const source = designSource(db, taskId);
   if (source) {
     const spec = approvedSpec(db, source.task)!;

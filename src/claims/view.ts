@@ -1,6 +1,6 @@
 import type { Db } from "../db/db.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
-import { claimRoundsOfTask, claimsOf, CLAIMS_SHAPE, previousClaimRound, roundDirForWorker, type Claim, type ClaimRoundRow } from "./store.ts";
+import { briefClaimsOf, claimRoundsOfTask, claimsOf, CLAIMS_SHAPE, previousClaimRound, roundDirForWorker, type Claim, type ClaimRoundRow } from "./store.ts";
 
 /**
  * How verifier stages read (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md): the verifier's stage
@@ -24,12 +24,16 @@ export function verifierInstructions(db: Db, round: ClaimRoundRow | null): strin
   if (!round || round.state !== "open") return "Your claims round is not open (the run is moving on); end your turn.";
   const dir = roundDirForWorker(round);
   const claims = claimsOf(round);
+  const fromBrief = briefClaimsOf(claims).length;
+  const carried = claims.length - fromBrief;
   const parts = [
     "You are the verifier: a fresh session that has not seen the builder's reasoning. Try to disprove each claim below in the running app; never edit, commit or push (Flowryn refuses your verdict if HEAD moved or the tracked changes differ from where your stage started; undo only your own edits, never a change that was there when your stage started).",
-    claims.length > 0
-      ? `Claims, from the brief (${claims.length}): ${claims.map(claimLine).join(" | ")}.`
-      : `The brief has no claims Flowryn could take: state 1 to 5 of your own from its intent under "derived", each with "claim".`,
   ];
+  if (claims.length > 0) {
+    const from = [fromBrief > 0 ? `${fromBrief} from the brief` : null, carried > 0 ? `${carried} carried from the design: a design-panel finding fixed in design, or a change the design review asked for` : null].filter(Boolean).join(", ");
+    parts.push(`Claims (${from}): ${claims.map(claimLine).join(" | ")}.`);
+  }
+  if (fromBrief === 0) parts.push(`The brief has no claims Flowryn could take: state 1 to 5 of your own from its intent under "derived", each with "claim".`);
   const before = previousClaimRound(db, round);
   const failed = before?.state === "failed" ? claimsOf(before).filter((c) => c.verdict === "fail") : [];
   if (failed.length > 0) parts.push(`The last verifier failed ${failed.map((c) => `${c.id} (${sanitizeLine(c.why ?? "", 160)})`).join("; ")}; check those first, then every claim again. ${VERIFIER_DATA}`);

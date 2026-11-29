@@ -338,7 +338,7 @@ const gateReopen: VerbSpec = {
     const pos = positionOf(ctx.db, run, run.kind);
     const index = pos.def.stages.findIndex((s) => s.id === stage);
     if (index < 0) throw new FlowrynError("not_found", `${run.task_id}'s workflow has no stage ${stage}`);
-    appendEvent(ctx.db, { source: "cli", kind: "gate.reopened", runId: run.id, taskId: run.task_id, payload: { gate: gate.id, stage, by: ctx.caller.role }, ts: now });
+    appendEvent(ctx.db, { source: "cli", kind: "gate.reopened", runId: run.id, taskId: run.task_id, payload: { gate: gate.id, stage, by: ctx.caller.role, words }, ts: now });
     resolveRunItems(ctx.db, run.id, ["validator_failed", "validator_held", "validator_advice"], `gate.reopened ${gate.id}`, now);
     releaseLeases(ctx.db, run.id, run.task_id, { keepWorker: true }, `gate.reopened ${gate.id}`, now);
     run.pending_launch = workerReturnLaunch(ctx.db, run) ?? run.pending_launch;
