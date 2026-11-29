@@ -9,7 +9,7 @@ Workers kept editing files with `python3 - <<'EOF' … open(p,'w').write(s)` or 
 `script-edit` in `src/policy/toolkit.ts`, Claude workers only (a run token, harness `claude`). It refuses a Bash call that runs:
 
 - `sed -i`/`gsed -i` (any form: `-i ''`, `-i.bak`, `--in-place`, `-ni`), `perl -i`/`-pi`, `ruby -i`;
-- a python (any `python[N.N]`), node, bun, deno, ruby or perl script, inline (`-c`, `-e`, `-E`, `-p`, `--eval`, `--print`, in a flag cluster too) or a heredoc or pipe on stdin when the interpreter names no script file, whose text writes a file: `open(p, 'w'|'a'|'x'|'r+'…)` as the second argument or `mode=`, perl's `open($fh, '>' …)`, `write_text`/`write_bytes`, `fileinput … inplace=True`, `writeFile[Sync]`/`appendFile[Sync]`/`createWriteStream`, `Bun.write`, `Deno.writeFile`/`writeTextFile`, `File.write`/`IO.write`/`binwrite`.
+- a python (any `python[N.N]`), node, bun, deno, ruby or perl script, inline (`-c`, `-e`, `-E`, `-p`, `--eval`, `--print`, in a flag cluster too, or `deno eval`) or a heredoc or pipe on stdin when the interpreter names no script file (`bun run -` and `deno run -` too), whose text writes a file: `open(p, 'w'|'a'|'x'|'r+'…)` as the second argument or `mode=`, perl's `open($fh, '>' …)`, `write_text`/`write_bytes`, `fileinput … inplace=True`, `writeFile[Sync]`/`appendFile[Sync]`/`createWriteStream`, `Bun.write`, `Deno.writeFile`/`writeTextFile`, `File.write`/`IO.write`/`binwrite`.
 
 The refusal names the Edit or Write tool and says the dialog would block the run. It is plain pattern matching on the normalized line (`src/policy/shell.ts`); no model.
 

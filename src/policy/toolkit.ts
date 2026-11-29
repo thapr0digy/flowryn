@@ -290,15 +290,23 @@ function scriptEditVerdict(commands: Command[], call: ToolCall): ToolkitVerdict 
     const args = c.argv.slice(1);
     if (IN_PLACE_EDITORS.has(c.name) && args.some((a) => editsInPlace(c.name, a))) return deny("script-edit", call, `\`${c.argv.slice(0, 3).filter(Boolean).join(" ")}\``);
     if (!SCRIPT_INTERPRETER.test(c.name)) continue;
-    if (inlineScripts(args, c.stdin).some((script) => SCRIPT_WRITES.some((write) => write.test(script)))) {
+    if (inlineScripts(c.name, args, c.stdin).some((script) => SCRIPT_WRITES.some((write) => write.test(script)))) {
       return deny("script-edit", call, `a ${c.name} script that writes files`);
     }
   }
   return null;
 }
 
-/** The script texts an interpreter runs from its words: each inline-flag value, or stdin when it names no script file. */
-function inlineScripts(args: string[], stdin: string): string[] {
+/**
+ * The script texts an interpreter runs from its words: each inline-flag value, `deno eval`'s script, or
+ * stdin when it names no script file. bun and deno take a `run` subcommand before the script (`deno run -`).
+ */
+function inlineScripts(name: string, words: string[], stdin: string): string[] {
+  const args = (name === "bun" || name === "deno") && words[0] === "run" ? words.slice(1) : words;
+  if (name === "deno" && args[0] === "eval") {
+    const script = args.slice(1).find((a) => !a.startsWith("-"));
+    return script === undefined ? [] : [script];
+  }
   const inline = args.flatMap((a, i) => (INLINE_SCRIPT_FLAG.test(a) && args[i + 1] !== undefined ? [args[i + 1]!] : []));
   if (inline.length > 0) return inline;
   const operands = args.filter((a) => !a.startsWith("-"));
