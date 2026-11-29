@@ -1017,8 +1017,8 @@ function sendOrAnswerDesign(
 ): { round: RoundRow } | { reply: { data: Record<string, unknown>; hints: string[] } } {
   const { db } = ctx;
   const digest = designDigest(input.page, input.spec);
+  // A round still reading was refused before the page checks (stage done's apply).
   const round = currentDesignRound(db, run.id, pos.stage.id);
-  if (round && isReading(round)) throw new FlowrynError("stage_waiting", "the design panel is still reading your design", "end your turn; a steer brings its findings");
   if (round) {
     recordAnswers(db, round, input.answers !== undefined ? parseAnswers(input.answers) : [], digest, now);
     return { round };
@@ -1179,9 +1179,8 @@ const stageDone: VerbSpec = {
     const pos = positionOf(ctx.db, run, run.kind);
     const now = ctx.now();
     const { draft, head: reviewHead } = (prepared as StageDonePrepared | null) ?? { draft: null, head: null };
-    if (run.stage_state === "waiting" && readsDesign(pos.stage) && stageTextContext(ctx.db, ctx.config(), run).panelReading) {
-      throw new FlowrynError("stage_waiting", "the design panel is still reading your design", "end your turn; a steer brings its findings");
-    }
+    const designRound = readsDesign(pos.stage) ? currentDesignRound(ctx.db, run.id, pos.stage.id) : null;
+    if (designRound && isReading(designRound)) throw new FlowrynError("stage_waiting", "the design panel is still reading your design", "end your turn; a steer brings its findings");
     if (run.stage_state === "waiting") throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} has not started yet; it waits for capacity`, "end your turn; a steer says when it starts");
     if (run.stage_state === "review") throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} is already waiting for its review`, "end your turn; a steer brings the verdict");
     if (run.stage_state === "done") throw new FlowrynError("wrong_stage", "you delivered already");
