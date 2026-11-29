@@ -5,16 +5,17 @@ import { FlowrynError } from "../../src/api/errors.ts";
 import type { Args, HandlerCtx } from "../../src/api/verbs.ts";
 import { validatorRefusal, type GateFacts } from "../../src/attention/gate-validator.ts";
 import { extractClaims, MAX_CLAIMS } from "../../src/claims/extract.ts";
-import { claimRoundsOfTask, claimsOf, createClaimRound, failedRoundsInARow, latestClaimRound, outcomeOf, parseClaimsFile, roundDir, type ClaimRoundRow } from "../../src/claims/store.ts";
+import { claimRoundsOfTask, claimsOf, createClaimRound, failedRoundsInARow, latestClaimRound, outcomeOf, parseClaimsFile, roundDir, trackedDiffSha, type ClaimRoundRow } from "../../src/claims/store.ts";
 import { claimLines, claimsField } from "../../src/claims/view.ts";
 import { loadConfig, parseConfig } from "../../src/config/config.ts";
 import { buildStageBefore, VERIFIER_SKILL, workflowsConfig, type StageDef, type WorkflowDef } from "../../src/config/workflows.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { recordGatePass } from "../../src/policy/gates.ts";
+import { handoffNote } from "../../src/lifecycle/handoffs.ts";
 import { reportDirFor, taskFileText } from "../../src/lifecycle/launcher.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
-import { beginLastStage, changesTarget, deliveryStages, openGate, positionOf, requestStage, STAGE_VERBS, stageTextContext } from "../../src/lifecycle/stages.ts";
+import { beginLastStage, changesTarget, deliveryStages, openGate, positionOf, requestStage, sendBack, STAGE_VERBS, stageTextContext } from "../../src/lifecycle/stages.ts";
 import type { GitResult, GitRunner } from "../../src/policy/landed.ts";
 import { STAGE_SKILLS } from "../../src/skills/stages.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
@@ -152,12 +153,14 @@ const VERIFY = 2;
 
 let head = "aaa1111";
 let porcelain = "";
+let trackedDiff = "";
 
 beforeEach(() => {
   h = makeHome();
   db = h.db();
   head = "aaa1111";
   porcelain = "";
+  trackedDiff = "";
   tx(db, () => {
     db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES ('web', '', ?1, 'main', 'local-only')").run(h.home);
     db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', 'ship', 'local-only', 0, 'v', 0)").run(TASK);
@@ -180,7 +183,7 @@ function run() {
 
 function handlerCtx(now = 5_000): HandlerCtx {
   const config = loadConfig(h.home).config;
-  const git: GitRunner = async (args) => ({ code: 0, stdout: args[0] === "status" ? porcelain : `${head}\n`, stderr: "" }) as GitResult;
+  const git: GitRunner = async (args) => ({ code: 0, stdout: args[0] === "status" ? porcelain : args[0] === "diff" ? trackedDiff : `${head}\n`, stderr: "" }) as GitResult;
   const sched = { grantNow: async () => false, kick: () => {} };
   return { db, config: () => config, now: () => now, via: "socket", caller: { role: "worker", runId: RUN, taskId: TASK }, sched, delivery: { git }, journal: { kick: () => {} }, lavish: { kick: () => {} } } as unknown as HandlerCtx;
 }
@@ -253,6 +256,13 @@ describe("rounds", () => {
     enterVerify();
     expect(taskFileText(db, run(), config, delivery, false)).not.toContain("SECRET-BUILDER-REASONING");
   });
+
+  test("the handoff that ends the stage before the verifier never reaches it through the stage note", () => {
+    tx(db, () => requestStage(db, run(), WF, VERIFY, handoffNote("qa", "## Done\nSECRET-BUILDER-REASONING"), 1_000));
+    expect(stageNote()).toBe("Stage qa is done.");
+    const config = loadConfig(h.home).config;
+    expect(taskFileText(db, run(), config, stageTextContext(db, config, run()).delivery, true)).not.toContain("SECRET-BUILDER-REASONING");
+  });
 });
 
 describe("routing the verdict", () => {
@@ -312,6 +322,21 @@ describe("routing the verdict", () => {
     const passed = tx(db, () => recordGatePass(db, run(), gate, { channel: "cli-tty", actor: "you", head: "aaa1111" }, 40_000));
     expect(passed.next).toBe("ship");
     expect(run()).toMatchObject({ stage: "ship", agent_session: BUILDER, pending_launch: "relaunch" });
+  });
+
+  test("a person's send-back at the gate starts a new streak: the next failure goes back to build", async () => {
+    const failRound = async (i: number) => {
+      if (i > 0) db.query("UPDATE runs SET stage = 'qa', stage_state = 'active' WHERE id = ?1").run(RUN);
+      const round = enterVerify(1_000 + i * 10_000);
+      evidence(round, "c1.txt");
+      return finish([verdict("c1", "fail", { evidence: ["c1.txt"] }), verdict("c2", "untestable")], {}, 5_000 + i * 10_000);
+    };
+    for (let i = 0; i < 3; i++) await failRound(i);
+    const gate = openGate(db, RUN, "review")!;
+    expect(tx(db, () => sendBack(db, run(), gate, "Fix the banner.", changesTarget(WF, VERIFY), "you", 26_000))).toBe("build");
+    const out = await failRound(3);
+    expect(out.data).toMatchObject({ outcome: "failed", next: "build", state: "requested" });
+    expect(failedRoundsInARow(db, RUN, "verify")).toBe(1);
   });
 
   test("a passed round resets the count of failures in a row", async () => {
@@ -454,15 +479,39 @@ describe("the verifier cannot change what it judges", () => {
     expect(latestClaimRound(db, RUN, "verify")!.state).toBe("open");
   });
 
-  test("a tracked file changed: refused with the files and how to restore them; an untracked file is fine", async () => {
+  test("no recorded start: a changed tracked file is refused, never with a hint to discard every change; an untracked file is fine", async () => {
     const round = enterVerify();
     evidence(round, "c1.txt");
     porcelain = " M src/app.ts\nM  src/b.ts\n";
     const e = await finishRefused([verdict("c1", "pass", { evidence: ["c1.txt"] }), verdict("c2", "untestable")]);
-    expect(e.message).toContain("tracked files changed: src/app.ts, src/b.ts");
-    expect(e.help).toContain("git checkout -- <files>");
+    expect(e.message).toBe("a verifier never changes what it judges: the tracked changes differ from where your stage started (changed now: src/app.ts, src/b.ts)");
+    expect(e.help).toContain("restore only the files you changed during your stage");
+    expect(e.help).not.toContain("git checkout");
     porcelain = "";
     expect((await finish([verdict("c1", "pass", { evidence: ["c1.txt"] }), verdict("c2", "untestable")])).data.outcome).toBe("passed");
+  });
+
+  test("tracked changes the builder left behind pass when they are the same at the finish", async () => {
+    porcelain = " M src/app.ts\n";
+    trackedDiff = "diff --git a/src/app.ts b/src/app.ts\n-old\n+builder\n";
+    const round = enterVerify();
+    db.query("UPDATE claim_rounds SET tree_sha = ?2 WHERE id = ?1").run(round.id, trackedDiffSha(trackedDiff));
+    evidence(round, "c1.txt");
+    expect((await finish([verdict("c1", "pass", { evidence: ["c1.txt"] }), verdict("c2", "untestable")])).data.outcome).toBe("passed");
+  });
+
+  test("a tracked change made during the round, on top of the builder's, is refused", async () => {
+    porcelain = " M src/app.ts\n";
+    trackedDiff = "diff --git a/src/app.ts b/src/app.ts\n-old\n+builder\n";
+    const round = enterVerify();
+    db.query("UPDATE claim_rounds SET tree_sha = ?2 WHERE id = ?1").run(round.id, trackedDiffSha(trackedDiff));
+    evidence(round, "c1.txt");
+    porcelain = " M src/app.ts\n M src/b.ts\n";
+    trackedDiff += "diff --git a/src/b.ts b/src/b.ts\n-x\n+verifier\n";
+    const e = await finishRefused([verdict("c1", "pass", { evidence: ["c1.txt"] }), verdict("c2", "untestable")]);
+    expect(e).toMatchObject({ code: "verifier_changed_tree" });
+    expect(e.message).toContain("changed now: src/app.ts, src/b.ts");
+    expect(latestClaimRound(db, RUN, "verify")!.state).toBe("open");
   });
 
   test("a verifier stage ends with --claims-file alone; another stage refuses one", async () => {

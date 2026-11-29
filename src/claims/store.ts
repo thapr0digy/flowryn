@@ -42,6 +42,8 @@ export interface ClaimRoundRow {
   round_no: number;
   state: ClaimRoundState;
   head_sha: string | null;
+  /** SHA-256 of the tracked changes (`git diff HEAD`) already in the worktree when the verifier started. */
+  tree_sha: string | null;
   /** JSON Claim[]: frozen at creation, judged at settle. */
   claims: string;
   note: string | null;
@@ -137,12 +139,22 @@ export function getClaimRound(db: Db, id: string): ClaimRoundRow | null {
   return db.query("SELECT * FROM claim_rounds WHERE id = ?1").get(id) as ClaimRoundRow | null;
 }
 
-/** The HEAD the verifier starts at, stamped once by the launcher; a dead verifier's restart keeps the first. */
-export function stampClaimHead(db: Db, runId: string, stage: string, head: string, now: number): void {
+/** The git arguments whose output is a worktree's tracked changes, hashed at a verifier's start and finish. */
+export const TRACKED_DIFF_ARGS = ["diff", "--no-color", "--no-ext-diff", "HEAD"];
+
+export function trackedDiffSha(diff: string): string {
+  return createHash("sha256").update(diff).digest("hex");
+}
+
+/**
+ * The HEAD and tracked changes (null: unread) the verifier starts at, stamped once by the launcher;
+ * a dead verifier's restart keeps the first.
+ */
+export function stampClaimHead(db: Db, runId: string, stage: string, head: string, treeSha: string | null, now: number): void {
   const round = openClaimRound(db, runId, stage);
   if (!round || round.head_sha !== null) return;
-  db.query("UPDATE claim_rounds SET head_sha = ?2 WHERE id = ?1").run(round.id, head);
-  appendEvent(db, { source: "daemon", kind: "claims.head", runId, taskId: round.task_id, payload: { round: round.id, head }, ts: now });
+  db.query("UPDATE claim_rounds SET head_sha = ?2, tree_sha = ?3 WHERE id = ?1").run(round.id, head, treeSha);
+  appendEvent(db, { source: "daemon", kind: "claims.head", runId, taskId: round.task_id, payload: { round: round.id, head, tree: treeSha }, ts: now });
 }
 
 /** The run left the stage some other way (a gate reopened to an earlier stage, a send-back, a cancel): its open round ends unjudged. */
@@ -153,9 +165,18 @@ export function cancelClaimRound(db: Db, runId: string, stage: string, why: stri
   appendEvent(db, { source: "daemon", kind: "claims.cancelled", runId, taskId: round.task_id, payload: { round: round.id, why: sanitizeLine(why, 200) }, ts: now });
 }
 
-/** How many of the run's latest rounds at this stage failed in a row (cancelled ones skipped). */
+/**
+ * How many of the run's latest rounds at this stage failed in a row (cancelled ones skipped). A person's
+ * decision at the stage's review gate (passed or changes) starts a new streak.
+ */
 export function failedRoundsInARow(db: Db, runId: string, stage: string): number {
-  const states = db.query("SELECT state FROM claim_rounds WHERE run_id = ?1 AND stage = ?2 AND state != 'cancelled' ORDER BY round_no DESC").all(runId, stage) as { state: ClaimRoundState }[];
+  const states = db
+    .query(
+      `SELECT state FROM claim_rounds WHERE run_id = ?1 AND stage = ?2 AND state != 'cancelled'
+         AND created_at > COALESCE((SELECT MAX(closed_at) FROM gates WHERE run_id = ?1 AND stage = ?2 AND kind = 'review' AND state IN ('passed','changes')), -1)
+       ORDER BY round_no DESC`,
+    )
+    .all(runId, stage) as { state: ClaimRoundState }[];
   let n = 0;
   for (const s of states) {
     if (s.state !== "failed") break;

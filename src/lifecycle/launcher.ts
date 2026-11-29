@@ -31,7 +31,7 @@ import { writeStageSkills } from "../skills/stages.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
 import { failRun, getRunWithPolicy, isTerminal, type RunWithPolicy } from "./runs.ts";
 import { lastStageOf, panelText, positionOf, stageInstructions, verifierText } from "./stages.ts";
-import { stampClaimHead } from "../claims/store.ts";
+import { stampClaimHead, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { contextBlock } from "./context-block.ts";
 import { markLost } from "./steers.ts";
 import { ensureRunTmp } from "./run-tmp.ts";
@@ -289,10 +289,14 @@ export class Launcher {
     if (!binary) throw new Error(`${run.harness} is not installed or not in [tools]`);
 
     const worktree = await this.ensureWorktree(run, project);
-    // A verifier's round records the HEAD it starts at: its finish is refused if HEAD moved (src/claims/store.ts).
+    // A verifier's round records the HEAD and tracked changes it starts at: its finish is refused if either moved (src/claims/store.ts).
     if (isVerifier(stage)) {
       const head = await this.deps.git(["rev-parse", "HEAD"], worktree);
-      if (head.exitCode === 0) tx(db, () => stampClaimHead(db, run.id, stage.id, head.stdout.trim(), now()));
+      if (head.exitCode === 0) {
+        const diff = await this.deps.git(TRACKED_DIFF_ARGS, worktree);
+        const treeSha = diff.exitCode === 0 ? trackedDiffSha(diff.stdout) : null;
+        tx(db, () => stampClaimHead(db, run.id, stage.id, head.stdout.trim(), treeSha, now()));
+      }
     }
     const runDir = runDirFor(config, run.id);
     ensureDir(dirname(runDir), 0o700);

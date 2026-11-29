@@ -35,7 +35,7 @@ import { pinDesign, readDesignSpec, requireSpecLinked, specAsShown, type DesignS
 import { checkHandoff, HANDOFF_REQUIRED_SKILL, handoffNote, recordHandoff, startedUnderRichBriefs } from "./handoffs.ts";
 import { findingLine } from "../panel/view.ts";
 import { createRound, latestRound, notReported, parseAnswers, recordAnswers, requireAnswered, roundFindings, roundLenses } from "../panel/store.ts";
-import { cancelClaimRound, createClaimRound, failedRoundsInARow, FAILED_ROUNDS_LIMIT, getClaimRound, latestClaimRound, openClaimRound, parseClaimsFile, settleClaimRound } from "../claims/store.ts";
+import { cancelClaimRound, createClaimRound, failedRoundsInARow, FAILED_ROUNDS_LIMIT, getClaimRound, latestClaimRound, openClaimRound, parseClaimsFile, settleClaimRound, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { failedNote, gateDetail, passedNote, verifierInstructions } from "../claims/view.ts";
 
 /**
@@ -283,11 +283,14 @@ export function requestStage(db: Db, run: RunRow, def: WorkflowDef, index: numbe
   const leavesVerifier = leaving !== undefined && isVerifier(leaving) && leaving.id !== stage.id;
   // Leaving a verifier stage, by its verdict or any other way, resumes the builder's session it parked (relaunch).
   const builder = leavesVerifier ? run.parked_session : null;
+  const entersVerifier = isVerifier(stage) && run.stage !== stage.id;
+  // A verifier never sees the builder's reasoning: whatever note led here (a handoff, a review's words) is replaced.
+  const stageNote = entersVerifier ? handoffNote(run.stage, null) : note;
   const launch: PendingLaunch | null = builder ? "relaunch" : (run.pending_launch ?? stageLaunch(run, def, stage));
   // Entering a fan-out stage from another stage (a send-back from a later one included) starts a new review panel round.
   if (stage.fanout && stage.fanout.length > 0 && run.stage !== stage.id) createRound(db, run, { id: stage.id, fanout: stage.fanout }, now);
   // Entering a verifier stage freezes the brief's claims in a new round; leaving it otherwise ends its open round unjudged.
-  if (isVerifier(stage) && run.stage !== stage.id) createClaimRound(db, run, stage.id, dispatchedBody(db, run.id), now);
+  if (entersVerifier) createClaimRound(db, run, stage.id, dispatchedBody(db, run.id), now);
   if (leavesVerifier) cancelClaimRound(db, run.id, leaving.id, `the run left stage ${leaving.id} for ${stage.id} before a verdict`, now);
   if (builder) {
     db.query("UPDATE runs SET agent_session = ?2, parked_session = NULL, transcript_path = NULL WHERE id = ?1").run(run.id, builder);
@@ -297,7 +300,7 @@ export function requestStage(db: Db, run: RunRow, def: WorkflowDef, index: numbe
   db.query(
     `UPDATE runs SET stage = ?2, stage_state = 'waiting', waiting_since = ?3, stage_note = ?4, stage_started_at = NULL,
        pending_launch = ?5, updated_at = ?3 WHERE id = ?1`,
-  ).run(run.id, stage.id, now, note, launch);
+  ).run(run.id, stage.id, now, stageNote, launch);
   appendEvent(db, {
     source: "daemon",
     kind: "stage.requested",
@@ -309,7 +312,7 @@ export function requestStage(db: Db, run: RunRow, def: WorkflowDef, index: numbe
   run.stage = stage.id;
   run.stage_state = "waiting";
   run.waiting_since = now;
-  run.stage_note = note;
+  run.stage_note = stageNote;
   run.pending_launch = launch;
 }
 
@@ -953,18 +956,19 @@ interface StageDonePrepared {
   head: string | null;
   /** A verifier stage: tracked files changed in the worktree (it must not change what it judges). */
   touched?: string[];
+  /** A verifier stage: the hash of the worktree's tracked changes, compared with the round's start. */
+  treeSha?: string;
 }
 
-/** What a verifier's finish reads from git first: HEAD and the tracked files that changed. A read git cut off refuses the call. */
+/** What a verifier's finish reads from git first: HEAD, the tracked files that changed and their diff's hash. A read git cut off refuses the call. */
 async function verifierTree(ctx: HandlerCtx, run: RunWithPolicy): Promise<StageDonePrepared> {
   const head = await ctx.delivery.git(["rev-parse", "HEAD"], run.worktree_path);
   const status = await ctx.delivery.git(["status", "--porcelain", "--untracked-files=no"], run.worktree_path);
-  if (head.code !== 0 || status.code !== 0) {
-    const failed = head.code !== 0 ? head : status;
-    throw new FlowrynError("internal", `could not read the worktree's state (git exit ${failed.code}): ${sanitizeLine(failed.stderr ?? "", 160)}`, "run stage done again");
-  }
+  const diff = await ctx.delivery.git(TRACKED_DIFF_ARGS, run.worktree_path);
+  const failed = [head, status, diff].find((r) => r.code !== 0);
+  if (failed) throw new FlowrynError("internal", `could not read the worktree's state (git exit ${failed.code}): ${sanitizeLine(failed.stderr ?? "", 160)}`, "run stage done again");
   const touched = status.stdout.split("\n").map((l) => l.slice(3).trim()).filter((l) => l.length > 0);
-  return { draft: null, head: head.stdout.trim(), touched };
+  return { draft: null, head: head.stdout.trim(), touched, treeSha: trackedDiffSha(diff.stdout) };
 }
 
 /**
@@ -984,9 +988,15 @@ function finishVerifier(ctx: HandlerCtx, run: RunWithPolicy, pos: StagePos, args
   if (!tree) throw new FlowrynError("wrong_stage", "your stage changed while the worktree was read", "run stage done again");
   const moved = round.head_sha !== null && tree.head !== round.head_sha ? [`HEAD is ${tree.head?.slice(0, 7)}, not ${round.head_sha.slice(0, 7)} where your stage started`] : [];
   const touched = tree.touched ?? [];
-  if (moved.length > 0 || touched.length > 0) {
-    const what = [...moved, ...(touched.length > 0 ? [`tracked files changed: ${touched.slice(0, 10).map((f) => sanitizeLine(f, 80)).join(", ")}${touched.length > 10 ? ` and ${touched.length - 10} more` : ""}`] : [])].join("; ");
-    throw new FlowrynError("verifier_changed_tree", `a verifier never changes what it judges: ${what}`, moved.length > 0 ? "history is never rewritten: $FLOWRYN_BIN report blocked --body-file - saying what you committed" : "restore them (git checkout -- <files>), then run stage done again");
+  const treeChanged = round.tree_sha !== null ? tree.treeSha !== round.tree_sha : touched.length > 0;
+  if (moved.length > 0 || treeChanged) {
+    const files = `${touched.slice(0, 10).map((f) => sanitizeLine(f, 80)).join(", ")}${touched.length > 10 ? ` and ${touched.length - 10} more` : ""}`;
+    const what = [...moved, ...(treeChanged ? [`the tracked changes differ from where your stage started (changed now: ${files || "none"})`] : [])].join("; ");
+    throw new FlowrynError(
+      "verifier_changed_tree",
+      `a verifier never changes what it judges: ${what}`,
+      moved.length > 0 ? "history is never rewritten: $FLOWRYN_BIN report blocked --body-file - saying what you committed" : "restore only the files you changed during your stage (leave the changes it started with), then run stage done again",
+    );
   }
   const reportDir = reportDirFor(ctx.config(), run.task_id);
   const judged = parseClaimsFile(text, round, reportDir);

@@ -82,6 +82,7 @@ try {
     round_no: 1,
     state: "open",
     head_sha: null,
+    tree_sha: null,
     claims: JSON.stringify(extracted.map((c, i): Claim => ({ id: `c${i + 1}`, source: c.source, text: c.text }))),
     note: null,
     created_at: started,

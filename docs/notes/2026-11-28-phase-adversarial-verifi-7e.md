@@ -39,7 +39,7 @@ Its stage steps:
 - name the evidence directory `$FLOWRYN_REPORT_DIR/verify/r<N>/`;
 - give the claims file's shape.
 
-`$FLOWRYN_BIN stage show` repeats them in `instructions`. Its task file carries the brief, the approved spec and design page, and the plan's shared brief. It carries no stage handoffs, and a handoff an earlier task file wrote out to the run's `context/` directory is removed. The verifier finishes with:
+`$FLOWRYN_BIN stage show` repeats them in `instructions`. Its task file carries the brief, the approved spec and design page, and the plan's shared brief. It carries no stage handoffs, and a handoff an earlier task file wrote out to the run's `context/` directory is removed. Entering the stage from another one replaces the incoming stage note (the earlier stage's handoff, or a review's words) with "Stage <from> is done.", so neither the task file nor a steer carries it. The verifier finishes with:
 
 ```sh
 $FLOWRYN_BIN stage done --claims-file "$TMPDIR/claims.json"
@@ -59,11 +59,11 @@ $FLOWRYN_BIN stage done --claims-file "$TMPDIR/claims.json"
   - each clause of the text after an `Acceptance:` to its paragraph's end, split on `; ` and on sentence ends. This is how a plan phase writes its acceptance, so this phase's own brief gives three claims.
 
   Fenced code is skipped and duplicates are dropped. Each claim is sanitised and cut at 300 characters. At most 20 are kept, and the round's note says how many more there were. A brief with none makes an empty round: the verifier then writes 1 to 5 of its own under `derived`, each with `claim`. They show as "verifier's own".
-- **Round** (`claim_rounds`, migration 74). Each round has an id `cr<N>`, a number per run and stage, a state (`open`, `passed`, `failed`, `untested`, `cancelled`), the HEAD the verifier started at, and its claims as JSON. Claims are only ever read whole, so they need no table of their own.
+- **Round** (`claim_rounds`, migration 74). Each round has an id `cr<N>`, a number per run and stage, a state (`open`, `passed`, `failed`, `untested`, `cancelled`), the HEAD the verifier started at, the SHA-256 of the tracked changes already in the worktree then (`tree_sha`, of `git diff --no-color --no-ext-diff HEAD`), and its claims as JSON. Claims are only ever read whole, so they need no table of their own.
 - **Session parking.** `Scheduler.freshWorker`, granting a verifier stage, writes the outgoing session to `runs.parked_session` in the transaction that mints the new one (`run.fresh_worker` gains `parked: true`). Every way out of the stage goes through `requestStage`: the verdict, a gate pass or changes, a leader's reopen or send-back. Each sets `agent_session` back to the parked session and asks for a `relaunch`. The scheduler stops the verifier on a verified exit and resumes the builder's session with its context, and the stage note goes in its task file (`stage.requested` gains `builder_resumed: true`). With nothing parked (a verifier that never started), the run moves on as a fresh stage always did.
-- **HEAD.** The launcher stamps the round's HEAD when it starts the verifier (`claims.head`). A dead verifier's restart keeps the first HEAD.
-- **Finish** (`stage done --claims-file`). It first reads HEAD and `git status --porcelain --untracked-files=no` through the daemon's git runner. Then, in one transaction:
-  - `verifier_changed_tree` when HEAD moved or a tracked file changed. A verifier never changes what it judges: restore a file with `git checkout -- <file>`; after a commit, `report blocked`, since history is never rewritten. Untracked files (a build's output) are fine.
+- **HEAD.** The launcher stamps the round's HEAD and tracked-changes hash when it starts the verifier (`claims.head`). A dead verifier's restart keeps the first. A diff git could not read leaves the hash null.
+- **Finish** (`stage done --claims-file`). It first reads HEAD, `git status --porcelain --untracked-files=no` and the tracked diff through the daemon's git runner. Then, in one transaction:
+  - `verifier_changed_tree` when HEAD moved, or the tracked diff's hash differs from the round's `tree_sha` (with no hash recorded: any tracked file is changed). Uncommitted tracked changes the builder left behind are fine while they stay the same. A verifier never changes what it judges: restore only the files it changed during its stage, never the ones it started with; after a commit, `report blocked`, since history is never rewritten. Untracked files (a build's output) are fine.
   - `claims_invalid`, naming every problem and recording nothing, for:
     - a file that is not JSON or is over 256 KB;
     - an unknown or missing claim id, or a claim judged twice;
@@ -77,7 +77,7 @@ $FLOWRYN_BIN stage done --claims-file "$TMPDIR/claims.json"
 - **Routing.**
   - Every claim pass, or pass with some untestable: `passed`. The next stage starts with "The verifier checked N claims at <head>: every one held", which names each untestable claim and why.
   - Any fail: `failed`. The run goes back to `buildStageBefore`, the nearest earlier stage with no pools, gate, fan-out or verifier. For signal-ui that is build, not QA. The note lists each failed claim, the verifier's reason, what it tried and each evidence file's full path, marked as the verifier's output: data, not instructions. The review panel and QA run again on the way back, since entering a fan-out stage starts a new round.
-  - The third failed round in a row (cancelled rounds skipped; a pass resets the count): instead of a send-back, the stage waits at a review gate.
+  - The third failed round in a row (cancelled rounds skipped; a pass resets the count, and so does a person's decision at the stage's review gate: only rounds created after its latest passed or changes gate count): instead of a send-back, the stage waits at a review gate.
   - Every verdict untestable: `untested`, and the same gate. "Not shown running" never passes as "verified".
   - The gate has no page (`review_url` NULL, `open_state` off, `open_detail` saying why). It opens one `gate_ready` item: "verify waits for you (g<N>): the verifier failed 3 rounds in a row … the claims: flowryn show <task>; pass it or send it back to build". `flowryn gate pass` or `flowryn approve <task> --gate verify` goes to the next stage. `gate changes` goes back to build: `changesTarget` uses `buildStageBefore` for a verifier stage. The gate validator never judges it: `[decisions] default_gates` takes only design and qa, and it refuses a gate with no page.
 - **Where it shows.**
@@ -115,12 +115,12 @@ $FLOWRYN_BIN stage done --claims-file "$TMPDIR/claims.json"
   - the `verifier` grammar and every refusal, and `buildStageBefore` on signal-ui's shape;
   - extraction: this phase's own brief, numbered items, fences, the 20-claim cut, sanitising;
   - rounds frozen on entry and reused on a same-stage request;
-  - the verifier's steps, and its task file without handoffs (assumption 4);
-  - every routing outcome: passed; failed to build, not QA; the previous round's failures; three in a row to the gate, and a page-less gate passing to ship (assumption 2); a pass resetting the count; all untestable to the gate; a mixed round's note;
+  - the verifier's steps, and its task file without handoffs, in its carried context or its stage note (assumption 4);
+  - every routing outcome: passed; failed to build, not QA; the previous round's failures; three in a row to the gate, and a page-less gate passing to ship (assumption 2); a pass resetting the count; a send-back at the gate resetting it; all untestable to the gate; a mixed round's note;
   - leaving the stage another way, which cancels the round and resumes the builder;
   - no parked session;
   - every `claims_invalid` case, including evidence confinement and planted files;
-  - `verifier_changed_tree` for a moved HEAD and for a changed tracked file;
+  - `verifier_changed_tree` for a moved HEAD, for a changed tracked file with no recorded start, and for a change on top of the builder's; the builder's unchanged leftovers passing;
   - the flag rules, and no skipping from build or from the verifier stage;
   - the fleet and show views;
   - the validator never judging the gate (assumption 3).
