@@ -112,6 +112,15 @@ describe("workflows (design section 11)", () => {
     expect(feature.stages[changesTarget(feature, 2)]!.id).toBe("build");
     expect(feature.stages[changesTarget(feature, 0)]!.id).toBe("design");
   });
+
+  test("changes at feature-ui's QA review skip the review stage and go back to build, so the fix is reviewed again", () => {
+    const ui = DEFAULT_WORKFLOWS["feature-ui"]!;
+    expect(ui.stages[changesTarget(ui, 3)]!.id).toBe("build");
+    expect(ui.stages[changesTarget(ui, 0)]!.id).toBe("design");
+    // Only review stages before the gate: the nearest of them, as before.
+    const onlyReview: WorkflowDef = { id: "x", stages: [{ id: "check", skill: null, gate: "none", pools: [], fresh: true, review: true }, { id: "qa", skill: null, gate: "review", pools: [], fresh: false }, { id: "ship", skill: null, gate: "merge", pools: [], fresh: false }] };
+    expect(changesTarget(onlyReview, 1)).toBe(0);
+  });
 });
 
 describe("capacity, autonomy, the scheduler's clocks, the style block", () => {

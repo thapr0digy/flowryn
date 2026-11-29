@@ -452,10 +452,20 @@ export function passReviewGate(db: Db, run: RunWithPolicy, gate: GateRow, approv
   return { next: pos.def.stages[nextIndex]!.id, plan: plan?.id ?? null };
 }
 
-/** Where `gate changes` sends a run by default: the nearest earlier stage without a review gate, else the gated stage itself. */
+/**
+ * Where `gate changes` sends a run by default: the nearest earlier stage without a review gate that is not
+ * a review stage (a review stage reads the work, so the fix goes to the stage that wrote it and passes the
+ * review again on its way back); else the nearest one without a review gate; else the gated stage itself.
+ */
 export function changesTarget(def: WorkflowDef, index: number): number {
-  for (let i = index - 1; i >= 0; i--) if (def.stages[i]!.gate === "none") return i;
-  return index;
+  let nearestUngated = index;
+  for (let i = index - 1; i >= 0; i--) {
+    const s = def.stages[i]!;
+    if (s.gate !== "none") continue;
+    if (s.review !== true) return i;
+    if (nearestUngated === index) nearestUngated = i;
+  }
+  return nearestUngated;
 }
 
 /** Send a run back from its open review gate with your words. Call inside a transaction. */

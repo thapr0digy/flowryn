@@ -12,7 +12,7 @@ Phase 1 of "Flowryn keeps what we learned" (plan p170): two workflow shapes that
 | `auto` (new) | design → build → ship (merge) | For autonomous projects: the design is still written (flowryn-design) but not gated, so a run goes on without waiting for a person; the merge gate stays, so nothing lands unverified. |
 
 - The review stage runs on the project's `[projects.<id>] review_model` when set (frozen onto the stage at dispatch, `freezeWorkflow`), else on the builder's model, exactly as a configured review stage does.
-- `feature-ui`'s qa stage keeps its own review gate.
+- `feature-ui`'s qa stage keeps its own review gate. Changes asked at it still go back to build, not to the review stage in between: `gate changes` (and the gate validator) now pick the nearest earlier ungated stage that is not a review stage (`changesTarget`, `src/lifecycle/stages.ts`), so the fix passes the review again on its way back to QA. A workflow whose only earlier ungated stages are review stages goes to the nearest of them, as before; `gate changes --to <stage>` still overrides.
 - `auto`'s build stage carries the flowryn-build-test skill, like `feature`'s, so it writes the handoff the next stage reads.
 - `design_gate = "user"` is untouched: `auto` has no design gate at all, so it is for projects without visual design reviews; a project whose visual designs must wait for a person keeps `feature-ui`.
 
