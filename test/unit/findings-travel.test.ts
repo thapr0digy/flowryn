@@ -84,6 +84,12 @@ function gate(id: string, opts: { stage: string; state: string; feedback?: strin
   });
 }
 
+/** A design review the validator passed, then a person's `gate reopen` with words, as gateReopen records it. */
+function reopen(id: string, opts: { words: string; at: number }): void {
+  gate(id, { stage: "design", state: "passed", at: opts.at });
+  tx(db, () => appendEvent(db, { source: "cli", kind: "gate.reopened", runId: RUN, taskId: TASK, payload: { gate: id, stage: "design", by: "human", words: opts.words }, ts: opts.at + 5 }));
+}
+
 function seedDesign(): void {
   round("pr1", {
     design: true,
@@ -109,26 +115,41 @@ function seedDesign(): void {
 }
 
 describe("the claims a task carries from its design", () => {
-  test("each design-panel finding answered fixed, then each ask a design review sent back, numbered in order", () => {
+  test("each ask a design review sent back, then each design-panel finding answered fixed, numbered in order", () => {
     seedDesign();
     const { claims, cut } = carriedClaims(db, TASK);
     expect(cut).toBe(0);
     expect(claims.map((c) => c.text)).toEqual([
-      "Design claim 1 (design panel pr1 f1, nothing-hidden): the build does not have this problem: Revoke moves into the overflow menu; the design's fix: kept Revoke on the row",
-      "Design claim 2 (design panel pr1 f3, nothing-hidden+code-truth): the build does not have this problem: Unknown port state is dropped from the row; the design's fix: a cannot-tell chip",
-      "Design claim 3 (design review g1): the build does what the reviewer asked: Keep Revoke on the row on phones too",
-      "Design claim 4 (design review g1): the build does what the reviewer asked: Name the blind spot's reason",
-      "Design claim 5 (design review g2): the build does what the gate validator asked: The spec misses the empty state.",
-      "Design claim 6 (design review g6): the build does what the reviewer asked: Show the scan's owner.",
+      "Design claim 1 (design review g1): the build does what the reviewer asked: Keep Revoke on the row on phones too",
+      "Design claim 2 (design review g1): the build does what the reviewer asked: Name the blind spot's reason",
+      "Design claim 3 (design review g2): the build does what the gate validator asked: The spec misses the empty state.",
+      "Design claim 4 (design review g6): the build does what the reviewer asked: Show the scan's owner.",
+      "Design claim 5 (design panel pr1 f1, nothing-hidden): the build does not have this problem: Revoke moves into the overflow menu; the design's fix: kept Revoke on the row",
+      "Design claim 6 (design panel pr1 f3, nothing-hidden+code-truth): the build does not have this problem: Unknown port state is dropped from the row; the design's fix: a cannot-tell chip",
     ]);
     expect(claims.map((c) => [c.n, c.source])).toEqual([
-      [1, "design-panel"],
-      [2, "design-panel"],
+      [1, "design-review"],
+      [2, "design-review"],
       [3, "design-review"],
       [4, "design-review"],
-      [5, "design-review"],
-      [6, "design-review"],
+      [5, "design-panel"],
+      [6, "design-panel"],
     ]);
+  });
+
+  test("a person's gate reopen of a design review the validator passed is a send-back: its words become asks, in time order", () => {
+    seedDesign();
+    reopen("g7", { words: "1. move Revoke\n2. show the owner", at: 100 });
+    // A QA review reopened is not a design review.
+    gate("g8", { stage: "qa", state: "passed", at: 110 });
+    tx(db, () => appendEvent(db, { source: "cli", kind: "gate.reopened", runId: RUN, taskId: TASK, payload: { gate: "g8", stage: "qa", by: "human", words: "fix the button" }, ts: 120 }));
+    const texts = carriedClaims(db, TASK).claims.map((c) => c.text);
+    expect(texts.slice(4, 6)).toEqual([
+      "Design claim 5 (design review g7): the build does what the reviewer asked: move Revoke",
+      "Design claim 6 (design review g7): the build does what the reviewer asked: show the owner",
+    ]);
+    expect(texts).toHaveLength(8);
+    expect(texts.some((t) => t.includes("fix the button"))).toBe(false);
   });
 
   test("assumption: a reviewer's list is one ask per item, wrapped lines joined; plain words stay one ask", () => {
@@ -137,13 +158,18 @@ describe("the claims a task carries from its design", () => {
     expect(askedItems("   ")).toEqual([]);
   });
 
-  test("assumption: at most 20 are carried, and the cut is counted", () => {
+  test("assumption: at most 20 are carried, a reviewer's asks before panel findings, and the cut is counted", () => {
     round("pr1", { design: true, at: 10, lenses: [["claims", "done"]], findings: Array.from({ length: MAX_CARRIED + 3 }, (_, i) => ({ lenses: ["claims"], finding: `false claim ${i + 1}`, answer: "fixed" })) });
+    gate("g1", { stage: "design", state: "changes", feedback: "- move Revoke\n- show the owner", by: "human", at: 30 });
     const carried = carriedClaims(db, TASK);
     expect(carried.claims).toHaveLength(MAX_CARRIED);
-    expect(carried.cut).toBe(3);
-    expect(carried.claims.at(-1)!.text).toStartWith("Design claim 20 (design panel pr1 f20, claims)");
-    expect(carriedSection(carried, "verifier")).toContain("(3 more past these were not carried.)");
+    expect(carried.cut).toBe(5);
+    expect(carried.claims.slice(0, 2).map((c) => c.text)).toEqual([
+      "Design claim 1 (design review g1): the build does what the reviewer asked: move Revoke",
+      "Design claim 2 (design review g1): the build does what the reviewer asked: show the owner",
+    ]);
+    expect(carried.claims.at(-1)!.text).toStartWith("Design claim 20 (design panel pr1 f18, claims)");
+    expect(carriedSection(carried, "verifier")).toContain("(5 more past these were not carried.)");
   });
 
   test("a task with no design records carries nothing and its task file has no section", () => {
@@ -166,7 +192,7 @@ describe("who checks them", () => {
     const built = taskFileText(db, run, config, stageTextContext(db, config, run).delivery, false);
     expect(built).toContain("### Acceptance claims from the design (6)");
     expect(built).toContain("A verifier stage tries to disprove each one in the running app");
-    expect(built).toContain("- Design claim 1 (design panel pr1 f1, nothing-hidden)");
+    expect(built).toContain("- Design claim 5 (design panel pr1 f1, nothing-hidden)");
     db.query("UPDATE runs SET stage = 'verify' WHERE id = ?1").run(RUN);
     const verifying = getRunWithPolicy(db, RUN)!;
     expect(taskFileText(db, verifying, config, stageTextContext(db, config, verifying).delivery, false)).not.toContain("### Acceptance claims from the design");
@@ -188,8 +214,8 @@ describe("the verifier's round", () => {
     seedDesign();
     const r = tx(db, () => createClaimRound(db, { id: RUN, task_id: TASK }, "verify", BRIEF, carriedClaims(db, TASK), 1_000));
     const claims = claimsOf(r);
-    expect(claims.map((c) => `${c.id} ${c.source}`)).toEqual(["c1 requirements", "c2 design-panel", "c3 design-panel", "c4 design-review", "c5 design-review", "c6 design-review", "c7 design-review"]);
-    expect(claims[1]!.text).toStartWith("Design claim 1 (design panel pr1 f1");
+    expect(claims.map((c) => `${c.id} ${c.source}`)).toEqual(["c1 requirements", "c2 design-review", "c3 design-review", "c4 design-review", "c5 design-review", "c6 design-panel", "c7 design-panel"]);
+    expect(claims[1]!.text).toStartWith("Design claim 1 (design review g1)");
     expect(verifierInstructions(db, r)).toContain("Claims (1 from the brief, 6 carried from the design: ");
     expect(verifierInstructions(db, r)).not.toContain('under "derived"');
   });
@@ -214,7 +240,7 @@ describe("the verifier's round", () => {
     })();
     expect(refusal.message).toContain('"derived" needs 1 to 5 of your own');
     const judged = parseClaimsFile(JSON.stringify({ claims: [{ id: "c1", ...untestable }], derived: [{ claim: "The page is calmer", ...untestable }] }), r, reportDir);
-    expect(judged.map((c) => `${c.id} ${c.source}`)).toEqual(["c1 design-panel", "d1 derived"]);
+    expect(judged.map((c) => `${c.id} ${c.source}`)).toEqual(["c1 design-review", "d1 derived"]);
   });
 });
 
@@ -231,6 +257,12 @@ describe("whether the panel pays off", () => {
     ]);
     // g1 (a person, two asks) and g2 (the validator) were opened by the panel's rounds; g6 had no panel round.
     expect(report.gate).toBe("2 design reviews opened after the panel: 1 sent back by a person (2 changes), 1 by the gate validator, 0 passed");
+    // A pass the validator gave, reopened by a person with two asks, counts as sent back by a person, not passed.
+    round("pr4", { design: true, at: 95, gate: "g7", lenses: [["design-rules", "done"]], findings: [] });
+    reopen("g7", { words: "1. move Revoke\n2. show the owner", at: 100 });
+    round("pr5", { design: true, at: 120, gate: "g9", lenses: [["design-rules", "done"]], findings: [] });
+    gate("g9", { stage: "design", state: "passed", at: 130 });
+    expect(designPanelReport(db, "web", 0)!.gate).toBe("4 design reviews opened after the panel: 2 sent back by a person (4 changes), 1 by the gate validator, 1 passed");
     // Outside the window, or for another project: nothing to report.
     expect(designPanelReport(db, "web", 1_000)).toBeNull();
     expect(designPanelReport(db, "other", 0)).toBeNull();

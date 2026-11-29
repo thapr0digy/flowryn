@@ -85,14 +85,17 @@ export function designPanelReport(db: Db, project: string, since: number): Desig
   return { designs, lenses: [...tallies.values()].toSorted((a, b) => a.lens.localeCompare(b.lens)), gate: gateLine(db, rounds) };
 }
 
-/** What happened at the review each panel round's answers opened: passed, still open, or sent back (by a person, or by the gate validator). */
+/** What happened at the review each panel round's answers opened: passed, still open, or sent back (by a person, or by the gate validator); a pass a person reopened counts as sent back by them. */
 function gateLine(db: Db, rounds: readonly RoundRow[]): string {
   const gated = rounds.filter((r) => r.gate_id !== null);
   const gateIds = new Set(gated.map((r) => r.gate_id!));
   const changed = [...new Set(gated.map((r) => r.task_id))].flatMap((task) => changedDesignGates(db, task)).filter((g) => gateIds.has(g.id));
   const byPerson = changed.filter((g) => !byValidator(g.by));
   const asks = byPerson.reduce((n, g) => n + askedItems(g.feedback).length, 0);
-  const states = gated.map((r) => (db.query("SELECT state FROM gates WHERE id = ?1").get(r.gate_id!) as { state: string } | null)?.state ?? "gone");
+  const changedIds = new Set(changed.map((g) => g.id));
+  const states = gated
+    .filter((r) => !changedIds.has(r.gate_id!))
+    .map((r) => (db.query("SELECT state FROM gates WHERE id = ?1").get(r.gate_id!) as { state: string } | null)?.state ?? "gone");
   const passed = states.filter((s) => s === "passed").length;
   const open = states.filter((s) => s === "open").length;
   const validator = changed.length - byPerson.length;

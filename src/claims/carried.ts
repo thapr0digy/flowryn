@@ -15,7 +15,7 @@ import { MAX_CLAIM_CHARS } from "./extract.ts";
 export type CarriedSource = "design-panel" | "design-review";
 
 export interface CarriedClaim {
-  /** 1..N in the order the design produced them: "design claim N" in the task file, the QA checklist and the verifier's claim text. */
+  /** 1..N, design review asks first, then fixed panel findings: "design claim N" in the task file, the QA checklist and the verifier's claim text. */
   n: number;
   source: CarriedSource;
   /** "Design claim N (where it came from): what must hold", one line of at most MAX_CLAIM_CHARS. */
@@ -59,16 +59,24 @@ function fixedFindings(db: Db, taskId: string): FixedFinding[] {
 
 /**
  * The task's design review gates a reviewer sent back with words: a person's or the gate validator's `gate changes`,
- * or a revival that carried the person's words. A review closed by a promotion, or replaced without words, asked nothing.
+ * a revival that carried the person's words, or a person's `gate reopen` of a review the validator or the evidence
+ * gate passed (its words are in the gate.reopened event). A review closed by a promotion, or replaced without words,
+ * asked nothing.
  */
 export function changedDesignGates(db: Db, taskId: string): (ChangedGate & { by: string })[] {
   const rows = db
     .query(
-      `SELECT g.id, g.run_id, g.stage, g.feedback, g.replaced_by, r.workflow,
-         (SELECT json_extract(e.payload, '$.by') FROM events e WHERE e.task_id = ?1 AND e.kind = 'gate.changes' AND json_extract(e.payload, '$.gate') = g.id LIMIT 1) AS by
+      `SELECT g.id AS id, g.run_id, g.stage, g.feedback, g.replaced_by, r.workflow,
+         (SELECT json_extract(e.payload, '$.by') FROM events e WHERE e.task_id = ?1 AND e.kind = 'gate.changes' AND json_extract(e.payload, '$.gate') = g.id LIMIT 1) AS by,
+         COALESCE(g.closed_at, g.opened_at) AS at
        FROM gates g JOIN runs r ON r.id = g.run_id
        WHERE r.task_id = ?1 AND g.kind = 'review' AND g.state = 'changes' AND g.feedback IS NOT NULL
-       ORDER BY g.closed_at, g.opened_at, g.id`,
+       UNION ALL
+       SELECT g.id AS id, g.run_id, g.stage, json_extract(e.payload, '$.words') AS feedback, NULL AS replaced_by, r.workflow,
+         json_extract(e.payload, '$.by') AS by, e.ts AS at
+       FROM events e JOIN gates g ON g.id = json_extract(e.payload, '$.gate') JOIN runs r ON r.id = g.run_id
+       WHERE e.task_id = ?1 AND e.kind = 'gate.reopened' AND r.task_id = ?1 AND g.kind = 'review' AND json_extract(e.payload, '$.words') IS NOT NULL
+       ORDER BY at, id`,
     )
     .all(taskId) as (ChangedGate & { by: string | null })[];
   return rows
@@ -113,17 +121,17 @@ function lensesOf(f: FixedFinding): string {
   }
 }
 
-/** The claims the task's design produced, numbered 1..N, at most MAX_CARRIED. */
+/** The claims the task's design produced, numbered 1..N, at most MAX_CARRIED: a reviewer's asks first, so the cap cuts panel findings first. */
 export function carriedClaims(db: Db, taskId: string): { claims: CarriedClaim[]; cut: number } {
   const found: { source: CarriedSource; ref: string; body: string }[] = [];
+  for (const g of changedDesignGates(db, taskId)) {
+    const who = byValidator(g.by) ? "the gate validator" : "the reviewer";
+    for (const ask of askedItems(g.feedback)) found.push({ source: "design-review", ref: `design review ${g.id}`, body: `the build does what ${who} asked: ${ask}` });
+  }
   for (const f of fixedFindings(db, taskId)) {
     const lenses = lensesOf(f);
     const why = f.why ? `; the design's fix: ${sanitizeLine(f.why, WHY_CHARS)}` : "";
     found.push({ source: "design-panel", ref: `design panel ${f.round_id} ${f.id}${lenses ? `, ${lenses}` : ""}`, body: `the build does not have this problem: ${sanitizeLine(f.finding, FINDING_CHARS)}${why}` });
-  }
-  for (const g of changedDesignGates(db, taskId)) {
-    const who = byValidator(g.by) ? "the gate validator" : "the reviewer";
-    for (const ask of askedItems(g.feedback)) found.push({ source: "design-review", ref: `design review ${g.id}`, body: `the build does what ${who} asked: ${ask}` });
   }
   const claims = found.slice(0, MAX_CARRIED).map((c, i) => ({ n: i + 1, source: c.source, text: sanitizeLine(`Design claim ${i + 1} (${c.ref}): ${c.body}`, MAX_CLAIM_CHARS) }));
   return { claims, cut: Math.max(0, found.length - MAX_CARRIED) };
