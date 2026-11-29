@@ -15,7 +15,7 @@ Both come from `suggestProjectVerify` in `src/verify/recommended.ts`, which read
 
 | Stack (detected by) | Steps | Why |
 |---|---|---|
-| Go (`go.mod`) | `gofmt -l` of the changed `.go` files, `go build ./...`, then `go test` of the changed packages only; the format and test steps run only when a `.go` file changed (`when_changed = ["**/*.go"]`) | Format, build and the tests the change touches; a full `go test ./...` is the slow part of a merge gate and catches little the changed packages miss. |
+| Go (`go.mod`) | `gofmt -l` of the changed `.go` files, `go build ./...`, then `go test` of the changed packages only; the format and test steps run only when a `.go` file changed (`when_changed = ["**/*.go"]`). Files under `testdata/` are left out, and `go list -e` drops folders `go test` would refuse (a build-tag-only `tools/`, a nested module) | Format, build and the tests the change touches; a full `go test ./...` is the slow part of a merge gate and catches little the changed packages miss. |
 | Bun (`package.json` + `bun.lock`/`bun.lockb`) | `bun install --frozen-lockfile`, the package's own `format:check`/`fmt:check`, `typecheck`, `lint` and `build` scripts where defined, then `bun test --changed=<base>` | The repository's own scripts are its checks; `bun test --changed` runs only the tests the change's import graph reaches. |
 | npm, pnpm, yarn (`package.json` + their lockfile) | install with the lockfile, the same scripts, and a comment that no changed-only test run is known | No full suite by default: the user adds a changed-only runner (such as `vitest --changed`) rather than the gate running everything. |
 | A UI folder (`ui/`, `web/` or `frontend/` with `package.json` and a lockfile) | `cd <dir> && <install> && <run> build` (or `typecheck`), only when a file under `<dir>/**` changed | A separate front end is checked only when it changed. |
@@ -30,9 +30,10 @@ The checks that do not depend on each other (format, build scripts, gitleaks) fo
 
 - **gitleaks is always a step.** When it is not on the daemon's PATH, the block says so in a comment above `verify` and keeps the step, so a verify fails on the missing binary instead of passing without the secrets check. The daemon's launchd PATH includes `/opt/homebrew/bin` and `/usr/local/bin`.
 - **Scripts by name, not guessed commands.** A JavaScript package's checks are the scripts it defines; a package without a format script gets a comment rather than a formatter the repository does not use.
+- **An unparseable `package.json` is reported.** Its package still counts (by lockfile), with no scripts and a comment saying why.
 - **Detection needs a lockfile.** A `package.json` without one names no package manager, so the frozen install could not be suggested; such a repository is reported as having no known stack.
 - **No new config.** The suggestion is text; nothing reads it at runtime, and the steps a project runs are still only its `[projects.<id>] verify`.
 
 ## Tests
 
-`test/unit/verify-suggest.test.ts`: a Go, a Bun/TypeScript and an unknown repository each parse back (through the real config parser) to the expected steps; a missing gitleaks is reported and its step kept; a UI folder gets a `when_changed` build; no suggestion holds a full-suite step; the Go changed-packages command runs in a real git checkout and names each changed package once; `project add` replies with the suggestion on a fresh config and exactly as before when the config already has `verify` steps.
+`test/unit/verify-suggest.test.ts`: a Go, a Bun/TypeScript and an unknown repository each parse back (through the real config parser) to the expected steps; a missing gitleaks is reported and its step kept; a UI folder gets a `when_changed` build; no suggestion holds a full-suite step; the Go format and changed-packages steps run with real `go` and `gofmt` in a git checkout, name each changed package once and skip testdata, build-tag-only and nested-module folders; an invalid `package.json` is reported; `project add` replies with the suggestion on a fresh config and exactly as before when the config already has `verify` steps.

@@ -18,11 +18,11 @@ import { checkoutProbe, suggestVerify, verifyBase, type RepoProbe } from "../../
 
 const BASE = "origin/main";
 const GITLEAKS = `gitleaks git --redact --no-banner --log-opts=${BASE}..HEAD`;
-const CHANGED_GO = `git diff --name-only --diff-filter=d ${BASE}...HEAD -- '*.go'`;
+const CHANGED_GO = `git diff --name-only --diff-filter=d ${BASE}...HEAD -- '*.go' ':!testdata/*' ':!*/testdata/*'`;
 
 /** A checkout made of `files` (path -> text), with gitleaks on PATH unless told otherwise. */
 function probe(files: Record<string, string>, gitleaks = true): RepoProbe {
-  return { read: (path) => files[path] ?? null, which: (binary) => (binary === "gitleaks" && gitleaks ? "/usr/local/bin/gitleaks" : null) };
+  return { exists: (path) => path in files, read: (path) => files[path] ?? null, which: (binary) => (binary === "gitleaks" && gitleaks ? "/usr/local/bin/gitleaks" : null) };
 }
 
 const pkg = (scripts: Record<string, string>) => JSON.stringify({ name: "app", scripts });
@@ -38,7 +38,7 @@ describe("suggestVerify", () => {
     const { suggestion, verify } = parsed({ "go.mod": "module x\n" });
     expect(suggestion.stacks).toEqual(["go"]);
     expect(suggestion.toml).not.toContain("#");
-    expect(verify.steps).toEqual([[`out=$(gofmt -l $(${CHANGED_GO})); [ -z "$out" ] || { echo "not gofmt-formatted: $out"; exit 1; }`, "go build ./...", GITLEAKS], expect.stringContaining("go test $pkgs")]);
+    expect(verify.steps).toEqual([[`files=$(${CHANGED_GO}); out=$([ -z "$files" ] || gofmt -l $files); [ -z "$out" ] || { echo "not gofmt-formatted: $out"; exit 1; }`, "go build ./...", GITLEAKS], expect.stringContaining("go test $pkgs")]);
     expect(verify.when_changed).toEqual([["**/*.go"], null, null, ["**/*.go"]]);
   });
 
@@ -72,6 +72,13 @@ describe("suggestVerify", () => {
     expect(suggestion.stacks).toEqual(["go", "npm (ui)"]);
     expect(verify.steps.at(-1)).toBe("cd ui && npm ci && npm run build");
     expect(verify.when_changed?.at(-1)).toEqual(["ui/**"]);
+  });
+
+  test("a package.json that is not valid JSON is reported, and no scripts are guessed for it", () => {
+    const { suggestion, verify } = parsed({ "package.json": "{ not json", "bun.lock": "", "web/package.json": "{", "web/yarn.lock": "" });
+    expect(suggestion.toml).toContain("# package.json is not valid JSON");
+    expect(suggestion.toml).toContain("# web/package.json is not valid JSON");
+    expect(verify.steps).toEqual(["bun install --frozen-lockfile", GITLEAKS, `bun test --changed=${BASE}`]);
   });
 
   test("a non-Bun package says it has no changed-only test run, and a package without a format script says so", () => {
@@ -116,28 +123,39 @@ describe("the Go changed-packages step in a real checkout", () => {
     writeFileSync(join(dir, path), text);
   };
 
-  test("go test gets each changed package once, the top level as ./., and deleted files are left out", () => {
+  // Real go and gofmt: what go list accepts as a package is the contract the step relies on.
+  test.skipIf(!Bun.which("go") || !Bun.which("gofmt"))("the Go steps name each changed package once and skip testdata, build-tag-only folders, nested modules and deleted files", () => {
     run(["git", "init", "-q", "-b", "main"]);
     write("go.mod", "module x\n");
     write("gone/a.go", "package gone\n");
     write("same/a.go", "package same\n");
+    write("nested/go.mod", "module y\n");
     run(["git", "add", "."]);
     run(["git", "commit", "-qm", "base"]);
     run(["git", "checkout", "-qb", "work"]);
     write("main.go", "package main\n");
     write("cmd/x/a.go", "package x\n");
     write("cmd/x/b.go", "package x\n");
+    write("pkg/parser/testdata/bad.go", "package  bad\n");
+    write("tools/tools.go", "//go:build tools\n\npackage tools\n");
+    write("nested/sub/s.go", "package sub\n");
     rmSync(join(dir, "gone/a.go"));
     run(["git", "add", "-A"]);
     run(["git", "commit", "-qm", "change"]);
 
     const bin = join(dir, ".bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "go"), '#!/bin/sh\necho "go $*"\n');
+    writeFileSync(join(bin, "go"), `#!/bin/sh\n[ "$1" = test ] && { echo "go $*"; exit 0; }\nexec ${Bun.which("go")} "$@"\n`);
     chmodSync(join(bin, "go"), 0o755);
-    const step = suggestVerify("x", "main", checkoutProbe(dir)).toml.match(/"(pkgs=.*go test \$pkgs)"/)![1]!.replaceAll('\\"', '"').replaceAll("\\\\", "\\");
-    const out = Bun.spawnSync(["/bin/sh", "-c", step], { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
-    expect(out.stdout.toString().trim()).toBe("go test ./. ./cmd/x");
+    const toml = suggestVerify("x", "main", checkoutProbe(dir)).toml;
+    const [[gofmt], goTest] = verifyConfig(parseConfig(toml, "/h"), "x")!.steps as [string[], string];
+    const sh = (step: string) => Bun.spawnSync(["/bin/sh", "-c", step], { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+
+    const format = sh(gofmt!);
+    expect({ code: format.exitCode, out: format.stdout.toString() }).toEqual({ code: 0, out: "" });
+    const goTestRun = sh(goTest);
+    expect(goTestRun.exitCode).toBe(0);
+    expect(goTestRun.stdout.toString().trim()).toBe("go test x x/cmd/x");
   });
 });
 

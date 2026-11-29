@@ -57,8 +57,9 @@ export function recommendedVerifyToml(jobs = VERIFY_TEST_JOBS): string {
   ].join("\n");
 }
 
-/** What suggestVerify reads of a checkout, by paths relative to its top level: a file's text (null: none), and whether a binary is on PATH. */
+/** What suggestVerify reads of a checkout, by paths relative to its top level: whether a file exists, a file's text (null: none), and whether a binary is on PATH. */
 export interface RepoProbe {
+  exists(path: string): boolean;
   read(path: string): string | null;
   which(binary: string): string | null;
 }
@@ -66,6 +67,7 @@ export interface RepoProbe {
 /** A probe of the checkout at `root` and of the daemon's PATH. */
 export function checkoutProbe(root: string, which: (binary: string) => string | null = (binary) => Bun.which(binary)): RepoProbe {
   return {
+    exists: (path) => existsSync(join(root, path)),
     read(path) {
       const file = join(root, path);
       return existsSync(file) ? readFileSync(file, "utf8") : null;
@@ -105,25 +107,31 @@ const CHECK_SCRIPTS = ["typecheck", "lint", "build"];
 
 const GO_GLOBS = ["**/*.go"];
 
-/** The Go files the change adds or modifies against `base`. */
-const changedGo = (base: string) => `git diff --name-only --diff-filter=d ${base}...HEAD -- '*.go'`;
+/** The Go files the change adds or modifies against `base`, leaving out `testdata/` fixtures, which Go itself ignores. */
+const changedGo = (base: string) => `git diff --name-only --diff-filter=d ${base}...HEAD -- '*.go' ':!testdata/*' ':!*/testdata/*'`;
+
+/** The packages of the changed Go files that `go test` accepts: no build-tag-only folder, no folder of a nested module. */
+const changedGoPackages = (base: string) =>
+  `dirs=$(${changedGo(base)} | sed -e 's|/[^/]*$||' -e 's|^[^/]*\\.go$|.|' | sort -u | sed 's|^|./|'); ` +
+  `[ -z "$dirs" ] || pkgs=$(go list -e -f '{{if not .Error}}{{.ImportPath}}{{end}}' $dirs) || exit 1`;
 
 interface JsProject {
   manager: PackageManager;
   scripts: Set<string>;
 }
 
-/** The package in `dir` ("" for the top level), when it has a package.json and a lockfile that names its manager. */
-function jsProject(probe: RepoProbe, dir: string): JsProject | null {
+/** The package in `dir` ("" for the top level), when it has a package.json and a lockfile that names its manager. An unparseable package.json adds a comment and counts as having no scripts. */
+function jsProject(probe: RepoProbe, dir: string, comments: string[]): JsProject | null {
   const at = (file: string) => (dir ? `${dir}/${file}` : file);
   const manifest = probe.read(at("package.json"));
   if (manifest === null) return null;
-  const manager = PACKAGE_MANAGERS.find((m) => m.lockfiles.some((lockfile) => probe.read(at(lockfile)) !== null));
+  const manager = PACKAGE_MANAGERS.find((m) => m.lockfiles.some((lockfile) => probe.exists(at(lockfile))));
   if (!manager) return null;
   let scripts: unknown;
   try {
     scripts = (JSON.parse(manifest) as { scripts?: unknown }).scripts;
   } catch {
+    comments.push(`# ${at("package.json")} is not valid JSON: its scripts could not be read, so none are suggested`);
     scripts = undefined;
   }
   return { manager, scripts: new Set(typeof scripts === "object" && scripts !== null ? Object.keys(scripts) : []) };
@@ -149,14 +157,14 @@ export function suggestVerify(projectId: string, base: string, probe: RepoProbe)
   const tests: SuggestedStep[] = [];
   const ui: SuggestedStep[] = [];
 
-  if (probe.read("go.mod") !== null) {
+  if (probe.exists("go.mod")) {
     stacks.push("go");
-    checks.push({ run: `out=$(gofmt -l $(${changedGo(base)})); [ -z "$out" ] || { echo "not gofmt-formatted: $out"; exit 1; }`, when_changed: GO_GLOBS });
+    checks.push({ run: `files=$(${changedGo(base)}); out=$([ -z "$files" ] || gofmt -l $files); [ -z "$out" ] || { echo "not gofmt-formatted: $out"; exit 1; }`, when_changed: GO_GLOBS });
     checks.push("go build ./...");
-    tests.push({ run: `pkgs=$(${changedGo(base)} | sed -e 's|/[^/]*$||' -e 's|^[^/]*\\.go$|.|' | sort -u | sed 's|^|./|'); [ -z "$pkgs" ] || go test $pkgs`, when_changed: GO_GLOBS });
+    tests.push({ run: `${changedGoPackages(base)}; [ -z "$pkgs" ] || go test $pkgs`, when_changed: GO_GLOBS });
   }
 
-  const js = jsProject(probe, "");
+  const js = jsProject(probe, "", comments);
   if (js) {
     stacks.push(js.manager.name);
     setup.push(js.manager.install);
@@ -169,7 +177,7 @@ export function suggestVerify(projectId: string, base: string, probe: RepoProbe)
   }
 
   for (const dir of UI_DIRS) {
-    const app = jsProject(probe, dir);
+    const app = jsProject(probe, dir, comments);
     const build = app && ["build", "typecheck"].find((script) => app.scripts.has(script));
     if (!app || !build) continue;
     stacks.push(`${app.manager.name} (${dir})`);
