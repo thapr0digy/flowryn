@@ -465,3 +465,89 @@ describe("rule: process-kill (workers stop only what they started, by pid)", () 
     expect(ruleOf("pkill -f x", { harness: "pi", toolName: "bash" })).toBe("process-kill");
   });
 });
+
+describe("rule: script-edit (a Claude worker edits files with Edit or Write, never a shell script)", () => {
+  const WORKTREE = "/Users/u/.flowryn/data/worktrees/x";
+  test.each([
+    // The blocked shape from learning l90 (pane w17X:p1).
+    `cd ${WORKTREE}; python3 - <<'EOF'\np='src/a.ts'\ns=open(p).read()\ns=s.replace('a','b')\nopen(p,'w').write(s)\nEOF\nbun run typecheck`,
+    "python3 <<EOF\nwith open('f.txt', 'a') as f:\n    f.write('x')\nEOF",
+    "python - <<'PY'\nimport os\nf = open(os.path.join('src', 'a.ts'), mode=\"w\")\nPY",
+    "python3 - <<'EOF'\nopen(\n  p,\n  'wb',\n).write(b)\nEOF",
+    "python3 -c \"open('x','r+').write('y')\"",
+    "python3 -c 'from pathlib import Path; Path(\"a\").write_text(\"b\")'",
+    "python3 -c 'import pathlib; pathlib.Path(\"a\").write_bytes(b\"\")'",
+    "python3 - <<'EOF'\nimport fileinput\nfor l in fileinput.input('a.ts', inplace=True): print(l, end='')\nEOF",
+    "cat <<'EOF' | python3 -\nopen('a','w').write('b')\nEOF",
+    "node -e \"require('fs').writeFileSync('a.ts', s)\"",
+    "node --eval \"fs.appendFileSync('a', 'b')\"",
+    "node - <<'EOF'\nconst fs = require('fs');\nfs.writeFileSync(p, s.replace('a', 'b'));\nEOF",
+    "node <<'EOF'\nawait fs.promises.writeFile(p, s)\nEOF",
+    "bun -e \"await Bun.write('a.ts', s)\"",
+    "ruby -e \"File.write('a.rb', s)\"",
+    "ruby -e 'File.open(\"a\", \"w\") { |f| f << s }'",
+    "perl -e 'open(my $fh, \">\", \"a.txt\"); print $fh 1'",
+    "perl -e 'open(FH, \">>a.txt\")'",
+    "sed -i '' 's/a/b/' src/a.ts",
+    "sed -i 's/a/b/' src/a.ts",
+    "sed -i.bak 's/a/b/' src/a.ts",
+    "sed --in-place 's/a/b/' src/a.ts",
+    "gsed -i 's/a/b/' src/a.ts",
+    "perl -pi -e 's/a/b/' src/a.ts",
+    "perl -i -pe 's/a/b/' src/a.ts",
+    "ruby -i -pe 'sub(/a/, \"b\")' a.rb",
+    "bash -c \"sed -i '' s/a/b/ src/a.ts\"",
+    "cd x && /usr/bin/sed -i '' 's/a/b/' src/a.ts && bun run typecheck",
+    "/opt/homebrew/bin/python3.12 -c \"open('a','w')\"",
+  ])("denies %s", (cmd) => {
+    const v = bash(cmd);
+    expect(v?.rule).toBe("script-edit");
+    expect(v?.tool).toBe("the Edit or Write tool");
+    expect(v?.reason).toContain("edit files with the Edit or Write tool");
+  });
+
+  test.each([
+    "python3 - <<'EOF'\nimport json\nprint(json.load(open('package.json'))['version'])\nEOF",
+    "python3 - <<'EOF'\ns = open(p).read().replace('x', 'a')\nprint(s.count(','))\nEOF",
+    "python3 - <<'EOF'\nwith open(p, encoding='ascii') as f:\n    print(f.read())\nEOF",
+    "python3 - <<'EOF'\nwith open(p, 'r', encoding='utf-8') as f: print(len(f.read()))\nEOF",
+    "python3 -c \"print(open('a', 'rb').read()[:10])\"",
+    "python3 -c 'import sys; print(sys.version)'",
+    "python3 -c \"print(open(p, 'r', -1, 'a').read())\"",
+    "python3 -m json.tool <<'EOF'\n{\"open(p,'w')\": 1}\nEOF",
+    "python3 script.py <<'EOF'\nopen('a','w')\nEOF",
+    "node -e \"console.log(require('fs').readFileSync('a', 'utf8').length)\"",
+    "node -p \"require('./package.json').version\"",
+    "bun -e \"console.log(await Bun.file('a').text())\"",
+    "ruby -e 'puts File.read(\"a\")'",
+    "perl -ne 'print if /x/' a.txt",
+    "perl -e 'open(my $fh, \"<\", \"a\"); print <$fh>'",
+    "sed -n '1,20p' src/a.ts",
+    "sed 's/a/b/' src/a.ts > /tmp/out.ts",
+    "sed -n -e 's/a/b/p' src/a.ts",
+    "bun run typecheck",
+    "bun test test/unit/toolkit.test.ts",
+    "echo \"open(p,'w')\"",
+    "python3 -m http.server 9000",
+  ])("allows the read-only %s", (cmd) => {
+    expect(ruleOf(cmd)).toBeNull();
+  });
+
+  test("a leader and a Pi worker are not held to it (no Claude dialog to block on)", () => {
+    for (const cmd of ["sed -i '' s/a/b/ f.ts", "python3 -c \"open('a','w')\""]) {
+      expect(ruleOf(cmd, { role: "leader" })).toBeNull();
+      expect(ruleOf(cmd, { harness: "pi", toolName: "bash" })).toBeNull();
+    }
+  });
+
+  test("the reason names the command, the Edit and Write tools and the dialog that would block the run", () => {
+    expect(bash("sed -i '' s/a/b/ f.ts")!.reason).toBe(
+      "Blocked by Flowryn's toolkit rule (script-edit): `sed -i` is not allowed; edit files with the Edit or Write tool. Claude Code cannot read a file write inside a shell script, so it raises a confirmation dialog nobody answers and the run blocks. A script that only reads still runs.",
+    );
+    expect(bash("python3 - <<'EOF'\nopen('a','w')\nEOF")!.reason).toContain("a python3 script that writes files is not allowed");
+  });
+
+  test("an in-place edit of a backlog still names tasks-axi", () => {
+    expect(ruleOf("sed -i '' 's/a/b/' backlog.md")).toBe("tasks");
+  });
+});

@@ -52,12 +52,16 @@ export const DENIED_BASH_PREFIXES = [
   "git tag --delete",
 ] as const;
 
+/** The script-edit rule's plain in-place edits; the hook catches the rest (`sed -i.bak`, wrappers, scripts that write). */
+const IN_PLACE_EDIT_PREFIXES = ["sed -i", "gsed -i", "perl -i", "perl -pi", "ruby -i", "ruby -pi"] as const;
+
 /**
- * Workers only: the process-kill rule's backstop, for the commands that kill by name. The hook's
- * normalizer catches the rest (`kill $(pgrep …)`, negative pids, wrappers); a leader and the user keep them.
+ * Workers only: the process-kill rule's backstop, for the commands that kill by name, and the
+ * script-edit rule's, for plain in-place edits. The hook's normalizer catches the rest (`kill
+ * $(pgrep …)`, negative pids, wrappers, scripts that write); a leader and the user keep them.
  */
 export function workerBashDenies(): string[] {
-  return [...KILL_BY_NAME].map((prefix) => `Bash(${prefix} *)`);
+  return [...KILL_BY_NAME, ...IN_PLACE_EDIT_PREFIXES].map((prefix) => `Bash(${prefix} *)`);
 }
 
 /** A backstop for the jira rule's Skill check; Claude accepts it without voiding the file (verified live). */
