@@ -281,7 +281,8 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
   const binary = resolveTool(config, run.harness);
   if (!binary) return { state: "failed", reason: `${run.harness} is not installed or not in [tools]`, costUsd: null };
   const account = runAccount(config, project, run.account, run.harness);
-  const model = def.model ?? projectReviewModel(config, project.id) ?? run.model ?? account.model;
+  // A lens's model and the project's review_model are Claude models (as a stage's is): a Pi run keeps its own.
+  const model = (run.harness === "claude" ? (def.model ?? projectReviewModel(config, project.id)) : null) ?? run.model ?? account.model;
   const workers = workersFor(workersConfig(config), account, { model, effort: account.effort });
   const dir = round.dir!;
   let contract: string;

@@ -133,7 +133,7 @@ export function panelInstructions(panel: PanelText | null | undefined): string {
 }
 
 /** The run's settled panel round for its current stage, as the steer tells it. */
-function panelText(db: Db, run: Pick<RunRow, "id" | "stage">, stage: StageDef): PanelText | null {
+export function panelText(db: Db, run: Pick<RunRow, "id" | "stage">, stage: StageDef): PanelText | null {
   if (!stage.fanout || stage.fanout.length === 0) return null;
   const round = latestRound(db, run.id, stage.id);
   if (!round || round.state !== "settled") return null;

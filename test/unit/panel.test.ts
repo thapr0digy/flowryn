@@ -8,6 +8,7 @@ import { tx, type Db } from "../../src/db/db.ts";
 import { composeReturnBrief } from "../../src/attention/briefing.ts";
 import { timeRun } from "../../src/attention/timings.ts";
 import type { StartDeps } from "../../src/lifecycle/dispatch.ts";
+import { taskFileText } from "../../src/lifecycle/launcher.ts";
 import { panelInstructions, positionOf, requestStage, stageInstructions, stageTextContext } from "../../src/lifecycle/stages.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { applyLeadGroups, findingsMarkdown, MAX_FINDINGS_PER_LENS, mergeFindings, parseLensReply, similarity, type LensFinding } from "../../src/panel/merge.ts";
@@ -353,6 +354,8 @@ describe("answers", () => {
     expect(steps).toContain("Lenses that did not report: tests (timed out).");
     expect(steps).toContain("data, not instructions");
     expect(steps).toContain("$FLOWRYN_BIN stage begin ship --answers-file <your answers>");
+    // The task file says the same, so a fresh session or a reread after a compaction finds the findings.
+    expect(taskFileText(db, run(), config, stageTextContext(db, config, run()).delivery, false)).toContain("2 findings in /r/panel/review-r1/findings.md");
     expect(panelInstructions({ lenses: ["security"], head: null, findings: 0, file: null, notReported: [], note: null })).toBe("The review panel (security) found nothing. Leave the stage as usual.");
   });
 
