@@ -554,7 +554,7 @@ export const dispatchVerb: VerbSpec = {
     model: { type: "string", help: "the worker's model (default: the workflow's, else the account's, else the harness's); a Pi account takes <provider>/<id>", placeholder: "model" },
     effort: { type: "string", help: "the worker's effort: claude low|medium|high|xhigh|max, pi off|minimal|low|medium|high|xhigh|max (default: the workflow's, else the account's, else the harness's)", placeholder: "level", values: EFFORT_CHOICES },
     sensitive: { type: "boolean", help: "security-relevant: merges need a human record even under yolo" },
-    workflow: { type: "string", help: "the workflow: feature, feature-ui (with visual QA), fix, or one from [workflows] (default: the project's; scouts: scout)", placeholder: "id", complete: "workflow" },
+    workflow: { type: "string", help: "the workflow: feature, feature-ui (with review and visual QA), auto (no design gate), fix, or one from [workflows] (default: the project's; scouts: scout)", placeholder: "id", complete: "workflow" },
     "blocked-by": { type: "list", help: "file it Queued until these tasks land (repeatable)", placeholder: "task", complete: "task" },
     after: { type: "list", help: "file it Queued until this happens, then start it by itself: task:<id> lands, pr:<number> merges, or report:<scout task> lands (repeatable)", placeholder: "event" },
     auto: { type: "boolean", help: "with --blocked-by: start by itself once its blockers land (--after implies it)" },

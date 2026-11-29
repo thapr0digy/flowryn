@@ -100,8 +100,12 @@ function stage(id: string, extra: Partial<StageDef> = {}): StageDef {
  * The built-in workflows; a [workflows.<id>] table replaces one of them or
  * adds another. Visual QA reviews only work with screens to look at:
  * `feature-ui` carries it, `feature` goes from build straight to ship
- * (no-mistakes already covers tests, lint and review there). `draft` is a
- * notes project's: the draft file reviewed, then landed as approved.
+ * (no-mistakes already covers tests, lint and review there). `feature-ui`
+ * also has a fresh review stage after build: a new session (on the project's
+ * review_model) reads the builder's work before QA. `auto` is an autonomous
+ * project's: the design is written but not gated. `draft` is a notes
+ * project's: the draft file reviewed, then landed as approved
+ * (docs/notes/2026-11-28-phase-built-in-vt.md).
  */
 export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
   feature: {
@@ -117,7 +121,16 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
     stages: [
       stage("design", { skill: "flowryn-design", gate: "review" }),
       stage("build", { skill: "flowryn-build-test" }),
+      stage("review", { fresh: true, review: true }),
       stage("qa", { skill: "flowryn-visual-qa", pools: ["docker_env", "browser"], gate: "review" }),
+      stage("ship", { pools: ["validation"], gate: "merge" }),
+    ],
+  },
+  auto: {
+    id: "auto",
+    stages: [
+      stage("design", { skill: "flowryn-design" }),
+      stage("build", { skill: "flowryn-build-test" }),
       stage("ship", { pools: ["validation"], gate: "merge" }),
     ],
   },
