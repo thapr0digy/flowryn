@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LEADER_PERMISSIONS } from "../../src/bridges/claude/settings.ts";
-import { writeLeaderFiles } from "../../src/bridges/files.ts";
+import { LEADER_RULES, writeLeaderFiles } from "../../src/bridges/files.ts";
 import { SKILL_DESCRIPTION } from "../../src/bridges/skill.ts";
 import { claudeLeaderArgs, leaderEnv, piLeaderArgs } from "../../src/cli/commands/lead.ts";
 import { STYLE_BLOCK } from "../../src/harness/contract-text.ts";
@@ -49,19 +49,21 @@ describe("flowryn lead", () => {
     // The skill description is always loaded: about 60 tokens at most (design section 12).
     expect(SKILL_DESCRIPTION.split(/\s+/).length).toBeLessThanOrEqual(45);
     expect(readFileSync(files.piExtension, "utf8")).toContain("export default function flowrynLeader");
-    expect(readFileSync(files.appendPrompt, "utf8")).toBe(`${STYLE_BLOCK}\n\n${TOOL_MAP}\n`);
+    expect(readFileSync(files.appendPrompt, "utf8")).toBe(`${STYLE_BLOCK}\n\n${LEADER_RULES}\n\n${TOOL_MAP}\n`);
     expect(statSync(files.bin).mode & 0o777).toBe(0o700);
   });
 
-  test("the append prompt carries the style block, the user's preferences and the tool map; preferences and the tool map survive terse = false", async () => {
+  test("the append prompt carries the style block, the leader rules, the user's preferences and the tool map; all but the style survive terse = false", async () => {
     const home = mkdtempSync(join(tmpdir(), "fw-"));
     mkdirSync(join(home, "leader"), { recursive: true });
-    writeFileSync(join(home, "leader", "preferences.md"), "# Your preferences\n- Decide autonomously.\n");
+    const preferences = "# Your preferences\n- Decide autonomously.\n";
+    writeFileSync(join(home, "leader", "preferences.md"), preferences);
     const on = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: "Be terse.", toolkit: configStaticLayers(defaultConfig(home)) });
-    expect(readFileSync(on.appendPrompt, "utf8")).toBe(`Be terse.\n\n# Your preferences\n- Decide autonomously.\n\n${TOOL_MAP}\n`);
+    expect(readFileSync(on.appendPrompt, "utf8")).toBe(`Be terse.\n\n${LEADER_RULES}\n\n# Your preferences\n- Decide autonomously.\n\n${TOOL_MAP}\n`);
     const off = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: null, toolkit: configStaticLayers(defaultConfig(home)) });
-    expect(readFileSync(off.appendPrompt, "utf8")).toBe(`# Your preferences\n- Decide autonomously.\n\n${TOOL_MAP}\n`);
-    expect(readFileSync(join(home, "leader", "preferences.md"), "utf8")).toContain("Decide autonomously");
+    expect(readFileSync(off.appendPrompt, "utf8")).toBe(`${LEADER_RULES}\n\n# Your preferences\n- Decide autonomously.\n\n${TOOL_MAP}\n`);
+    // The rules are shipped text only: preferences.md stays the user's, byte for byte.
+    expect(readFileSync(join(home, "leader", "preferences.md"), "utf8")).toBe(preferences);
     expect(claudeLeaderArgs(off, [])).toContain(off.appendPrompt);
   });
 
