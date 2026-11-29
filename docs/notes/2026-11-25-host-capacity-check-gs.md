@@ -25,7 +25,7 @@ F3 of the gate speed-up scout (speed-up-signal-a3). On 2026-11-24 the host was 2
 `flowryn capacity`'s host line names the hold and the needs, for example:
 
 ```
-host: blocked: system-wide memory free 15%, under 20% (since 2m ago; needs 8 GB free, load per core under 1.5, system-wide memory free over 20%, Docker VM CPU pressure under 30%)
+host: blocked: system-wide memory free 15%, under 20% (since 2m ago; needs 2 GB free, load per core under 1.25, system-wide memory free over 20%, Docker VM CPU pressure under 30%)
 ```
 
 The line shows the reason recorded when that hold began. The recorded host state changes only when the check flips or the set of holds changes (load to memory, say), so the line never names a cause that has cleared. While a hold stays inside its band it keeps the reading from when it began: free memory rising from 15% to 22% still shows `system-wide memory free 15%, under 20%` until it passes 25% and the check passes. A run's wait explanation gives the same needs.

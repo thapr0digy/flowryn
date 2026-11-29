@@ -356,11 +356,11 @@ export function autoMergeEnabled(config: FlowrynConfig, projectId: string, proje
  */
 export function landingMode(config: FlowrynConfig, projectId: string, deliveryMode: string | null): LandingMode {
   if (!verifyConfig(config, projectId)) return "manual";
-  const table = projectTable(config, projectId);
-  const written = table.landing;
+  const project = projectTable(config, projectId);
+  const written = project.landing;
   if (written === undefined) {
     if (deliveryMode !== "local-only") return "manual";
-    return table.landing_train_depth === undefined ? "batch" : "queue";
+    return project.landing_train_depth === undefined ? "batch" : "queue";
   }
   if (written === "batch") {
     if (deliveryMode !== null && deliveryMode !== "local-only") throw new FlowrynError("config_invalid", `[projects.${projectId}] landing = "batch" is for local-only projects; this one delivers ${deliveryMode}`);
