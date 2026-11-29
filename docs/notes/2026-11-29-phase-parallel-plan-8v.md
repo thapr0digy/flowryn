@@ -1,7 +1,7 @@
 # Parallel plan phases
 
 - Status: done
-- Open: not yet run on a live plan; the overlap check guards only phases the scheduler starts by itself (a phase dispatched by hand with `dispatch --task` is the leader's call)
+- Open: not yet run on a live plan
 
 Phase 4 of plan p169 (swarm stages). A plan can mark phases independent and say which files each changes; independent phases start together (each in its own worker slot, through the scheduler's grant), and two whose files overlap take turns. All plain code: parsing, set logic and path matching. No model is involved.
 
@@ -32,9 +32,9 @@ Wire it together.
 
 ## When a phase waits for overlap
 
-`phaseReadiness` (`src/lifecycle/stacks.ts`), the rule the scheduler, `show` and the stuck-wait alarm all read, adds one check: a phase that declares touches is not ready while another phase of its plan, or the plan's design task, has a live run (not landed, cleaned, failed or cancelled) whose declared touches overlap. Its own blockers are skipped (it waits for them anyway). The scheduler walks phases in plan order, so of two ready phases that overlap the lower-numbered one starts first and the other waits for it to land. A side that declares no touches is never checked: plans without the new lines, and the corrections scout's independent checks, behave as before. Filing (`flowryn plan`, `stage done --plan-file`) returns a hint naming each pair that can run at once without both declaring touches.
+`phaseReadiness` (`src/lifecycle/stacks.ts`), the rule the scheduler, `dispatch --task`, `show`, the queue and the stuck-wait alarm all read, adds one check: a phase that declares touches is not ready while another phase of its plan, or the plan's design task, has a live run (not landed, cleaned, failed or cancelled) whose declared touches overlap. Its own blockers are skipped (it waits for them anyway). The scheduler walks phases in plan order, so of two ready phases that overlap the lower-numbered one starts first and the other waits for it to land. A side that declares no touches is never checked: plans without the new lines, and the corrections scout's independent checks, behave as before. Filing (`flowryn plan`, `stage done --plan-file`) returns a hint naming each pair that can run at once without both declaring touches.
 
-`show <task>` and `show <plan>` say why: `queued, waits for <task> to land: its touches src/api/README.md overlaps src/api/**`. A touch wait is waiting, not stuck, so no `phase_blocked` alarm opens for it.
+`show <task>` and `show <plan>` say why: `queued, waits for <task> to land: its touches src/api/README.md overlaps src/api/**`. A touch wait is waiting, not stuck, so no `phase_blocked` alarm opens for it. The queue lists it as waiting on that task, and `dispatch --task` refuses it with `blockers_not_landed` until that task lands. Every phase number shown (`show`, the queue, `phase.started`/`phase.blocked`) uses the plan's numbering, where a design's own task is phase 1.
 
 ## Landing together
 

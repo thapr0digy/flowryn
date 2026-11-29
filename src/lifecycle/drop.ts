@@ -10,7 +10,7 @@ import { pendingIntents, recordIntent } from "../journal/journal.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { sanitizeBlock } from "../util/sanitize.ts";
-import { blockersOf, getPlan, phaseOfTask, phasesOf, type PlanRow } from "./plans.ts";
+import { blockersOf, getPlan, phaseOfTask, phasesOf, planOffset, type PlanRow } from "./plans.ts";
 
 /**
  * `flowryn drop <task|plan> [--unblock] --body-file -`: remove work that never
@@ -110,7 +110,7 @@ function planTarget(db: Db, plan: PlanRow, backlog: BacklogTask[], pending: Set<
   const phases = phasesOf(db, plan.id).filter((ph) => !isDropped(db, ph.task_id));
   for (const phase of phases) {
     const latest = runsOf(db, phase.task_id)[0];
-    if (latest) throw new FlowrynError("phase_started", `plan ${plan.id} phase ${phase.phase_no} (${phase.task_id}) has run ${latest.id} (${latest.state}); a plan drops only while no phase has started`, `flowryn show ${phase.task_id}`);
+    if (latest) throw new FlowrynError("phase_started", `plan ${plan.id} phase ${phase.phase_no + planOffset(plan.source_task)} (${phase.task_id}) has run ${latest.id} (${latest.state}); a plan drops only while no phase has started`, `flowryn show ${phase.task_id}`);
   }
   return phases.map((phase) => {
     const task = backlog.find((t) => t.id === phase.task_id);

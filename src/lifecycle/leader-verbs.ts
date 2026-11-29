@@ -36,7 +36,7 @@ import { leaderTiming } from "../config/leader.ts";
 import { approvalRef, deliveredOf, prEvidence } from "./delivery.ts";
 import { capacityConfig, WORKER_POOL } from "../config/workflows.ts";
 import { holdsLease, liveCounts, runLeases } from "../sched/pools.ts";
-import { phaseOfTask } from "./plans.ts";
+import { phaseOfTask, shownPhase } from "./plans.ts";
 import { dropRecord, isDropped } from "./drop.ts";
 import { watchById, watchLabel, watchOfTask, type WatchRow } from "./watches.ts";
 import { harnessWaitOf, planView, storedBase } from "./dispatch.ts";
@@ -435,7 +435,8 @@ function browserView(g: GateRow): string {
 
 function planLine(ctx: ReadCtx, taskId: string, text: ShowText): string {
   const phase = phaseOfTask(ctx.db, taskId)!;
-  return `${phase.plan_id} phase ${phase.phase_no} of ${phase.phases}: ${text.line(phase.plan_title, 80)}`;
+  const shown = shownPhase(phase);
+  return `${phase.plan_id} phase ${shown.no} of ${shown.of}: ${text.line(phase.plan_title, 80)}`;
 }
 
 const MAX_FLEET_ROWS = 20;
@@ -966,7 +967,7 @@ const show: VerbSpec = {
       const phase = phaseOfTask(ctx.db, target);
       if (phase) {
         const base = storedBase(ctx.db, target);
-        return { data: { task: target, title: phase.title, plan: `${phase.plan_id} phase ${phase.phase_no} of ${phase.phases}`, ...(base ? { base } : {}), ...planView(ctx.db, phase.plan_id, ctx.now, text.full) }, hints: [`flowryn show ${phase.plan_id}`] };
+        return { data: { task: target, title: phase.title, plan: `${phase.plan_id} phase ${shownPhase(phase).no} of ${shownPhase(phase).of}`, ...(base ? { base } : {}), ...planView(ctx.db, phase.plan_id, ctx.now, text.full) }, hints: [`flowryn show ${phase.plan_id}`] };
       }
       throw new FlowrynError("not_found", `no task, run, item or plan ${target}`, "flowryn fleet");
     }

@@ -181,8 +181,14 @@ function checkAfter(phase: PlanPhase, index: number, offset: number): void {
 }
 
 /** 1 when phase 1 of the plan's numbering is the design task it came from (its first section is phase 2), else 0. */
-function planOffset(sourceTask: string | null): number {
+export function planOffset(sourceTask: string | null): number {
   return sourceTask ? 1 : 0;
+}
+
+/** A phase's number and its plan's count in the numbering the user sees. */
+export function shownPhase(phase: { phase_no: number; phases: number; source_task: string | null }): { no: number; of: number } {
+  const offset = planOffset(phase.source_task);
+  return { no: phase.phase_no + offset, of: phase.phases + offset };
 }
 
 /** The plan's nodes in the numbering the user sees: the design task (when there is one) then each phase. */
@@ -437,14 +443,14 @@ export function phasesOf(db: Db, planId: string): PhaseRow[] {
   return db.query("SELECT * FROM plan_phases WHERE plan_id = ?1 ORDER BY phase_no").all(planId) as PhaseRow[];
 }
 
-export function phaseOfTask(db: Db, taskId: string): (PhaseRow & { plan_title: string; plan_state: string; project_id: string; phases: number }) | null {
+export function phaseOfTask(db: Db, taskId: string): (PhaseRow & { plan_title: string; plan_state: string; project_id: string; source_task: string | null; phases: number }) | null {
   return db
     .query(
-      `SELECT ph.*, pl.title AS plan_title, pl.state AS plan_state, pl.project_id,
+      `SELECT ph.*, pl.title AS plan_title, pl.state AS plan_state, pl.project_id, pl.source_task,
               (SELECT MAX(x.phase_no) FROM plan_phases x WHERE x.plan_id = ph.plan_id) AS phases
        FROM plan_phases ph JOIN plans pl ON pl.id = ph.plan_id WHERE ph.task_id = ?1`,
     )
-    .get(taskId) as (PhaseRow & { plan_title: string; plan_state: string; project_id: string; phases: number }) | null;
+    .get(taskId) as (PhaseRow & { plan_title: string; plan_state: string; project_id: string; source_task: string | null; phases: number }) | null;
 }
 
 /**

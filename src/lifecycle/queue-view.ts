@@ -3,7 +3,7 @@ import type { Db } from "../db/db.ts";
 import { normalizedTitle } from "../journal/diff.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
-import { blockersOf, hasLanded, phaseOfTask } from "./plans.ts";
+import { blockersOf, hasLanded, phaseOfTask, shownPhase } from "./plans.ts";
 import { getProject } from "./projects.ts";
 import { openRunForTask } from "./runs.ts";
 import { phaseReadiness } from "./stacks.ts";
@@ -106,10 +106,10 @@ function describe(db: Db, task: BacklogTask, backlog: BacklogTask[]): QueuedTask
   const blockedBy = blockersOf(task);
   const waits = blockedBy.filter((dep) => !hasLanded(db, dep, backlog));
   // A stacked plan's phase is ready once all but one blocker landed and that one delivered its PR (src/lifecycle/stacks.ts);
-  // a phase whose blocker the leader holds waits on it, landed or not.
+  // a phase whose blocker the leader holds, or whose touches overlap a running sibling's, waits on it, landed or not.
   const readiness = phase === null ? null : phaseReadiness(db, task.id, backlog, JSON.parse(phase.blocked_by) as string[]);
-  const heldBlocker = readiness && !readiness.ready ? readiness.held : undefined;
-  if (heldBlocker && !waits.includes(heldBlocker)) waits.push(heldBlocker);
+  const phaseWait = readiness && !readiness.ready && (readiness.held || readiness.overlap) ? readiness.waiting[0] : undefined;
+  if (phaseWait && !waits.includes(phaseWait)) waits.push(phaseWait);
   const stacks = waits.length > 0 && readiness?.ready === true;
   const status: QueuedStatus = task.hold ? "held" : waits.length > 0 && !stacks ? "waiting" : "ready";
   // The scheduler's own rule (autoDispatch): an approved plan's phase with auto on and no run ever, in a project whose autonomy is plan.
@@ -134,7 +134,7 @@ function describe(db: Db, task: BacklogTask, backlog: BacklogTask[]): QueuedTask
     next: nextStep(db, task.id, policy, status, startsByItself, project),
     filed: policy === null ? "backlog" : policy.import_source ? "imported" : "flowryn",
     importSource: policy?.import_source ?? null,
-    plan: phase ? { id: phase.plan_id, phase: phase.phase_no, of: phase.phases, title: phase.plan_title } : null,
+    plan: phase ? { id: phase.plan_id, phase: shownPhase(phase).no, of: shownPhase(phase).of, title: phase.plan_title } : null,
     body: task.body,
     policy,
   };

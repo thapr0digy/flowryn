@@ -3,9 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
+import { writeSnapshot } from "../../src/journal/snapshot.ts";
 import { planView } from "../../src/lifecycle/dispatch.ts";
 import { parsePlan, pendingPlanLine, recordPlan, unguardedHint } from "../../src/lifecycle/plans.ts";
 import type { ProjectRow } from "../../src/lifecycle/projects.ts";
+import { queuedTask } from "../../src/lifecycle/queue-view.ts";
 import { phaseReadiness } from "../../src/lifecycle/stacks.ts";
 import { checkGlob, globsOverlap, parseTouches, touchesOverlap } from "../../src/lifecycle/touches.ts";
 
@@ -176,6 +178,14 @@ describe("parallel phases in the database", () => {
     tx(db, () => addRun("design-x1", "running"));
     expect(ready(plan.phases[0]!.task_id)).toMatchObject({ ready: false, waiting: ["design-x1"], overlap: ["src/core/x.ts", "src/core/**"] });
     expect(ready(plan.phases[1]!.task_id)).toEqual({ ready: true, stack: null });
+  });
+
+  test("the queue lists a phase held by overlap as waiting on that phase, numbered as the design's plan numbers it", () => {
+    const plan = file("## Phase 2: API\nafter: none\ntouches: src/api/**\nx\n## Phase 3: Docs\nafter: none\ntouches: src/api/README.md\ny", { source: "design-x1" });
+    const [api, docs] = plan.phases.map((p) => p.task_id);
+    tx(db, () => addRun(api!, "running"));
+    writeSnapshot(db, "backlog", "h", [{ id: docs!, title: "Docs", state: "queued", kind: null, repo: null, priority: null, body: "y", created: null, closed: null, deps: [], hold: null, links: [] }], 1);
+    expect(queuedTask(db, docs!)).toMatchObject({ status: "waiting", waits: [api!], plan: { id: plan.id, phase: 3, of: 3 } });
   });
 
   test("a phase's own blockers are not counted as overlap: it waits for them to land anyway", () => {

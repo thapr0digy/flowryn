@@ -460,7 +460,7 @@ async function prepareDispatch(ctx: HandlerCtx, args: Record<string, unknown>): 
     const ready = phaseReadiness(ctx.db, taskId, readSnapshot(ctx.db, "backlog")?.tasks ?? null, JSON.parse(phase.blocked_by) as string[]);
     if (!ready.ready) {
       if (ready.held) throw new FlowrynError("task_held", `${taskId} waits: its blocker ${ready.held} is held by the leader`, `flowryn release ${ready.held} --body-file -`);
-      const hint = ready.why ? `it stacks on ${ready.waiting[0]} once that can be stacked on: ${ready.why}` : inStackedPlan(ctx.db, taskId) ? "a stacked phase starts once all its blockers but one have landed and that one has delivered its PR" : "a phase starts only after its blockers have landed, never on an open PR";
+      const hint = ready.overlap ? `its touches overlap ${ready.waiting[0]}'s (${ready.why}); it starts once ${ready.waiting[0]} lands` : ready.why ? `it stacks on ${ready.waiting[0]} once that can be stacked on: ${ready.why}` : inStackedPlan(ctx.db, taskId) ? "a stacked phase starts once all its blockers but one have landed and that one has delivered its PR" : "a phase starts only after its blockers have landed, never on an open PR";
       throw new FlowrynError("blockers_not_landed", `${taskId} waits for ${ready.waiting.join(", ")} to land`, hint);
     }
     const account = accountFor(ctx.config(), project, args, { account: phase.account, harness: phase.harness as HarnessId | null });
