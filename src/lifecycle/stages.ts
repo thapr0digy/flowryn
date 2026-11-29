@@ -198,6 +198,20 @@ export const REVIEW_GATE_TEXT = [
   "Only a question you cannot proceed without goes to the user: add --questions-file <json> (the flowryn-design skill has the shape); decide the rest yourself and record it.",
 ].join(" ");
 
+/** A design stage without a review gate: the skill's gated steps do not apply, and nobody approves before the build. */
+export const UNGATED_DESIGN_TEXT = [
+  "This design stage has no review gate: nobody approves it, so go on once it is written.",
+  "Skip the skill's questions, hosting and finish steps (3, 6 and 7): decide every question yourself and record it in the page's choices.",
+  "Write no plan.md (a plan rides with a review gate): list any later phases in the spec's Approach as follow-ups.",
+].join(" ");
+
+/** A review stage with no skill of its own: what a fresh reviewer of the builder's work does. */
+export const REVIEW_STAGE_TEXT = [
+  "You review the work the stage before wrote, with fresh eyes: read your task file (its build spec and the builder's handoff), then the whole diff against the base branch.",
+  "Check it matches the spec, handles errors and untrusted input, and has tests that would fail if it were wrong; run the affected tests, the type checker and the linters.",
+  "Fix what you find in new commits on this branch and run the affected tests again; a problem you cannot fix: $FLOWRYN_BIN report finding --body-file -.",
+].join(" ");
+
 /** An ungated stage goes straight on to the next one in the same turn (`stage begin`); only a stage that waits for its slots ends the turn. */
 function beginNextText(next: StageDef, stage: StageDef, answers = false): string {
   const handoff = stage.skill === HANDOFF_REQUIRED_SKILL ? " --handoff-file <your handoff>" : "";
@@ -216,6 +230,8 @@ export function stageInstructions(pos: StagePos, ctx: StageTextContext): string 
   const parts = [`Flowryn stage ${stage.id} (${index + 1} of ${def.stages.length}; workflow ${def.id}: ${flowLine(def)}).`];
   const path = skillPath(ctx.stateDir, stage.skill);
   if (stage.skill) parts.push(path ? `Follow the ${stage.skill} skill: read ${path} first.` : `Follow the ${stage.skill} skill.`);
+  if (stage.skill === DESIGN_SKILL && stage.gate !== "review") parts.push(UNGATED_DESIGN_TEXT);
+  if (stage.review === true && !stage.skill) parts.push(REVIEW_STAGE_TEXT);
   if (stage.pools.length > 0) parts.push(`You hold a slot of ${stage.pools.join(" and ")} until this stage ends.`);
   if (stage.fanout && stage.fanout.length > 0) parts.push(panelInstructions(ctx.panel));
   // A verifier's stage ends only with its claims file; plain code picks the next stage from the verdict.
@@ -491,12 +507,22 @@ export function passReviewGate(db: Db, run: RunWithPolicy, gate: GateRow, approv
   return { next: pos.def.stages[nextIndex]!.id, plan: plan?.id ?? null };
 }
 
-/** Where `gate changes` sends a run by default: the nearest earlier stage without a review gate, else the gated stage itself. */
+/**
+ * Where `gate changes` sends a run by default: the nearest earlier stage without a review gate that is not
+ * a review stage (a review stage reads the work, so the fix goes to the stage that wrote it and passes the
+ * review again on its way back); else the nearest one without a review gate; else the gated stage itself.
+ */
 export function changesTarget(def: WorkflowDef, index: number): number {
   // A verifier stage's own gate sends the run back to its build stage, not to the pooled QA before it.
   if (isVerifier(def.stages[index]!)) return buildStageBefore(def, index) ?? index;
-  for (let i = index - 1; i >= 0; i--) if (def.stages[i]!.gate === "none") return i;
-  return index;
+  let nearestUngated = index;
+  for (let i = index - 1; i >= 0; i--) {
+    const s = def.stages[i]!;
+    if (s.gate !== "none") continue;
+    if (s.review !== true) return i;
+    if (nearestUngated === index) nearestUngated = i;
+  }
+  return nearestUngated;
 }
 
 /** Send a run back from its open review gate with your words. Call inside a transaction. */

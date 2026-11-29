@@ -73,6 +73,9 @@ describe("the verifier stage key", () => {
     expect(changesTarget(wf, 4)).toBe(1);
     // Another stage's gate keeps its rule: the nearest earlier stage without a review gate.
     expect(changesTarget(wf, 3)).toBe(2);
+    // A fresh review stage reads the work too, so a failed claim passes it on the way back to build.
+    const reviewed = workflow('{ id = "build" },\n{ id = "review", fresh = true, review = true },\n{ id = "verify", verifier = true },\n{ id = "ship", gate = "merge" }');
+    expect(buildStageBefore(reviewed, 2)).toBe(0);
   });
 });
 

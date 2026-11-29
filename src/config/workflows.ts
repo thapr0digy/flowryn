@@ -109,8 +109,12 @@ function stage(id: string, extra: Partial<StageDef> = {}): StageDef {
  * The built-in workflows; a [workflows.<id>] table replaces one of them or
  * adds another. Visual QA reviews only work with screens to look at:
  * `feature-ui` carries it, `feature` goes from build straight to ship
- * (no-mistakes already covers tests, lint and review there). `draft` is a
- * notes project's: the draft file reviewed, then landed as approved.
+ * (no-mistakes already covers tests, lint and review there). `feature-ui`
+ * also has a fresh review stage after build: a new session (on the project's
+ * review_model) reads the builder's work before QA. `auto` is an autonomous
+ * project's: the design is written but not gated. `draft` is a notes
+ * project's: the draft file reviewed, then landed as approved
+ * (docs/notes/2026-11-28-phase-built-in-vt.md).
  */
 export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
   feature: {
@@ -126,7 +130,16 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
     stages: [
       stage("design", { skill: "flowryn-design", gate: "review" }),
       stage("build", { skill: "flowryn-build-test" }),
+      stage("review", { fresh: true, review: true }),
       stage("qa", { skill: "flowryn-visual-qa", pools: ["docker_env", "browser"], gate: "review" }),
+      stage("ship", { pools: ["validation"], gate: "merge" }),
+    ],
+  },
+  auto: {
+    id: "auto",
+    stages: [
+      stage("design", { skill: "flowryn-design" }),
+      stage("build", { skill: "flowryn-build-test" }),
       stage("ship", { pools: ["validation"], gate: "merge" }),
     ],
   },
@@ -343,13 +356,13 @@ export function isVerifier(stage: Pick<StageDef, "verifier">): boolean {
 
 /**
  * Where a verifier stage sends a failed claim (and its gate's changes): the nearest earlier stage that builds,
- * one that is not a fan-out or a verifier, holds no pools and has no review gate (signal-ui: build, not qa).
- * Null when there is none; checkWorkflow refuses such a workflow.
+ * one that is not a fan-out, a verifier or a review stage (they read the work), holds no pools and has no review
+ * gate (signal-ui: build, not qa). Null when there is none; checkWorkflow refuses such a workflow.
  */
 export function buildStageBefore(def: Pick<WorkflowDef, "stages">, index: number): number | null {
   for (let i = index - 1; i >= 0; i--) {
     const s = def.stages[i]!;
-    if (!s.fanout?.length && !isVerifier(s) && s.pools.length === 0 && s.gate === "none") return i;
+    if (!s.fanout?.length && !isVerifier(s) && s.review !== true && s.pools.length === 0 && s.gate === "none") return i;
   }
   return null;
 }
@@ -428,7 +441,7 @@ function checkVerifier(wf: WorkflowDef, s: StageDef, i: number): void {
   if (i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `${where}: the last stage ends in a delivery; put the verifier on a stage before it`);
   if (s.gate !== "none") throw new FlowrynError("config_invalid", `${where}: a verifier's verdict routes the run itself; drop its gate`);
   if (s.fanout) throw new FlowrynError("config_invalid", `${where}: a stage is a verifier or a fan-out, not both`);
-  if (buildStageBefore(wf, i) === null) throw new FlowrynError("config_invalid", `${where}: a verifier sends a failed claim back to a build stage before it (no pools, gate, fan-out or verifier), and there is none`);
+  if (buildStageBefore(wf, i) === null) throw new FlowrynError("config_invalid", `${where}: a verifier sends a failed claim back to a build stage before it (no pools, gate, fan-out, review or verifier), and there is none`);
 }
 
 function parseModels(t: Record<string, unknown>, id: string): Partial<Record<HarnessId, ModelPins>> | undefined {
