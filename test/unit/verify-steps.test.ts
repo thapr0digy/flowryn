@@ -10,7 +10,9 @@ import { gitRunner } from "../../src/policy/git.ts";
 import { isAlive, readIdentity, terminate, type ProcIdentity } from "../../src/runtime/proc.ts";
 import { grantJobLease, liveCounts, recordJobProcess } from "../../src/sched/pools.ts";
 import { verifyConfig, type VerifyItem } from "../../src/verify/config.ts";
-import { deadlineLine, STEP_DEADLINE_FLOOR_MS, stepDeadlines } from "../../src/verify/deadline.ts";
+import { deadlineLine, DEFAULT_STEP_TIMEOUT_MIN, STEP_DEADLINE_FLOOR_MS, stepDeadlines, type StepDeadline } from "../../src/verify/deadline.ts";
+
+const FIRST_RUN: StepDeadline = { ms: DEFAULT_STEP_TIMEOUT_MIN * 60_000, source: "default", usual_ms: null };
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { insertRequest } from "../../src/verify/queue.ts";
 import { groupRows, initialSteps, recoverVerifications, retryLogName, runVerification, stepGroups, type VerifyDeps, type VerifyPlan } from "../../src/verify/runner.ts";
@@ -193,9 +195,12 @@ describe("the verify policy identity with groups", () => {
 });
 
 describe("each step's own deadline", () => {
-  test("assumption: a step with no clean pass in the project has no deadline of its own (only the run's)", () => {
+  test("a step with no clean pass in the project gets the 20 min default; verify_step_timeout_min overrides it", () => {
     const f = fixture();
-    expect(stepDeadlines(f.db, "web", ["bun test"], null)).toEqual([null]);
+    expect(DEFAULT_STEP_TIMEOUT_MIN).toBe(20);
+    expect(stepDeadlines(f.db, "web", ["bun test"], null)).toEqual([FIRST_RUN]);
+    expect(deadlineLine(FIRST_RUN)).toBe("its 20 min deadline (no clean pass yet; verify_step_timeout_min unset)");
+    expect(stepDeadlines(f.db, "web", ["bun test"], 240_000)).toEqual([{ ms: 240_000, source: "config", usual_ms: null }]);
   });
 
   test("it is 3× the slowest of the step's last 5 clean passes, and never under 2 min", () => {
@@ -215,7 +220,7 @@ describe("each step's own deadline", () => {
     pastRun(f, [{ name: "a", state: "failed", exit: 1, ms: 900_000 }], "web", "failed");
     pastRun(f, [{ name: "a", ms: 900_000 }], "api");
     f.insert(["a"]);
-    expect(stepDeadlines(f.db, "web", ["a"], null)).toEqual([null]);
+    expect(stepDeadlines(f.db, "web", ["a"], null)).toEqual([FIRST_RUN]);
     pastRun(f, [{ name: "  a ", ms: 50_000 }]);
     // Formatting noise does not split a step's history.
     expect(stepDeadlines(f.db, "web", ["a"], null)[0]?.ms).toBe(150_000);
@@ -236,7 +241,7 @@ describe("each step's own deadline", () => {
     pastRun(f, [{ name: "true", ms: 10 }]);
     const v = await f.start(["true", "echo new"]);
     expect(v.state).toBe("passed");
-    expect(v.steps.map((s) => s.deadline_ms)).toEqual([STEP_DEADLINE_FLOOR_MS, null]);
+    expect(v.steps.map((s) => s.deadline_ms)).toEqual([STEP_DEADLINE_FLOOR_MS, FIRST_RUN.ms]);
   });
 });
 
@@ -429,6 +434,6 @@ describe("a flake rerun step (docs/notes/2026-11-22-phase-flake-earns-a3.md)", (
   test("a passed rerun is no pass of the step: its time never sets the step's deadline", () => {
     const f = fixture();
     pastRun(f, [{ name: "bun test", ms: 1_000, rerun: { of: "v1", command: "bun test a.test.ts", passes: 3, tests: ["a"] } }]);
-    expect(stepDeadlines(f.db, "web", ["bun test"], null)).toEqual([null]);
+    expect(stepDeadlines(f.db, "web", ["bun test"], null)).toEqual([FIRST_RUN]);
   });
 });

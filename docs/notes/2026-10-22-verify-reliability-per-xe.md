@@ -12,7 +12,7 @@ Scout finding 5 (report `scout-efficiency-and-fz`). In verifications v1 and v2, 
 
 1. `[projects.<id>] verify_step_timeout_min` (a positive integer of minutes) when it is set. It then applies to every step.
 2. Otherwise, the step's history in the project: **3 × the slowest of its last 5 clean passes, and at least 2 min**. A clean pass is a passed step that ran once and never hung. Steps are matched by their normalized command, so whitespace noise does not split a step's history. Failed steps, running rows and other projects do not count.
-3. With no clean pass yet, the step has no deadline of its own, and only the run's (`verify_timeout_min`) applies, as before.
+3. With no clean pass yet, the step gets 20 min (`DEFAULT_STEP_TIMEOUT_MIN`, docs/notes/2026-11-28-phase-tuned-defaults-5w.md); before that change it had no deadline of its own and only the run's (`verify_timeout_min`) applied.
 
 The user chose "on by default" in the design review (q75). The run's remaining time always caps a step's deadline. The deadline is recorded on the step (`deadline_ms`), and `flowryn verify show` lists it.
 

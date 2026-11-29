@@ -90,7 +90,7 @@ describe("config", () => {
     const text = renderConfig(config);
     const parsed = parseConfig(text, HOME);
     expect(parsed).toEqual(config);
-    expect(text).toContain("[capacity.host]");
+    expect(text).toContain("[workers.claude]");
   });
 
   test("renderToml writes inline tables inside arrays", () => {

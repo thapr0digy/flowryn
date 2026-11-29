@@ -151,7 +151,9 @@ describe("init", () => {
     expect(exists).toBe(true);
     expect(config).toMatchObject({ data_dir: data, morning_hour: 6, tasks: { backlog: join(data, "backlog.md"), todos: join(data, "todos.md") } });
     expect(config.tools).toEqual({ tasks_axi: "/opt/bin/tasks-axi", git: "/usr/bin/git" });
-    expect(config.extra.capacity).toBeDefined();
+    // A fresh init writes no [capacity]: the tuned defaults live in code (DEFAULT_POOLS, DEFAULT_HOST).
+    expect(config.extra.capacity).toBeUndefined();
+    expect(capacityConfig(config).pools).toMatchObject({ worker: 8, validation: 2 });
     expect(statSync(join(home, "config.toml")).mode & 0o777).toBe(0o600);
     expect(statSync(join(home, "run")).mode & 0o777).toBe(0o700);
   });
@@ -198,7 +200,8 @@ describe("init", () => {
     expect(await runInit(initDeps(home, io))).toBe(0);
     const after = loadConfig(home).config;
     expect(after.extra.notify).toEqual({ macos: true, herdr: true, min_interval_min: 45, p0_coalesce_s: 60 });
-    expect(after.extra.capacity).toMatchObject({ worker: 7, validation: 5, host: { min_free_mem_gb: 8, max_load_per_core: 1.5 } });
+    // [capacity] is the code's defaults: init keeps the user's table as written and adds none of them.
+    expect(after.extra.capacity).toEqual({ worker: 7 });
     expect(notifyMacosCheck(after)).toBeNull();
   });
 

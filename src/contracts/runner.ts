@@ -132,7 +132,7 @@ function maxWaitMs(env: NodeJS.ProcessEnv): number {
 /**
  * The suite launches the one worker you asked for, so the host check that
  * guards autonomous capacity (design section 11) refuses it only when the
- * machine is truly out of room; with the defaults (8 GB free) a busy laptop
+ * machine is truly out of room; with M5's default (8 GB free) a busy laptop
  * never granted the launch, and the suite timed out at its first step.
  */
 // You asked for this run: the quota floor does not hold it (the daemon's own auto check waits on it instead).

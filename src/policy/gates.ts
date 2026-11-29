@@ -21,9 +21,9 @@ import { workerReturnLaunch } from "../lifecycle/send-back.ts";
 import { resolveRunItems } from "../attention/items.ts";
 import { sanitizeBlock } from "../util/sanitize.ts";
 import { openUserActed } from "../attention/follow-up.ts";
-import { changesTarget, DESIGN_SKILL, openGate, passReviewGate, positionOf, requestStage, sendBack, stageSkill, type GateRow } from "../lifecycle/stages.ts";
+import { changesTarget, DESIGN_SKILL, openGate, passReviewGate, positionOf, QA_SKILL, requestStage, runWorkflow, sendBack, stageSkill, type GateRow } from "../lifecycle/stages.ts";
 import type { FlowrynConfig } from "../config/config.ts";
-import { DESIGN_GATE_USER, designGateForUser } from "../verify/config.ts";
+import { DESIGN_GATE_REVIEW, DESIGN_GATE_USER, designGateSetting } from "../verify/config.ts";
 import { consumeApproval, findAttempt, HUMAN_CHANNELS, insertApproval, matchAttempt, type Channel, type HumanChannel } from "./approvals.ts";
 import { grantActor, prepareCaptainGrant, takeGrant, voidItemGrants } from "./grants.ts";
 import { runAndProject } from "./verbs.ts";
@@ -90,9 +90,22 @@ export interface GatePassed {
  */
 export type GateApproval = { channel: HumanChannel; actor: string; head: string } | { channel: Exclude<Channel, HumanChannel>; actor: string; head: string; config: FlowrynConfig };
 
-/** The project's design reviews are the user's (`[projects.<id>] design_gate = "user"`), and this gate is one. */
-export function designGateIsUsers(db: Db, config: FlowrynConfig, run: Pick<RunWithPolicy, "id" | "workflow" | "kind" | "project_id">, gate: Pick<GateRow, "kind" | "stage">): boolean {
-  return gate.kind === "review" && designGateForUser(config, run.project_id) && stageSkill(db, run, gate.stage) === DESIGN_SKILL;
+type DesignGateRun = Pick<RunWithPolicy, "id" | "workflow" | "kind" | "project_id">;
+
+/**
+ * Whether the run's design reviews are the user's: `[projects.<id>] design_gate = "user"`, or,
+ * unset, a workflow with a visual QA stage (docs/notes/2026-11-28-phase-tuned-defaults-5w.md:
+ * a change the user will see waits for their go on its design). `design_gate = "review"` opts out.
+ */
+function designsAreUsers(db: Db, config: FlowrynConfig, run: DesignGateRun): boolean {
+  const setting = designGateSetting(config, run.project_id);
+  if (setting !== null) return setting === DESIGN_GATE_USER;
+  return runWorkflow(db, run, run.kind).stages.some((s) => s.skill === QA_SKILL);
+}
+
+/** The run's design reviews are the user's (designsAreUsers), and this gate is one. */
+export function designGateIsUsers(db: Db, config: FlowrynConfig, run: DesignGateRun, gate: Pick<GateRow, "kind" | "stage">): boolean {
+  return gate.kind === "review" && stageSkill(db, run, gate.stage) === DESIGN_SKILL && designsAreUsers(db, config, run);
 }
 
 /** A design review the user keeps passes only on their word (docs/notes/2026-11-23-phase-gates-pass-8f.md). */
@@ -100,9 +113,10 @@ export function requireUserForDesign(db: Db, run: RunWithPolicy, gate: GateRow, 
   if (HUMAN_CHANNELS.includes(approval.channel)) return;
   // Fails closed: a pass without the user's word that brought no config cannot show the rule is off.
   if ("config" in approval && !designGateIsUsers(db, approval.config, run, gate)) return;
+  const why = "config" in approval && designGateSetting(approval.config, run.project_id) === null ? `its workflow has a visual QA stage; [projects.${run.project_id}] design_gate = "${DESIGN_GATE_REVIEW}" opts out` : `[projects.${run.project_id}] design_gate = "${DESIGN_GATE_USER}"`;
   throw new FlowrynError(
     "approval_required",
-    `the ${gate.stage} review of ${run.task_id} is the user's ([projects.${run.project_id}] design_gate = "${DESIGN_GATE_USER}"); the ${approval.channel} channel does not pass it`,
+    `the ${gate.stage} review of ${run.task_id} is the user's (${why}); the ${approval.channel} channel does not pass it`,
     `the user passes it: Approve on the page, a chat question, or flowryn approve ${run.task_id} --gate ${gate.stage}`,
   );
 }
