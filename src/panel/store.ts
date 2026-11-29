@@ -52,7 +52,7 @@ export interface DesignRead {
   page: string;
   /** The copy of the build spec, when the design has one. */
   spec: string | null;
-  /** sha256 of the worker's page and spec as sent: `fixed` needs them changed since. */
+  /** sha256 of the worker's page, spec and folder assets as sent: `fixed` needs them changed since. */
   digest: string;
 }
 
@@ -359,7 +359,7 @@ export function recordAnswers(db: Db, round: RoundRow, answers: readonly AnswerI
   const fixed = answers.some((a) => a.answer === "fixed");
   const design = designOf(round);
   if (fixed && design !== null && seenNow === design.digest) {
-    throw new FlowrynError("bad_args", "you answered fixed, but the design page and its spec are unchanged since the panel read them", "revise the page or spec first, or answer not-a-problem with why");
+    throw new FlowrynError("bad_args", "you answered fixed, but the design page and its spec are unchanged since the panel read them", "revise the page, spec or a mockup first, or answer not-a-problem with why");
   }
   if (fixed && design === null && round.head_sha !== null && seenNow === round.head_sha) {
     throw new FlowrynError("bad_args", `you answered fixed, but nothing is committed since the panel read ${round.head_sha.slice(0, 7)}`, "commit your fixes first, or answer not-a-problem with why");

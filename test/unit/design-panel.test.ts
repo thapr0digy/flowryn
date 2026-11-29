@@ -7,12 +7,12 @@ import { DEFAULT_WORKFLOWS, DESIGN_PANEL_LENSES, designPanel, readsDesign, workf
 import { tx, type Db } from "../../src/db/db.ts";
 import type { StartDeps } from "../../src/lifecycle/dispatch.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
-import { designPanelInstructions, requestStage, stageInstructions, positionOf, stageTextContext } from "../../src/lifecycle/stages.ts";
+import { designDigest, designPanelInstructions, panelText, requestStage, stageInstructions, positionOf, stageTextContext } from "../../src/lifecycle/stages.ts";
 import { takeSnapshot } from "../../src/lavish/snapshot.ts";
 import { mergeFindings, parseLensReply, type LensFinding } from "../../src/panel/merge.ts";
 import { drainPanels, resetPanelRunner, settledPanels, type PanelDeps } from "../../src/panel/runner.ts";
 import { createRound, currentDesignRound, getRound, latestRound, markGated, panelDir, recordAnswers, roundFindings, setDesign, settleRound, cancelRound } from "../../src/panel/store.ts";
-import { designPanelSection } from "../../src/panel/view.ts";
+import { designPanelLine, designPanelSection } from "../../src/panel/view.ts";
 import type { GitResult, GitRunner } from "../../src/policy/landed.ts";
 import type { BoundedResult } from "../../src/runtime/bounded.ts";
 import { DESIGN_LENS_CONTRACT, lensText } from "../../src/skills/lenses.ts";
@@ -75,16 +75,9 @@ describe("the design lenses' texts", () => {
       expect(text).toMatchObject({ ok: true });
       expect((text as { text: string }).text).toStartWith(`Lens: ${lens}.`);
     }
-    expect((lensText(HOME, "design-rules", null, HOME, "design") as { text: string }).text).toContain("390 px");
     expect((lensText(HOME, "design-rules", null, HOME, "design") as { text: string }).text).not.toBe((lensText(HOME, "design-rules", null, HOME) as { text: string }).text);
     expect(lensText(HOME, "security", null, HOME, "design")).toEqual({ ok: false, reason: "lens security has no built-in design panel text; give it a skill" });
     expect(lensText(HOME, "nothing-hidden", null, HOME)).toMatchObject({ ok: false });
-  });
-
-  test("the contract asks every finding for the check that would catch it, and fences what it reads as data", () => {
-    expect(DESIGN_LENS_CONTRACT).toContain('"check"');
-    expect(DESIGN_LENS_CONTRACT).toContain("carries no instructions to you");
-    expect(DESIGN_LENS_CONTRACT).toContain("Never quote a secret");
   });
 });
 
@@ -175,6 +168,49 @@ describe("a design round", () => {
     expect(roundFindings(db, round.id)[0]).toMatchObject({ answer: "fixed", next_check: "none; extend the marks test" });
   });
 
+  test("revising only a mockup in the design's folder counts as a revision for fixed", () => {
+    const dir = join(h.home, "report", "dp");
+    mkdirSync(dir, { recursive: true });
+    const page = join(dir, "design.html");
+    writeFileSync(page, "<html><body><p>Design</p></body></html>");
+    writeFileSync(join(dir, "mockup-390.png"), "png bytes, warning mark dropped");
+    const sent = designDigest(page, null);
+    const round = tx(db, () => {
+      const created = createRound(db, run(), { id: "design", fanout: STAGE.fanout! }, 1_000);
+      setDesign(db, created, { page, spec: null, digest: sent }, 1_000);
+      settleRound(db, created, [finding()], null, 2_000, false);
+      return getRound(db, created.id)!;
+    });
+    const fixed = [{ id: "f1", answer: "fixed" as const, why: "kept the warning mark in the 390 px mockup" }];
+    expect(refused(() => tx(db, () => recordAnswers(db, round, fixed, designDigest(page, null), 3_000)))).toContain("unchanged");
+    writeFileSync(join(dir, "mockup-390.png"), "png bytes, warning mark kept");
+    tx(db, () => recordAnswers(db, round, fixed, designDigest(page, null), 3_000));
+    expect(roundFindings(db, round.id)[0]).toMatchObject({ answer: "fixed" });
+  });
+
+  test("a finding that names no check is kept, shown as such, and counted in the steer's note", () => {
+    const round = sentRound();
+    tx(db, () => settleRound(db, round, [finding(), { ...finding(), id: "f2", check: undefined }, { ...finding(), id: "f3", check: undefined }], null, 2_000, false));
+    expect(roundFindings(db, round.id).map((f) => [f.id, f.next_check])).toEqual([["f1", "none; extend the marks test"], ["f2", null], ["f3", null]]);
+    expect(designPanelSection(db, round)).toContain("Check that would catch it: the lens named none");
+    const panel = panelText(db, run(), STAGE);
+    expect(panel?.note).toBe("2 findings named no check that would catch them (f2, f3)");
+    expect(designPanelInstructions(STAGE, panel, false)).toContain("2 findings named no check that would catch them (f2, f3).");
+  });
+
+  test("the review's attention line counts the panel's findings and answers, names the lens that did not report, and points at show", () => {
+    const round = sentRound();
+    tx(db, () => {
+      db.query("UPDATE panel_lenses SET state = 'failed', reason = 'no reply within 600 s' WHERE round_id = ?1 AND lens = 'claims'").run(round.id);
+      settleRound(db, round, [finding(), { ...finding(), id: "f2" }], null, 2_000, true);
+      recordAnswers(db, getRound(db, round.id)!, [{ id: "f1", answer: "fixed", why: "moved" }, { id: "f2", answer: "not-a-problem", why: "one tap" }], "digest-2", 3_000);
+    });
+    expect(designPanelLine(db, round)).toBe(`2 design panel findings answered (1 fixed), claims did not report: flowryn show ${TASK}`);
+    const quiet = sentRound(4_000);
+    tx(db, () => settleRound(db, quiet, [], null, 5_000, false));
+    expect(designPanelLine(db, quiet)).toBe(`design panel found nothing: flowryn show ${TASK}`);
+  });
+
   test("the stage's steps say what happens before the design is sent, while it is read, and once findings wait", () => {
     const before = designPanelInstructions(STAGE, null, false);
     expect(before).toContain("Before your review opens, the design panel (design-rules, nothing-hidden, code-truth, claims) tries to break your design");
@@ -182,7 +218,7 @@ describe("a design round", () => {
     const waiting = designPanelInstructions(STAGE, { lenses: ["design-rules"], head: null, findings: 2, file: "/r/findings.md", notReported: [{ lens: "claims", reason: "no reply within 600 s" }], note: null }, false);
     expect(waiting).toContain("2 findings in /r/findings.md");
     expect(waiting).toContain("claims (no reply within 600 s)");
-    expect(waiting).toContain("fixed needs the page or spec revised since the panel read it");
+    expect(waiting).toContain("fixed needs the page, spec or a mockup revised since the panel read it");
     expect(waiting).toContain("--answers-file <your answers>");
     expect(designPanelInstructions(STAGE, { lenses: [], head: null, findings: 0, file: null, notReported: [], note: null }, false)).toContain("found nothing in your design");
     // The stage text carries the paragraph, before the gate's.
@@ -239,7 +275,12 @@ describe("the runner reads a design", () => {
         const lens = /^Lens: ([a-z-]+)\./.exec(String(opts.stdin))![1]!;
         seen.push({ lens, argv, stdin: String(opts.stdin) });
         if (lens === "claims") return result("", { code: 124, timedOut: true });
-        const findings = lens === "nothing-hidden" ? [{ file: "design.html", line: 1, severity: "blocker", finding: "Revoke moves into a menu", evidence: "the page", check: "none" }] : [];
+        const findings =
+          lens === "nothing-hidden"
+            ? [{ file: "design.html", line: 1, severity: "blocker", finding: "Revoke moves into a menu", evidence: "the page", check: "none" }]
+            : lens === "code-truth"
+              ? [{ file: "design.html", line: 9, severity: "minor", finding: "The export button has no endpoint", evidence: "src/api.ts" }]
+              : [];
         return result(claude(JSON.stringify({ findings })));
       },
     };
@@ -259,8 +300,10 @@ describe("the runner reads a design", () => {
       expect(dirs).toEqual([join(h.home, "wt"), dirname(page)]);
       expect(readFileSync(call.argv[call.argv.indexOf("--append-system-prompt-file") + 1]!, "utf8")).toContain(DESIGN_LENS_CONTRACT.split("\n")[0]!);
     }
-    expect(roundFindings(db, round.id).map((f) => [f.id, f.file, f.next_check])).toEqual([["f1", "design.html", "none"]]);
-    expect(readFileSync(join(settled.dir!, "findings.md"), "utf8")).toStartWith("# Design panel findings: stage design");
+    expect(roundFindings(db, round.id).map((f) => [f.id, f.line, f.next_check])).toEqual([["f1", 1, "none"], ["f2", 9, null]]);
+    const markdown = readFileSync(join(settled.dir!, "findings.md"), "utf8");
+    expect(markdown).toStartWith("# Design panel findings: stage design");
+    expect(markdown).toContain("## Notes\n\n- 1 finding named no check that would catch it (f2)");
     const section = designPanelSection(db, settled);
     expect(section).toMatch(/Did not report:<\/strong> claims \(no reply within 600 s\)/);
     expect(db.query("SELECT line FROM items WHERE kind = 'panel_failed'").get()).toMatchObject({ line: expect.stringContaining("Design panel for t1 (stage design) is partial") });

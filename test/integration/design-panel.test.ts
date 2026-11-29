@@ -97,6 +97,8 @@ describe("a design panel", () => {
       expect(round).toEqual([{ id: round[0]!.id, gate_id: gate.id, state: "settled" }]);
       const finding = rows<{ answer: string; next_check: string; severity: string }>(e, "SELECT answer, next_check, severity FROM panel_findings WHERE round_id = ?1", round[0]!.id)[0]!;
       expect(finding).toEqual({ answer: "not-a-problem", next_check: "none; extend the kept-marks test to the scans page", severity: "blocker" });
+      // The gate's attention item carries the panel's tally and points at show, page copy or not.
+      expect(rows<{ line: string; full_line: string | null }>(e, "SELECT line, full_line FROM items WHERE kind = 'gate_ready' AND run_id = ?1", run).map((i) => i.full_line ?? i.line)[0]).toContain(`1 design panel finding answered (0 fixed), claims did not report: flowryn show ${task}`);
       // The lens failure is a P1 item, never a silent pass.
       expect(rows<{ line: string }>(e, "SELECT line FROM items WHERE kind = 'panel_failed' AND run_id = ?1", run)[0]!.line).toContain("Design panel");
 

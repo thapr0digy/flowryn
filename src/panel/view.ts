@@ -72,6 +72,22 @@ export function roundOfGate(db: Db, gateId: string): RoundRow | null {
   return db.query("SELECT * FROM panel_rounds WHERE gate_id = ?1 ORDER BY round_no DESC LIMIT 1").get(gateId) as RoundRow | null;
 }
 
+function designTally(db: Db, round: Pick<RoundRow, "id">): { findings: FindingRow[]; missing: { lens: string; reason: string }[]; fixed: number } {
+  const findings = roundFindings(db, round.id);
+  return { findings, missing: notReported(db, round.id), fixed: findings.filter((f) => f.answer === "fixed").length };
+}
+
+/**
+ * The design review's gate_ready clause: what its panel round found and how it was answered, pointing at `flowryn show`,
+ * so a review whose page has no daemon copy (file://, without the findings section) still leads the reviewer to them.
+ */
+export function designPanelLine(db: Db, round: Pick<RoundRow, "id" | "task_id">): string {
+  const { findings, missing, fixed } = designTally(db, round);
+  const found = findings.length === 0 ? "design panel found nothing" : `${findings.length} design panel finding${findings.length === 1 ? "" : "s"} answered (${fixed} fixed)`;
+  const unread = missing.length > 0 ? `, ${missing.map((m) => m.lens).join(", ")} did not report` : "";
+  return `${found}${unread}: flowryn show ${round.task_id}`;
+}
+
 /**
  * The folded "Panel findings" part the daemon adds to its copy of a design review page (src/lavish/snapshot.ts):
  * who read the design, what did not report and why, and each finding with the designer's answer. Every word from a
@@ -80,9 +96,7 @@ export function roundOfGate(db: Db, gateId: string): RoundRow | null {
 export function designPanelSection(db: Db, round: Pick<RoundRow, "id"> | null): string {
   if (!round) return "";
   const lenses = roundLenses(db, round.id).filter((l) => l.is_lead === 0).map((l) => l.lens);
-  const findings = roundFindings(db, round.id);
-  const missing = notReported(db, round.id);
-  const fixed = findings.filter((f) => f.answer === "fixed").length;
+  const { findings, missing, fixed } = designTally(db, round);
   const counts = findings.length === 0 ? "none found" : `${findings.length}: ${fixed} fixed, ${findings.length - fixed} not a problem`;
   const unread = missing.length > 0 ? `; ${missing.length} lens${missing.length === 1 ? "" : "es"} did not report` : "";
   const items = findings.map((f) => {

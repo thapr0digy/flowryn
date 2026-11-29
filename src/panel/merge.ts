@@ -229,6 +229,13 @@ export function applyLeadGroups(merged: readonly MergedFinding[], text: string):
   return { findings: ordered([...kept, ...combined]), applied: joined.length, note: null };
 }
 
+/** A design round's note on its findings that named no check that would catch them next time; null when every one did. */
+export function uncheckedNote(findings: readonly { id: string; check?: string | null }[]): string | null {
+  const ids = findings.filter((f) => !f.check).map((f) => f.id);
+  if (ids.length === 0) return null;
+  return `${ids.length} finding${ids.length === 1 ? "" : "s"} named no check that would catch ${ids.length === 1 ? "it" : "them"} (${ids.join(", ")})`;
+}
+
 /** The findings file the builder reads: data, said so at its top. */
 export function findingsMarkdown(input: { stage: string; head: string | null; findings: readonly MergedFinding[]; notReported: readonly { lens: string; reason: string }[]; notes: readonly string[]; design?: boolean }): string {
   const lines = [

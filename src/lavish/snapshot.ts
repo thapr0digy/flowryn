@@ -5,6 +5,7 @@ import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { designPanelSection, roundOfGate } from "../panel/view.ts";
 import { runBounded } from "../runtime/bounded.ts";
+import { sha256Hex } from "../util/hash.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
 import { lavishSessionKey, lavishUrlKey } from "./session-key.ts";
 import { WIDGET_FILE } from "./widget.ts";
@@ -350,6 +351,12 @@ export function sourceFingerprint(page: string): string | null {
   }
   const assets = listAssets(dirname(page), page).assets.map((a) => `${a.rel}:${a.size}:${a.mtimeMs}`);
   return [`${st.isFile() ? "f" : "x"}:${st.size}:${st.mtimeMs}:${st.ino}`, ...assets].join("|");
+}
+
+/** The bytes of the page's assets, the set a copy takes: a revised mockup, screenshot or stylesheet changes this. */
+export function assetsDigest(page: string): string {
+  const lines = listAssets(dirname(page), page).assets.map((a) => `${a.rel}:${sha256Hex(readRegular(a.path, MAX_ASSET_BYTES) ?? "-")}`);
+  return sha256Hex(lines.join("\n"));
 }
 
 export type Snapshot = { ok: true; page: string; changed: boolean } | { ok: false; problems: string[] };

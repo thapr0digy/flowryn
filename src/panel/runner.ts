@@ -22,7 +22,7 @@ import { usageGate } from "../sched/usage.ts";
 import { DESIGN_LENS_CONTRACT, LEAD_CONTRACT, LENS_CONTRACT, lensText } from "../skills/lenses.ts";
 import { block, cut, MAX_DIFF_BYTES, prDiff } from "../verify/review.ts";
 import { WORKER_POOL } from "../config/workflows.ts";
-import { applyLeadGroups, findingsMarkdown, parseLensReply, type MergedFinding } from "./merge.ts";
+import { applyLeadGroups, findingsMarkdown, parseLensReply, uncheckedNote, type MergedFinding } from "./merge.ts";
 import {
   cancelRound,
   designOf,
@@ -429,6 +429,8 @@ function finish(deps: PanelDeps, round: RoundRow): void {
     merged = applied.findings;
     notes.push(applied.note ?? `lead: joined ${applied.applied} group${applied.applied === 1 ? "" : "s"} of findings`);
   }
+  const unchecked = round.design !== null ? uncheckedNote(merged) : null;
+  if (unchecked) notes.push(unchecked);
   const missing = notReported(db, round.id);
   const markdown = findingsMarkdown({ stage: round.stage, head: round.head_sha, findings: merged, notReported: missing, notes, design: round.design !== null });
   const wrote = round.dir !== null && writeQuietly(join(round.dir, "findings.md"), markdown) && writeQuietly(join(round.dir, "merged.json"), `${JSON.stringify(merged, null, 2)}\n`);
