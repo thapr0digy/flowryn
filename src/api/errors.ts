@@ -44,6 +44,8 @@ export const ERROR_CODES = {
   brief_invalid: EXIT.validation,
   challenge_failed: EXIT.validation,
   checks_pending: EXIT.policy,
+  // a verifier's claims file (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md): a missing verdict, bad evidence, bad JSON
+  claims_invalid: EXIT.validation,
   cleanup_refused: EXIT.policy,
   config_invalid: EXIT.failure,
   contract_unverified: EXIT.policy,
@@ -148,6 +150,8 @@ export const ERROR_CODES = {
   verify_required: EXIT.policy,
   // a local verify at this head ran under another verify policy than today's (or none recorded)
   verify_stale: EXIT.policy,
+  // a verifier changed what it judges: HEAD moved or tracked files changed since its stage started
+  verifier_changed_tree: EXIT.policy,
   worker_token: EXIT.role,
   // flowryn drop: the task keeps a worktree
   worktree_kept: EXIT.policy,

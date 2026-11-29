@@ -1,10 +1,10 @@
 import { homedir } from "node:os";
 import { brokenGitLink, relinkHint } from "./relink.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hashToken, mintToken } from "../api/auth.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
-import { currentWorkflow, styleBlock } from "../config/workflows.ts";
+import { currentWorkflow, isVerifier, styleBlock } from "../config/workflows.ts";
 import { checkPinsAtLaunch, resolveModelChoice, type ModelChoice } from "../config/model-choice.ts";
 import { runAccount, workersFor } from "../config/accounts.ts";
 import { herdrConfig, plannedWorktree, timingConfig, workersConfig, type WorkersConfig } from "../config/workers.ts";
@@ -30,7 +30,8 @@ import { PROTO } from "../version.ts";
 import { writeStageSkills } from "../skills/stages.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
 import { failRun, getRunWithPolicy, isTerminal, type RunWithPolicy } from "./runs.ts";
-import { lastStageOf, panelText, positionOf, stageInstructions } from "./stages.ts";
+import { lastStageOf, panelText, positionOf, stageInstructions, verifierText } from "./stages.ts";
+import { stampClaimHead } from "../claims/store.ts";
 import { contextBlock } from "./context-block.ts";
 import { markLost } from "./steers.ts";
 import { ensureRunTmp } from "./run-tmp.ts";
@@ -150,9 +151,10 @@ export function dispatchedTask(db: Db, runId: string): DispatchedTask | null {
 export function taskFileText(db: Db, run: RunWithPolicy, config: FlowrynConfig, delivery: ContractDelivery, withNote: boolean): string {
   const body = dispatchedBody(db, run.id).trim();
   const pos = positionOf(db, run, run.kind);
-  const header = stageInstructions(pos, { stateDir: config.state_dir, delivery, panel: panelText(db, run, pos.stage) });
+  const header = stageInstructions(pos, { stateDir: config.state_dir, delivery, panel: panelText(db, run, pos.stage), verifier: verifierText(db, run, pos.stage) });
   const note = withNote && run.stage_note ? `\n\n${run.stage_note}` : "";
-  const carried = carriedContext(db, run, config);
+  // A verifier must not see the builder's reasoning: its task file carries no stage handoffs.
+  const carried = carriedContext(db, run, config, !isVerifier(pos.stage));
   return `${header}${note}${carried ? `\n\n${carried}` : ""}\n\n---\n\n${body}\n`;
 }
 
@@ -161,9 +163,11 @@ export function taskFileText(db: Db, run: RunWithPolicy, config: FlowrynConfig, 
  * stage note and the brief; a document too big to inline is written to the
  * run's `context/` directory, private to the run.
  */
-function carriedContext(db: Db, run: RunWithPolicy, config: FlowrynConfig): string {
+function carriedContext(db: Db, run: RunWithPolicy, config: FlowrynConfig, handoffs: boolean): string {
   const contextDir = join(runDirFor(config, run.id), "context");
-  const block = contextBlock(db, run.task_id, { reportDirFor: (task) => reportDirFor(config, task), contextDir });
+  const block = contextBlock(db, run.task_id, { reportDirFor: (task) => reportDirFor(config, task), contextDir, handoffs });
+  // A handoff an earlier task file wrote out whole must not wait there for a reader that may not see handoffs.
+  if (!handoffs && existsSync(contextDir)) for (const name of readdirSync(contextDir)) if (name.startsWith("handoff-")) rmSync(join(contextDir, name), { force: true });
   if (block.files.length > 0) {
     ensureDir(dirname(contextDir), 0o700);
     ensureDir(contextDir, 0o700);
@@ -285,6 +289,11 @@ export class Launcher {
     if (!binary) throw new Error(`${run.harness} is not installed or not in [tools]`);
 
     const worktree = await this.ensureWorktree(run, project);
+    // A verifier's round records the HEAD it starts at: its finish is refused if HEAD moved (src/claims/store.ts).
+    if (isVerifier(stage)) {
+      const head = await this.deps.git(["rev-parse", "HEAD"], worktree);
+      if (head.exitCode === 0) tx(db, () => stampClaimHead(db, run.id, stage.id, head.stdout.trim(), now()));
+    }
     const runDir = runDirFor(config, run.id);
     ensureDir(dirname(runDir), 0o700);
     ensureDir(runDir, 0o700);
