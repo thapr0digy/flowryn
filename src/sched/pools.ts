@@ -151,7 +151,7 @@ export function workersToRetire(db: Db, runId: string | null = null): { id: stri
  * its worktree are gone.
  */
 
-export type JobKind = "verify";
+export type JobKind = "verify" | "panel";
 
 export interface JobRef {
   kind: JobKind;

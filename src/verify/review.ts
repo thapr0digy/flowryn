@@ -1,7 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { askArgs, askEnv, PiMeter, readClaudeResult, type AskOutcome } from "../ask/harness.ts";
+import { readOnlyCall } from "../ask/read-only.ts";
 import { usd } from "../ask/view.ts";
 import { runAccount, workersFor } from "../config/accounts.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
@@ -11,8 +9,7 @@ import { approvedSpec } from "../lifecycle/design-spec.ts";
 import { dispatchedBody } from "../lifecycle/launcher.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import type { GitRunner } from "../policy/landed.ts";
-import { runBounded, type BoundedOptions, type BoundedResult } from "../runtime/bounded.ts";
-import { scrubbedEnv } from "../runtime/child-env.ts";
+import type { BoundedOptions, BoundedResult } from "../runtime/bounded.ts";
 import type { ReviewConfig } from "./config.ts";
 
 /**
@@ -36,9 +33,7 @@ import type { ReviewConfig } from "./config.ts";
 export const MAX_DIFF_BYTES = 200 * 1024;
 /** The most of the brief or the spec the prompt carries. */
 const MAX_TEXT_BYTES = 64 * 1024;
-/** Claude's tools for a review: reading the checkout only, no web (nothing in the repo leaves through a fetch). */
-export const CLAUDE_REVIEW_TOOLS = ["Read", "Grep", "Glob"] as const;
-const KEPT_BYTES = 4 * 1024 * 1024;
+export { CLAUDE_REVIEW_TOOLS } from "../ask/read-only.ts";
 
 export const REVIEW_CONTRACT = [
   "You are Flowryn's independent code reviewer. Review one pull request's diff against its task's brief and design spec, then stop.",
@@ -154,43 +149,25 @@ export async function runReview(input: ReviewInput): Promise<ReviewResult> {
     const workers = workersFor(workersConfig(config), account, { model: review.model ?? account.model, effort: account.effort });
     const binary = resolveTool(config, review.harness);
     if (!binary) return none(`${review.harness} is not installed or not in [tools]`);
-    const contractFile = join(input.dir, "review-contract.md");
-    writeFileSync(contractFile, `${REVIEW_CONTRACT}\n`, { mode: 0o600 });
-    const claude = review.harness === "claude";
-    const cwd = claude ? join(input.dir, "review-cwd") : input.worktree;
-    if (claude) mkdirSync(cwd, { recursive: true, mode: 0o700 });
-    const argv = askArgs({ harness: review.harness, binary, workers, contractFile, maxUsd: review.max_usd, ...(claude ? { tools: CLAUDE_REVIEW_TOOLS, addDirs: [input.worktree] } : { untrustedCwd: true }) });
     const question = reviewPrompt({ brief: briefOf(input.db, input.taskId), spec: input.taskId ? (approvedSpec(input.db, input.taskId)?.text ?? null) : null, diff: diff.diff, base: diff.base, stat: diff.stat, checkout: input.worktree });
-    const controller = new AbortController();
-    input.signal?.addEventListener("abort", () => controller.abort(), { once: true });
-    const meter = review.harness === "pi" ? new PiMeter() : null;
-    let overCap = false;
-    const result = await (input.call ?? runBounded)(argv, {
+    const result = await readOnlyCall({
       label: "verify review",
+      harness: review.harness,
+      binary,
+      workers,
+      contract: REVIEW_CONTRACT,
+      dir: input.dir,
+      prefix: "review-",
+      awaiting: "verdict",
+      worktree: input.worktree,
+      prompt: question,
+      maxUsd: review.max_usd,
       timeoutMs: input.timeoutMs,
-      cwd,
-      env: askEnv(review.harness, workers, scrubbedEnv(process.env)),
-      stdin: question,
-      signal: controller.signal,
-      maxOutputBytes: KEPT_BYTES,
-      ...(meter
-        ? {
-            onStdout: (chunk: Uint8Array) => {
-              if (meter.feed(chunk) > review.max_usd && !overCap) {
-                overCap = true;
-                controller.abort();
-              }
-            },
-          }
-        : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.call ? { call: input.call } : {}),
     });
-    const outcome: AskOutcome = meter ? meter.outcome() : readClaudeResult(result.stdout);
-    if (overCap) return none(`it spent ${usd(meter!.costUsd)}, over its ${usd(review.max_usd)} cap`, meter!.costUsd);
-    if (result.timedOut) return none(`no verdict within ${Math.round(input.timeoutMs / 1000)} s`, outcome.costUsd, true);
-    if (result.aborted) return none("stopped", outcome.costUsd);
-    if (result.spawnError !== null) return none(`${review.harness} did not start: ${result.spawnError}`);
-    if (outcome.kind === "over_cap") return none(`it reached its ${usd(review.max_usd)} cap (${outcome.detail})`, outcome.costUsd);
-    if (outcome.kind === "error") return none(`${outcome.detail}${result.code !== 0 ? ` (exit ${result.code})` : ""}`, outcome.costUsd);
+    if (!result.ok) return none(result.reason, result.costUsd, result.timedOut);
+    const outcome = result;
     const verdict = readVerdict(outcome.text);
     if (!verdict) return none("the reply did not open with VERDICT: PASS or VERDICT: FAIL", outcome.costUsd);
     return { verdict, text: outcome.text.trim(), costUsd: outcome.costUsd };

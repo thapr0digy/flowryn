@@ -1352,6 +1352,41 @@ CREATE TABLE prompt_episodes (
 CREATE INDEX prompt_episodes_run ON prompt_episodes(run_id, opened_at);
 `;
 
+/**
+ * Fan-out stages (docs/notes/2026-11-28-phase-fan-out-p9.md): a review panel's rounds, its lenses
+ * (one read-only call each, under a job lease of kind panel) and the merged findings the builder
+ * answers. job_leases is rebuilt to let its kind be panel (SQLite cannot alter a CHECK); ids are kept,
+ * so job_procs still points at its lease.
+ */
+const PANEL_SQL = /* sql */ `
+CREATE TABLE job_leases_panel (
+  id INTEGER PRIMARY KEY, pool TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('verify','panel')), job_id TEXT NOT NULL,
+  task_id TEXT, granted_at INTEGER NOT NULL, released_at INTEGER, released_by TEXT,
+  proc_pid INTEGER, proc_start INTEGER, proc_exe TEXT);
+INSERT INTO job_leases_panel SELECT id, pool, kind, job_id, task_id, granted_at, released_at, released_by, proc_pid, proc_start, proc_exe FROM job_leases;
+DROP TABLE job_leases;
+ALTER TABLE job_leases_panel RENAME TO job_leases;
+CREATE UNIQUE INDEX job_one_live ON job_leases(pool, kind, job_id) WHERE released_at IS NULL;
+CREATE INDEX job_live ON job_leases(pool) WHERE released_at IS NULL;
+CREATE TABLE panel_rounds (
+  id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), task_id TEXT NOT NULL, stage TEXT NOT NULL,
+  round_no INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('queued','running','settled','cancelled')),
+  head_sha TEXT, dir TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL, settled_at INTEGER,
+  UNIQUE (run_id, stage, round_no));
+CREATE INDEX panel_rounds_open ON panel_rounds(state) WHERE state IN ('queued','running');
+CREATE TABLE panel_lenses (
+  round_id TEXT NOT NULL REFERENCES panel_rounds(id), lens TEXT NOT NULL, is_lead INTEGER NOT NULL, def TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('queued','running','done','failed','cancelled')),
+  attempts INTEGER NOT NULL DEFAULT 0, reason TEXT, found INTEGER, cost_usd REAL, started_at INTEGER, ended_at INTEGER,
+  PRIMARY KEY (round_id, lens));
+CREATE TABLE panel_findings (
+  round_id TEXT NOT NULL REFERENCES panel_rounds(id), id TEXT NOT NULL, lenses TEXT NOT NULL, file TEXT NOT NULL, line INTEGER,
+  severity TEXT NOT NULL CHECK (severity IN ('blocker','major','minor')), finding TEXT NOT NULL, evidence TEXT NOT NULL,
+  answer TEXT CHECK (answer IN ('fixed','not-a-problem')), why TEXT, answered_at INTEGER,
+  PRIMARY KEY (round_id, id));
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1425,6 +1460,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 70, name: "batch-split", sql: BATCH_SPLIT_SQL },
   { version: 71, name: "verify-reuse", sql: VERIFY_REUSE_SQL },
   { version: 72, name: "run-hold", sql: RUN_HOLD_SQL },
+  { version: 73, name: "panel", sql: PANEL_SQL, rebuildsReferencedTable: true },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
