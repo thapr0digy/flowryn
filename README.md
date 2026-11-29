@@ -36,6 +36,7 @@ flowryn project add ~/code/web   # reads origin and the default branch
 - Run `doctor` in your own terminal.
 - GitHub token: `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`. It is sent only to GitHub's API.
 - Moved the binary? Run `flowryn daemon uninstall && flowryn daemon install`: the launchd plist records the binary path.
+- New machine? `flowryn export <file>` on the old one, then `flowryn import <file>` and `flowryn daemon install` on the new one, before its daemon first starts ([docs/notes/2026-11-28-flowryn-export-import-by.md](docs/notes/2026-11-28-flowryn-export-import-by.md)).
 
 ## Use
 

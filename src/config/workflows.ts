@@ -45,6 +45,12 @@ export interface StageDef {
    * scheduler starts in parallel before the stage begins; absent on an ordinary stage.
    */
   fanout?: LensDef[];
+  /**
+   * A verifier stage (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md): a fresh session that has not seen
+   * the builder's reasoning tries to disprove the brief's acceptance claims in the running app; plain code routes
+   * its verdict (all hold: on; one failed: back to build). Implies fresh; absent on an ordinary stage.
+   */
+  verifier?: boolean;
 }
 
 /** One reviewer of a fan-out stage: a read-only print-mode call with its own skill text, model, cap and deadline. */
@@ -66,6 +72,9 @@ export const LENS_TIMEOUT_MIN = 10;
 const LENS_MAX_USD_LIMIT = 20;
 const LENS_TIMEOUT_MIN_LIMIT = 60;
 const MAX_LENSES = 8;
+
+/** A verifier stage's skill when it names none. */
+export const VERIFIER_SKILL = "flowryn-verify-claims";
 
 /** The preset `fanout = "review-panel"`: four narrow reviewers, each with its built-in skill. */
 export const REVIEW_PANEL_PRESET = "review-panel";
@@ -321,7 +330,7 @@ export function projectWorkerLimits(config: FlowrynConfig): { project: string; m
 
 function parseStage(raw: unknown, where: string, pools: Record<string, number>): StageDef {
   const t = table(raw, where);
-  unknownKeys(t, ["id", "skill", "gate", "pools", "fresh", "effort", "model", "review", "fanout"], where);
+  unknownKeys(t, ["id", "skill", "gate", "pools", "fresh", "effort", "model", "review", "fanout", "verifier"], where);
   if (typeof t.id !== "string" || !STAGE_ID.test(t.id)) throw new FlowrynError("config_invalid", `${where} id must be a stage id such as build`);
   const skill = t.skill === undefined ? null : t.skill;
   if (skill !== null && (typeof skill !== "string" || !SKILL_NAME.test(skill))) throw new FlowrynError("config_invalid", `${where} skill must be a skill name such as flowryn-design`);
@@ -335,7 +344,36 @@ function parseStage(raw: unknown, where: string, pools: Record<string, number>):
   }
   if (t.fresh !== undefined && typeof t.fresh !== "boolean") throw new FlowrynError("config_invalid", `${where} fresh must be true or false`);
   if (t.review !== undefined && typeof t.review !== "boolean") throw new FlowrynError("config_invalid", `${where} review must be true or false`);
-  return { id: t.id, skill: skill as string | null, gate: gate as GateKind, pools: [...new Set(stagePools as string[])], fresh: t.fresh === true, ...optionalStageKeys(t, where) };
+  if (t.verifier !== undefined && typeof t.verifier !== "boolean") throw new FlowrynError("config_invalid", `${where} verifier must be true or false`);
+  const verifier = t.verifier === true;
+  if (verifier && t.fresh === false) throw new FlowrynError("config_invalid", `${where}: a verifier is always a fresh session; drop fresh = false`);
+  return {
+    id: t.id,
+    skill: (skill as string | null) ?? (verifier ? VERIFIER_SKILL : null),
+    gate: gate as GateKind,
+    pools: [...new Set(stagePools as string[])],
+    fresh: t.fresh === true || verifier,
+    ...optionalStageKeys(t, where),
+    ...(verifier ? { verifier: true } : {}),
+  };
+}
+
+/** A verifier stage: its verdict, not the worker, decides where the run goes next, so no path skips it. */
+export function isVerifier(def: Pick<StageDef, "verifier">): boolean {
+  return def.verifier === true;
+}
+
+/**
+ * Where a verifier stage sends a failed claim (and its gate's changes): the nearest earlier stage that builds,
+ * one that is not a fan-out, a verifier or a review stage (they read the work), holds no pools and has no review
+ * gate (signal-ui: build, not qa). Null when there is none; checkWorkflow refuses such a workflow.
+ */
+export function buildStageBefore(def: Pick<WorkflowDef, "stages">, index: number): number | null {
+  for (let i = index - 1; i >= 0; i--) {
+    const s = def.stages[i]!;
+    if (!s.fanout?.length && !isVerifier(s) && s.review !== true && s.pools.length === 0 && s.gate === "none") return i;
+  }
+  return null;
 }
 
 /** `effort`, `model`, `review` and `fanout`, present only when set, so a stage without them reads as it always did. */
@@ -403,7 +441,16 @@ export function checkWorkflow(wf: WorkflowDef): void {
     if (s.gate === "review" && i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: the last stage ends in a delivery, not a review gate`);
     if (s.fanout && i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: the last stage ends in a delivery; put the fan-out on a stage before it`);
     if (s.fanout && i === 0) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: a review panel reads earlier stages' work, so it cannot be the first stage`);
+    if (isVerifier(s)) checkVerifier(wf, s, i);
   });
+}
+
+function checkVerifier(wf: WorkflowDef, s: StageDef, i: number): void {
+  const where = `[workflows.${wf.id}] ${s.id}`;
+  if (i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `${where}: the last stage ends in a delivery; put the verifier on a stage before it`);
+  if (s.gate !== "none") throw new FlowrynError("config_invalid", `${where}: a verifier's verdict routes the run itself; drop its gate`);
+  if (s.fanout) throw new FlowrynError("config_invalid", `${where}: a stage is a verifier or a fan-out, not both`);
+  if (buildStageBefore(wf, i) === null) throw new FlowrynError("config_invalid", `${where}: a verifier sends a failed claim back to a build stage before it (no pools, gate, fan-out, review or verifier), and there is none`);
 }
 
 function parseModels(t: Record<string, unknown>, id: string): Partial<Record<HarnessId, ModelPins>> | undefined {

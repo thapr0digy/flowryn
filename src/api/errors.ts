@@ -42,8 +42,13 @@ export const ERROR_CODES = {
   binary_broken: EXIT.policy,
   blockers_not_landed: EXIT.policy,
   brief_invalid: EXIT.validation,
+  // flowryn export / import (docs/notes/2026-11-28-flowryn-export-import-by.md): tar failed, or a bundle it did not write
+  bundle_failed: EXIT.failure,
+  bundle_invalid: EXIT.validation,
   challenge_failed: EXIT.validation,
   checks_pending: EXIT.policy,
+  // a verifier's claims file (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md): a missing verdict, bad evidence, bad JSON
+  claims_invalid: EXIT.validation,
   cleanup_refused: EXIT.policy,
   config_invalid: EXIT.failure,
   contract_unverified: EXIT.policy,
@@ -69,6 +74,8 @@ export const ERROR_CODES = {
   head_not_on_remote: EXIT.policy,
   herdr_unavailable: EXIT.failure,
   human_only: EXIT.role,
+  // flowryn import: a daemon runs, the target already has state (without --force), or the bundle is from a newer build
+  import_refused: EXIT.policy,
   internal: EXIT.failure,
   interrupt_refused: EXIT.policy,
   invalid_project: EXIT.validation,
@@ -141,6 +148,8 @@ export const ERROR_CODES = {
   task_started: EXIT.policy,
   tool_missing: EXIT.failure,
   unknown_verb: EXIT.validation,
+  // a verifier changed what it judges: HEAD moved or tracked files changed since its stage started
+  verifier_changed_tree: EXIT.policy,
   // a queued verify that never started: its PR closed, its head moved, its project lost its verify steps
   verify_cancelled: EXIT.policy,
   verify_failed: EXIT.policy,

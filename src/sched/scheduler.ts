@@ -4,7 +4,7 @@ import { findOpenItem, findOpenRunItem, openItem, resolveItems, resolveRunItems 
 import { existsSync } from "node:fs";
 import { accountsConfig, capacityAccount, resolveAccount, runAccount, type Account } from "../config/accounts.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
-import { capacityConfig, currentWorkflow, schedTiming, workflowFor, type HostCheckConfig, type WorkflowDef } from "../config/workflows.ts";
+import { capacityConfig, currentWorkflow, isVerifier, schedTiming, workflowFor, type HostCheckConfig, type WorkflowDef } from "../config/workflows.ts";
 import { checkPins, modelFits, resolveModelChoice } from "../config/model-choice.ts";
 import { tx, type Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
@@ -635,12 +635,15 @@ export class Scheduler {
   private async freshWorker(runId: string, operation: string | undefined): Promise<void> {
     const { db, now } = this.deps;
     await this.replaceWorker(runId, operation, "stage", () => {
+      const before = getRunWithPolicy(db, runId);
+      // A verifier stage parks the builder's session, resumed when the run leaves the stage (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md).
+      const park = before !== null && before.parked_session === null && isVerifier(positionOf(db, before, before.kind).stage) ? before.agent_session : null;
       db.query(
         `UPDATE runs SET agent_session = ?2, proc_pid = NULL, proc_start = NULL, proc_exe = NULL, worker_started_at = NULL,
-           busy_until = NULL, idle_since = NULL, transcript_path = NULL, liveness = 'starting', updated_at = ?3 WHERE id = ?1`,
-      ).run(runId, randomUUID(), now());
+           busy_until = NULL, idle_since = NULL, transcript_path = NULL, liveness = 'starting', parked_session = COALESCE(?4, parked_session), updated_at = ?3 WHERE id = ?1`,
+      ).run(runId, randomUUID(), now(), park);
       const run = getRunWithPolicy(db, runId);
-      appendEvent(db, { source: "daemon", kind: "run.fresh_worker", runId, taskId: run?.task_id ?? null, payload: { stage: run?.stage ?? null }, ts: now() });
+      appendEvent(db, { source: "daemon", kind: "run.fresh_worker", runId, taskId: run?.task_id ?? null, payload: { stage: run?.stage ?? null, ...(park ? { parked: true } : {}) }, ts: now() });
       resolveRunItems(db, runId, ["worker_not_exited"], "run.fresh_worker", now());
     });
   }
