@@ -107,11 +107,11 @@ const CHECK_SCRIPTS = ["typecheck", "lint", "build"];
 
 const GO_GLOBS = ["**/*.go"];
 
-/** The Go files the change touches against `base` (`deleted: false`: only those still present), leaving out `testdata/` fixtures, which Go itself ignores. */
+/** The Go files the change touches against `base` (`deleted: true`: also each deleted file and each renamed file's old path; `false`: only those still present), leaving out `testdata/` fixtures, which Go itself ignores. */
 const changedGo = (base: string, { deleted }: { deleted: boolean }) =>
-  `git diff --name-only${deleted ? "" : " --diff-filter=d"} ${base}...HEAD -- '*.go' ':!testdata/*' ':!*/testdata/*'`;
+  `git diff --name-only ${deleted ? "--no-renames" : "--diff-filter=d"} ${base}...HEAD -- '*.go' ':!testdata/*' ':!*/testdata/*'`;
 
-/** The packages the change touches, a deleted file's included, that `go test` accepts: no removed folder, no build-tag-only folder, no folder of a nested module. */
+/** The packages the change touches, a deleted or moved-away file's included, that `go test` accepts: no removed folder, no build-tag-only folder, no folder of a nested module. */
 const changedGoPackages = (base: string) =>
   `dirs=$(${changedGo(base, { deleted: true })} | sed -e 's|/[^/]*$||' -e 's|^[^/]*\\.go$|.|' | sort -u | sed 's|^|./|'); ` +
   `[ -z "$dirs" ] || pkgs=$(go list -e -f '{{if not .Error}}{{.ImportPath}}{{end}}' $dirs) || exit 1`;
