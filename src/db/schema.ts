@@ -1414,6 +1414,17 @@ ALTER TABLE plan_phases ADD COLUMN touches TEXT;
 ALTER TABLE plans ADD COLUMN source_touches TEXT;
 `;
 
+/**
+ * Design panels (docs/notes/2026-11-29-phase-a-design-9b.md): a round that reads a design rather than a change
+ * keeps what it read (the daemon's copy of the page and spec, and their digest, as JSON), and the review gate its
+ * answers opened; each finding keeps the automated check a lens says would catch it next time.
+ */
+const DESIGN_PANEL_SQL = /* sql */ `
+ALTER TABLE panel_rounds ADD COLUMN design TEXT;
+ALTER TABLE panel_rounds ADD COLUMN gate_id TEXT;
+ALTER TABLE panel_findings ADD COLUMN next_check TEXT;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1490,6 +1501,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 73, name: "panel", sql: PANEL_SQL, rebuildsReferencedTable: true },
   { version: 74, name: "claims", sql: CLAIMS_SQL },
   { version: 75, name: "plan-touches", sql: PLAN_TOUCHES_SQL },
+  { version: 76, name: "design-panel", sql: DESIGN_PANEL_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

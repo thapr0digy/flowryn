@@ -74,7 +74,7 @@ describe("the fanout stage key", () => {
 
   test("each refusal names what is wrong", () => {
     const at = (fanout: string) => refused(() => workflow(around(`{ id = "review", fanout = ${fanout} }`)));
-    expect(at('"panel"')).toContain('fanout must be "review-panel" or a list of lens tables');
+    expect(at('"panel"')).toContain('fanout must be "review-panel", "design-panel" or a list of lens tables');
     expect(at("[]")).toContain("fanout takes 1 to 8 lenses");
     expect(at('[ { lens = "Security" } ]')).toContain("lens must be a name such as security");
     expect(at('[ { lens = "a" }, { lens = "a" } ]')).toContain("two lenses named a");

@@ -4,7 +4,7 @@ import { findOpenItem, findOpenRunItem, openItem, resolveItems, resolveRunItems 
 import { existsSync } from "node:fs";
 import { accountsConfig, capacityAccount, resolveAccount, runAccount, type Account } from "../config/accounts.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
-import { capacityConfig, currentWorkflow, isVerifier, schedTiming, workflowFor, type HostCheckConfig, type WorkflowDef } from "../config/workflows.ts";
+import { capacityConfig, currentWorkflow, isVerifier, readsDesign, schedTiming, workflowFor, type HostCheckConfig, type WorkflowDef } from "../config/workflows.ts";
 import { checkPins, modelFits, resolveModelChoice } from "../config/model-choice.ts";
 import { tx, type Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
@@ -32,7 +32,7 @@ import { loginCommand } from "../harness/sign-in.ts";
 import { closeExplanations, explain, sweepExplanations } from "../attention/explanations.ts";
 import { ensureLaunchOperation, getOperation, heldByEscalation, openOperation } from "../lifecycle/operations.ts";
 import { harnessRefusalOf, hostRefusal, operationModeRefusal, panelRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, type Refusal } from "./wait-reasons.ts";
-import { createRound, latestRound, roundLenses } from "../panel/store.ts";
+import { createRound, isReading, latestRound, roundLenses } from "../panel/store.ts";
 
 /**
  * The scheduler (design sections 4 and 11): it grants stage starts against the
@@ -606,6 +606,8 @@ export class Scheduler {
     const fanout = c.pos.stage.fanout;
     if (c.run.stage_state !== "waiting" || !fanout || fanout.length === 0) return null;
     let round = latestRound(db, c.run.id, c.pos.stage.id);
+    // A design panel's round is started by the designer's `stage done`, never here: the stage holds only while it reads.
+    if (readsDesign(c.pos.stage)) return round && isReading(round) ? panelRefusal(round, roundLenses(db, round.id), now(), "design") : null;
     if (round?.state === "settled") return null;
     if (!round || round.state === "cancelled") {
       round = tx(db, () => createRound(db, c.run, { id: c.pos.stage.id, fanout }, now()));
