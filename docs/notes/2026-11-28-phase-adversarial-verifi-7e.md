@@ -127,6 +127,7 @@ $FLOWRYN_BIN stage done --claims-file "$TMPDIR/claims.json"
 - `test/integration/claims.test.ts` runs through the CLI and a real daemon on the fixture workflow `build → verify (verifier) → ship`, with the fake harness's new `FAKE: in <stage> <step>` scripting the builder and the verifier apart:
   - **False fixture:** the verifier fails c2 with an evidence file. The run is back at build in the builder's own session (`run.relaunch` names it). Its task file carries the claim, the reason and the evidence path, and `show` lists round cr1 as failed.
   - **True fixture:** both claims pass. Ship starts in the builder's session, and the task delivers.
+  - A tracked edit the builder leaves uncommitted: the launcher records its diff's hash as the round's `tree_sha`, and the verdict still routes the run to ship.
   - A verifier that commits is refused with `verifier_changed_tree`, and its round stays open.
 - Assumption 1 (a relaunch resumes the session the run names, for Claude and Pi) was already proven by `test/unit/harness.test.ts`'s resume cases. The false fixture proves it end to end for Claude.
 - No `CONTRACT_REVISIONS` bump: no launch mode or harness contract behaviour changed.

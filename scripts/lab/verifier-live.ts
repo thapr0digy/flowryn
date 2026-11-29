@@ -9,7 +9,7 @@
  *
  *   bun scripts/lab/verifier-live.ts [--model claude-haiku-5-5] [--max-usd 0.5] [--port 8083] [--keep]
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readClaudeResult } from "../../src/ask/harness.ts";
@@ -124,7 +124,10 @@ try {
   }
 } finally {
   // A server the model left running would hold the port.
-  Bun.spawnSync(["pkill", "-f", `${root}/repo/server.ts`]);
-  Bun.spawnSync(["sh", "-c", `lsof -ti tcp:${port} -sTCP:LISTEN | xargs kill 2>/dev/null`]);
+  const ours = `${realpathSync(root)}/`;
+  for (const pid of Bun.spawnSync(["lsof", "-ti", `tcp:${port}`, "-sTCP:LISTEN"]).stdout.toString().split("\n").filter(Boolean)) {
+    const cwd = Bun.spawnSync(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"]).stdout.toString().split("\n").find((l) => l.startsWith("n"))?.slice(1) ?? "";
+    if (`${cwd}/`.startsWith(ours)) Bun.spawnSync(["kill", pid]);
+  }
   if (!keep) rmSync(root, { recursive: true, force: true });
 }

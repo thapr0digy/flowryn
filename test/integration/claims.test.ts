@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
@@ -114,6 +115,22 @@ describe("a verifier stage", () => {
       expect(payloads(f, run, "claims.settled")).toEqual([expect.objectContaining({ outcome: "passed", passed: 2, failed: 0, untestable: 0 })]);
       const shown = JSON.stringify((await f.json(["show", task])).reply.data);
       expect(shown).toContain("cr1 · stage verify r1 · passed");
+    },
+    { timeout: 120_000 },
+  );
+
+  test(
+    "a tracked edit the builder left uncommitted is the round's starting point: the launcher records its diff's hash and the verdict still routes",
+    async () => {
+      fleet = await makeFleetEnv({ extraConfig: WORKFLOW });
+      const f = fleet;
+      const body = script({ verdict: "pass" }, "FAKE: in ship sleep 120000").replace("FAKE: in build stage-done", "FAKE: in build scratch form.txt the builder's uncommitted edit\nFAKE: in build stage-done");
+      const { run } = (await f.json(["dispatch", "web", "--kind", "ship", "--workflow", "verified", "--body-file", "-"], { stdin: body })).reply.data as { run: string };
+      const shipping = await f.waitRun(run, (r) => r.stage === "ship", "ship after the verdict", 60_000);
+      const diff = Bun.spawnSync(["git", "diff", "--no-color", "--no-ext-diff", "HEAD"], { cwd: shipping.worktree_path });
+      expect(diff.stdout.toString()).toContain("+the builder's uncommitted edit");
+      const expected = createHash("sha256").update(diff.stdout).digest("hex");
+      expect(one<{ state: string; tree_sha: string | null }>(f, "SELECT state, tree_sha FROM claim_rounds WHERE run_id = ?1", run)).toEqual({ state: "passed", tree_sha: expected });
     },
     { timeout: 120_000 },
   );
