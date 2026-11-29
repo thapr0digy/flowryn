@@ -344,8 +344,8 @@ describe("answers", () => {
     expect(panelLines(db, 62_000, () => true)).toEqual(["t1 review panel (review r1): 0 of 4 lenses ended; running security 60s; waiting design-rules, tests, maintainability"]);
     expect(panelLines(db, 62_000, () => false)).toEqual([]);
     tx(db, () => cancelRoundsOf(db, RUN, "test", 3_000));
+    db.query("UPDATE runs SET stage = 'build' WHERE id = ?1").run(RUN);
     const settled = settledWith(1);
-    db.query("UPDATE runs SET stage = 'review' WHERE id = ?1").run(RUN);
     expect(panelLines(db, 70_000, () => true)).toEqual(["t1 review panel (review r2): 1 finding waiting for the builder's answers"]);
     tx(db, () => recordAnswers(db, settled, [{ id: "f1", answer: "not-a-problem", why: "intended" }], "aaa", 4_000));
     expect(panelLines(db, 70_000, () => true)).toEqual([]);
