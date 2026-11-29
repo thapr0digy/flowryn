@@ -30,8 +30,9 @@ import { PROTO } from "../version.ts";
 import { writeStageSkills } from "../skills/stages.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
 import { failRun, getRunWithPolicy, isTerminal, type RunWithPolicy } from "./runs.ts";
-import { lastStageOf, panelText, positionOf, stageInstructions, verifierText } from "./stages.ts";
+import { lastStageOf, panelText, positionOf, stageInstructions, verifierText, type StagePos } from "./stages.ts";
 import { stampClaimHead, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
+import { carriedClaims, carriedSection, claimsCheckedBy } from "../claims/carried.ts";
 import { contextBlock } from "./context-block.ts";
 import { markLost } from "./steers.ts";
 import { ensureRunTmp } from "./run-tmp.ts";
@@ -153,8 +154,7 @@ export function taskFileText(db: Db, run: RunWithPolicy, config: FlowrynConfig, 
   const pos = positionOf(db, run, run.kind);
   const header = stageInstructions(pos, { stateDir: config.state_dir, delivery, panel: panelText(db, run, pos.stage), verifier: verifierText(db, run, pos.stage) });
   const note = withNote && run.stage_note ? `\n\n${run.stage_note}` : "";
-  // A verifier must not see the builder's reasoning: its task file carries no stage handoffs.
-  const carried = carriedContext(db, run, config, !isVerifier(pos.stage));
+  const carried = carriedContext(db, run, config, pos);
   return `${header}${note}${carried ? `\n\n${carried}` : ""}\n\n---\n\n${body}\n`;
 }
 
@@ -163,9 +163,14 @@ export function taskFileText(db: Db, run: RunWithPolicy, config: FlowrynConfig, 
  * stage note and the brief; a document too big to inline is written to the
  * run's `context/` directory, private to the run.
  */
-function carriedContext(db: Db, run: RunWithPolicy, config: FlowrynConfig, handoffs: boolean): string {
+function carriedContext(db: Db, run: RunWithPolicy, config: FlowrynConfig, pos: StagePos): string {
   const contextDir = join(runDirFor(config, run.id), "context");
-  const block = contextBlock(db, run.task_id, { reportDirFor: (task) => reportDirFor(config, task), contextDir, handoffs });
+  // A verifier must not see the builder's reasoning: its task file carries no stage handoffs. It reads the
+  // design's claims in its own round (as c<N>), not as the builder's to-do.
+  const verifier = isVerifier(pos.stage);
+  const handoffs = !verifier;
+  const claims = verifier ? null : carriedSection(carriedClaims(db, run.task_id), claimsCheckedBy(pos.def));
+  const block = contextBlock(db, run.task_id, { reportDirFor: (task) => reportDirFor(config, task), contextDir, handoffs, claims });
   // A handoff an earlier task file wrote out whole must not wait there for a reader that may not see handoffs.
   if (!handoffs && existsSync(contextDir)) for (const name of readdirSync(contextDir)) if (name.startsWith("handoff-")) rmSync(join(contextDir, name), { force: true });
   if (block.files.length > 0) {

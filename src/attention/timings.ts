@@ -4,6 +4,7 @@ import type { Db } from "../db/db.ts";
 import { normalizedTitle } from "../journal/diff.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import { getProject } from "../lifecycle/projects.ts";
+import { designPanelReport, type DesignPanelReport } from "../panel/report.ts";
 import { SENT_BACK_KIND } from "../verify/route.ts";
 import { firstSeqAtOrAfter, formatDuration, parseSince, percentile } from "./stats.ts";
 
@@ -12,6 +13,7 @@ import { firstSeqAtOrAfter, formatDuration, parseSince, percentile } from "./sta
  * how long each run in the window took, stage by stage, to ready, to landed
  * and to pushed, with medians and p90s. Read only, from the event log: only
  * event kinds, timestamps and the stage name are read, never other payload.
+ * The `design_panel` section (src/panel/report.ts) counts from the panel and gate tables.
  */
 
 const DEFAULT_SINCE = "7d";
@@ -241,6 +243,8 @@ export interface TimingsReport {
   tasks: Record<string, string | number>[];
   summary: SummaryRow[];
   send_backs: string;
+  /** Whether the design panel pays off (src/panel/report.ts); only when a design round settled in the window. */
+  design_panel?: DesignPanelReport;
   gaps: string[];
 }
 
@@ -258,11 +262,14 @@ export function timingsReport(ctx: ReadCtx, project: string, sinceText: string, 
   const named = titles(ctx.db);
   const { summary, send_backs } = summarize(timings);
   if (!withPush) gaps.push(`no ${PUSHED_KIND} events: landed→pushed is left out`);
+  // Design panels read only ship tasks' designs; a scout-only report has none to count.
+  const designPanel = kind === "scout" ? null : designPanelReport(ctx.db, project, since);
   return {
     window: { project, since: sinceText, kind: kind ?? "all" },
     tasks: timings.map((t) => taskRow(t, stageColumns, withPush, named.get(t.task) ?? t.task, timings.some((r) => r.panel !== null))),
     summary,
     send_backs,
+    ...(designPanel ? { design_panel: designPanel } : {}),
     gaps,
   };
 }
