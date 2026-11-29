@@ -10,8 +10,9 @@ import { createSteer } from "../lifecycle/steers.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { REVIEW_STEP, verifyConfig } from "./config.ts";
+import { FLAKE_FAILED_KIND, FLAKE_KIND, FLAKE_RERUN_KIND, judgeTaskFlake, startTaskFlakeRerun } from "./flake.ts";
 import { verifyPolicyId } from "./policy.ts";
-import { findQueued, insertRequest, requestOf, type VerifyRequest } from "./queue.ts";
+import { requestOf, requeue, type VerifyRequest } from "./queue.ts";
 import { endedAtDeadline, readTail, REVIEW_NO_VERDICT } from "./runner.ts";
 import { getVerification, interruptedByStop, parseVerification, type Verification, type VerificationRow, type VerifyStep } from "./store.ts";
 
@@ -24,6 +25,9 @@ import { getVerification, interruptedByStop, parseVerification, type Verificatio
  * - A step killed at a deadline (its own hang, or the run's) is run once more
  *   at the same head (`verify.auto_rerun`); a second timeout there goes to the
  *   leader.
+ * - A leader's verify whose step exited non-zero first has its failing tests
+ *   rerun alone once at the same head (src/verify/flake.ts), when the step has
+ *   `rerun_failed`; a pass there is a flake, and the verify passes.
  * - A step that exited non-zero is the worker's to fix: sent back with the
  *   step, its exit, its log and its last 40 lines, control characters
  *   stripped and secrets redacted (`verify.sent_back`).
@@ -160,23 +164,7 @@ export function sendBackText(v: Verification, step: VerifyStep, label = "Auto-me
 export function queueAutoRerun(db: Db, config: FlowrynConfig, v: Verification, step: VerifyStep, runId: string | null, now: number, policy?: string): VerifyRequest {
   const verify = verifyConfig(config, v.project_id);
   if (!verify) throw new Error(`project ${v.project_id} has no verify steps now`);
-  policy ??= verifyPolicyId(verify);
-  const from = requestOf(db, v.id);
-  const request =
-    findQueued(db, v.pr_url, v.head_sha, policy) ??
-    insertRequest(db, {
-      project_id: v.project_id,
-      pr_url: v.pr_url,
-      task_id: v.task_id,
-      head_sha: v.head_sha,
-      policy_id: policy,
-      pr_number: from?.pr_number ?? null,
-      head_ref: from?.head_ref ?? null,
-      worktree: from?.worktree ?? null,
-      source: from?.source === "cli" ? "cli" : "auto",
-      path: from?.path ?? null,
-      now,
-    });
+  const request = requeue(db, v, policy ?? verifyPolicyId(verify), now);
   appendEvent(db, {
     source: "daemon",
     kind: AUTO_RERUN_KIND,
@@ -271,11 +259,17 @@ function routeOne(deps: ManualRouteDeps, v: Verification, now: number): { notify
   const unroutable = notRoutable(db, v);
   if (unroutable) return skip(unroutable);
   const task = v.task_id!;
+  // A flake rerun of this task's verify is judged first: green records the flake and the verify passes; red stands as any red.
+  const flake = judgeTaskFlake(db, deps.config(), v, now);
+  if (v.state === "passed") return flake ? { notify: null, kick: flake.task !== null } : skip(`verify ${v.id} passed`);
   const run = openRunForTask(db, task);
   let route = routeVerifyOutcome(db, v, run);
   const delivered = deliveredOf(db, task);
   // The worker has redelivered past the verified head since: that delivery gets its own verify.
   if (run?.state === "ready" && delivered && delivered.head !== v.head_sha && route.route !== "escalate") return skip(`the run delivered ${delivered.head.slice(0, 8)} since`);
+  // A step that exited non-zero has its failing tests rerun alone once at this head before the red is anyone's.
+  const verdict = verifyVerdict(v);
+  if ("sendBack" in verdict && startTaskFlakeRerun(db, deps.config(), v, verdict.sendBack, now)) return { notify: null, kick: true };
   if (route.route === "rerun") {
     try {
       queueAutoRerun(db, deps.config(), v, route.step, run?.id ?? null, now);
@@ -326,7 +320,8 @@ function judgedElsewhere(db: Db, id: string): boolean {
   if (db.query("SELECT 1 FROM auto_merges WHERE verification_id = ?1").get(id)) return true;
   return !!db
     .query(
-      `SELECT 1 FROM events WHERE (kind = '${AUTO_RERUN_KIND}' AND json_extract(payload, '$.of') = ?1)
+      `SELECT 1 FROM events WHERE (kind IN ('${AUTO_RERUN_KIND}', '${FLAKE_RERUN_KIND}') AND json_extract(payload, '$.of') = ?1)
+          OR (kind IN ('${FLAKE_KIND}', '${FLAKE_FAILED_KIND}') AND json_extract(payload, '$.rerun') = ?1)
           OR (kind IN ('${SENT_BACK_KIND}', '${ESCALATED_KIND}', '${ROUTE_SKIPPED_KIND}') AND json_extract(payload, '$.verification') = ?1)
         LIMIT 1`,
     )
@@ -336,8 +331,9 @@ function judgedElsewhere(db: Db, id: string): boolean {
 /**
  * Judge every leader-started verify that failed since the last pass (a
  * `flowryn verify`, not the auto-merge's own: that one is judged where its row
- * waits on it), each once. The auto-merger's pass calls it, so a finished
- * verify reaches it at once. Returns the verifications judged.
+ * waits on it), and every flake rerun of one that passed, each once. The
+ * auto-merger's pass calls it, so a finished verify reaches it at once.
+ * Returns the verifications judged.
  */
 export function routeManualVerifies(deps: ManualRouteDeps): string[] {
   const { db } = deps;
@@ -346,7 +342,7 @@ export function routeManualVerifies(deps: ManualRouteDeps): string[] {
   const rows = (
     db
       .query(
-        `SELECT * FROM verifications WHERE state IN ('failed', 'error') AND finished_at >= ?1
+        `SELECT * FROM verifications WHERE (state IN ('failed', 'error') OR (state = 'passed' AND steps LIKE '%"rerun":%')) AND finished_at >= ?1
            AND NOT EXISTS (SELECT 1 FROM auto_merges a WHERE a.verification_id = verifications.id)
          ORDER BY finished_at, CAST(substr(id, 2) AS INTEGER)`,
       )

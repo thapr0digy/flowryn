@@ -73,7 +73,7 @@ export interface BatchRow {
   fix_base: string | null;
   fix_state: FixState | null;
   fix_since: number | null;
-  /** Its one flake rerun, JSON (src/verify/flake.ts BatchFlake), or null. */
+  /** Its one flake rerun, JSON (src/verify/flake.ts FlakeRerun), or null. */
   flake: string | null;
   /** Automatic retries of its head so far (src/verify/batch-retry.ts), and when the next may start. */
   auto_retries: number;

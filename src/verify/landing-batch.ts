@@ -22,7 +22,7 @@ import { baseRef, batchLine, batchMembers, batchRef, batchRows, FIX_BRANCH_PREFI
 import { envCause, halve, MAX_AUTO_RETRIES, nextBatchMembers, RETRY_BACKOFF_MS, splitStack, stackJson, type FailureCause, type SplitStack } from "./batch-retry.ts";
 import { batchMax, landingBatched, lightVerifyConfig, MAX_INTEGRATIONS, verifyConfig, type VerifyConfig } from "./config.ts";
 import { numberClashes } from "./culprit.ts";
-import { batchFlake, FLAKE_FAILED_KIND, FLAKE_PASSES, FLAKE_REFUSED_KIND, FLAKE_RERUN_KIND, flakeCandidate, flakeView, recordFlake, rerunStep, type FlakeState } from "./flake.ts";
+import { batchFlake, FLAKE_FAILED_KIND, FLAKE_PASSES, FLAKE_REFUSED_KIND, FLAKE_RERUN_KIND, flakeCandidate, flakeView, recordFlake, rerunOutcome, type FlakeState } from "./flake.ts";
 import type { LandingRow, LandingState } from "./landing-queue.ts";
 import { mergeInStore } from "./object-merge.ts";
 import { verifyPolicyId } from "./policy.ts";
@@ -525,11 +525,9 @@ export class LandingBatches {
       const flake = fresh ? batchFlake(fresh) : null;
       if (!fresh || flake?.state !== "pending" || flake.head !== v.head_sha) return null;
       const now = this.deps.now();
-      const step = rerunStep(v);
-      const ran = step !== null && (step.state === "passed" || step.state === "failed");
-      const state: FlakeState = !ran ? "ended" : step.state === "passed" ? "passed" : "failed";
+      const { state, step, ran } = rerunOutcome(v);
       db.query("UPDATE landing_batches SET flake = ?2, updated_at = ?3 WHERE id = ?1").run(fresh.id, JSON.stringify({ ...flake, state, verification: v.id }), now);
-      if (state === "passed") return { state, task: recordFlake(db, { config: this.deps.config(), project, batch: fresh, flake, rerun: v, red: getVerification(db, flake.of), now }) };
+      if (state === "passed") return { state, task: recordFlake(db, { config: this.deps.config(), project, site: { batch: fresh.id }, flake, rerun: v, red: getVerification(db, flake.of), now }) };
       appendEvent(db, { source: "daemon", kind: FLAKE_FAILED_KIND, payload: { batch: fresh.id, project: fresh.project_id, head: flake.head, of: flake.of, rerun: v.id, state: v.state, step: step?.name ?? null, ran }, ts: now });
       return { state, task: null };
     });
