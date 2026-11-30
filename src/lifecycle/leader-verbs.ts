@@ -50,9 +50,6 @@ import { ShowText } from "./show-text.ts";
 import { LANDED_BEFORE_CANCEL, landRun } from "./landing.ts";
 import { latestMerge, proveOnBase, type BaseProof } from "../policy/merge.ts";
 import { getProject } from "./projects.ts";
-
-/** A ready run's delivered head found on its base before a cancel (cancel's prepare). */
-type HandMerge = BaseProof & { head: string };
 import { getOperation, heldByEscalation, latestOperation, launchKind, openOperation, operationLine, requestCancel, requestOperation } from "./operations.ts";
 import { channelView } from "../lavish/channel.ts";
 import { closeReadItems, type ReportRead } from "../attention/read-close.ts";
@@ -147,6 +144,9 @@ const answer: VerbSpec = {
     return result;
   },
 };
+
+/** A ready run's delivered head found on its base before a cancel (cancel's prepare). */
+type HandMerge = BaseProof & { head: string };
 
 /**
  * `flowryn cancel <task|run>`: stop the worker (verified exit) and return the
