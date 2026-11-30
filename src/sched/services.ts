@@ -1,4 +1,4 @@
-import type { HostVerdict } from "./host.ts";
+import type { HostReadingAt, HostVerdict } from "./host.ts";
 
 /**
  * What the M5 verbs need from the running daemon's scheduler: a nudge after a
@@ -21,8 +21,10 @@ export interface SchedServices {
   grantNow(runId: string): Promise<boolean>;
   /** The scheduler's host check (cached like its own grants'), for heavy work outside a run: a verify. */
   host(): Promise<HostVerdict>;
+  /** The scheduler's last host sample, without sampling; null before its first check. */
+  lastHost(): HostReadingAt | null;
 }
 
 export function inertSched(overrides: Partial<SchedServices> = {}): SchedServices {
-  return { kick: () => {}, explainWaits: () => {}, passNow: async () => {}, grantNow: async () => false, host: async () => ({ ok: true, sample: null, reason: "ok", holds: [] }), ...overrides };
+  return { kick: () => {}, explainWaits: () => {}, passNow: async () => {}, grantNow: async () => false, host: async () => ({ ok: true, sample: null, reason: "ok", holds: [] }), lastHost: () => null, ...overrides };
 }

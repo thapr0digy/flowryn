@@ -22,7 +22,7 @@ import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../
 import { activateStage, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
-import { checkHost, type HostVerdict } from "./host.ts";
+import { checkHost, type HostReadingAt, type HostVerdict } from "./host.ts";
 import { FREED_AT_DELIVERY, fullPools, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
@@ -273,6 +273,12 @@ export class Scheduler {
   /** The host check as the next grant would read it: heavy work outside a run (a verify) is admitted on the same verdict. */
   async hostCheck(): Promise<HostVerdict> {
     return this.hostVerdict(capacityConfig(this.deps.config()).host);
+  }
+
+  /** The last host sample and when it was taken, without sampling: what `flowryn capacity` shows. */
+  lastHostSample(): HostReadingAt | null {
+    const sample = this.hostCache?.verdict.sample;
+    return sample ? { at: this.hostCache!.at, sample } : null;
   }
 
   private async hostVerdict(cfg: HostCheckConfig): Promise<HostVerdict> {

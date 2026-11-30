@@ -13,19 +13,31 @@ import { runBounded } from "../runtime/bounded.ts";
  * os.freemem(), which counts only the free pages and reads a few hundred MB
  * on a healthy machine.
  *
- * With `pressure` on (the default) it also holds on two readings the free
- * memory figure hides (docs/notes/2026-11-25-host-capacity-check-gs.md):
- * macOS's system-wide memory free level (`sysctl kern.memorystatus_level`,
- * what `memory_pressure` prints) and a CPU-starved Docker VM
- * (`colima ssh -- cat /proc/pressure/cpu`, "some" avg60). Swap used/total is
- * not read: macOS grows swap on demand and keeps it, so it reads nearly full
- * long after the pressure that grew it has gone. Both limits are
- * fixed and release only once the reading is back past a second level, so a reading at the
+ * With `pressure` on (the default) it also holds on three readings the free
+ * memory figure hides (docs/notes/2026-11-25-host-capacity-check-gs.md): macOS's system-wide
+ * memory free level (`sysctl kern.memorystatus_level`, what `memory_pressure`
+ * prints), the rate macOS swaps out (vm_stat's Swapouts counter between two
+ * readings) and a CPU-starved Docker VM (`colima ssh -- cat
+ * /proc/pressure/cpu`, "some" avg60). Swap used (`sysctl vm.swapusage`) is
+ * shown but never held on: macOS keeps swapped pages long after the pressure
+ * that wrote them, so it reads high on a healthy host. Every limit is
+ * fixed and releases only once the reading is back past a second level, so a reading at the
  * line keeps the last state instead of flipping. A reading that fails or is
  * absent holds nothing: it is named in the verdict's notes.
  */
 
-export type HostHold = "memory" | "load" | "mem_free" | "vm_cpu" | "probe";
+export type HostHold = "memory" | "load" | "mem_free" | "swap_out" | "vm_cpu" | "probe";
+
+/** Host swap: the swap-out rate macOS writes now (held on) and the swap in use (shown only). */
+export interface SwapReading {
+  /** vm_stat's Swapouts counter in bytes, the base the next rate is measured from; null when not read (a probe). */
+  out_bytes: number | null;
+  at: number;
+  /** MB/s swapped out since the reading before; null on the first reading or when the counter was not read. */
+  out_mb_s: number | null;
+  /** `sysctl vm.swapusage` used, in GB; null when not read. */
+  used_gb: number | null;
+}
 
 /** The Docker VM's CPU pressure ("some" avg60, percent), when it was read and, with no value, why. */
 export interface VmCpuReading {
@@ -40,10 +52,18 @@ export interface HostSample {
   source: "probe" | "vm_stat" | "freemem";
   /** macOS's system-wide memory free percentage; null when not read (pressure off, a probe without it, not macOS) or the read failed. */
   mem_free_pct: number | null;
+  /** Null when not read (pressure off, not macOS, a probe without it). */
+  swap: SwapReading | null;
   /** Null when not read (pressure off, a probe without it). */
   vm_cpu: VmCpuReading | null;
   /** Readings that failed, and why: each holds nothing. */
   notes: string[];
+}
+
+/** A sample and when the scheduler took it. */
+export interface HostReadingAt {
+  at: number;
+  sample: HostSample;
 }
 
 export interface HostVerdict {
@@ -65,9 +85,16 @@ export const VM_CPU_HOLD_PCT = 30;
 export const VM_CPU_RELEASE_PCT = 20;
 /** avg60 moves slowly: one VM read serves the checks for this long. */
 export const VM_READ_MS = 30_000;
+/** Swapping out faster than this (MB/s) holds new starts (a busy healthy fleet reads 0 with 9 GB of swap in use)... */
+export const SWAP_OUT_HOLD_MB_S = 5;
+/** ...until it is back under this one. */
+export const SWAP_OUT_RELEASE_MB_S = 1;
+/** The swap-out rate is measured over at least this long, so a burst of a few seconds does not hold. */
+export const SWAP_WINDOW_MS = 30_000;
 
 const READ_TIMEOUT_MS = 5_000;
 const GB = 1024 ** 3;
+const MB = 1024 ** 2;
 
 /** Available memory from vm_stat's page counts (free + inactive + speculative), in GB. */
 export function parseVmStat(text: string): number | null {
@@ -76,6 +103,34 @@ export function parseVmStat(text: string): number | null {
   const pages = (label: string): number => Number(new RegExp(`^Pages ${label}:\\s+(\\d+)\\.`, "m").exec(text)?.[1] ?? 0);
   const available = pages("free") + pages("inactive") + pages("speculative");
   return available > 0 ? (available * pageSize) / GB : null;
+}
+
+/** vm_stat's Swapouts counter (pages since boot), in bytes. */
+export function parseSwapouts(text: string): number | null {
+  const pageSize = Number(/page size of (\d+) bytes/.exec(text)?.[1] ?? NaN);
+  const pages = /^Swapouts:\s+(\d+)\./m.exec(text)?.[1];
+  if (!Number.isFinite(pageSize) || pageSize <= 0 || pages === undefined) return null;
+  return Number(pages) * pageSize;
+}
+
+/** `sysctl -n vm.swapusage` ("total = 10240.00M  used = 9449.19M  free = 790.81M  (encrypted)"): the used figure, in GB. */
+export function parseSwapUsed(text: string): number | null {
+  const match = /\bused = ([\d.]+)([KMG])/.exec(text);
+  if (!match) return null;
+  const scale = { K: 1024, M: MB, G: GB }[match[2] as "K" | "M" | "G"];
+  return (Number(match[1]) * scale) / GB;
+}
+
+/**
+ * The swap reading at `now`: `previous` while it is younger than SWAP_WINDOW_MS, else the
+ * rate since it. A counter that went backwards (a reboot) or a base older than four windows
+ * (an idle gap, whose average would hide current swapping) restarts the base with no rate.
+ */
+export function swapReading(outBytes: number | null, usedGb: number | null, previous: SwapReading | null, now: number): SwapReading {
+  if (previous && now - previous.at < SWAP_WINDOW_MS) return previous;
+  const base = previous && now - previous.at <= 4 * SWAP_WINDOW_MS ? previous.out_bytes : null;
+  const out_mb_s = outBytes !== null && base !== null && outBytes >= base ? (outBytes - base) / MB / ((now - previous!.at) / 1000) : null;
+  return { out_bytes: outBytes, at: now, out_mb_s, used_gb: usedGb };
 }
 
 /** `sysctl -n kern.memorystatus_level`: the system-wide memory free percentage, 0 to 100. */
@@ -146,44 +201,59 @@ async function sampleProbe(probe: string, pressure: boolean, now: number): Promi
   if (typeof parsed.free_mem_gb !== "number" || typeof parsed.load_per_core !== "number") throw new Error(`the host probe ${probe} must print {"free_mem_gb": n, "load_per_core": n}`);
   const memFree = optionalNumber(parsed.mem_free_pct);
   const some = optionalNumber(parsed.vm_cpu_some_avg60);
+  const swapOut = optionalNumber(parsed.swap_out_mb_s);
+  const swapUsed = optionalNumber(parsed.swap_used_gb);
   return {
     free_mem_gb: parsed.free_mem_gb,
     load_per_core: parsed.load_per_core,
     source: "probe",
     mem_free_pct: pressure ? memFree : null,
+    swap: pressure && (swapOut !== null || swapUsed !== null) ? { out_bytes: null, at: now, out_mb_s: swapOut, used_gb: swapUsed } : null,
     vm_cpu: pressure && some !== null ? { some_avg60: some, at: now, note: null } : null,
     notes: [],
   };
 }
 
-/** One sample of the host: the configured probe command, else vm_stat, the load average and (with pressure on) the memory free level and the Docker VM. */
+async function readSwapUsed(): Promise<number | null> {
+  const { out } = await read(["/usr/sbin/sysctl", "-n", "vm.swapusage"], "sysctl vm.swapusage");
+  return out === null ? null : parseSwapUsed(out);
+}
+
+/** One sample of the host: the configured probe command, else vm_stat, the load average and (with pressure on) the memory free level, swap and the Docker VM. */
 export async function sampleHost(cfg: Pick<HostCheckConfig, "probe" | "pressure">, options: SampleOptions = {}): Promise<HostSample> {
   const now = options.now ?? Date.now();
   if (cfg.probe) return sampleProbe(cfg.probe, cfg.pressure, now);
   const cores = Math.max(1, availableParallelism());
   const load = loadavg()[0]! / cores;
   const colima = cfg.pressure && options.colima === undefined ? Bun.which("colima") : (options.colima ?? null);
-  const [vmStat, memFree, vm_cpu] = await Promise.all([
-    process.platform === "darwin" ? read(["/usr/bin/vm_stat"], "vm_stat") : Promise.resolve({ out: null, failure: null }),
+  const darwin = process.platform === "darwin";
+  const previousSwap = options.previous?.swap ?? null;
+  const swapFresh = previousSwap !== null && now - previousSwap.at < SWAP_WINDOW_MS;
+  const [vmStat, memFree, vm_cpu, swapUsed] = await Promise.all([
+    darwin ? read(["/usr/bin/vm_stat"], "vm_stat") : Promise.resolve({ out: null, failure: null }),
     cfg.pressure ? readMemFree() : Promise.resolve({ mem_free_pct: null, note: null }),
     cfg.pressure ? vmCpuReading(colima, options.previous?.vm_cpu ?? null, now) : Promise.resolve(null),
+    cfg.pressure && darwin && !swapFresh ? readSwapUsed() : Promise.resolve(null),
   ]);
   const fromVm = vmStat.out ? parseVmStat(vmStat.out) : null;
-  const notes = [memFree.note, vm_cpu?.note ?? null].filter((note): note is string => note !== null);
-  const pressure = { mem_free_pct: memFree.mem_free_pct, vm_cpu, notes };
+  const swapOut = vmStat.out ? parseSwapouts(vmStat.out) : null;
+  const swap = cfg.pressure && darwin ? swapReading(swapOut, swapUsed, previousSwap, now) : null;
+  const swapNote = swap && swap.out_bytes === null ? `swap-out rate not read (${vmStat.failure ?? "vm_stat printed no Swapouts line"})` : null;
+  const notes = [memFree.note, swapNote, vm_cpu?.note ?? null].filter((note): note is string => note !== null);
+  const pressure = { mem_free_pct: memFree.mem_free_pct, swap, vm_cpu, notes };
   if (fromVm !== null) return { free_mem_gb: fromVm, load_per_core: load, source: "vm_stat", ...pressure };
   return { free_mem_gb: freemem() / GB, load_per_core: load, source: "freemem", ...pressure };
 }
 
 /** Whether `value` holds: past the hold level on the bad `side`, or not yet back past the release level while it already held. */
-function pastLimit(value: number, held: boolean, side: "over" | "under", hold: number, release: number): { holds: boolean; tail: string } {
+function pastLimit(value: number, held: boolean, side: "over" | "under", hold: number, release: number, unit = "%"): { holds: boolean; tail: string } {
   const sign = side === "over" ? 1 : -1;
-  if (sign * value > sign * hold) return { holds: true, tail: `${side} ${hold}%` };
-  if (held && sign * value >= sign * release) return { holds: true, tail: `not yet ${side === "over" ? "under" : "over"} ${release}%` };
+  if (sign * value > sign * hold) return { holds: true, tail: `${side} ${hold}${unit}` };
+  if (held && sign * value >= sign * release) return { holds: true, tail: `not yet ${side === "over" ? "under" : "over"} ${release}${unit}` };
   return { holds: false, tail: "" };
 }
 
-/** The verdict on `sample`; `previous` (the last verdict) sets the release levels for the memory free level and VM CPU pressure. */
+/** The verdict on `sample`; `previous` (the last verdict) sets the release levels for the memory free level, the swap-out rate and VM CPU pressure. */
 export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: HostVerdict | null = null): HostVerdict {
   const held = new Set(previous?.holds ?? []);
   const problems: string[] = [];
@@ -198,6 +268,11 @@ export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: Ho
     const limit = pastLimit(sample.mem_free_pct, held.has("mem_free"), "under", MEM_FREE_HOLD_PCT, MEM_FREE_RELEASE_PCT);
     if (limit.holds) hold("mem_free", `system-wide memory free ${sample.mem_free_pct}%, ${limit.tail}`);
   }
+  const swapOut = sample.swap?.out_mb_s;
+  if (cfg.pressure && swapOut != null) {
+    const limit = pastLimit(swapOut, held.has("swap_out"), "over", SWAP_OUT_HOLD_MB_S, SWAP_OUT_RELEASE_MB_S, " MB/s");
+    if (limit.holds) hold("swap_out", `swapping out ${swapOut.toFixed(1)} MB/s, ${limit.tail}`);
+  }
   const some = sample.vm_cpu?.some_avg60;
   if (cfg.pressure && some != null) {
     const limit = pastLimit(some, held.has("vm_cpu"), "over", VM_CPU_HOLD_PCT, VM_CPU_RELEASE_PCT);
@@ -209,7 +284,20 @@ export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: Ho
 /** What the host check needs, for `flowryn capacity`, doctor and the wait reasons. */
 export function hostNeeds(cfg: HostCheckConfig): string {
   const base = `${cfg.min_free_mem_gb} GB free, load per core under ${cfg.max_load_per_core}`;
-  return cfg.pressure ? `${base}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%, Docker VM CPU pressure under ${VM_CPU_HOLD_PCT}%` : base;
+  return cfg.pressure ? `${base}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%, swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s, Docker VM CPU pressure under ${VM_CPU_HOLD_PCT}%` : base;
+}
+
+/** What `sample` read, for `flowryn capacity` and doctor: every reading it has, in the order the check judges them. */
+export function hostReadings(sample: HostSample): string {
+  const parts = [`${sample.free_mem_gb.toFixed(1)} GB available`, `load ${sample.load_per_core.toFixed(2)} per core`];
+  if (sample.mem_free_pct !== null) parts.push(`memory free ${sample.mem_free_pct}%`);
+  const swap = sample.swap;
+  if (swap) {
+    const used = swap.used_gb !== null ? ` (${swap.used_gb.toFixed(1)} GB swap used)` : "";
+    parts.push(swap.out_mb_s !== null ? `swap-out ${swap.out_mb_s.toFixed(1)} MB/s${used}` : `swap-out not measured yet${used}`);
+  }
+  if (sample.vm_cpu?.some_avg60 != null) parts.push(`Docker VM CPU pressure ${sample.vm_cpu.some_avg60.toFixed(1)}%`);
+  return parts.join(", ");
 }
 
 /** Sample and judge; a probe that fails refuses grants, since the host cannot be shown to have room. */

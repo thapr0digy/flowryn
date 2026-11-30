@@ -2,9 +2,26 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkHost, hostNeeds, judgeHost, parseMemFreeLevel, parsePressureSome, sampleHost, VM_READ_MS, vmCpuReading, type HostSample, type HostVerdict } from "../../src/sched/host.ts";
+import {
+  checkHost,
+  hostNeeds,
+  hostReadings,
+  judgeHost,
+  parseMemFreeLevel,
+  parsePressureSome,
+  parseSwapouts,
+  parseSwapUsed,
+  sampleHost,
+  SWAP_WINDOW_MS,
+  swapReading,
+  VM_READ_MS,
+  vmCpuReading,
+  type HostSample,
+  type HostVerdict,
+} from "../../src/sched/host.ts";
 
-// The memory free level and Docker VM CPU pressure in the host check (docs/notes/2026-11-25-host-capacity-check-gs.md).
+// The memory free level, the swap-out rate and Docker VM CPU pressure in the host check
+// (docs/notes/2026-11-25-host-capacity-check-gs.md).
 // Nothing here reads this machine's memory or a real Colima: samples are built by hand, and colima and the probe are stand-in scripts.
 
 const dir = mkdtempSync(join(tmpdir(), "fw-host-check-"));
@@ -20,10 +37,11 @@ function script(name: string, body: string): string {
 const HOST = { min_free_mem_gb: 8, max_load_per_core: 1.5, probe: null, pressure: true };
 
 function sample(over: Partial<HostSample> = {}): HostSample {
-  return { free_mem_gb: 20, load_per_core: 0.3, source: "probe", mem_free_pct: null, vm_cpu: null, notes: [], ...over };
+  return { free_mem_gb: 20, load_per_core: 0.3, source: "probe", mem_free_pct: null, swap: null, vm_cpu: null, notes: [], ...over };
 }
 
 const memFree = (mem_free_pct: number) => sample({ mem_free_pct });
+const swapOut = (out_mb_s: number | null, used_gb: number | null = 15) => sample({ swap: { out_bytes: null, at: 0, out_mb_s, used_gb } });
 const vm = (some_avg60: number | null, note: string | null = null) => sample({ vm_cpu: { some_avg60, at: 0, note } });
 
 describe("readings", () => {
@@ -61,6 +79,60 @@ describe("memory free level", () => {
   test("pressure = false holds on neither the memory free level nor the VM", () => {
     const off = { ...HOST, pressure: false };
     expect(judgeHost(sample({ mem_free_pct: 5, vm_cpu: { some_avg60: 90, at: 0, note: null } }), off)).toMatchObject({ ok: true, holds: [] });
+  });
+});
+
+describe("swap", () => {
+  const VM_STAT = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:      8900.\nSwapins:     20883466.\nSwapouts:    22934759.\n";
+
+  test("vm_stat's Swapouts counter in bytes, and vm.swapusage's used figure in GB", () => {
+    expect(parseSwapouts(VM_STAT)).toBe(22934759 * 16384);
+    expect(parseSwapouts("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 1.\n")).toBeNull();
+    expect(parseSwapUsed("total = 10240.00M  used = 9449.19M  free = 790.81M  (encrypted)\n")).toBeCloseTo(9.228, 3);
+    expect(parseSwapUsed("total = 16.00G  used = 15.00G  free = 1.00G")).toBe(15);
+    expect(parseSwapUsed("garbled")).toBeNull();
+  });
+
+  test("the rate is measured between readings at least SWAP_WINDOW_MS apart; the first has none, and a counter reset or an idle gap restarts it", () => {
+    const first = swapReading(1_000 * 1024 ** 2, 9, null, 0);
+    expect(first).toEqual({ out_bytes: 1_000 * 1024 ** 2, at: 0, out_mb_s: null, used_gb: 9 });
+    expect(swapReading(2_000 * 1024 ** 2, 10, first, SWAP_WINDOW_MS - 1)).toBe(first);
+    const second = swapReading(1_300 * 1024 ** 2, 10, first, 60_000);
+    expect(second).toEqual({ out_bytes: 1_300 * 1024 ** 2, at: 60_000, out_mb_s: 5, used_gb: 10 });
+    expect(swapReading(10, 10, second, 120_000).out_mb_s).toBeNull();
+    expect(swapReading(1_900 * 1024 ** 2, 10, second, 60_000 + 60_300).out_mb_s).toBeCloseTo(600 / 60.3, 6);
+    const afterGap = swapReading(4_000 * 1024 ** 2, 10, second, 60_000 + 4 * SWAP_WINDOW_MS + 1);
+    expect(afterGap).toMatchObject({ out_bytes: 4_000 * 1024 ** 2, out_mb_s: null });
+    expect(swapReading(4_600 * 1024 ** 2, 10, afterGap, afterGap.at + SWAP_WINDOW_MS).out_mb_s).toBe(20);
+    expect(swapReading(null, 10, second, 120_000)).toMatchObject({ out_bytes: null, out_mb_s: null });
+  });
+
+  test("swapping out over 5 MB/s holds, and says so", () => {
+    expect(judgeHost(swapOut(12.34), HOST)).toMatchObject({ ok: false, holds: ["swap_out"], reason: "swapping out 12.3 MB/s, over 5 MB/s" });
+  });
+
+  test("between 1 and 5 MB/s it keeps its last state", () => {
+    const held = judgeHost(swapOut(12), HOST);
+    expect(judgeHost(swapOut(3), HOST, held)).toMatchObject({ ok: false, holds: ["swap_out"], reason: "swapping out 3.0 MB/s, not yet under 1 MB/s" });
+    expect(judgeHost(swapOut(3), HOST, judgeHost(swapOut(0), HOST)).ok).toBe(true);
+    expect(judgeHost(swapOut(0.5), HOST, held)).toMatchObject({ ok: true, reason: "ok" });
+  });
+
+  test("15 GB of swap in use with nothing swapping out now holds nothing; neither does an unmeasured rate or pressure = false", () => {
+    expect(judgeHost(swapOut(0, 15), HOST).ok).toBe(true);
+    expect(judgeHost(swapOut(null, 15), HOST).ok).toBe(true);
+    expect(judgeHost(swapOut(50), { ...HOST, pressure: false })).toMatchObject({ ok: true, holds: [] });
+  });
+
+  test("a probe may report the swap-out rate and swap used; checkHost carries the swap hold into its release level", async () => {
+    const thrashing = script("probe-swap", `echo '{"free_mem_gb": 20, "load_per_core": 0.2, "swap_out_mb_s": 40, "swap_used_gb": 15}'`);
+    const verdict = await checkHost({ ...HOST, probe: thrashing });
+    expect(verdict).toMatchObject({ ok: false, holds: ["swap_out"], reason: "swapping out 40.0 MB/s, over 5 MB/s" });
+    expect(verdict.sample?.swap).toMatchObject({ out_mb_s: 40, used_gb: 15 });
+    const easing = script("probe-swap-band", `echo '{"free_mem_gb": 20, "load_per_core": 0.2, "swap_out_mb_s": 2}'`);
+    expect((await checkHost({ ...HOST, probe: easing }, verdict)).holds).toEqual(["swap_out"]);
+    const calm = script("probe-swap-calm", `echo '{"free_mem_gb": 20, "load_per_core": 0.2, "swap_out_mb_s": 0.2, "swap_used_gb": 15}'`);
+    expect((await checkHost({ ...HOST, probe: calm }, verdict)).ok).toBe(true);
   });
 });
 
@@ -108,7 +180,7 @@ describe("the probe and the stated needs", () => {
     expect(verdict.holds).toEqual(["mem_free", "vm_cpu"]);
     expect(verdict.reason).toBe("system-wide memory free 12%, under 20%; Docker VM CPU pressure 40.0% (some avg60), over 30%");
     const plain = script("probe-plain", `echo '{"free_mem_gb": 20, "load_per_core": 0.2}'`);
-    expect(await sampleHost({ probe: plain, pressure: true })).toMatchObject({ mem_free_pct: null, vm_cpu: null, notes: [] });
+    expect(await sampleHost({ probe: plain, pressure: true })).toMatchObject({ mem_free_pct: null, swap: null, vm_cpu: null, notes: [] });
     expect((await checkHost({ ...HOST, probe: full, pressure: false })).ok).toBe(true);
   });
 
@@ -119,8 +191,15 @@ describe("the probe and the stated needs", () => {
     expect((await checkHost({ ...HOST, probe: band }, null)).ok).toBe(true);
   });
 
-  test("the needs name the memory free level and VM pressure only while pressure is on", () => {
-    expect(hostNeeds(HOST)).toBe("8 GB free, load per core under 1.5, system-wide memory free over 20%, Docker VM CPU pressure under 30%");
+  test("the needs name the memory free level, swap-out and VM pressure only while pressure is on", () => {
+    expect(hostNeeds(HOST)).toBe("8 GB free, load per core under 1.5, system-wide memory free over 20%, swap-out under 5 MB/s, Docker VM CPU pressure under 30%");
     expect(hostNeeds({ ...HOST, pressure: false })).toBe("8 GB free, load per core under 1.5");
+  });
+
+  test("the readings name every value the sample has", () => {
+    const full = sample({ mem_free_pct: 43, swap: { out_bytes: 1, at: 0, out_mb_s: 0.04, used_gb: 9.23 }, vm_cpu: { some_avg60: 12.34, at: 0, note: null } });
+    expect(hostReadings(full)).toBe("20.0 GB available, load 0.30 per core, memory free 43%, swap-out 0.0 MB/s (9.2 GB swap used), Docker VM CPU pressure 12.3%");
+    expect(hostReadings(swapOut(null, 15))).toBe("20.0 GB available, load 0.30 per core, swap-out not measured yet (15.0 GB swap used)");
+    expect(hostReadings(sample())).toBe("20.0 GB available, load 0.30 per core");
   });
 });
