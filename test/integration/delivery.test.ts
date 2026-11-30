@@ -177,9 +177,11 @@ describe("the merge gate", () => {
         `Trailer\nFAKE: commit fix.txt fixed\nFAKE: wait-file go\nFAKE: push\nFAKE: pr ${e.github.apiUrl} acme/web\nFAKE: deliver-pr\nFAKE: sleep 120000`,
         { kind: "ship" },
       );
+      // Wait on the commit itself, read from refs. A polled `git status` takes the worktree's index.lock
+      // for its refresh, and a worker `git add` that meets it fails: the commit never came and this timed out.
       await waitUntil(() => {
         const path = e.fleet.run(tainted.run).worktree_path;
-        return Boolean(path) && existsSync(join(path, "fix.txt")) && git(path, ["log", "-1", "--format=%s"]) !== "" && git(path, ["status", "--porcelain"]) === "";
+        return Boolean(path) && existsSync(join(path, "fix.txt")) && git(path, ["log", "-1", "--format=%s"]) === "fake: fix.txt";
       }, 20_000, "the worker's first commit");
       const wt = e.fleet.run(tainted.run).worktree_path;
       writeFileSync(join(wt, "more.txt"), "more\n");
