@@ -32,11 +32,11 @@ The static Claude layer (`src/policy/static.ts`) backs the hook up with plain pr
 
 The built-in laws are not in the file: each is backed by a hook rule compiled into Flowryn, so a file row could hide a rule the hook still enforces, or show one it no longer has. `flowryn laws` and verify list them first, as `built in`.
 
-A global row's Enforced by names only `` `hook: <rule>` `` (a toolkit rule) or `` `verify: <step>` `` (a step every project's verify must have). A file path fails the row: a file belongs in one project's table. Proven on is shown, not checked: a global law's proof lives in Flowryn's tests or another repository.
+A global row's Enforced by names only `` `hook: <rule>` `` (a rule of the tool-call hook) or `` `verify: <step>` `` (a step every project's verify must have). A file path fails the row: a file belongs in one project's table. Proven on is shown, not checked: a global law's proof lives in Flowryn's tests or another repository.
 
 ## Verify and `flowryn laws`
 
-The `flowryn:laws` step checks the global laws first, on every project, then the project's table. A `hook:` enforcer holds when the rule is one of the toolkit's; a `verify:` one when the project has the step. Global results carry `global: true`. A project with no table now passes with `N global laws hold; no laws: AGENTS.md has no ## Rules and their checks table`. A global row that fails, or a laws.md whose table cannot be read, fails every project's verify (detail `… first: global: <rule>: <why>`) until the user fixes it.
+The `flowryn:laws` step checks the global laws first, on every project, then the project's table. A `hook:` enforcer holds when the rule is one of the tool-call hook's (`HOOK_RULES` in `src/policy/toolkit.ts`: its denials and its PostToolUse actions); a `verify:` one when the project has the step. Global results carry `global: true`. A project with no table now passes with `N global laws hold; no laws: AGENTS.md has no ## Rules and their checks table`. A global row that fails, or a laws.md whose table cannot be read, fails every project's verify (detail `… first: global: <rule>: <why>`) until the user fixes it.
 
 `` `hook: <rule>` `` is also accepted in a project's own table.
 
