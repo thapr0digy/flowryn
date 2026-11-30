@@ -8,7 +8,7 @@ import { neededPools, positionOf, projectLimit } from "../lifecycle/stages.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { fullPools, liveCounts, liveJobLeases, projectAtLimit, projectWorkerHolders } from "./pools.ts";
 import { hostState } from "./scheduler.ts";
-import { hostNeeds } from "./host.ts";
+import { hostNeeds, hostReadings, type HostReadingAt } from "./host.ts";
 import { overrideQuota, quotaHolds, quotaLine, quotaState, quotaStates, type QuotaState } from "./quota.ts";
 import { clearUsageLimit, resumeCommand, usageGate, usagePause, usagePauses, type UsagePause } from "./usage.ts";
 import { signedOutAccounts } from "./signed-out.ts";
@@ -48,7 +48,12 @@ function waitReason(ctx: CapacityFacts, run: RunWithPolicy, needs: string[], cap
 }
 
 /** What the capacity view reads: the verb's context, or the dashboard's (src/dashboard/status.ts). */
-export type CapacityFacts = Pick<ReadCtx, "db" | "config" | "now">;
+export type CapacityFacts = Pick<ReadCtx, "db" | "config" | "now" | "hostReading">;
+
+/** The scheduler's last host readings and their age. */
+function hostReadingsLine(now: number, reading: HostReadingAt | null): string {
+  return reading ? `${hostReadings(reading.sample)} (read ${age(now, reading.at)} ago)` : "none (read at the next grant)";
+}
 
 export interface CapacityView {
   data: Record<string, unknown>;
@@ -99,6 +104,8 @@ export function capacityView(ctx: CapacityFacts, lens: ScopeLens): CapacityView 
     host: host
       ? `${host.ok ? "ok" : `blocked: ${host.reason}`} (since ${age(ctx.now, host.since)} ago; needs ${hostNeeds(cfg.host)})`
       : `not checked yet (needs ${hostNeeds(cfg.host)})`,
+    // The read-only fallback has no scheduler, so no readings.
+    ...(ctx.hostReading !== undefined ? { host_readings: hostReadingsLine(ctx.now, ctx.hostReading) } : {}),
     usage_limit: pauses.size > 0 ? [...pauses].map(([account, pause]) => ({ account, state: usageLine(ctx.now, pause) })) : "-",
     quota:
       cfg.quota.floor <= 0

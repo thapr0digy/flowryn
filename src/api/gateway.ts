@@ -72,7 +72,7 @@ export class Gateway {
     const ctx: HandlerCtx = { ...services, caller, ulid: env.ulid, via };
 
     if (spec.kind === "read") {
-      const result = spec.read!({ db: services.db, config: services.config(), now: services.now(), caller, info: services.info(), configStatus: services.configStatus?.() }, args);
+      const result = spec.read!({ db: services.db, config: services.config(), now: services.now(), caller, info: services.info(), configStatus: services.configStatus?.(), hostReading: services.sched.lastHost() }, args);
       const recorded = spec.afterRead ? this.afterRead(spec, ctx, result) : result;
       return okReply(recorded.data, recorded.hints);
     }

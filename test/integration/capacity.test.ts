@@ -155,6 +155,8 @@ describe("M5 exit: 20 workers under the caps, the host check and the queue", () 
       for (let n = 1; n <= 3; n++) expect((await dispatch(n)).state).toBe("waiting for capacity");
       const blocked = await e.json(["capacity"]);
       expect(JSON.stringify(blocked.reply.data)).toContain("blocked: 2.0 GB available, under 8 GB");
+      // The readings come live from the scheduler's last sample (docs/notes/2026-11-25-host-capacity-check-gs.md).
+      expect((blocked.reply.data as { host_readings: string }).host_readings).toMatch(/^2\.0 GB available, load 0\.20 per core \(read \d+s ago\)$/);
       await waitUntil(() => query(e, "SELECT 1 FROM items WHERE kind = 'capacity_wait' AND state IN ('open','presented')").length === 1, 15_000, "the capacity P1");
       expect(live()).toBe(0);
 
