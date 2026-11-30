@@ -123,11 +123,12 @@ export function parseSwapUsed(text: string): number | null {
 
 /**
  * The swap reading at `now`: `previous` while it is younger than SWAP_WINDOW_MS, else the
- * rate since it. A counter that went backwards (a reboot) restarts the base with no rate.
+ * rate since it. A counter that went backwards (a reboot) or a base older than two windows
+ * (an idle gap, whose average would hide current swapping) restarts the base with no rate.
  */
 export function swapReading(outBytes: number | null, usedGb: number | null, previous: SwapReading | null, now: number): SwapReading {
   if (previous && now - previous.at < SWAP_WINDOW_MS) return previous;
-  const base = previous?.out_bytes ?? null;
+  const base = previous && now - previous.at <= 2 * SWAP_WINDOW_MS ? previous.out_bytes : null;
   const out_mb_s = outBytes !== null && base !== null && outBytes >= base ? (outBytes - base) / MB / ((now - previous!.at) / 1000) : null;
   return { out_bytes: outBytes, at: now, out_mb_s, used_gb: usedGb };
 }

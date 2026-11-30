@@ -93,13 +93,16 @@ describe("swap", () => {
     expect(parseSwapUsed("garbled")).toBeNull();
   });
 
-  test("the rate is measured between readings at least SWAP_WINDOW_MS apart; the first has none, and a counter reset restarts it", () => {
+  test("the rate is measured between readings at least SWAP_WINDOW_MS apart; the first has none, and a counter reset or an idle gap restarts it", () => {
     const first = swapReading(1_000 * 1024 ** 2, 9, null, 0);
     expect(first).toEqual({ out_bytes: 1_000 * 1024 ** 2, at: 0, out_mb_s: null, used_gb: 9 });
     expect(swapReading(2_000 * 1024 ** 2, 10, first, SWAP_WINDOW_MS - 1)).toBe(first);
     const second = swapReading(1_300 * 1024 ** 2, 10, first, 60_000);
     expect(second).toEqual({ out_bytes: 1_300 * 1024 ** 2, at: 60_000, out_mb_s: 5, used_gb: 10 });
     expect(swapReading(10, 10, second, 120_000).out_mb_s).toBeNull();
+    const afterGap = swapReading(4_000 * 1024 ** 2, 10, second, 60_000 + 2 * SWAP_WINDOW_MS + 1);
+    expect(afterGap).toMatchObject({ out_bytes: 4_000 * 1024 ** 2, out_mb_s: null });
+    expect(swapReading(4_600 * 1024 ** 2, 10, afterGap, afterGap.at + SWAP_WINDOW_MS).out_mb_s).toBe(20);
     expect(swapReading(null, 10, second, 120_000)).toMatchObject({ out_bytes: null, out_mb_s: null });
   });
 
