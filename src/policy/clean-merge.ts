@@ -45,7 +45,7 @@ function gitFailed(what: string, r: { code: number; stderr: string }): CleanMerg
 }
 
 /** Whether `sha` is on origin/<base>, fetching the branch once when this copy does not have it yet. */
-async function onBase(git: GitRunner, cwd: string, sha: string, base: string, fetchGit: GitRunner, fetched: { done: boolean }): Promise<boolean | CleanMerge> {
+export async function onBase(git: GitRunner, cwd: string, sha: string, base: string, fetchGit: GitRunner, fetched: { done: boolean }): Promise<boolean | CleanMerge> {
   const ref = `refs/remotes/origin/${base}`;
   for (;;) {
     const r = await git(["merge-base", "--is-ancestor", sha, ref], cwd);

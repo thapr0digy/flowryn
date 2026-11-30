@@ -28,6 +28,7 @@ import {
   type Channel,
 } from "./approvals.ts";
 import type { GitRunner } from "./landed.ts";
+import { onBase } from "./clean-merge.ts";
 import { noteMergedAfterEnd } from "../reconcile/delivery.ts";
 import { isForgeOutage, noteForgeDown, noteForgeUp } from "../reconcile/forge-health.ts";
 import { shellWord } from "../util/shell-word.ts";
@@ -743,6 +744,29 @@ export async function proveLocal(git: GitRunner, project: ProjectRow, head: stri
   if (!onDefault) return { state: "unproven", detail: `${head.slice(0, 8)} is not on local ${project.default_branch}` };
   const sha = (await out(git, project.path, ["rev-parse", `refs/heads/${project.default_branch}`])) ?? head;
   return { state: "merged", sha, detail: `${head.slice(0, 8)} is on local ${project.default_branch} at ${sha.slice(0, 8)}` };
+}
+
+/** A delivered head already on the run's base, merged there outside Flowryn: what lands the run. */
+export interface BaseProof {
+  base: string;
+  sha: string;
+}
+
+/**
+ * Whether a ready run's delivered head is already on its base (a hand merge):
+ * local-only work on the local default branch (proveLocal), a PR's head on
+ * origin/<base>, fetched once when this copy does not have it yet. Null when
+ * git does not prove it, so a cancel goes on as before.
+ */
+export async function proveOnBase(git: GitRunner, project: ProjectRow, run: RunWithPolicy, delivered: Delivered): Promise<BaseProof | null> {
+  const base = runBase(run, project);
+  if (delivered.kind === "local") {
+    const proof = await proveLocal(git, project, delivered.head);
+    return proof.state === "merged" ? { base, sha: proof.sha } : null;
+  }
+  if ((await onBase(git, project.path, delivered.head, base, git, { done: false })) !== true) return null;
+  const sha = await out(git, project.path, ["rev-parse", `refs/remotes/origin/${base}`]);
+  return sha ? { base, sha } : null;
 }
 
 /**
