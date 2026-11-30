@@ -759,11 +759,11 @@ export interface BaseProof {
  * git does not prove it, so a cancel goes on as before.
  */
 export async function proveOnBase(git: GitRunner, project: ProjectRow, run: RunWithPolicy, delivered: Delivered): Promise<BaseProof | null> {
-  const base = runBase(run, project);
   if (delivered.kind === "local") {
     const proof = await proveLocal(git, project, delivered.head);
-    return proof.state === "merged" ? { base, sha: proof.sha } : null;
+    return proof.state === "merged" ? { base: project.default_branch, sha: proof.sha } : null;
   }
+  const base = runBase(run, project);
   if ((await onBase(git, project.path, delivered.head, base, git, { done: false })) !== true) return null;
   const sha = await out(git, project.path, ["rev-parse", `refs/remotes/origin/${base}`]);
   return sha ? { base, sha } : null;
