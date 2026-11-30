@@ -9,7 +9,7 @@ import { grantJobLease } from "../../src/sched/pools.ts";
 import { baseKey } from "../../src/verify/changed.ts";
 import { lightVerifyConfig, verifyConfig, type VerifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
-import { initialSteps, runVerification, type VerifyDeps } from "../../src/verify/runner.ts";
+import { initialSteps, runVerification, verifyBuild, type VerifyDeps } from "../../src/verify/runner.ts";
 import { getVerification, insertVerification, passedAtTree, verificationLine, type Verification } from "../../src/verify/store.ts";
 
 /**
@@ -39,7 +39,7 @@ interface Fixture {
   /** Lines each step run appended: one per step that really ran. */
   runs(): number;
   config(extra?: string): VerifyConfig;
-  run(cfg: VerifyConfig, opts?: { head?: string; base?: string | null; binary?: string | null }): Promise<Verification>;
+  run(cfg: VerifyConfig, opts?: { head?: string; base?: string | null; binary?: string | null; laws?: boolean }): Promise<Verification>;
 }
 
 function fixture(): Fixture {
@@ -62,7 +62,7 @@ function fixture(): Fixture {
   migrate(db);
   db.exec(`INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES ('web', 'https://github.com/acme/web.git', '${repo}', 'main', 'direct-PR')`);
   const root = join(dir, "state", "verify");
-  const deps: VerifyDeps = { db, git: gitRunner("git", 30_000), now: Date.now, log: () => {}, root };
+  const deps: VerifyDeps = { db, git: gitRunner("git", 30_000), now: Date.now, log: () => {}, root, build: "build-1" };
   return {
     db,
     deps,
@@ -80,7 +80,7 @@ function fixture(): Fixture {
           pr_url: "https://github.com/acme/web/pull/1",
           task_id: null,
           head_sha: opts.head ?? head,
-          steps: initialSteps(cfg.steps, cfg.when_changed),
+          steps: initialSteps(cfg.steps, cfg.when_changed, opts.laws),
           policy_id: verifyPolicyId(cfg),
           dir: (id) => join(root, id),
           worktree: (id) => join(root, id, "wt"),
@@ -168,6 +168,60 @@ describe("reusing a pass at the same tree", () => {
     expect(f.runs()).toBe(3);
   });
 
+  test("the same steps under a changed config run: another when_changed glob, another verify_binary", async () => {
+    const f = fixture();
+    const counter = join(f.repo, "..", "runs");
+    await f.run(f.config());
+    const otherGlob = verifyConfig(parseConfig(`[projects.web]\nverify = ["echo fmt >> ${counter}", { run = "echo changed >> ${counter}", when_changed = ["*.txt"] }]\n`, "/h"), "web")!;
+    expect(otherGlob.steps).toEqual(f.config().steps);
+    expect((await f.run(otherGlob)).reused_from).toBeNull();
+    expect(f.runs()).toBe(4);
+    const building = (binary: string) =>
+      verifyConfig(parseConfig(`[projects.web]\nverify = ["echo b >> ${counter} && mkdir -p dist && printf bin > dist/app && cp dist/app dist/other"]\nverify_binary = "${binary}"\n`, "/h"), "web")!;
+    expect((await f.run(building("dist/app"), { binary: "dist/app" })).state).toBe("passed");
+    const otherBinary = await f.run(building("dist/other"), { binary: "dist/other" });
+    expect(otherBinary.state).toBe("passed");
+    expect(otherBinary.reused_from).toBeNull();
+    expect(f.runs()).toBe(6);
+  });
+
+  test("another Flowryn build runs the steps again; with no build nothing is keyed or reused", async () => {
+    const f = fixture();
+    const cfg = f.config();
+    const first = await f.run(cfg);
+    expect(first.build_id).toBe("build-1");
+    f.deps.build = "build-2";
+    const rebuilt = await f.run(cfg);
+    expect(rebuilt.reused_from).toBeNull();
+    expect(f.runs()).toBe(4);
+    expect((await f.run(cfg)).reused_from).toBe(rebuilt.id);
+    delete f.deps.build;
+    const unkeyed = await f.run(cfg);
+    expect(unkeyed.reused_from).toBeNull();
+    expect(unkeyed.tree_sha).toBeNull();
+    expect(f.runs()).toBe(6);
+  });
+
+  test("a light check with the full verify's steps shares its policy but ran no laws: the full verify runs", async () => {
+    const f = fixture();
+    const counter = join(f.repo, "..", "runs");
+    const full = verifyConfig(parseConfig(`[projects.web]\nverify = ["echo s >> ${counter}"]\nlanding = "batch"\nlight_verify = ["echo s >> ${counter}"]\n`, "/h"), "web")!;
+    const light = lightVerifyConfig(full)!;
+    expect(verifyPolicyId(light)).toBe(verifyPolicyId(full));
+    expect((await f.run(light)).state).toBe("passed");
+    const withLaws = await f.run(full, { laws: true });
+    expect(withLaws.state).toBe("passed");
+    expect(withLaws.reused_from).toBeNull();
+    expect(f.runs()).toBe(2);
+    expect((await f.run(full, { laws: true })).reused_from).toBe(withLaws.id);
+  });
+
+  test("verifyBuild: a compiled build's id, else this process", () => {
+    expect(verifyBuild({ build: "abc123", pid: 7, startedAt: 9 })).toBe("abc123");
+    expect(verifyBuild({ build: null, pid: 7, startedAt: 9 })).toBe("dev:7:9");
+    expect(verifyBuild({ pid: 7, startedAt: 9 })).toBe("dev:7:9");
+  });
+
   test("a different base for a changed-only step runs: local main moved", async () => {
     const f = fixture();
     const cfg = f.config();
@@ -241,19 +295,20 @@ describe("reusing a pass at the same tree", () => {
     const f = fixture();
     const cfg = f.config();
     const policy = verifyPolicyId(cfg);
-    const key = { tree: "t1", base: "b1" };
+    const key = { tree: "t1", base: "b1", build: "build-1" };
     const steps = initialSteps(cfg.steps, cfg.when_changed).map((s) => ({ ...s, state: "passed" as const }));
     const insert = (rerun: boolean) => {
       const v = tx(f.db, () =>
         insertVerification(f.db, { project_id: "web", pr_url: "lb:1", task_id: null, head_sha: "h", steps: rerun ? [{ ...steps[0]!, rerun: { of: "v0", command: "x", passes: 3, tests: [] } }, steps[1]!] : steps, policy_id: policy, dir: () => "/d", worktree: () => "/d/wt", project_path: f.repo, source: "cli", now: 1 }),
       );
-      f.db.query("UPDATE verifications SET state = 'passed', tree_sha = 't1', base_key = 'b1', finished_at = ?2 WHERE id = ?1").run(v.id, rerun ? 3 : 2);
+      f.db.query("UPDATE verifications SET state = 'passed', tree_sha = 't1', base_key = 'b1', build_id = 'build-1', finished_at = ?2 WHERE id = ?1").run(v.id, rerun ? 3 : 2);
       return v.id;
     };
     const full = insert(false);
     insert(true);
     expect(passedAtTree(f.db, "web", policy, key, "v99")?.id).toBe(full);
     expect(passedAtTree(f.db, "web", policy, { ...key, base: "b2" }, "v99")).toBeNull();
+    expect(passedAtTree(f.db, "web", policy, { ...key, build: "build-2" }, "v99")).toBeNull();
     expect(passedAtTree(f.db, "other", policy, key, "v99")).toBeNull();
   });
 });

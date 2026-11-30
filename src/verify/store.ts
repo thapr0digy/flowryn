@@ -81,6 +81,8 @@ export interface VerificationRow {
   tree_sha: string | null;
   /** What its steps could read of the base (src/verify/changed.ts baseKey), recorded with `tree_sha`. */
   base_key: string | null;
+  /** The Flowryn build that ran it (src/verify/runner.ts verifyBuild), recorded with `tree_sha` (migration 77). */
+  build_id: string | null;
   /** The passed verification whose result it reused instead of running its steps (src/verify/runner.ts); null when it ran them. */
   reused_from: string | null;
 }
@@ -154,24 +156,42 @@ export function finishedAtHeadUnderOther(db: Db, prUrl: string, head: string, po
   return row ? parseVerification(row) : null;
 }
 
-/** What a verification's pass proved: its head's tree, the base its steps could read, and the policy it ran under. */
+/** What a verification's pass proved, besides the policy it ran under: its head's tree, the base its steps could read, and the Flowryn build that ran them. */
 export interface ReuseKey {
   tree: string;
   base: string;
+  build: string;
 }
 
 /**
- * The newest pass of the project under exactly this policy at exactly this tree and base
+ * The newest pass of the project under exactly this policy at exactly this tree, base and build
  * (docs/notes/2026-11-25-skip-a-batch-z7.md) that ran every step as configured: none was a
  * flake rerun of only the failed tests. `except`: the verification asking.
  */
 export function passedAtTree(db: Db, projectId: string, policy: string, key: ReuseKey, except: string): Verification | null {
   const rows = (
     db
-      .query("SELECT * FROM verifications WHERE project_id = ?1 AND tree_sha = ?2 AND base_key = ?3 AND policy_id = ?4 AND state = 'passed' AND id <> ?5 ORDER BY finished_at DESC, rowid DESC LIMIT 10")
-      .all(projectId, key.tree, key.base, policy, except) as VerificationRow[]
+      .query("SELECT * FROM verifications WHERE project_id = ?1 AND tree_sha = ?2 AND base_key = ?3 AND build_id = ?4 AND policy_id = ?5 AND state = 'passed' AND id <> ?6 ORDER BY finished_at DESC, rowid DESC LIMIT 10")
+      .all(projectId, key.tree, key.base, key.build, policy, except) as VerificationRow[]
   ).map(parseVerification);
   return rows.find((v) => v.steps.every((s) => !s.rerun)) ?? null;
+}
+
+/** How often a project's verifications that finished since `since` reused a pass, and how long the passes they reused took to run. */
+export interface ReuseTally {
+  finished: number;
+  reused: number;
+  savedMs: number;
+}
+
+export function reuseTally(db: Db, projectId: string, since: number): ReuseTally {
+  return db
+    .query(
+      `SELECT COUNT(*) AS finished, COUNT(v.reused_from) AS reused, COALESCE(SUM(s.finished_at - s.started_at), 0) AS savedMs
+       FROM verifications v LEFT JOIN verifications s ON s.id = v.reused_from
+       WHERE v.project_id = ?1 AND v.state <> 'running' AND v.finished_at >= ?2`,
+    )
+    .get(projectId, since) as ReuseTally;
 }
 
 /** The newest passing verification of this PR, at any head. */
@@ -268,8 +288,8 @@ export function finishVerification(db: Db, v: Verification, outcome: Verificatio
   const key = outcome.key ?? null;
   const reused = outcome.reused_from ?? null;
   const changed = db
-    .query("UPDATE verifications SET state = ?2, steps = ?3, tests = ?4, detail = ?5, binary_path = ?6, finished_at = ?7, tree_sha = ?8, base_key = ?9, reused_from = ?10 WHERE id = ?1 AND state = 'running'")
-    .run(v.id, outcome.state, JSON.stringify(outcome.steps), outcome.tests ? JSON.stringify(outcome.tests) : null, outcome.detail, outcome.binary, now, key?.tree ?? null, key?.base ?? null, reused).changes;
+    .query("UPDATE verifications SET state = ?2, steps = ?3, tests = ?4, detail = ?5, binary_path = ?6, finished_at = ?7, tree_sha = ?8, base_key = ?9, build_id = ?10, reused_from = ?11 WHERE id = ?1 AND state = 'running'")
+    .run(v.id, outcome.state, JSON.stringify(outcome.steps), outcome.tests ? JSON.stringify(outcome.tests) : null, outcome.detail, outcome.binary, now, key?.tree ?? null, key?.base ?? null, key?.build ?? null, reused).changes;
   if (changed === 0) return false;
   appendEvent(db, {
     source: "daemon",
@@ -289,6 +309,7 @@ export function finishVerification(db: Db, v: Verification, outcome: Verificatio
       binary: outcome.binary,
       detail: outcome.detail,
       tree: key?.tree ?? null,
+      build: key?.build ?? null,
       ...(reused ? { reused_from: reused } : {}),
     },
     ts: now,

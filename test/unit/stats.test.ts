@@ -599,6 +599,14 @@ function seedBuilding(): void {
   ev("stage.started", t0 + 20 * MIN, "r11", { stage: "build" });
 }
 
+/** A verification row: running when `finished` is null, else passed; `reusedFrom` names the pass it reused. */
+function verification(id: string, project: string, started: number, finished: number | null, reusedFrom: string | null): void {
+  db.query(
+    `INSERT INTO verifications (id, project_id, pr_url, head_sha, state, steps, dir, worktree_path, project_path, started_at, finished_at, reused_from)
+     VALUES (?1, ?2, 'batch:x', 'h', ?3, '[]', '/d', '/d/wt', '/p', ?4, ?5, ?6)`,
+  ).run(id, project, finished === null ? "running" : "passed", started, finished, reusedFrom);
+}
+
 /** `flowryn timings` (docs/notes/2026-11-28-a-flowryn-verb-at.md) over the same seeded home. */
 describe("flowryn timings", () => {
   const timings = TIMINGS_VERBS.find((v) => v.name === "timings")!;
@@ -668,6 +676,17 @@ describe("flowryn timings", () => {
     ev("stage.delivered", t0 + HOUR, "r17", { stage: "ship" });
     ev("run.landed", t0 + 2 * HOUR, "r17");
     expect(rowOf(read({}), "t17")).toMatchObject({ build: "60m", to_landed: "60m", total: "2.0h" });
+  });
+
+  test("verify_reuse: how many of the project's verifies in the window reused a pass, and the step time they skipped", () => {
+    expect(read({})).not.toHaveProperty("verify_reuse");
+    verification("v1", "web", NOW - 3 * HOUR, NOW - 3 * HOUR + 12 * MIN, null);
+    verification("v2", "web", NOW - 2 * HOUR, NOW - 2 * HOUR + 2000, "v1");
+    verification("v3", "web", NOW - HOUR, NOW - HOUR + 1000, "v1");
+    verification("v4", "web", NOW - 3 * DAY, NOW - 3 * DAY + 1000, "v1");
+    verification("v5", "web", NOW - MIN, null, null);
+    verification("v6", "api", NOW - HOUR, NOW - HOUR + 1000, "v1");
+    expect(read({}).verify_reuse).toBe("2 of 3 verifies reused a pass (67%), skipping 24m of steps");
   });
 
   test("an unknown project or kind is refused; the verb is project-scoped and read only", () => {
