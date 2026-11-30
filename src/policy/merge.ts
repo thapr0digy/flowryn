@@ -755,16 +755,16 @@ export interface BaseProof {
 /**
  * Whether a ready run's delivered head is already on its base (a hand merge):
  * local-only work on the local default branch (proveLocal), a PR's head on
- * origin/<base>, fetched once when this copy does not have it yet. Null when
+ * origin/<base>, fetched once (on `fetchGit`, a short deadline) when this copy does not have it yet. Null when
  * git does not prove it, so a cancel goes on as before.
  */
-export async function proveOnBase(git: GitRunner, project: ProjectRow, run: RunWithPolicy, delivered: Delivered): Promise<BaseProof | null> {
+export async function proveOnBase(git: GitRunner, fetchGit: GitRunner, project: ProjectRow, run: RunWithPolicy, delivered: Delivered): Promise<BaseProof | null> {
   if (delivered.kind === "local") {
     const proof = await proveLocal(git, project, delivered.head);
     return proof.state === "merged" ? { base: project.default_branch, sha: proof.sha } : null;
   }
   const base = runBase(run, project);
-  if ((await onBase(git, project.path, delivered.head, base, git, { done: false })) !== true) return null;
+  if ((await onBase(git, project.path, delivered.head, base, fetchGit, { done: false })) !== true) return null;
   const sha = await out(git, project.path, ["rev-parse", `refs/remotes/origin/${base}`]);
   return sha ? { base, sha } : null;
 }

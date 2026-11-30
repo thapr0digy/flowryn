@@ -7,7 +7,7 @@ Law from lesson l85 (2026-11-25): a plan phase merged by hand and then cancelled
 `flowryn cancel` now proves the landing first. In its `prepare`, a `ready` run with a delivery is checked with git (`proveOnBase`, src/policy/merge.ts):
 
 - local-only work: the delivered head is on the local default branch (`proveLocal`, as a local merge proves it);
-- a PR: the delivered head is on `origin/<base>`, with one fetch of the base when this copy lacks it (`onBase`, src/policy/clean-merge.ts).
+- a PR: the delivered head is on `origin/<base>`, with one fetch of the base when this copy lacks it (`onBase`, src/policy/clean-merge.ts). The fetch runs on `ctx.delivery.fetchGit`, the 20 s deadline the delivery watcher's head fetch uses, so a slow network holds a cancel for seconds, not the 2 minutes of the delivery git.
 
 Proven, the cancel lands the run instead (`landRun`, `merged_elsewhere`; `by: leader` when the leader asked, otherwise a landed item reports it), asks for its cleanup, and replies `run_not_active`: `<task> is already on <base> at <sha>: it landed and cleanup follows; nothing was cancelled`. No cancel operation is recorded and the worker is left to the cleanup. Once cleanup ends the run `cleaned`, the next phase is ready.
 

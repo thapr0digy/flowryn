@@ -173,7 +173,7 @@ const cancel: VerbSpec = {
     const project = run ? getProject(ctx.db, run.project_id) : null;
     if (!run || !delivered || !project) return null;
     try {
-      const proof = await proveOnBase(ctx.delivery.git, project, run, delivered);
+      const proof = await proveOnBase(ctx.delivery.git, ctx.delivery.fetchGit, project, run, delivered);
       return proof ? { ...proof, head: delivered.head } : null;
     } catch (error) {
       ctx.log(`cancel ${run.task_id}: could not tell whether ${delivered.head.slice(0, 8)} is on its base (${(error as Error).message}); cancelling`);
