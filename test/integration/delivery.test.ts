@@ -179,9 +179,13 @@ describe("the merge gate", () => {
       );
       // Wait on the commit itself, read from refs. A polled `git status` takes the worktree's index.lock
       // for its refresh, and a worker `git add` that meets it fails: the commit never came and this timed out.
+      // git commit moves HEAD before it releases index.lock, so the commit is done only once the lock is gone too.
       await waitUntil(() => {
         const path = e.fleet.run(tainted.run).worktree_path;
-        return Boolean(path) && existsSync(join(path, "fix.txt")) && git(path, ["log", "-1", "--format=%s"]) === "fake: fix.txt";
+        return Boolean(path)
+          && existsSync(join(path, "fix.txt"))
+          && git(path, ["log", "-1", "--format=%s"]) === "fake: fix.txt"
+          && !existsSync(git(path, ["rev-parse", "--path-format=absolute", "--git-path", "index.lock"]));
       }, 20_000, "the worker's first commit");
       const wt = e.fleet.run(tainted.run).worktree_path;
       writeFileSync(join(wt, "more.txt"), "more\n");
