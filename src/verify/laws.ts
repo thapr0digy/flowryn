@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { isAbsolute, join, normalize, sep } from "node:path";
 import { BUILT_IN_LAWS, BUILT_IN_PROOF } from "../policy/global-laws.ts";
 import type { GitRunner } from "../policy/landed.ts";
-import { TOOLKIT_RULES } from "../policy/toolkit.ts";
+import { HOOK_RULES } from "../policy/toolkit.ts";
 import type { BoundedResult } from "../runtime/bounded.ts";
 import { mergeBaseOf } from "./changed.ts";
 import { normalizeStep } from "./policy.ts";
@@ -111,7 +111,7 @@ const EXTENSION = /\.[A-Za-z0-9]+$/;
  * bare word with a `/` and a file extension (test/unit/db.test.ts); the check reads it, so a span that
  * is not there fails then. Every code span after a path in its part names something that
  * file must hold (a test, a lint rule, a doc's words); `verify: <step>` names one of the project's verify steps;
- * `hook: <rule>` names a rule the tool-call hook refuses with (src/policy/toolkit.ts). Other
+ * `hook: <rule>` names a rule the tool-call hook refuses with or acts on (src/policy/toolkit.ts HOOK_RULES). Other
  * words are prose. A code span that fits none of these is an error, so a law never looks
  * enforced by text nothing reads.
  */
@@ -253,7 +253,7 @@ export function tail(text: string, lines = 30): string {
 
 /** A `hook:` or `verify:` enforcer: confirmed when the rule or step exists; why not, when it does not. */
 export function confirmNamed(e: Exclude<Enforcer, { kind: "path" }>, steps: readonly string[]): { done: string } | { error: string } {
-  if (e.kind === "hook") return (TOOLKIT_RULES as readonly string[]).includes(e.rule) ? { done: `hook rule ${e.rule}` } : { error: `hook: ${e.rule} is not a rule of Flowryn's tool-call hook (${TOOLKIT_RULES.join(", ")})` };
+  if (e.kind === "hook") return HOOK_RULES.includes(e.rule) ? { done: `hook rule ${e.rule}` } : { error: `hook: ${e.rule} is not a rule of Flowryn's tool-call hook (${HOOK_RULES.join(", ")})` };
   return new Set(steps.map(normalizeStep)).has(normalizeStep(e.step)) ? { done: `verify step ${e.step}` } : { error: `verify: ${e.step} is not one of the project's verify steps` };
 }
 

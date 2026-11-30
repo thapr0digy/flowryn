@@ -10,7 +10,9 @@ import { KILL_BY_NAME } from "./toolkit.ts";
  * They back the hook up when it cannot run, and a bare MCP server name hides
  * that server's tools from the model (verified live on Claude 2.1.295 in
  * bypassPermissions: claude-in-chrome 22 tools to 0, Atlassian 21 to 0).
- * Pure: the lists come from Flowryn's paths alone.
+ * Pure: the lists come from Flowryn's paths alone. The PostToolUse rules (toolkit.ts
+ * POST_TOOL_RULES, config-reload) have no static layer: they act after a call instead of
+ * denying one, which Claude's settings cannot say.
  */
 
 /** MCP servers the browser, jira, github and sqlite rules deny, by their known names; the hook's patterns catch the rest. */
