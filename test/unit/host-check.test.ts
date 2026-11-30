@@ -100,7 +100,8 @@ describe("swap", () => {
     const second = swapReading(1_300 * 1024 ** 2, 10, first, 60_000);
     expect(second).toEqual({ out_bytes: 1_300 * 1024 ** 2, at: 60_000, out_mb_s: 5, used_gb: 10 });
     expect(swapReading(10, 10, second, 120_000).out_mb_s).toBeNull();
-    const afterGap = swapReading(4_000 * 1024 ** 2, 10, second, 60_000 + 2 * SWAP_WINDOW_MS + 1);
+    expect(swapReading(1_900 * 1024 ** 2, 10, second, 60_000 + 60_300).out_mb_s).toBeCloseTo(600 / 60.3, 6);
+    const afterGap = swapReading(4_000 * 1024 ** 2, 10, second, 60_000 + 4 * SWAP_WINDOW_MS + 1);
     expect(afterGap).toMatchObject({ out_bytes: 4_000 * 1024 ** 2, out_mb_s: null });
     expect(swapReading(4_600 * 1024 ** 2, 10, afterGap, afterGap.at + SWAP_WINDOW_MS).out_mb_s).toBe(20);
     expect(swapReading(null, 10, second, 120_000)).toMatchObject({ out_bytes: null, out_mb_s: null });
