@@ -28,7 +28,7 @@ import { wakeLineFor } from "../leader/wake-state.ts";
 import { lensFor } from "../leader/scope.ts";
 import { pinHistory } from "../lease/repin.ts";
 import { getDecision } from "./decisions.ts";
-import { findRun, isTerminal, modelView, taskTitle, type RunRow } from "./runs.ts";
+import { findRun, getRunWithPolicy, isTerminal, modelView, taskTitle, type RunRow } from "./runs.ts";
 import { heldLine } from "./hold.ts";
 import { createSteer, recentSteers, steerBrief, steerStatus } from "./steers.ts";
 import { openActionable } from "../attention/router.ts";
@@ -45,10 +45,11 @@ import { choiceCell, stageChoiceLines } from "./stage-choices.ts";
 import { gateHarness, harnessRefusal, waitsOnAutoCheck } from "./harness-gate.ts";
 import type { FlowrynConfig } from "../config/config.ts";
 import { divergenceView, getDivergence, resolveCommand } from "../reconcile/divergence.ts";
-import { latestMerge } from "../policy/merge.ts";
 import { queuedAge, queuedTask, queuedWork, waitsCell, type QueuedTask } from "./queue-view.ts";
 import { ShowText } from "./show-text.ts";
-import { LANDED_BEFORE_CANCEL } from "./landing.ts";
+import { LANDED_BEFORE_CANCEL, landRun } from "./landing.ts";
+import { latestMerge, proveOnBase, type BaseProof } from "../policy/merge.ts";
+import { getProject } from "./projects.ts";
 import { getOperation, heldByEscalation, latestOperation, launchKind, openOperation, operationLine, requestCancel, requestOperation } from "./operations.ts";
 import { channelView } from "../lavish/channel.ts";
 import { closeReadItems, type ReportRead } from "../attention/read-close.ts";
@@ -144,13 +145,19 @@ const answer: VerbSpec = {
   },
 };
 
+/** A ready run's delivered head found on its base before a cancel (cancel's prepare). */
+type HandMerge = BaseProof & { head: string };
+
 /**
  * `flowryn cancel <task|run>`: stop the worker (verified exit) and return the
  * task to Queued with a parked hold. The worktree stays; removing it is the
  * cleanup guard's job (M4). The intent is committed first, as a cancel
  * operation, and the stop follows it, so a daemon that dies between them
  * finishes the cancel on its restart and never resumes the worker
- * (docs/notes/2026-10-13-next-steps-md-rz.md).
+ * (docs/notes/2026-10-13-next-steps-md-rz.md). A ready run whose delivered
+ * head is already on its base (merged by hand) lands instead and the cancel
+ * is refused: a cancelled phase would block the plan's next phase for good
+ * (docs/notes/2026-11-30-flowryn-cancel-refuses-ay.md).
  */
 const cancel: VerbSpec = {
   name: "cancel",
@@ -160,15 +167,39 @@ const cancel: VerbSpec = {
   kind: "mutation",
   roles: ["leader", "human"],
   scope: { kind: "ref", arg: "target" },
-  apply(ctx, args) {
+  async prepare(ctx, args): Promise<HandMerge | null> {
+    const run = getRunWithPolicy(ctx.db, activeRunFor(ctx.db, stringArg(args, "target")!).id);
+    const delivered = run?.state === "ready" ? deliveredOf(ctx.db, run.task_id) : null;
+    const project = run ? getProject(ctx.db, run.project_id) : null;
+    if (!run || !delivered || !project) return null;
+    try {
+      const proof = await proveOnBase(ctx.delivery.git, ctx.delivery.fetchGit, project, run, delivered);
+      return proof ? { ...proof, head: delivered.head } : null;
+    } catch (error) {
+      ctx.log(`cancel ${run.task_id}: could not tell whether ${delivered.head.slice(0, 8)} is on its base (${(error as Error).message}); cancelling`);
+      return null;
+    }
+  },
+  apply(ctx, args, prepared) {
     const run = activeRunFor(ctx.db, stringArg(args, "target")!);
     if (run.state === "landed") throw new FlowrynError("run_not_active", `${run.task_id} landed: its merge is proven and stands; nothing was cancelled`, `flowryn cleanup ${run.task_id}`);
+    const merged = prepared as HandMerge | null;
+    if (merged && run.state === "ready" && deliveredOf(ctx.db, run.task_id)?.head === merged.head) {
+      landRun(ctx.db, getRunWithPolicy(ctx.db, run.id)!, { mergeSha: merged.sha, how: "merged_elsewhere", by: ctx.caller.role === "leader" ? "leader" : "other" }, ctx.now());
+      return { data: { run: run.id, task: run.task_id, landed: merged.sha, base: merged.base } };
+    }
     const reason = stringArg(args, "reason") ?? `by ${ctx.caller.role}`;
     const op = requestCancel(ctx.db, run, { id: ctx.ulid, by: ctx.caller.role, reason, source: "cli", now: ctx.now() });
     return { data: { run: run.id, task: run.task_id, operation: op.id } };
   },
   // Also a replay's settlement: it drives the recorded operation by its phase, so a stored cancel finishes and is never stopped twice.
   async settle(ctx, result) {
+    const task = String(result.data.task);
+    if (typeof result.data.landed === "string") {
+      const runId = String(result.data.run);
+      void ctx.delivery.cleanup(runId, { discardApproval: null, auto: true }).catch((error: unknown) => ctx.log(`cleanup ${runId}: ${(error as Error).message}`));
+      throw new FlowrynError("run_not_active", `${task} is already on ${String(result.data.base)} at ${result.data.landed.slice(0, 8)}: it landed and cleanup follows; nothing was cancelled`, `flowryn show ${task}`);
+    }
     // A reply stored before operations existed: its apply already cancelled the run.
     if (typeof result.data.operation !== "string") return result;
     const outcome = await ctx.fleet.driveCancel(result.data.operation);

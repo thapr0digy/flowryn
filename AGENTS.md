@@ -103,6 +103,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | Global laws are hook refusals: rebase, force-push, tag moves and non-vX.Y.Z tags, `.remember/` in a push, a worker on port 8081, writing the laws file | test/unit/global-laws.test.ts | fails at 9b2f521, passes at HEAD |
 | A task verify's lone failing test is rerun alone before it is reported red | test/unit/verify-route.test.ts | fails at c4bf23c, passes at HEAD |
 | A config.toml edit reaches the daemon | test/integration/toolkit.test.ts; hook: config-reload | fails at 37dedb3, passes at HEAD |
+| Cancelling a plan phase whose work is on main is refused | test/unit/cancel-landed-phase.test.ts | fails at 37dedb3, passes at HEAD |
 
 ## Maintaining this file
 

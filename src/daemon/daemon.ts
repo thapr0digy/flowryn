@@ -485,6 +485,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       return forgeCache.forge;
     };
     const deliveryGit = gitRunner(resolveTool(config, "git") ?? "git", 120_000);
+    const headFetchGit = gitRunner(resolveTool(config, "git") ?? "git", HEAD_FETCH_TIMEOUT_MS);
     const landingDeps: LandingDeps = {
       db: database,
       forge,
@@ -520,6 +521,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       forge,
       github,
       git: deliveryGit,
+      fetchGit: headFetchGit,
       challenges: new ChallengeStore(),
       inFlight: new Set(),
       cleanup: (runId, opts) => {
@@ -544,7 +546,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       forge,
       webUrl: () => github().web_url,
       git: deliveryGit,
-      headFetchGit: gitRunner(resolveTool(config, "git") ?? "git", HEAD_FETCH_TIMEOUT_MS),
+      headFetchGit,
       noMistakes: () => resolveTool(config, "no_mistakes"),
       nmTimeoutMs: () => cleanupConfig(config).nomistakes_timeout_ms,
       validationStuckMs: () => schedTiming(config).validation_stuck_ms,

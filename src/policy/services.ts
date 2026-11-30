@@ -17,6 +17,8 @@ export interface DeliveryServices {
   forge(): Forge;
   github(): GitHubConfig;
   git: GitRunner;
+  /** A fetch a verb waits on, with a short deadline (HEAD_FETCH_TIMEOUT_MS). */
+  fetchGit: GitRunner;
   challenges: ChallengeStore;
   /** Clean up a run's worktree; concurrent requests for one run share the same attempt. */
   cleanup(runId: string, opts: CleanupRequestOptions): Promise<CleanupReport>;
@@ -27,10 +29,12 @@ export interface DeliveryServices {
 }
 
 export function inertDelivery(overrides: Partial<DeliveryServices> = {}): DeliveryServices {
+  const git = overrides.git ?? gitRunner(Bun.which("git") ?? "git");
   return {
     forge: () => new GitHubForge({ apiUrl: "http://127.0.0.1:9", webUrl: DEFAULT_GITHUB.web_url, token: async () => null, timeoutMs: 1_000 }),
     github: () => DEFAULT_GITHUB,
-    git: gitRunner(Bun.which("git") ?? "git"),
+    git,
+    fetchGit: git,
     challenges: new ChallengeStore(),
     cleanup: async () => {
       throw new Error("no cleanup runner in this context");
