@@ -431,6 +431,8 @@ describe("pr_observation: the PR watcher", () => {
 describe("a cancel a landing overtook", () => {
   test("flowryn cancel says the run landed and nothing was cancelled", async () => {
     readyAtA();
+    // Not on main yet when the cancel is asked (that one is refused before its stop: cancel-landed-phase.test.ts).
+    repo.onDefault = false;
     // The worker's stop takes a moment; the merge is proven and the run lands meanwhile (as the watcher or merge verb would).
     services.fleet = {
       ...services.fleet,
