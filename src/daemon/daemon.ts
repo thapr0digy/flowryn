@@ -679,6 +679,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       passNow: async () => scheduler?.passNow(),
       grantNow: async (runId) => (await scheduler?.grantNow(runId)) ?? false,
       host: async () => (await scheduler?.hostCheck()) ?? { ok: false, sample: null, reason: "the scheduler is not running", holds: [] },
+      lastHost: () => scheduler?.lastHostSample() ?? null,
     };
 
     // Leader-safe restart: the guards read this daemon's in-memory work; launchd (or a test's script) restarts it.

@@ -7,6 +7,7 @@ import type { FleetServices } from "../lifecycle/fleet-services.ts";
 import type { AttentionServices } from "../attention/services.ts";
 import type { DeliveryServices } from "../policy/services.ts";
 import type { SchedServices } from "../sched/services.ts";
+import type { HostReadingAt } from "../sched/host.ts";
 import type { LavishServices } from "../lavish/services.ts";
 import { FlowrynError } from "./errors.ts";
 import type { ReportRead } from "../attention/read-close.ts";
@@ -139,6 +140,8 @@ export interface ReadCtx {
   info?: DaemonInfo;
   /** The daemon's config status (daemon.config); absent in the read-only fallback. */
   configStatus?: ConfigStatus;
+  /** The scheduler's last host sample (src/sched/host.ts); absent in the read-only fallback. */
+  hostReading?: HostReadingAt | null;
 }
 
 export type VerbKind = "read" | "mutation" | "local";
