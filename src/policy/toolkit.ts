@@ -17,6 +17,10 @@ import { basename, shellCommands, type Command } from "./shell.ts";
 
 export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "process-kill", "script-edit", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
+/** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
+export const POST_TOOL_RULES = ["config-reload"] as const;
+/** Every rule of the tool-call hook: the denials and the PostToolUse actions. */
+export const HOOK_RULES: readonly string[] = [...TOOLKIT_RULES, ...POST_TOOL_RULES];
 
 export interface ToolkitVerdict {
   rule: ToolkitRule;
@@ -43,6 +47,8 @@ export interface ToolkitPaths {
   flowrynDb: string;
   /** The global laws file (`<home>/laws.md`), the user's alone to write. */
   globalLaws?: string;
+  /** The config.toml the daemon runs on, for the config-reload rule (writesConfig). */
+  config?: string;
   /** TASKS_AXI_FILE in the hook's environment, if set. */
   tasksAxiFile?: string | null;
   /**
@@ -155,6 +161,29 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: PushFacts | null):
     if (pattern.test(call.toolName)) return deny(rule, call, `the MCP tool ${call.toolName}`);
   }
   return null;
+}
+
+/**
+ * The config-reload rule (docs/notes/2026-11-30-editing-the-daemon-e7.md): did this call, which
+ * has run, write the config.toml the daemon runs on? An Edit or Write of it, or a shell line that
+ * writes it (a redirection, tee, cp, mv, sed -i). The PostToolUse hook then reloads the daemon.
+ * Pure, never throws.
+ */
+export function writesConfig(call: ToolCall, paths: Pick<ToolkitPaths, "home" | "config">): boolean {
+  const config = paths.config;
+  if (!config) return false;
+  try {
+    const tool = call.toolName.toLowerCase();
+    const isConfig = (path: string) => samePath(resolvePath(path, call.cwd, paths.home), config);
+    if (FILE_TOOLS.has(tool)) {
+      const named = [call.toolInput.file_path, call.toolInput.path].find((p): p is string => typeof p === "string" && p.length > 0);
+      return named !== undefined && isConfig(named);
+    }
+    if (SHELL_TOOLS.has(tool) && typeof call.toolInput.command === "string") return shellCommands(call.toolInput.command).some((c) => writtenFiles(c).some(isConfig));
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function deny(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall, what: string, extra?: string): ToolkitVerdict {

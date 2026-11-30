@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { shellCommands } from "../../src/policy/shell.ts";
-import { toolkitVerdict, type ToolCall, type ToolkitPaths } from "../../src/policy/toolkit.ts";
+import { toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths } from "../../src/policy/toolkit.ts";
 
 const PATHS: ToolkitPaths = {
   home: "/Users/u",
@@ -554,5 +554,31 @@ describe("rule: script-edit (a Claude worker edits files with Edit or Write, nev
 
   test("an in-place edit of a backlog still names tasks-axi", () => {
     expect(ruleOf("sed -i '' 's/a/b/' backlog.md")).toBe("tasks");
+  });
+});
+
+describe("rule: config-reload (writesConfig: the PostToolUse hook reloads the daemon after it)", () => {
+  const WITH_CONFIG: ToolkitPaths = { ...PATHS, config: "/Users/u/.flowryn/config.toml" };
+  const writes = (toolName: string, toolInput: Record<string, unknown>, over: Partial<ToolCall> = {}) => writesConfig(call(toolName, toolInput, over), WITH_CONFIG);
+
+  test("an Edit, Write or MultiEdit of the active config.toml, by absolute, ~ or relative path; Pi's edit and write too", () => {
+    expect(writes("Edit", { file_path: "/Users/u/.flowryn/config.toml", old_string: "a", new_string: "b" })).toBe(true);
+    expect(writes("Write", { file_path: "~/.flowryn/config.toml", content: "" })).toBe(true);
+    expect(writes("MultiEdit", { file_path: "config.toml", edits: [] }, { cwd: "/Users/u/.flowryn" })).toBe(true);
+    expect(writes("edit", { path: "/Users/u/.flowryn/config.toml" }, { harness: "pi" })).toBe(true);
+  });
+
+  test("a shell line that writes it: a redirection, tee, cp, mv or sed -i", () => {
+    for (const command of ["echo 'x = 1' >> ~/.flowryn/config.toml", "printf x | tee -a /Users/u/.flowryn/config.toml", "cp /tmp/new.toml ~/.flowryn/config.toml", "mv /tmp/new.toml $HOME/.flowryn/config.toml", "sed -i '' s/a/b/ /Users/u/.flowryn/config.toml"]) {
+      expect(writes("Bash", { command }), command).toBe(true);
+    }
+  });
+
+  test("a read, another file, another config.toml or no known config: no reload", () => {
+    expect(writes("Read", { file_path: "/Users/u/.flowryn/config.toml" })).toBe(false);
+    expect(writes("Bash", { command: "cat ~/.flowryn/config.toml" })).toBe(false);
+    expect(writes("Bash", { command: "cp ~/.flowryn/config.toml /tmp/backup.toml" })).toBe(false);
+    expect(writes("Edit", { file_path: "/work/repo/config.toml", old_string: "a", new_string: "b" })).toBe(false);
+    expect(writesConfig(call("Edit", { file_path: "/Users/u/.flowryn/config.toml" }), PATHS)).toBe(false);
   });
 });

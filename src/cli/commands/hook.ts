@@ -2,11 +2,12 @@ import type { Reply } from "../../api/envelope.ts";
 import { stringArg, type CliIo, type VerbSpec } from "../../api/verbs.ts";
 import { homedir } from "node:os";
 import { defaultConfig, loadConfig, type FlowrynConfig } from "../../config/config.ts";
-import { flowrynHome, globalLawsPath, socketPath, stateFiles } from "../../config/paths.ts";
+import { configPath, flowrynHome, globalLawsPath, socketPath, stateFiles } from "../../config/paths.ts";
 import { pushedPathsArgv, pushSources, type PushFacts } from "../../policy/global-laws.ts";
 import { shellCommands } from "../../policy/shell.ts";
 import { runBounded } from "../../runtime/bounded.ts";
-import { toolkitVerdict, type ToolkitPaths, type ToolkitVerdict } from "../../policy/toolkit.ts";
+import { toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths, type ToolkitVerdict } from "../../policy/toolkit.ts";
+import { CONFIG_VERB, PING_VERB } from "../../daemon/system-verbs.ts";
 import { accountsConfig } from "../../config/accounts.ts";
 import { readScopeDeny, sharedStores } from "../../policy/scope-paths.ts";
 import { request, TransportError } from "../../transport/unix.ts";
@@ -123,11 +124,10 @@ function leaderScopeDenied(io: CliIo, config: FlowrynConfig): string[] {
 }
 
 /**
- * The toolkit verdict for a hook's tool call, made here in the hook process
- * so it holds with the daemon down or slow (src/policy/toolkit.ts). The role
+ * A hook's tool call from its JSON input, or null when it names none. The role
  * comes from the token's readable prefix: a leader session's token is `fwl_`.
  */
-async function localVerdict(io: CliIo, harness: Harness, raw: string): Promise<ToolkitVerdict | null> {
+function hookToolCall(io: CliIo, harness: Harness, raw: string): ToolCall | null {
   let input: Record<string, unknown>;
   try {
     const value = JSON.parse(raw) as unknown;
@@ -139,10 +139,59 @@ async function localVerdict(io: CliIo, harness: Harness, raw: string): Promise<T
   if (typeof input.tool_name !== "string" || input.tool_name.length === 0) return null;
   const toolInput = input.tool_input && typeof input.tool_input === "object" && !Array.isArray(input.tool_input) ? (input.tool_input as Record<string, unknown>) : {};
   const cwd = typeof input.cwd === "string" && input.cwd.length > 0 ? input.cwd : process.cwd();
+  return { harness, role: io.env.FLOWRYN_TOKEN?.startsWith("fwl_") ? "leader" : "worker", toolName: input.tool_name, toolInput, cwd };
+}
+
+/** The toolkit verdict for a hook's tool call, made here in the hook process so it holds with the daemon down or slow (src/policy/toolkit.ts). */
+async function localVerdict(io: CliIo, harness: Harness, raw: string): Promise<ToolkitVerdict | null> {
+  const toolCall = hookToolCall(io, harness, raw);
+  if (!toolCall) return null;
   const paths = toolkitPaths(io);
-  const command = input.tool_name.toLowerCase() === "bash" && typeof toolInput.command === "string" ? toolInput.command : null;
-  const facts = command === null ? null : await pushFacts(command, cwd, paths.home);
-  return toolkitVerdict({ harness, role: io.env.FLOWRYN_TOKEN?.startsWith("fwl_") ? "leader" : "worker", toolName: input.tool_name, toolInput, cwd }, paths, facts);
+  const command = toolCall.toolName.toLowerCase() === "bash" && typeof toolCall.toolInput.command === "string" ? toolCall.toolInput.command : null;
+  const facts = command === null ? null : await pushFacts(command, toolCall.cwd!, paths.home);
+  return toolkitVerdict(toolCall, paths, facts);
+}
+
+/** How long the config-reload rule waits for the daemon to record the SIGHUP it sent. */
+const RELOAD_WAIT_MS = 3_000;
+const RELOAD_POLL_MS = 50;
+const RELOAD_PREFIX = "Flowryn (config-reload): config.toml changed;";
+
+type ReloadStatus = { at: string; outcome: "accepted" | "rejected"; error: string | null };
+
+/** The daemon's last reload (null: none since it started), or undefined when it does not answer. */
+async function lastReload(io: CliIo): Promise<ReloadStatus | null | undefined> {
+  const reply = await call(io, CONFIG_VERB, {}, HOOK_TIMEOUTS).catch(() => null);
+  if (!reply?.ok) return undefined;
+  return ((reply.data ?? {}) as { reload?: ReloadStatus | null }).reload ?? null;
+}
+
+/**
+ * The config-reload rule (src/policy/toolkit.ts writesConfig, lesson l91): a call that wrote the
+ * daemon's config.toml SIGHUPs the daemon and waits for the reload it records (daemon.config), so
+ * the agent's next step sees the edit in force, or the reason it was refused. Null for any other call.
+ */
+async function reloadAfterConfigWrite(io: CliIo, harness: Harness, raw: string): Promise<string | null> {
+  const toolCall = hookToolCall(io, harness, raw);
+  // Only the home and the config's path: every post-tool runs this, so it does not parse config.toml.
+  if (!toolCall || !writesConfig(toolCall, { home: io.env.HOME ?? homedir(), config: configPath(flowrynHome(io.env)) })) return null;
+  const before = await lastReload(io);
+  const pinged = before === undefined ? null : await call(io, PING_VERB, {}, HOOK_TIMEOUTS).catch(() => null);
+  const pid = pinged?.ok ? (pinged.data as { pid?: unknown } | undefined)?.pid : null;
+  if (typeof pid !== "number") return `${RELOAD_PREFIX} the daemon is not answering, so it reads the file when it next starts (flowryn daemon status)`;
+  try {
+    process.kill(pid, "SIGHUP");
+  } catch (error) {
+    return `${RELOAD_PREFIX} SIGHUP to the daemon (pid ${pid}) failed: ${(error as Error).message}; reload it with flowryn daemon restart`;
+  }
+  const deadline = Date.now() + RELOAD_WAIT_MS;
+  while (Date.now() < deadline) {
+    await Bun.sleep(RELOAD_POLL_MS);
+    const after = await lastReload(io);
+    if (!after || after.at === before?.at) continue;
+    return after.outcome === "accepted" ? `${RELOAD_PREFIX} config reloaded` : `${RELOAD_PREFIX} rejected: ${after.error ?? "no reason recorded"}; the daemon keeps its last valid config`;
+  }
+  return `${RELOAD_PREFIX} SIGHUP sent, but the daemon has not recorded the reload yet; check flowryn config`;
 }
 
 /** How long the hook reads one push's commits before it lets the push go unchecked. */
@@ -182,7 +231,13 @@ function signalHook(name: string, summary: string): VerbSpec {
       const toolkit = verdict ? { toolkit: JSON.stringify({ rule: verdict.rule, tool: verdict.tool }) } : {};
       // A leader's session start reports the login folder this process runs on, for the daemon's check (src/leader/login.ts).
       const login = name === "session-start" ? { login: JSON.stringify({ config_dir: io.env.CLAUDE_CONFIG_DIR ?? null, agent_dir: io.env.PI_CODING_AGENT_DIR ?? null }) } : {};
+      const reloaded = name === "post-tool" && harness === "claude" && !io.json ? await reloadAfterConfigWrite(io, harness, input) : null;
       const reply = await call(io, `hook.${name}`, { harness, input, "started-at": processStart(), ...toolkit, ...login }, SLOW_HOOKS[name] ?? HOOK_TIMEOUTS).catch(() => null);
+      if (reloaded !== null) {
+        const steer = reply?.ok && typeof (reply.data as Record<string, unknown> | undefined)?.context === "string" ? `\n\n${(reply.data as { context: string }).context}` : "";
+        io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: reloaded + steer } }) + "\n");
+        return 0;
+      }
       // A toolkit denial never waits on the daemon: down, slow or refusing, the call is still denied.
       if (verdict && harness === "claude" && !io.json) {
         const data = reply?.ok ? ((reply.data ?? {}) as Record<string, unknown>) : {};
