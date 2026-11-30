@@ -6,6 +6,7 @@ import { readSnapshot } from "../journal/snapshot.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { designPanelReport, type DesignPanelReport } from "../panel/report.ts";
 import { SENT_BACK_KIND } from "../verify/route.ts";
+import { reuseTally } from "../verify/store.ts";
 import { firstSeqAtOrAfter, formatDuration, parseSince, percentile } from "./stats.ts";
 
 /**
@@ -13,7 +14,8 @@ import { firstSeqAtOrAfter, formatDuration, parseSince, percentile } from "./sta
  * how long each run in the window took, stage by stage, to ready, to landed
  * and to pushed, with medians and p90s. Read only, from the event log: only
  * event kinds, timestamps and the stage name are read, never other payload.
- * The `design_panel` section (src/panel/report.ts) counts from the panel and gate tables.
+ * The `design_panel` section (src/panel/report.ts) counts from the panel and gate tables,
+ * and `verify_reuse` (src/verify/store.ts reuseTally) from the verifications table.
  */
 
 const DEFAULT_SINCE = "7d";
@@ -245,7 +247,16 @@ export interface TimingsReport {
   send_backs: string;
   /** Whether the design panel pays off (src/panel/report.ts); only when a design round settled in the window. */
   design_panel?: DesignPanelReport;
+  /** How often a verify reused a pass at the same tree (docs/notes/2026-11-25-skip-a-batch-z7.md); only when a verify finished in the window. */
+  verify_reuse?: string;
   gaps: string[];
+}
+
+/** "3 of 40 verifies reused a pass (8%), skipping 37m of steps"; null when none finished. */
+function verifyReuseLine(db: Db, project: string, since: number): string | null {
+  const { finished, reused, savedMs } = reuseTally(db, project, since);
+  if (finished === 0) return null;
+  return `${reused} of ${finished} verifies reused a pass (${Math.round((100 * reused) / finished)}%), skipping ${formatDuration(savedMs)} of steps`;
 }
 
 export function timingsReport(ctx: ReadCtx, project: string, sinceText: string, kind: string | null): TimingsReport {
@@ -264,12 +275,14 @@ export function timingsReport(ctx: ReadCtx, project: string, sinceText: string, 
   if (!withPush) gaps.push(`no ${PUSHED_KIND} events: landed→pushed is left out`);
   // Design panels read only ship tasks' designs; a scout-only report has none to count.
   const designPanel = kind === "scout" ? null : designPanelReport(ctx.db, project, since);
+  const verifyReuse = verifyReuseLine(ctx.db, project, since);
   return {
     window: { project, since: sinceText, kind: kind ?? "all" },
     tasks: timings.map((t) => taskRow(t, stageColumns, withPush, named.get(t.task) ?? t.task, timings.some((r) => r.panel !== null))),
     summary,
     send_backs,
     ...(designPanel ? { design_panel: designPanel } : {}),
+    ...(verifyReuse ? { verify_reuse: verifyReuse } : {}),
     gaps,
   };
 }

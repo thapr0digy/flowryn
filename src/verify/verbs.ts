@@ -19,7 +19,7 @@ import { LandingBatches } from "./landing-batch.ts";
 import { lineOps } from "./landing-queue.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { findQueued, getRequest, insertRequest, positionOf, queuedRequests, rememberVerifyPath, requeuedFrom, type VerifyRequest } from "./queue.ts";
-import { isVerifying, readTail, type VerifyDeps } from "./runner.ts";
+import { isVerifying, readTail, verifyBuild, type VerifyDeps } from "./runner.ts";
 import { admitRequest, launchVerification, planOf, queueHold, verifyRoot as rootOf, VERIFY_POOL, waitingOn } from "./start.ts";
 import { BUILT_IN, LAWS_FILE, LAWS_HEADING, notRecorded, parseLaws, readGlobalLaws, ruleKey, type Law } from "./laws.ts";
 import { getVerification, lastLawsCheck, runningVerifications, type Verification } from "./store.ts";
@@ -40,7 +40,7 @@ export function verifyRoot(ctx: Pick<HandlerCtx, "config">): string {
 export { VERIFY_POOL };
 
 function verifyDeps(ctx: HandlerCtx): VerifyDeps {
-  return { db: ctx.db, git: ctx.delivery.git, now: ctx.now, log: ctx.log, root: verifyRoot(ctx), released: () => ctx.sched.kick(), config: ctx.config };
+  return { db: ctx.db, git: ctx.delivery.git, now: ctx.now, log: ctx.log, root: verifyRoot(ctx), released: () => ctx.sched.kick(), config: ctx.config, build: verifyBuild(ctx.info()) };
 }
 
 interface Target {

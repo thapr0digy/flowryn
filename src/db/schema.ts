@@ -1114,6 +1114,14 @@ CREATE INDEX verifications_tree ON verifications(project_id, tree_sha);
 `;
 
 /**
+ * Migration 77, a reused pass must come from the same Flowryn build (docs/notes/2026-11-25-skip-a-batch-z7.md):
+ * the build that ran a keyed pass, recorded with `tree_sha` and `base_key`. Older rows have none and are never reused.
+ */
+const VERIFY_BUILD_SQL = /* sql */ `
+ALTER TABLE verifications ADD COLUMN build_id TEXT;
+`;
+
+/**
  * A leader's hold on a running task (docs/notes/2026-11-28-a-leader-can-nu.md):
  * no idle nudges, no automatic gate pass or merge, no plan successor, until
  * `flowryn release`. Null held_at: not held.
@@ -1502,6 +1510,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 74, name: "claims", sql: CLAIMS_SQL },
   { version: 75, name: "plan-touches", sql: PLAN_TOUCHES_SQL },
   { version: 76, name: "design-panel", sql: DESIGN_PANEL_SQL },
+  { version: 77, name: "verify-build", sql: VERIFY_BUILD_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

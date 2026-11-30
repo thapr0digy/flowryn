@@ -87,7 +87,7 @@ import { PENDING_POLL_MS, RestartController, buildIdOfBytes, commandOf, handoffP
 import { AutoContractChecker, autoPollMs } from "../contracts/auto.ts";
 import { HarnessVersionPoller } from "../contracts/version-poll.ts";
 import { launchdSupervisor, plistSpecFor, selfCommand } from "../service/launchd.ts";
-import { recoverVerifications, stopVerifications } from "../verify/runner.ts";
+import { recoverVerifications, stopVerifications, verifyBuild } from "../verify/runner.ts";
 import { stopValidators, validatorPass } from "../attention/gate-validator.ts";
 import { evidencePass } from "../attention/evidence-pass.ts";
 import { awayMergePass } from "../attention/away-merge.ts";
@@ -641,6 +641,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
           root: verifyRoot(config),
           released: () => scheduler?.kick(),
           config: () => config,
+          build: verifyBuild(info),
           forge,
           webUrl: () => github().web_url,
           projectPath: (projectId) => getProject(database, projectId)?.path ?? null,

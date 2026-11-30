@@ -60,6 +60,8 @@ export interface VerifyDeps {
   config?(): FlowrynConfig;
   /** Tests: the review step's model call (default: runBounded). */
   reviewCall?: ReviewInput["call"];
+  /** The Flowryn build running the steps (verifyBuild): a pass is reused only by the same build. Absent: no pass is keyed or reused. */
+  build?: string;
 }
 
 export interface VerifyPlan {
@@ -805,21 +807,35 @@ async function resumeInSlot(deps: VerifyDeps, v: Verification, steps: VerifyStep
   return true;
 }
 
-/** The head's tree and what its steps can read of the base, from the project's repository; null when git cannot say. */
+/**
+ * The Flowryn build a pass is keyed by (docs/notes/2026-11-25-skip-a-batch-z7.md): the compiled binary's
+ * build id, or for a development command (bun and a script, which has none) this process, whose code
+ * cannot change while it runs. Built-in steps, `when_changed` and the checkout are Flowryn's code.
+ */
+export function verifyBuild(info: { build?: string | null; pid: number; startedAt: number }): string {
+  return info.build ?? `dev:${info.pid}:${info.startedAt}`;
+}
+
+/** The head's tree, what its steps can read of the base, and the build running them; null when git cannot say or the build is unknown. */
 async function reuseKey(deps: VerifyDeps, v: Verification, plan: VerifyPlan): Promise<ReuseKey | null> {
+  if (!deps.build) return null;
   const tree = await commitTree(deps.git, v.project_path, v.head_sha);
   if (tree === null) return null;
   const base = await baseKey(deps.git, v.project_path, v.head_sha, plan.base ?? null);
-  return base === null ? null : { tree, base };
+  return base === null ? null : { tree, base, build: deps.build };
+}
+
+function sameStepNames(a: readonly VerifyStep[], b: readonly VerifyStep[]): boolean {
+  return a.length === b.length && a.every((s, i) => s.name === b[i]!.name);
 }
 
 function sameKey(a: ReuseKey | null, b: ReuseKey | null): boolean {
-  return a !== null && b !== null && a.tree === b.tree && a.base === b.base;
+  return a !== null && b !== null && a.tree === b.tree && a.base === b.base && a.build === b.build;
 }
 
 /**
  * A pass this verification may take instead of running its steps (docs/notes/2026-11-25-skip-a-batch-z7.md):
- * one of the same project under the same policy at the same tree and base that ran every step.
+ * one of the same project under the same policy at the same tree, base and build that ran every step.
  * Its steps, logs and binary are copied here and the outcome names the verification that ran them;
  * null (run the steps) when there is none, this one is a flake rerun, it has a review step (the
  * reviewer reads the task's brief, which is not in the tree), or its binary is gone.
@@ -828,8 +844,8 @@ function reusedPass(deps: VerifyDeps, v: Verification, steps: VerifyStep[], plan
   if (v.policy_id === null || steps.some((s) => s.rerun || s.name === REVIEW_STEP)) return null;
   const source = passedAtTree(deps.db, v.project_id, v.policy_id, key, v.id);
   if (!source) return null;
-  // A pass from before the laws step checked no laws (the step is not part of the policy).
-  if (steps.some((s) => s.name === LAWS_STEP) && !source.steps.some((s) => s.name === LAWS_STEP)) return null;
+  // The policy leaves out the built-in laws step: a light check with the full verify's steps ran no laws.
+  if (!sameStepNames(source.steps, steps)) return null;
   const ran = source.reused_from ?? source.id;
   let binary: string | null = null;
   if (plan.binary) {
@@ -845,8 +861,8 @@ function reusedPass(deps: VerifyDeps, v: Verification, steps: VerifyStep[], plan
   const taken = source.reused_from ? source.steps.map((s) => ({ ...s })) : source.steps.map((s) => ({ ...s, detail: `reused from ${ran}${s.detail ? `; ${s.detail}` : ""}` }));
   copyLogs(source, v, taken);
   steps.splice(0, steps.length, ...taken);
-  deps.log(`verify ${v.id}: tree ${key.tree.slice(0, 8)} passed in ${ran} under the same steps and base; reusing it`);
-  return { state: "passed", detail: `reused ${ran}: it passed the same tree ${key.tree.slice(0, 8)} with the same steps and base`, binary, key, reused_from: ran };
+  deps.log(`verify ${v.id}: tree ${key.tree.slice(0, 8)} passed in ${ran} under the same steps, base and build; reusing it`);
+  return { state: "passed", detail: `reused ${ran}: it passed the same tree ${key.tree.slice(0, 8)} with the same steps, base and build`, binary, key, reused_from: ran };
 }
 
 /** Run a verification to its end. Never throws: whatever happens is recorded on its row. */

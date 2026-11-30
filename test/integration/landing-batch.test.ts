@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { waitUntil } from "../helpers/harness.ts";
@@ -145,6 +145,39 @@ describe("landing batches", () => {
       for (const { run } of [first, third]) await e.fleet.waitRun(run, (r) => r.state === "cleaned", "cleanup");
     },
     { timeout: 360_000 },
+  );
+
+  test(
+    "a batch whose head has the tree a full verify already passed (same steps, base and build) reuses that pass and lands",
+    async () => {
+      // The light check waits on the gate while the branch's own full verify runs and passes.
+      const gate = gated();
+      const runs = mkdtempSync(join(tmpdir(), "fw-batch-runs-"));
+      dirs.push(runs);
+      const counter = join(runs, "full");
+      env = await makeShipEnv({ mode: "local-only", yolo: true, extraConfig: `[projects.web]\nverify = ${JSON.stringify([`echo full >> ${counter}; ${PASS}`])}\nlanding = "batch"\nlight_verify = ${JSON.stringify([gate.step])}\n` });
+      const e = env;
+      const first = await ship(e, "one.txt", "one");
+      const verified = await e.fleet.cli(["verify", first.task]);
+      expect(verified.code).toBe(0);
+      const [own] = query<{ id: string; head_sha: string; tree_sha: string | null }>(e, "SELECT id, head_sha, tree_sha FROM verifications WHERE pr_url LIKE 'local:%' AND state = 'passed' AND reused_from IS NULL ORDER BY started_at");
+      expect(own!.tree_sha).toBe(sh(e.fleet.repo, ["rev-parse", `${own!.head_sha}^{tree}`]));
+
+      gate.open();
+      await waitUntil(() => query(e, "SELECT 1 FROM landing_queue WHERE task_id = ?1 AND state = 'landed'", first.task).length > 0, 120_000, "the branch to land");
+      const batch = query<{ id: string; reused_from: string | null; tree_sha: string | null; detail: string | null }>(e, "SELECT id, reused_from, tree_sha, detail FROM verifications WHERE pr_url LIKE 'batch:%'");
+      expect(batch).toHaveLength(1);
+      expect(batch[0]).toMatchObject({ reused_from: own!.id, tree_sha: own!.tree_sha });
+      expect(batch[0]!.detail).toContain(`reused ${own!.id}`);
+      // The full steps ran once: for the branch's own verify, never for the batch.
+      expect(readFileSync(counter, "utf8").trim().split("\n")).toHaveLength(1);
+      const shown = await e.fleet.json(["verify", "show", batch[0]!.id]);
+      expect(shown.reply.data).toMatchObject({ reused: own!.id });
+      const timings = await e.fleet.json(["timings", "web"]);
+      expect((timings.reply.data as { verify_reuse?: string }).verify_reuse).toMatch(/^1 of \d+ verifies reused a pass/);
+      await e.fleet.waitRun(first.run, (r) => r.state === "cleaned", "cleanup");
+    },
+    { timeout: 240_000 },
   );
 
   test(
