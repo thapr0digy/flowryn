@@ -6,7 +6,7 @@
  * records toolkit.denied, and with the daemon unreachable the denial holds.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { globalLawsPath } from "../../src/config/paths.ts";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
@@ -121,6 +121,44 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
     const decision = await preTool(env, token, "Bash", { command: "gh pr list" });
     expect(decision!.permissionDecisionReason).toStartWith(`Flowryn steer [${id}]: stop the migration`);
     expect(decision!.permissionDecisionReason).toContain("toolkit rule (github)");
+  }, 60_000);
+});
+
+/** A Claude PostToolUse through the real hook: the additionalContext it prints, or null. */
+async function postTool(env: FleetEnv, token: string, toolName: string, toolInput: Record<string, unknown>): Promise<string | null> {
+  const input = { tool_name: toolName, tool_input: toolInput, tool_use_id: `toolu_${crypto.randomUUID().slice(0, 8)}`, cwd: env.repo };
+  const result = await env.cli(["hook", "post-tool", "--harness", "claude"], { env: { FLOWRYN_TOKEN: token }, stdin: JSON.stringify(input) });
+  expect(result.code).toBe(0);
+  const out = result.stdout.trim();
+  return out ? (JSON.parse(out) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext : null;
+}
+
+/** `flowryn config`'s line on the running daemon: whether its accepted configuration matches the file. */
+async function daemonConfigLine(env: FleetEnv): Promise<string> {
+  const shown = await env.json(["config"]);
+  expect(shown.code).toBe(0);
+  return String((shown.reply.data as { daemon: string }).daemon);
+}
+
+describe("rule: config-reload (the PostToolUse hook): an edit of the active config.toml reaches the daemon", () => {
+  test("an Edit is in force before the next step; a bad Write is refused and the daemon keeps its last valid config", async () => {
+    const env = await fleet();
+    const { token } = await worker(env);
+    const file = join(env.h.home, "config.toml");
+    const original = readFileSync(file, "utf8");
+
+    writeFileSync(file, `${original}\n[upkeep]\nsync_primary = false\n`);
+    expect(await daemonConfigLine(env)).toStartWith("running; its accepted configuration differs from the file in [upkeep]");
+    const accepted = await postTool(env, token, "Edit", { file_path: file, old_string: "[upkeep]", new_string: "[upkeep]" });
+    expect(await daemonConfigLine(env)).toBe("running; its accepted configuration matches the file");
+    expect(accepted).toBe("Flowryn (config-reload): config.toml changed; config reloaded");
+
+    writeFileSync(file, `${original}\n[notfiy]\nmacos = false\n`);
+    const rejected = await postTool(env, token, "Write", { file_path: file, content: "" });
+    expect(rejected).toBe("Flowryn (config-reload): config.toml changed; rejected: [notfiy] is not a known section; did you mean [notify]?; the daemon keeps its last valid config");
+
+    // Another file: nothing is reloaded and nothing is said.
+    expect(await postTool(env, token, "Edit", { file_path: join(env.repo, "README.md"), old_string: "a", new_string: "b" })).toBeNull();
   }, 60_000);
 });
 

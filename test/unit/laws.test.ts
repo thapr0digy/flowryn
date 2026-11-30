@@ -9,7 +9,7 @@ import { gitRunner } from "../../src/policy/git.ts";
 import { grantJobLease } from "../../src/sched/pools.ts";
 import { LAWS_STEP, lightVerifyConfig, REVIEW_STEP, verifyConfig } from "../../src/verify/config.ts";
 import { BUILT_IN_LAWS } from "../../src/policy/global-laws.ts";
-import { BUILT_IN, checkLaws, lawsSummary, parseEnforcers, parseLaws, provenCommits, readGlobalLaws, type CommandRunner } from "../../src/verify/laws.ts";
+import { BUILT_IN, checkLaws, confirmNamed, lawsSummary, parseEnforcers, parseLaws, provenCommits, readGlobalLaws, type CommandRunner } from "../../src/verify/laws.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { initialSteps, lawsStepResult, runVerification } from "../../src/verify/runner.ts";
 import { getVerification, insertVerification, type Verification } from "../../src/verify/store.ts";
@@ -87,6 +87,12 @@ describe("the table", () => {
         { kind: "verify", step: "make lint" },
       ],
     });
+  });
+
+  test("hook: names a denial or a PostToolUse action of the tool-call hook; anything else is refused", () => {
+    expect(confirmNamed({ kind: "hook", rule: "force-push" }, [])).toEqual({ done: "hook rule force-push" });
+    expect(confirmNamed({ kind: "hook", rule: "config-reload" }, [])).toEqual({ done: "hook rule config-reload" });
+    expect(confirmNamed({ kind: "hook", rule: "no-main-push" }, [])).toEqual({ error: expect.stringContaining("hook: no-main-push is not a rule of Flowryn's tool-call hook") });
   });
 
   test("Proven on: the sha prefixes it names, with ^, ^N or ~N", () => {
