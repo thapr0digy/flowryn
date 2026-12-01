@@ -11,6 +11,8 @@ import { LATER_SECTION_DEFAULTS } from "../../src/init/init.ts";
 import { makeHome, pingSocket, startDaemon, waitUntil, type DaemonProc, type TestHome } from "../helpers/harness.ts";
 import { refusedOsascriptSpawns } from "../helpers/no-notifications.ts";
 import { runOpen } from "../../src/lavish/opener.ts";
+import { readMacSignals } from "../../src/attention/at-mac.ts";
+import { SPAWN_FAILED } from "../../src/runtime/bounded.ts";
 
 /**
  * macOS notifications are on in your own setup unless your config turns them
@@ -138,6 +140,13 @@ describe("notifications are on in your setup, and never real under test", () => 
     spawns.splice(0);
     const h = home();
     expect(h.env.FLOWRYN_OPENER).toBe(`record:${join(h.home, "browser-opens.log")}`);
+  });
+
+  test("nor does a test read the real Mac's presence: ioreg is refused in-process, and an unreadable signal counts as here", async () => {
+    expect(await readMacSignals()).toEqual({ idleMs: null, locked: null, problem: `idle time unreadable (ioreg exited ${SPAWN_FAILED}); lock state unreadable (ioreg exited ${SPAWN_FAILED})` });
+    const spawns = refusedOsascriptSpawns() as string[];
+    expect(spawns.length).toBe(2);
+    spawns.splice(0);
   });
 
   test("nor does a test run the real treehouse: it is refused in-process, and test homes get a stand-in on git worktrees", async () => {
