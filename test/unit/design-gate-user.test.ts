@@ -6,6 +6,7 @@ import type { Args, HandlerCtx } from "../../src/api/verbs.ts";
 import { USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY, autonomyPass } from "../../src/attention/autonomy-pass.ts";
 import { endAway, startAway } from "../../src/attention/away.ts";
 import { inertAttention } from "../../src/attention/services.ts";
+import { ATTENTION_VERBS } from "../../src/attention/verbs.ts";
 import { openSession } from "../../src/lease/lease.ts";
 import { preToolUse } from "../../src/leader/hooks.ts";
 import { endAutonomy } from "../../src/policy/autonomy.ts";
@@ -262,7 +263,7 @@ describe("while the user is away, a user-kept design review is the leader's to d
     }
   });
 
-  test("parked for the user before they went away, its item is rewritten for the leader when they leave, and back for the user on their return", async () => {
+  test("parked for the user before they went away, its item is rewritten for the leader when they leave, and back for the user once `flowryn back` ends the away and the grant", async () => {
     covered({ away: false });
     expect(await daemonPass()).toMatchObject({ parked: ["g1"] });
     expect(findOpenRunItem(db, "autonomy_parked", runId)!.line).toContain(USERS_DESIGN_WHY);
@@ -273,10 +274,13 @@ describe("while the user is away, a user-kept design review is the leader's to d
     expect(open()[0]!.line).toContain(`flowryn gate pass ${taskId} --gate-id g1`);
     expect(open()[0]!.full_line ?? open()[0]!.line).not.toContain("only they pass it");
     expect(await daemonPass()).toMatchObject({ parked: [] });
-    tx(db, () => endAway(db, "back", Date.now()));
+    const back = ATTENTION_VERBS.find((v) => v.name === "back")!;
+    tx(db, () => back.apply!(ctxAs({ role: "human" }), {}, undefined));
     expect(await daemonPass()).toMatchObject({ parked: ["g1"] });
     expect(open()).toHaveLength(1);
     expect(open()[0]!.line).toContain(USERS_DESIGN_WHY);
+    expect(open()[0]!.line).not.toContain("gate pass");
+    expect(await daemonPass()).toMatchObject({ parked: [] });
     expect(gate().state).toBe("open");
   });
 
