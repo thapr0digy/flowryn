@@ -35,7 +35,7 @@ import { runAndProject } from "./verbs.ts";
  * gate passes only with an approval record (action gate) from a human
  * channel: `flowryn approve <task> --gate <stage>` in your shell or the
  * board's approve key (both pass it as they record it), Claude's own prompt
- * for the leader's `flowryn gate pass` (its ask rule and PreToolUse hook), or
+ * for the leader's `flowryn gate pass` (its PreToolUse hook's ask), or
  * the Pi leader's flowryn_gate_pass confirm. A worker saying "you approved it
  * in Lavish" is never a pass, and yolo never passes a review gate.
  * `flowryn gate changes` sends the run back with your words; it needs no
