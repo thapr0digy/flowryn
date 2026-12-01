@@ -26,7 +26,7 @@ import { insertApproval, type ApprovalRow } from "./approvals.ts";
 export const AUTONOMY_MAX_MS = 7 * 24 * 60 * 60_000;
 /** A grant longer than this gets a renew reminder in the briefing this long before it ends. */
 export const RENEW_NOTICE_MS = 24 * 60 * 60_000;
-/** The approval channel of what autonomy allowed: written only by the daemon's own code. */
+/** The approval channel of what autonomy allowed: written by the daemon's own code, and by the leader's pass of a design review it judges while the user is away (leaderAwayGrant, src/policy/gates.ts). */
 export const AUTONOMOUS_CHANNEL = "autonomous";
 /** The user's words are kept to one line of this many characters. */
 export const AUTONOMY_WORDS_MAX = 500;

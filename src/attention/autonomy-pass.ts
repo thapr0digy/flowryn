@@ -16,15 +16,15 @@ import { getProject } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, holdReason, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { isHeld } from "../lifecycle/hold.ts";
 import { DESIGN_SKILL, openGate, stageSkill, type GateRow } from "../lifecycle/stages.ts";
-import { AUTONOMOUS_CHANNEL, autonomyActor, autonomyForRun, liveAutonomy, startedUnderAutonomy, projectsOf, type AutonomyRow } from "../policy/autonomy.ts";
-import { designGateIsUsers, recordGatePass } from "../policy/gates.ts";
+import { AUTONOMOUS_CHANNEL, autonomyActor, autonomyForRun, getAutonomy, liveAutonomy, startedUnderAutonomy, projectsOf, type AutonomyRow } from "../policy/autonomy.ts";
+import { designGateIsUsers, leaderAwayGrant, recordGatePass } from "../policy/gates.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { createAutoMerge, supersedeAutoMerge } from "../verify/auto-merge.ts";
 import { landingQueued, verifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { finishedAtHead } from "../verify/store.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
-import { openItem, findOpenRunItem } from "./items.ts";
+import { openItem, findOpenRunItem, openParkItems, resolveParkItems } from "./items.ts";
 import { keywordClasses, RESERVED_CLASSES, type DecisionsConfig } from "./decisions-policy.ts";
 import { exemptFinding } from "./real-actions.ts";
 
@@ -45,7 +45,8 @@ import { exemptFinding } from "./real-actions.ts";
  *   merges under the standing approval (src/policy/merge.ts); a landing-queue project's line
  *   takes it itself (src/verify/landing-queue.ts).
  *
- * Nothing here can be reached by a worker's or a leader's call: the channel is the daemon's.
+ * Nothing here can be reached by a worker's or a leader's call. The one leader write on the
+ * channel is `flowryn gate pass` on a user-kept design review while the user is away (leaderAwayGrant).
  * Plain code: rule checks and existing state machines; no model.
  */
 
@@ -129,18 +130,30 @@ export interface GateFacts {
   current: boolean;
   /** The gate's stage is a flowryn-design one: it owes a pinned build spec. */
   designStage: boolean;
-  /** A design review the user keeps (designGateIsUsers): only the user passes it. */
+  /** A design review the user keeps (designGateIsUsers): never passed by the daemon. */
   usersDesign: boolean;
+  /** The user is away, so that review is the leader's to judge (leaderAwayGrant). */
+  leaderJudges: boolean;
 }
 
-/** Why a user-kept design review is parked: the item tells the leader to show the user the page. */
+/** Why a user-kept design review is parked while the user is not away: the item tells the leader to show the user the page. */
 export const USERS_DESIGN_WHY = "the user's design review (design_gate): show the user the page (a private artifact while away); only they pass it";
+/** Why it is parked while the user is away: the leader judges it (docs/notes/2026-11-23-phase-gates-pass-8f.md). */
+export const USERS_DESIGN_AWAY_WHY = "the user is away: judge the design after a second pass; publish the page as a private artifact for the record";
 
-export type GateVerdict = { action: "pass" } | { action: "park"; why: string } | { action: "skip"; why: string };
+/** The leader's next step on a user-kept design review it judges while the user is away. */
+export function leaderJudgesNext(task: string, gate: string): string {
+  return `the leader judges it: flowryn gate pass ${task} --gate-id ${gate}, or flowryn gate changes ${task}`;
+}
+
+/** `next`: the parked item's next step, when it is not the user's `flowryn approve`. */
+export type GateVerdict = { action: "pass" } | { action: "park"; why: string; next?: string } | { action: "skip"; why: string };
 
 /** What autonomy does with an open review gate whose questions are answered. Pure apart from the pinned files' digests. */
 export function autonomyGateVerdict(run: RunWithPolicy, gate: GateRow, facts: GateFacts): GateVerdict {
   if (!facts.current) return { action: "skip", why: "its run started before unattended mode existed" };
+  // Judgement is needed either way: the daemon never passes it.
+  if (facts.usersDesign && facts.leaderJudges) return { action: "park", why: USERS_DESIGN_AWAY_WHY, next: leaderJudgesNext(run.task_id, gate.id) };
   if (facts.usersDesign) return { action: "park", why: USERS_DESIGN_WHY };
   if (!facts.briefOk) return { action: "park", why: "its task was dispatched without a full brief" };
   if (!gate.review_url && !gate.page_path) return { action: "park", why: "the review has no page" };
@@ -173,16 +186,26 @@ export interface AutonomyOutcome {
   merges: string[];
 }
 
-const EMPTY: AutonomyOutcome = { steered: [], passed: [], parked: [], merges: [] };
-
 function parkedGateKey(gate: string): string {
   return `autonomy_parked:${gate}`;
 }
 
+/** The parked mark names the grant, and whether the leader was told to judge the gate (leaderAwayGrant). */
+const LEADER_JUDGES_MARK = " leader";
+
+function parkedForLeader(mark: string): boolean {
+  return mark.endsWith(LEADER_JUDGES_MARK);
+}
+
+/** Resolve the open items a gate's own park opened, so a re-park replaces its next step. */
+function resolveGateParkItems(db: Db, runId: string, gateId: string, now: number): void {
+  resolveParkItems(db, openParkItems(db, runId).filter((i) => i.gate === gateId).map((i) => i.id), "daemon", now);
+}
+
 /** Open the task's morning item and hold it once. Call inside a transaction. */
-function park(db: Db, row: AutonomyRow, run: RunWithPolicy, what: { decision?: DecisionRow; gate?: GateRow }, why: string, klass: string | null, now: number): void {
+function park(db: Db, row: AutonomyRow, run: RunWithPolicy, what: { decision?: DecisionRow; gate?: GateRow; next?: string }, why: string, klass: string | null, now: number): void {
   const ref = what.decision?.id ?? what.gate?.id ?? run.id;
-  const event = appendEvent(db, { source: "daemon", kind: "autonomy.parked", runId: run.id, taskId: run.task_id, payload: { autonomy: row.id, ...(what.decision ? { decision: what.decision.id } : {}), ...(what.gate ? { gate: what.gate.id } : {}), class: klass, why: sanitizeLine(why, 200) }, ts: now });
+  const event = appendEvent(db, { source: "daemon", kind: "autonomy.parked", runId: run.id, taskId: run.task_id, payload: { autonomy: row.id, ...(what.decision ? { decision: what.decision.id } : {}), ...(what.gate ? { gate: what.gate.id } : {}), ...(what.next ? { leader: true } : {}), class: klass, why: sanitizeLine(why, 200) }, ts: now });
   if (what.decision) {
     const d = what.decision;
     db.query("UPDATE decisions SET autonomy_state = 'parked', autonomy_id = ?2 WHERE id = ?1").run(d.id, row.id);
@@ -192,10 +215,16 @@ function park(db: Db, row: AutonomyRow, run: RunWithPolicy, what: { decision?: D
       recordIntent(db, { file: "backlog", verb: "hold", taskId: run.task_id, positional: [run.task_id], flags: { reason: holdReason(`autonomy parked on ${d.id}`), kind: "captain" }, now });
     }
   }
-  if (what.gate) setMeta(db, parkedGateKey(what.gate.id), row.id);
-  if (!findOpenRunItem(db, "autonomy_parked", run.id)) {
-    const next = what.decision ? `flowryn decide ${what.decision.id} <choice> --by captain` : `flowryn approve ${run.task_id} --gate ${what.gate?.stage ?? ""}`.trim();
-    openItem(db, { kind: "autonomy_parked", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `Parked under unattended mode: ${sanitizeLine(taskTitle(db, run.task_id), 60)} (${run.task_id}) on ${ref}: ${sanitizeLine(why, 120)}; ${next}`, now });
+  if (what.gate) {
+    resolveGateParkItems(db, run.id, what.gate.id, now);
+    setMeta(db, parkedGateKey(what.gate.id), what.next ? `${row.id}${LEADER_JUDGES_MARK}` : row.id);
+  }
+  // A gate's step always gets its own item, even beside another park of the run.
+  if (what.gate || !findOpenRunItem(db, "autonomy_parked", run.id)) {
+    const next = what.next ?? (what.decision ? `flowryn decide ${what.decision.id} <choice> --by captain` : `flowryn approve ${run.task_id} --gate ${what.gate?.stage ?? ""}`.trim());
+    // The leader's own next step leads, so the item's short line never cuts it off.
+    const said = what.next ? `${next}; ${sanitizeLine(why, 120)}` : `${sanitizeLine(why, 120)}; ${next}`;
+    openItem(db, { kind: "autonomy_parked", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `Parked under unattended mode: ${sanitizeLine(taskTitle(db, run.task_id), 60)} (${run.task_id}) on ${ref}: ${said}`, now });
   }
 }
 
@@ -226,21 +255,22 @@ interface GateCandidate {
   head: string;
 }
 
-/** Open review gates of covered live runs, not held by the leader, whose questions are all answered and that were not parked. */
-function gateCandidates(db: Db, now: number): { gate: GateRow; run: RunWithPolicy }[] {
+/** Open review gates of covered live runs, not held by the leader, whose questions are all answered and that were not parked (or were parked for the user before the leader came to judge them). */
+function gateCandidates(db: Db, config: FlowrynConfig, now: number): { gate: GateRow; run: RunWithPolicy }[] {
   const gates = db.query("SELECT g.* FROM gates g WHERE g.kind = 'review' AND g.state = 'open' ORDER BY g.id").all() as GateRow[];
   const out: { gate: GateRow; run: RunWithPolicy }[] = [];
   for (const gate of gates) {
     const run = getRunWithPolicy(db, gate.run_id);
     if (!run || isTerminal(run.state) || isHeld(run) || !autonomyForRun(db, run, now)) continue;
-    if (getMeta(db, parkedGateKey(gate.id))) continue;
+    const parked = getMeta(db, parkedGateKey(gate.id));
+    if (parked && (parkedForLeader(parked) || leaderAwayGrant(db, config, run, gate, now) === null)) continue;
     if (db.query("SELECT 1 FROM decisions WHERE gate_id = ?1 AND state = 'open'").get(gate.id)) continue;
     out.push({ gate, run });
   }
   return out;
 }
 
-function gateFacts(db: Db, config: FlowrynConfig, run: RunWithPolicy, gate: GateRow): GateFacts {
+function gateFacts(db: Db, config: FlowrynConfig, run: RunWithPolicy, gate: GateRow, now: number): GateFacts {
   const phase = db.query("SELECT 1 FROM plan_phases WHERE task_id = ?1").get(run.task_id) !== null;
   const body = dispatchedBody(db, run.id);
   return {
@@ -248,6 +278,7 @@ function gateFacts(db: Db, config: FlowrynConfig, run: RunWithPolicy, gate: Gate
     current: startedUnderAutonomy(db, run.started_at),
     designStage: stageSkill(db, run, gate.stage) === DESIGN_SKILL,
     usersDesign: designGateIsUsers(db, config, run, gate),
+    leaderJudges: leaderAwayGrant(db, config, run, gate, now) !== null,
   };
 }
 
@@ -259,10 +290,10 @@ function passGates(db: Db, config: FlowrynConfig, row: AutonomyRow, heads: GateC
     // Held while its head was read: it waits for the release, unparked.
     if (!run || !gate || gate.id !== c.gate || isHeld(run) || !autonomyForRun(db, run, now)) continue;
     if (db.query("SELECT 1 FROM decisions WHERE gate_id = ?1 AND state = 'open'").get(gate.id)) continue;
-    const verdict = autonomyGateVerdict(run, gate, gateFacts(db, config, run, gate));
+    const verdict = autonomyGateVerdict(run, gate, gateFacts(db, config, run, gate, now));
     if (verdict.action === "skip") continue;
     if (verdict.action === "park") {
-      park(db, row, run, { gate }, verdict.why, null, now);
+      park(db, row, run, { gate, next: verdict.next }, verdict.why, null, now);
       out.parked.push(gate.id);
       continue;
     }
@@ -338,17 +369,37 @@ async function readNoCi(db: Db, git: GitRunner, projects: string[], now: number)
 }
 
 /**
- * One pass. Returns at once, with one read, while no grant is live. The git reads (each
+ * Hand back to the user each open gate parked for the leader that the leader no longer judges
+ * (`back`, the grant's end, an away ended): it is parked again under its grant with the user's
+ * step. Runs with or without a live grant. Call inside a transaction.
+ */
+function returnLeaderParks(db: Db, config: FlowrynConfig, now: number, out: AutonomyOutcome): void {
+  const marks = db
+    .query("SELECT g.*, m.value AS mark FROM gates g JOIN meta m ON m.key = 'autonomy_parked:' || g.id WHERE g.state = 'open' AND m.value LIKE ?1 ORDER BY g.id")
+    .all(`%${LEADER_JUDGES_MARK}`) as (GateRow & { mark: string })[];
+  for (const { mark, ...gate } of marks) {
+    const run = getRunWithPolicy(db, gate.run_id);
+    const grant = getAutonomy(db, mark.slice(0, -LEADER_JUDGES_MARK.length));
+    if (!run || isTerminal(run.state) || !grant || leaderAwayGrant(db, config, run, gate, now)) continue;
+    park(db, grant, run, { gate }, USERS_DESIGN_WHY, null, now);
+    out.parked.push(gate.id);
+  }
+}
+
+/**
+ * One pass. Returns at once, with two reads, while no grant is live (after handing leader parks back). The git reads (each
  * gate's worktree head, each project's no_ci) happen before the one transaction, which
  * checks again everything they were read for.
  */
 export async function autonomyPass(deps: AutonomyPassDeps): Promise<AutonomyOutcome> {
   const { db } = deps;
+  const returned: AutonomyOutcome = { steered: [], passed: [], parked: [], merges: [] };
+  tx(db, () => returnLeaderParks(db, deps.config(), deps.now(), returned));
   const live = liveAutonomy(db, deps.now());
-  if (!live) return EMPTY;
+  if (!live) return returned;
   const noCi = await readNoCi(db, deps.git, projectsOf(live), deps.now());
   const heads: GateCandidate[] = [];
-  for (const { gate, run } of gateCandidates(db, deps.now())) {
+  for (const { gate, run } of gateCandidates(db, deps.config(), deps.now())) {
     const head = await deps.git(["rev-parse", "HEAD"], run.worktree_path).catch(() => null);
     if (!head || head.code !== 0) {
       deps.log(`autonomy: cannot read ${run.task_id}'s head; gate ${gate.id} waits`);
@@ -359,8 +410,8 @@ export async function autonomyPass(deps: AutonomyPassDeps): Promise<AutonomyOutc
   const now = deps.now();
   return tx(db, () => {
     const row = liveAutonomy(db, now);
-    if (!row || row.id !== live.id) return EMPTY;
-    const out: AutonomyOutcome = { steered: [], passed: [], parked: [], merges: [] };
+    if (!row || row.id !== live.id) return returned;
+    const out: AutonomyOutcome = { ...returned, parked: [...returned.parked] };
     passQuestions(db, row, deps.decisions(), noCi, now, out);
     const config = deps.config();
     passGates(db, config, row, heads, now, out);

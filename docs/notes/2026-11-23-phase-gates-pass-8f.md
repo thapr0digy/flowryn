@@ -82,11 +82,11 @@ design_gate = "user"
 
 `"user"` keeps them for the user; `"review"` passes them as other review gates. Unset, a run whose workflow has a visual QA stage (`flowryn-visual-qa`, as `feature-ui`) keeps them for the user and any other passes as before (docs/notes/2026-11-28-phase-tuned-defaults-5w.md). Any other value is `config_invalid`. The setting is read on its own (`designGateSetting`, `src/verify/config.ts`), so a mistake elsewhere in the project's table never turns it off, and an unreadable value falls back to the default.
 
-With it set, a review gate on a design stage (stage skill `flowryn-design`) passes only on a channel that carries the user's word: Approve on the review page, the user's answer to a chat question, `flowryn gate pass` after Claude's prompt (or Pi's confirm), or `flowryn approve --gate`. The rule sits in `recordGatePass` (`src/policy/gates.ts`), which every gate pass goes through. Its argument type makes a pass without the user's word (unattended mode, the validator, evidence) bring the config, so the setting is always read. A pass of that kind with no config is refused. The leader never passes a gate alone either way. QA gates and other stages are unchanged.
+With it set, a review gate on a design stage (stage skill `flowryn-design`) passes only on a channel that carries the user's word: Approve on the review page, the user's answer to a chat question, `flowryn gate pass` after Claude's prompt (or Pi's confirm), or `flowryn approve --gate`. The rule sits in `recordGatePass` (`src/policy/gates.ts`), which every gate pass goes through. Its argument type makes a pass without the user's word (unattended mode, the validator, evidence) bring the config, so the setting is always read. A pass of that kind with no config is refused. The leader never passes a gate alone either way, except while the user is away (below). QA gates and other stages are unchanged.
 
 The daemon's passes leave such a gate open rather than tripping over the refusal:
 
-- **Unattended mode** parks it at once (`autonomy.parked`, with the parked task's morning item). The item tells the leader to show the user the page, as a private artifact while the user is away (the existing away rule), and says only the user passes it.
+- **Unattended mode** parks it at once (`autonomy.parked`, with the parked task's morning item). With away off, the item tells the leader to show the user the page and says only the user passes it. While the user is away, the leader judges it instead (below).
 - **`gate_pass = "evidence"`** treats it like a stage it does not judge. No round runs, no event is written, and the gate waits. QA gates still pass on evidence.
 - **The away validator** starts no round on it, so it costs nothing and cannot send the design back unseen.
 
@@ -95,7 +95,24 @@ Choices:
 - **A new key, not a third `gate_pass` value.** `gate_pass` covers design and QA together. The user asked only about designs, and a project may want both evidence-passed QA and user-kept designs.
 - **One check, at the choke point.** The three passes also skip the gate, but only to avoid a wasted round and a misleading reason. The refusal in `recordGatePass` holds even if a pass forgets to skip.
 
+## While the user is away
+
+Task while-the-user-jh. On 2026-12-01 two Signal design reviews sat for hours because the parked item said "only they pass it". The user said: "I said not to wait for me im away and you should work autonomously. Why are you waiting on me". It was the fourth time they said so (2026-11-20, 11-23, 11-29).
+
+`leaderAwayGrant` (`src/policy/gates.ts`) is the one rule. It returns the grant when an away the user started is on (`userStartedAway`: their terminal or chat answer, never the leader's own `away` or automatic away), an autonomy grant in force covers the run (`autonomyForRun`), and the gate is a design review the user keeps (`designGateIsUsers`). Three places read it:
+
+- **The parked item.** Unattended mode still parks the gate, because judgement is needed and the daemon never passes it. The item now leads with the leader's step: `the leader judges it: flowryn gate pass <task> --gate-id g<N>, or flowryn gate changes <task>`. Its reason is `USERS_DESIGN_AWAY_WHY`: judge the design after a second pass, and publish the page as a private artifact for the record. It never says only the user passes it. That park's event carries `leader: true`, and the item wakes an idle leader as an action item (`LEADER_WAKE_SQL` in `src/attention/items.ts`), though other parks stay the user's and wake nobody. The park mark (meta `autonomy_parked:g<N>`) records whether the leader was told to judge it, so a gate parked before the user left is parked again when the away starts, and handed back to the user once the leader no longer judges it (`flowryn back`, which ends the grant too, the grant's expiry, or the away's end; this runs on every unattended-mode tick, grant or not): its old item is resolved and the new one carries the right step. A gate's item (the leader's or the user's) opens even when the run already has a parked question's item. A run that ended (cancelled, failed) is never handed back. When its gate or question closes, that item is resolved while another park item of the run stays open (`settleAutonomyParked`), so a passed gate's item never outlives the pass. The return brief's Parked group lists each gate once (its latest park) and says what became of it: the leader passed it, passed since, sent back since, or the user's `flowryn approve` while it is still open.
+- **`flowryn gate pass` from the leader session.** With no chat-answer grant and no Pi confirm key, the pass records an approval on channel `autonomous`. The actor is `standing approval u<N> (…), judged by leader L<N>`. It also writes an `autonomy.gate_passed` event with `by: leader`, which the return brief lists as "passed by the leader". `recordGatePass` checks again, in its own transaction, that the grant the approval names (`leaderAway`) is still the one in force. It is never recorded as the user's: nothing writes `answered_by = captain` or a human channel. If the leader brings the user's own word (a chat answer, Pi's key), that word is recorded as before.
+- **The Claude leader's PreToolUse hook.** It does not ask the user about that `gate pass` and records no attempt, so no prompt waits for a user who is away. The leader's settings carry no static `Bash(flowryn gate pass *)` ask rule, which would prompt anyway (M0 c08). As with merges, the hook asks for every other gate pass, and the verb refuses one with no attempt the hook recorded.
+
+The pass is refused, and nothing is recorded, with away off or started by the leader itself, past the grant's end, after `flowryn back` (which ends the grant), for a worker token, or for a reader session. With away off everything is as before. The leader skill's Review gates bullet says the same in short.
+
+Limit: the Pi leader's `flowryn_gate_pass` tool still asks for its confirm, and its shell may not run `gate pass`. Only the Claude leader passes these gates without a prompt.
+
 ## Tests
+
+`test/unit/design-gate-user.test.ts` ("while the user is away …") covers the parked item's wording and command, the leader's park waking the leader (the user's never does), its rewrite when the away starts after the park and ends again, the leader's pass and its record, the hook not asking (and asking again after `back`), each refusal, and a forged `leaderAway` refused at `recordGatePass`. `test/unit/autonomy.test.ts` covers the verdict with and without away. `test/integration/design-gate-away.test.ts` runs it through the real leader settings and hooks: prompted with away off, unprompted while away.
+
 
 `test/unit/evidence-gate.test.ts` covers:
 

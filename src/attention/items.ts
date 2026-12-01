@@ -209,7 +209,8 @@ export const RELAY_KINDS: readonly ItemKind[] = ["worker_report", "restart_dropp
  * leader's (act on it, or relay it to you); `question`, a question the leader
  * puts to you (QUESTION_KINDS, their own batch); `user`, yours alone and on
  * purpose not now (unattended mode parked it for your morning brief), so it
- * never wakes the leader; `info`, nobody's. Every
+ * never wakes the leader, except a park whose step is the leader's
+ * (LEADER_WAKE_SQL); `info`, nobody's. Every
  * `act` and `question` item wakes an idle leader session, whether or not you
  * were recently active, with no hourly cap: a P0 at once (p0Candidate), the
  * rest batched (followUpBatch, questionBatch in router.ts). Each item wakes a
@@ -314,6 +315,12 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
  */
 export const LEADER_WAKE_KINDS: readonly ItemKind[] = (Object.keys(LEADER_ROUTE) as ItemKind[]).filter((k) => LEADER_ROUTE[k] === "act" && LANE_TABLE[k].lane === "P1");
 
+/** A park whose next step is the leader's own (its event says `leader`: a user-kept design review it judges while the user is away) wakes it, though its kind is the user's. */
+const LEADER_JUDGES_PARK_SQL = `(i.kind = 'autonomy_parked' AND EXISTS (SELECT 1 FROM events we WHERE we.seq = i.event_seq AND json_extract(we.payload, '$.leader') = 1))`;
+
+/** The kinds a follow-up wake can carry: LEADER_WAKE_KINDS, and a park the leader judges. */
+export const FOLLOW_UP_KINDS: readonly ItemKind[] = [...LEADER_WAKE_KINDS, "autonomy_parked"];
+
 /** A live auto-merge or landing-queue entry is merging the item's run: the daemon is acting, so its pr_ready wakes nobody. */
 const DAEMON_MERGING_SQL = `(EXISTS (SELECT 1 FROM auto_merges wa WHERE wa.run_id = i.run_id AND wa.state IN ('queued','verifying','waiting_checks','merging'))
     OR EXISTS (SELECT 1 FROM landing_queue wl WHERE wl.run_id = i.run_id AND wl.state IN ('waiting','landing')))`;
@@ -321,12 +328,13 @@ const DAEMON_MERGING_SQL = `(EXISTS (SELECT 1 FROM auto_merges wa WHERE wa.run_i
 /**
  * SQL for "item `i` wakes the leader in a batch": a LEADER_WAKE_KINDS item,
  * where a pr_ready counts only while no auto-merge or landing queue is
- * working on its run (a held one wakes it as auto_merge_held). A pr_ready is
- * never sensitive work, which opens sensitive_action_waiting instead.
+ * working on its run (a held one wakes it as auto_merge_held), or a park the
+ * leader judges. A pr_ready is never sensitive work, which opens
+ * sensitive_action_waiting instead.
  */
 export const LEADER_WAKE_SQL = `(i.kind IN (${LEADER_WAKE_KINDS.filter((k) => k !== "pr_ready")
   .map((k) => `'${k}'`)
-  .join(", ")}) OR (i.kind = 'pr_ready' AND NOT ${DAEMON_MERGING_SQL}))`;
+  .join(", ")}) OR (i.kind = 'pr_ready' AND NOT ${DAEMON_MERGING_SQL}) OR ${LEADER_JUDGES_PARK_SQL})`;
 
 /**
  * The follow-ups that top their lane in a digest: what you did outside the
@@ -430,9 +438,37 @@ export function resolveDecisionItems(db: Db, decisionId: string, resolvedBy: str
   return changes;
 }
 
-/** Resolve a run's unattended-mode park item once none of its questions or review gates is still parked and open. */
+/** A run's open unattended-mode park items, with the gate or question each was opened for and whether that one is still open. */
+export function openParkItems(db: Db, runId: string): { id: string; gate: string | null; decision: string | null; settled: boolean }[] {
+  const rows = db
+    .query(
+      `SELECT i.id, json_extract(e.payload, '$.gate') AS gate, json_extract(e.payload, '$.decision') AS decision,
+         COALESCE(g.state <> 'open', d.state <> 'open', 0) AS settled
+       FROM items i JOIN events e ON e.seq = i.event_seq
+       LEFT JOIN gates g ON g.id = json_extract(e.payload, '$.gate')
+       LEFT JOIN decisions d ON d.id = json_extract(e.payload, '$.decision')
+       WHERE i.kind = 'autonomy_parked' AND i.run_id = ?1 AND i.state IN ('open','presented') ORDER BY i.opened_at, i.id`,
+    )
+    .all(runId) as { id: string; gate: string | null; decision: string | null; settled: number }[];
+  return rows.map((r) => ({ ...r, settled: r.settled === 1 }));
+}
+
+/** Resolve park items by id, and close the wait explanations they carried. */
+export function resolveParkItems(db: Db, ids: readonly string[], resolvedBy: string, now: number): void {
+  for (const id of ids) resolveItem(db, id, resolvedBy, now);
+  closeItemExplanations(db, ids, resolvedBy, now);
+}
+
+/**
+ * Settle a run's unattended-mode park items: one whose gate or question is closed goes while another
+ * item stays open (a lone item also stands for a later park that opened none), and all go once none of
+ * its questions or review gates is still parked and open.
+ */
 export function settleAutonomyParked(db: Db, runId: string, resolvedBy: string, now = Date.now()): void {
-  if (!findOpenRunItem(db, "autonomy_parked", runId)) return;
+  const items = openParkItems(db, runId);
+  if (items.length === 0) return;
+  const settled = items.filter((i) => i.settled).map((i) => i.id);
+  resolveParkItems(db, settled.length === items.length ? settled.slice(1) : settled, resolvedBy, now);
   const question = db.query("SELECT 1 FROM decisions WHERE run_id = ?1 AND state = 'open' AND autonomy_state = 'parked'").get(runId);
   const gate = db.query("SELECT 1 FROM gates g JOIN meta m ON m.key = 'autonomy_parked:' || g.id WHERE g.run_id = ?1 AND g.state = 'open'").get(runId);
   if (!question && !gate) resolveRunItems(db, runId, ["autonomy_parked"], resolvedBy, now);

@@ -27,7 +27,7 @@ The user often answers from their phone over /remote-control, where a Claude per
    - a decision: answered by captain, via `claude-chat`;
    - a gate pass or a merge: an approvals row with the new channel `claude-chat` and an actor naming the grant;
    - gate changes and a divergence: the grant is named as who settled it.
-5. The same commands, run directly, use a matching live grant and refuse a grant for another choice of the same item (`grant_mismatch`). A plain `flowryn merge <task>` that a live grant covers at its current head is not prompted (`chatGrantedMerge` in `src/leader/hooks.ts`). `decide --by captain` and `gate pass` still prompt from their static ask rules: a hook "allow" does not override an ask rule (c15). That is why grants go through `grant use`, which no ask rule matches.
+5. The same commands, run directly, use a matching live grant and refuse a grant for another choice of the same item (`grant_mismatch`). A plain `flowryn merge <task>` that a live grant covers at its current head is not prompted (`chatGrantedMerge` in `src/leader/hooks.ts`). `decide --by captain` still prompts from its static ask rule: a hook "allow" does not override an ask rule (c15). (`gate pass` lost its static ask rule; its hook prompts instead: docs/notes/2026-11-23-phase-gates-pass-8f.md.) That is why grants go through `grant use`, which no ask rule matches.
 
 Audit: every step is an event: `chat.question_asked`, `chat.question_denied`, `chat.answer_ignored`, `grant.recorded`, `grant.declined`, `grant.refused`, `grant.verified`, `grant.used` and `grant.voided`. `flowryn show <item>` lists its grants (a decision, a divergence, a task for its gates and merges, `g<N>` as its task), and `flowryn show c<N>` shows one grant in full.
 

@@ -3,7 +3,7 @@ import type { HandlerCtx, HandlerResult } from "../api/verbs.ts";
 import { awaySuggestion, endAutoAway, expireAway, getAway, takePendingBrief } from "../attention/away.ts";
 import { composeBriefing, composeReturnBrief, readOnlyBanner } from "../attention/briefing.ts";
 import { acceptOffer, carry, confirmTurn, loseCarried, offer, releaseOffer, startedTurnsLastHour, type PresentationPath } from "../attention/presentations.ts";
-import { LEADER_WAKE_KINDS, QUESTION_KINDS, RELAY_KINDS, type ItemKind } from "../attention/items.ts";
+import { FOLLOW_UP_KINDS, QUESTION_KINDS, RELAY_KINDS, type ItemKind } from "../attention/items.ts";
 import {
   composeDigest,
   digestCandidates,
@@ -37,7 +37,8 @@ import { decisionRef } from "../lifecycle/decision-verbs.ts";
 import { captainAnswerable, DEADLINE_VIA, getDecision, isRuleAnswer, LEADER_AWAY_VIA, VALIDATOR_VIA } from "../lifecycle/decisions.ts";
 import { awayProjects } from "../policy/autonomy.ts";
 import { approvalRef, deliveredOf, prEvidence } from "../lifecycle/delivery.ts";
-import { findRun, taskTitle } from "../lifecycle/runs.ts";
+import { findRun, getRunWithPolicy, taskTitle } from "../lifecycle/runs.ts";
+import { leaderAwayGrant } from "../policy/gates.ts";
 import { openGate } from "../lifecycle/stages.ts";
 import { pendingPlanLine } from "../lifecycle/plans.ts";
 import { gateQuestionsLine } from "../lifecycle/gate-questions.ts";
@@ -217,7 +218,7 @@ function pushMode(s: LeaderSessionRow, now: number, away: boolean): PushMode | n
   return s.harness === "pi" ? "trigger" : "waiter";
 }
 
-/** What a push carries: one P0, a batch of the leader's action items (LEADER_WAKE_KINDS), or a batch of worker questions. */
+/** What a push carries: one P0, a batch of the leader's action items (LEADER_WAKE_SQL), or a batch of worker questions. */
 export type PushKind = "p0" | "follow_up" | "questions";
 
 export interface Push {
@@ -528,7 +529,7 @@ export function prompt(ctx: HandlerCtx, input: LeaderHookInput, deadline: number
       if (woken.length > 0) lines.push(questionsText(woken, 0, awayProjects(ctx.db, now, visibleTo(ctx, s))));
     }
     if (isFollowUpWake(input.prompt)) {
-      const woken = wokenItems(ctx.db, s.session_id, turn, LEADER_WAKE_KINDS);
+      const woken = wokenItems(ctx.db, s.session_id, turn, FOLLOW_UP_KINDS);
       if (woken.length > 0) lines.push(followUpText(woken));
     }
     if (!isWakePrompt(input.prompt) && !notice) lines.push(...awayLines(ctx, s, now));
@@ -844,6 +845,14 @@ function chatGrantedMerge(ctx: HandlerCtx, session: string, ref: string, now: nu
   );
 }
 
+/** The task's open review gate is a design review the leader judges while the user is away (leaderAwayGrant): no prompt and no attempt. */
+function leaderAwayGate(ctx: HandlerCtx, ref: string, now: number): boolean {
+  const found = findRun(ctx.db, ref);
+  const run = found ? getRunWithPolicy(ctx.db, found.id) : null;
+  const gate = run ? openGate(ctx.db, run.id, "review") : null;
+  return run !== null && gate !== null && leaderAwayGrant(ctx.db, ctx.config(), run, gate, now) !== null;
+}
+
 /** A yolo, non-sensitive merge: no prompt and no attempt, so the merge gate records yolo. */
 function routineMerge(ctx: HandlerCtx, ref: string): boolean {
   const run = findRun(ctx.db, ref);
@@ -908,6 +917,8 @@ export function preToolUse(ctx: HandlerCtx, input: LeaderHookInput, denied: Tool
     // Your chat answer already covers this exact merge (its head included): no prompt and no
     // attempt; the merge gate uses the grant, after checking it against Claude's transcript.
     if (g.action === "merge" && !waiverAsked && chatGrantedMerge(ctx, s.session_id, g.task, now)) continue;
+    // The user is away under unattended mode and keeps this design review: the leader judges it, so nobody is asked.
+    if (g.action === "gate" && leaderAwayGate(ctx, g.task, now)) continue;
     const facts = promptFacts(ctx, g, command);
     // Refusal by construction: a line naming more than one captain decide, or a waiver whose check
     // cannot be read exactly, is gated and prompted, but no attempt is ever recorded for it, so the
