@@ -38,9 +38,10 @@ async function ship(e: ShipEnv, title: string, answer: string, opts: { file?: st
   const file = opts.file ?? "sensitive.txt";
   const steps = [`FAKE: commit ${file} ${file}`, "FAKE: push", `FAKE: pr ${e.github.apiUrl} acme/web`, "FAKE: deliver-pr", ...(opts.after ?? []), ...(opts.idle ? [] : ["FAKE: sleep 120000"])];
   const body = [title, `ASK: reply ${answer}`, ...steps].join("\n");
-  const dispatched = await e.fleet.json(["dispatch", "web", "--kind", "ship", "--harness", "claude", "--sensitive", "--body-file", "-"], { stdin: body });
-  if (dispatched.code !== 0) throw new Error(`dispatch: ${JSON.stringify(dispatched.reply)}`);
-  return dispatched.reply.data as { task: string; run: string };
+  // On a yolo project only you, at your terminal, mark a task sensitive.
+  const dispatched = await e.call("dispatch", { project: "web", kind: "ship", harness: "claude", sensitive: true, body });
+  if (!dispatched.ok) throw new Error(`dispatch: ${JSON.stringify(dispatched)}`);
+  return dispatched.data as { task: string; run: string };
 }
 
 /** Delivered and its auto-verify passed at the delivered head: what every case starts from. */

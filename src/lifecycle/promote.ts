@@ -13,7 +13,7 @@ import { releaseLeases } from "../sched/pools.ts";
 import { sanitizeBlock } from "../util/sanitize.ts";
 import { runAccount, type Account } from "../config/accounts.ts";
 import type { FlowrynConfig } from "../config/config.ts";
-import { accountFor, checkStart, createRun, harnessFlag, pinsFor, startDepsOf } from "./dispatch.ts";
+import { accountFor, checkSensitive, checkStart, createRun, harnessFlag, pinsFor, startDepsOf } from "./dispatch.ts";
 import { EFFORT_CHOICES, type ModelPins } from "../config/model-choice.ts";
 import { dispatchedTask, reportDirFor } from "./launcher.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
@@ -179,7 +179,7 @@ const promote: VerbSpec = {
     harness: { type: "string", help: "a scout whose run is over: the new run's harness (default: the scout's)", placeholder: "harness", values: HARNESS_IDS },
     model: { type: "string", help: "the ship's model (default: a live scout's own choice, else the workflow's, the account's, the harness's)", placeholder: "model" },
     effort: { type: "string", help: "the ship's effort (default as for --model)", placeholder: "level", values: EFFORT_CHOICES },
-    sensitive: { type: "boolean", help: "security-relevant: merges need a human record even under yolo" },
+    sensitive: { type: "boolean", help: "security-relevant: merges need a human record even under yolo (on a yolo project, yours at your terminal only)" },
   },
   kind: "mutation",
   roles: ["leader", "human"],
@@ -193,6 +193,7 @@ const promote: VerbSpec = {
     }
     const run = scoutRun(ctx.db, target);
     const project = projectOf(ctx.db, run);
+    checkSensitive(ctx.caller, args, project);
     workflowFor(ctx.config(), stringArg(args, "workflow") ?? project.workflow, "ship");
     if (run.state === "landed" || run.state === "ready") {
       throw new FlowrynError("not_ready", `${run.task_id}'s report landed and its worktree is being cleaned up; promote it once it is cleaned`, `flowryn show ${run.task_id}`);
