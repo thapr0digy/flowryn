@@ -99,13 +99,13 @@ Choices:
 
 Task while-the-user-jh. On 2026-12-01 two Signal design reviews sat for hours because the parked item said "only they pass it". The user said: "I said not to wait for me im away and you should work autonomously. Why are you waiting on me". It was the fourth time they said so (2026-11-20, 11-23, 11-29).
 
-`leaderAwayGrant` (`src/policy/gates.ts`) is the one rule. It returns the grant when an away is on (`getAway`, whoever started it), an autonomy grant in force covers the run (`autonomyForRun`), and the gate is a design review the user keeps (`designGateIsUsers`). Three places read it:
+`leaderAwayGrant` (`src/policy/gates.ts`) is the one rule. It returns the grant when an away the user started is on (`userStartedAway`: their terminal or chat answer, never the leader's own `away` or automatic away), an autonomy grant in force covers the run (`autonomyForRun`), and the gate is a design review the user keeps (`designGateIsUsers`). Three places read it:
 
 - **The parked item.** Unattended mode still parks the gate, because judgement is needed and the daemon never passes it. The item now leads with the leader's step: `the leader judges it: flowryn gate pass <task> --gate-id g<N>, or flowryn gate changes <task>`. Its reason is `USERS_DESIGN_AWAY_WHY`: judge the design after a second pass, and publish the page as a private artifact for the record. It never says only the user passes it.
 - **`flowryn gate pass` from the leader session.** With no chat-answer grant and no Pi confirm key, the pass records an approval on channel `autonomous`. The actor is `standing approval u<N> (…), judged by leader L<N>`. It also writes an `autonomy.gate_passed` event with `by: leader`, which the return brief lists as "passed by the leader". `recordGatePass` checks again, in its own transaction, that the grant the approval names (`leaderAway`) is still the one in force. It is never recorded as the user's: nothing writes `answered_by = captain` or a human channel. If the leader brings the user's own word (a chat answer, Pi's key), that word is recorded as before.
 - **The Claude leader's PreToolUse hook.** It does not ask the user about that `gate pass` and records no attempt, so no prompt waits for a user who is away.
 
-The pass is refused, and nothing is recorded, with away off, past the grant's end, after `flowryn back` (which ends the grant), for a worker token, or for a reader session. With away off everything is as before. The leader skill's Review gates bullet says the same in short.
+The pass is refused, and nothing is recorded, with away off or started by the leader itself, past the grant's end, after `flowryn back` (which ends the grant), for a worker token, or for a reader session. With away off everything is as before. The leader skill's Review gates bullet says the same in short.
 
 Limit: the Pi leader's `flowryn_gate_pass` tool still asks for its confirm, and its shell may not run `gate pass`. Only the Claude leader passes these gates without a prompt.
 

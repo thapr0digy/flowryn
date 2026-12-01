@@ -230,12 +230,12 @@ describe("the daemon's passes leave a user-kept design review open", () => {
 describe("while the user is away, a user-kept design review is the leader's to decide (docs/notes/2026-11-23-phase-gates-pass-8f.md)", () => {
   const verb = GATE_VERBS.find((v) => v.name === "gate pass")!;
   /** A live grant on web (the run started after the autonomy migration), and, unless `away` is false, an away the user started. */
-  function covered(opts: { away?: boolean; expiresIn?: number } = {}): void {
+  function covered(opts: { away?: boolean; awayBy?: string; expiresIn?: number } = {}): void {
     setup(USERS);
     tx(db, () => {
       db.query("UPDATE schema_migrations SET applied_at = 0 WHERE name = 'autonomy'").run();
       db.query("INSERT INTO autonomy_grants (id, channel, actor, projects, terms_hash, started_at, expires_at) VALUES ('u1', 'cli-tty', 'you', '[\"web\"]', 'h', 0, ?1)").run(Date.now() + (opts.expiresIn ?? 8 * HOUR));
-      if (opts.away !== false) startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: "human", now: Date.now() - HOUR });
+      if (opts.away !== false) startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: opts.awayBy ?? "human", now: Date.now() - HOUR });
     });
   }
   const leader = () => tx(db, () => openSession(db, { harness: "claude", pane: "w1:p1", cwd: null, now: Date.now() })).session;
@@ -283,7 +283,7 @@ describe("while the user is away, a user-kept design review is the leader's to d
     expect(preToolUse(ctxAs({ role: "leader", session }), { ...input, tool_use_id: "t2" }).data).toMatchObject({ permission: "ask" });
   });
 
-  test("refused, with nothing recorded, without the away, past the grant's end, after back, or for a worker or reader", () => {
+  test("refused, with nothing recorded, without the away, under the leader's own or an automatic away, past the grant's end, after back, or for a worker or reader", () => {
     const refusedFor = (caller: () => Record<string, unknown>) => {
       expect(thrown(() => passAs(caller())).code).toBe("approval_required");
       expect(approvals()).toBe(0);
@@ -292,6 +292,10 @@ describe("while the user is away, a user-kept design review is the leader's to d
       h.cleanup();
     };
     covered({ away: false });
+    refusedFor(() => ({ role: "leader", session: leader() }));
+    covered({ awayBy: "leader" });
+    refusedFor(() => ({ role: "leader", session: leader() }));
+    covered({ awayBy: "auto" });
     refusedFor(() => ({ role: "leader", session: leader() }));
     covered({ expiresIn: -HOUR });
     refusedFor(() => ({ role: "leader", session: leader() }));
