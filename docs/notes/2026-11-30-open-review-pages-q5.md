@@ -43,7 +43,7 @@ The user, 2026-12-01: "No not lavish, a Claude artifact since I'm away. Fix that
 - Allowed: `lavish-axi --no-open <page>` (or `LAVISH_AXI_NO_OPEN=1`), which only hosts it; every stage skill hosts its review page that way, and the opener above decides whether it opens. `poll`, `reply`, `end`, `stop`, `export`, `playbook`, `design` and the rest are untouched.
 - Away here is the away flag alone (`readAwayFlag`, one meta row of flowryn.db opened read-only), read only when the line opens a page. No ioreg probe in a hook: an idle or locked Mac does not refuse. An unreadable database counts as here (fail open: a convenience rule only adds refusals).
 - The flag is read in the hook process, so the refusal holds with the daemon down. Claude's static settings cannot read state, so the rule has no static layer (src/policy/static.ts).
-- The tool map's line now reads "Visuals for review: lavish-axi while the user is at the Mac; while they are away, a private claude.ai artifact.", and the leader skill says the same.
+- The tool map says "Visuals: lavish-axi; user away: a private claude.ai artifact." (its other lines shortened to keep the worker contract in its budget), and the leader skill says the same.
 
 ## Data
 

@@ -61,11 +61,11 @@ export interface ToolkitPaths {
 /** The fixed instruction block for workers and leaders, after [style] (scout section 2, L1). Fixed text, so the prompt cache holds. */
 export const TOOL_MAP = [
   "Tools (Flowryn blocks the other ways):",
-  "- GitHub: gh-axi (not gh, not curl api.github.com).",
-  "- Jira: jira-axi; for an option jira-axi lacks, acli jira. Browser: chrome-devtools-axi (a project's playwright test is fine).",
+  "- GitHub: gh-axi (not gh or curl api.github.com).",
+  "- Jira: jira-axi (acli jira for what it lacks). Browser: chrome-devtools-axi (a project's playwright test is fine).",
   "- SQLite reads: sqlite-axi. Git worktrees: treehouse.",
-  "- A project's backlog.md and todos.md: tasks-axi. Flowryn's own backlog: flowryn verbs.",
-  "- Visuals for review: lavish-axi while the user is at the Mac; while they are away, a private claude.ai artifact.",
+  "- backlog.md and todos.md: tasks-axi (Flowryn's own: flowryn verbs).",
+  "- Visuals: lavish-axi; user away: a private claude.ai artifact.",
 ].join("\n");
 
 /** What the hook read beyond the call itself: the paths a line's pushes carry, and whether `flowryn away` is on. */

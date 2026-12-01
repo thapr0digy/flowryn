@@ -379,8 +379,11 @@ describe("review-page rule: the daemon is a review page's one listener", () => {
   });
 });
 
+function away(command: string, over: Partial<ToolCall> = {}, userAway = true) {
+  return toolkitVerdict(call("Bash", { command }, over), PATHS, { userAway });
+}
+
 describe("rule: review-page-away: no Lavish page opens while the user is away", () => {
-  const away = (command: string, over: Partial<ToolCall> = {}, userAway = true) => toolkitVerdict(call("Bash", { command }, over), PATHS, { userAway });
 
   test("opening a page is refused for a worker and a leader (and its subagents), naming the artifact", () => {
     for (const role of ["worker", "leader"] as const) {
