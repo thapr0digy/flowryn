@@ -430,9 +430,37 @@ export function resolveDecisionItems(db: Db, decisionId: string, resolvedBy: str
   return changes;
 }
 
-/** Resolve a run's unattended-mode park item once none of its questions or review gates is still parked and open. */
+/** A run's open unattended-mode park items, with the gate or question each was opened for and whether that one is still open. */
+export function openParkItems(db: Db, runId: string): { id: string; gate: string | null; decision: string | null; settled: boolean }[] {
+  const rows = db
+    .query(
+      `SELECT i.id, json_extract(e.payload, '$.gate') AS gate, json_extract(e.payload, '$.decision') AS decision,
+         COALESCE(g.state <> 'open', d.state <> 'open', 0) AS settled
+       FROM items i JOIN events e ON e.seq = i.event_seq
+       LEFT JOIN gates g ON g.id = json_extract(e.payload, '$.gate')
+       LEFT JOIN decisions d ON d.id = json_extract(e.payload, '$.decision')
+       WHERE i.kind = 'autonomy_parked' AND i.run_id = ?1 AND i.state IN ('open','presented') ORDER BY i.opened_at, i.id`,
+    )
+    .all(runId) as { id: string; gate: string | null; decision: string | null; settled: number }[];
+  return rows.map((r) => ({ ...r, settled: r.settled === 1 }));
+}
+
+/** Resolve park items by id, and close the wait explanations they carried. */
+export function resolveParkItems(db: Db, ids: readonly string[], resolvedBy: string, now: number): void {
+  for (const id of ids) resolveItem(db, id, resolvedBy, now);
+  closeItemExplanations(db, ids, resolvedBy, now);
+}
+
+/**
+ * Settle a run's unattended-mode park items: one whose gate or question is closed goes while another
+ * item stays open (a lone item also stands for a later park that opened none), and all go once none of
+ * its questions or review gates is still parked and open.
+ */
 export function settleAutonomyParked(db: Db, runId: string, resolvedBy: string, now = Date.now()): void {
-  if (!findOpenRunItem(db, "autonomy_parked", runId)) return;
+  const items = openParkItems(db, runId);
+  if (items.length === 0) return;
+  const settled = items.filter((i) => i.settled).map((i) => i.id);
+  resolveParkItems(db, settled.length === items.length ? settled.slice(1) : settled, resolvedBy, now);
   const question = db.query("SELECT 1 FROM decisions WHERE run_id = ?1 AND state = 'open' AND autonomy_state = 'parked'").get(runId);
   const gate = db.query("SELECT 1 FROM gates g JOIN meta m ON m.key = 'autonomy_parked:' || g.id WHERE g.run_id = ?1 AND g.state = 'open'").get(runId);
   if (!question && !gate) resolveRunItems(db, runId, ["autonomy_parked"], resolvedBy, now);

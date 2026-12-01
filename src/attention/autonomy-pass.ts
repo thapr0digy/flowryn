@@ -24,8 +24,7 @@ import { landingQueued, verifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { finishedAtHead } from "../verify/store.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
-import { openItem, findOpenRunItem, resolveItem } from "./items.ts";
-import { closeItemExplanations } from "./explanations.ts";
+import { openItem, findOpenRunItem, openParkItems, resolveParkItems } from "./items.ts";
 import { keywordClasses, RESERVED_CLASSES, type DecisionsConfig } from "./decisions-policy.ts";
 import { exemptFinding } from "./real-actions.ts";
 
@@ -202,11 +201,7 @@ function parkedForLeader(mark: string): boolean {
 
 /** Resolve the open items a gate's own park opened, so a re-park replaces its next step. */
 function resolveGateParkItems(db: Db, runId: string, gateId: string, now: number): void {
-  const own = db
-    .query("SELECT i.id FROM items i JOIN events e ON e.seq = i.event_seq WHERE i.kind = 'autonomy_parked' AND i.run_id = ?1 AND i.state IN ('open','presented') AND json_extract(e.payload, '$.gate') = ?2")
-    .all(runId, gateId) as { id: string }[];
-  for (const { id } of own) resolveItem(db, id, "daemon", now);
-  closeItemExplanations(db, own.map((i) => i.id), "daemon", now);
+  resolveParkItems(db, openParkItems(db, runId).filter((i) => i.gate === gateId).map((i) => i.id), "daemon", now);
 }
 
 /** Open the task's morning item and hold it once. Call inside a transaction. */

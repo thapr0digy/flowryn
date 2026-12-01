@@ -12,7 +12,8 @@ import { endAutonomy } from "../../src/policy/autonomy.ts";
 import { decisionsConfig } from "../../src/attention/decisions-policy.ts";
 import { evidencePass } from "../../src/attention/evidence-pass.ts";
 import { settledValidators, validatorPass, type ValidatorDeps } from "../../src/attention/gate-validator.ts";
-import { findOpenRunItem } from "../../src/attention/items.ts";
+import { findOpenRunItem, openItem } from "../../src/attention/items.ts";
+import { appendEvent } from "../../src/db/events.ts";
 import { autonomyLines } from "../../src/attention/autonomy-report.ts";
 import { SEES_ALL } from "../../src/leader/scope.ts";
 import { loadConfig, parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
@@ -291,6 +292,20 @@ describe("while the user is away, a user-kept design review is the leader's to d
     expect(parkedOnG1).toHaveLength(1);
     expect(parkedOnG1[0]).toContain("the leader passed it while you were away");
     expect(lines.join("\n")).not.toContain("flowryn approve");
+  });
+
+  test("beside a parked question's item, the gate's own item closes when the leader passes the gate, and the question's stays", async () => {
+    covered();
+    tx(db, () => {
+      db.query("INSERT INTO decisions (id, task_id, run_id, question, options, blocking, state, autonomy_state, autonomy_id) VALUES ('q1', ?1, ?2, 'Drop the table?', '[]', 1, 'open', 'parked', 'u1')").run(taskId, runId);
+      const event = appendEvent(db, { source: "daemon", kind: "autonomy.parked", runId, taskId, payload: { autonomy: "u1", decision: "q1" }, ts: Date.now() });
+      openItem(db, { kind: "autonomy_parked", eventSeq: event.seq, taskId, runId, line: "Parked under unattended mode on q1", now: Date.now() });
+    });
+    await daemonPass();
+    const open = () => (db.query("SELECT line FROM items WHERE kind = 'autonomy_parked' AND state IN ('open','presented') ORDER BY opened_at, id").all() as { line: string }[]).map((i) => i.line);
+    expect(open()).toHaveLength(2);
+    passAs({ role: "leader", session: leader() });
+    expect(open()).toEqual(["Parked under unattended mode on q1"]);
   });
 
   test("the leader's gate pass passes it under the grant, recorded as the grant's and the leader's, never the user's", () => {
