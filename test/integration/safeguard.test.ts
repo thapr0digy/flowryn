@@ -84,6 +84,37 @@ describe("a worker stopped by Claude's safeguards", () => {
     expect(env.run(run).account).toBe("claude-defense");
   }, 60_000);
 
+  test("a turn ending on a safeguard stop (no dialog) also moves to the safeguard_account, then is held when stopped there too", async () => {
+    const env = await fleet('safeguard_account = "claude-defense"');
+    const { run } = await env.dispatch(`Hunt\nFAKE: sleep 300\nFAKE: safeguard-stop\nFAKE: sleep 60000`, { kind: "ship" });
+    const first = await env.waitRun(run, (r) => r.liveness === "busy" && r.account === "claude-std", "busy on claude-std");
+    // The turn ends on a safeguard stop; Flowryn moves the run to claude-defense in a fresh session.
+    const moved = await env.waitRun(run, (r) => r.account === "claude-defense" && r.proc_pid !== null && r.proc_pid !== first.proc_pid && r.agent_session !== first.agent_session, "the new session on claude-defense", 30_000);
+    expect(moved.state).toBe("running");
+    expect(moved.stage).toBe(first.stage);
+    expect(env.herdr.panes.get(moved.pane_id!)!.env.CLAUDE_CONFIG_DIR).toBe(DEFENSE);
+    expect(JSON.parse(events(env, run, "run.safeguard_moved")[0]!.payload)).toMatchObject({ from: "claude-std", to: "claude-defense", via: "turn_end" });
+    const taskFile = readFileSync(join(env.h.stateDir, "runs", run, "task.md"), "utf8");
+    expect(taskFile).toContain("Flowryn moved this task to account claude-defense");
+    expect(taskFile).toContain("Continue from here");
+    // The fresh session on claude-defense ends on the same safeguard stop: no second move, held for the user instead.
+    await waitUntil(() => items(env, run).some((i) => i.kind === "safeguard_held"), 20_000, "the held P1");
+    expect(items(env, run).find((i) => i.kind === "safeguard_held")!.line).toContain("it is on claude-defense, the project's safeguard_account, already");
+    expect(events(env, run, "run.safeguard_moved")).toHaveLength(1);
+    expect(env.run(run).account).toBe("claude-defense");
+  }, 60_000);
+
+  test("a safeguard_account the project's scope cannot take: no move, held with a P1 explaining why", async () => {
+    const env = await fleet('safeguard_account = "claude-work"\n[accounts.claude-work]\nharness = "claude"\nscope = "work"\n[scopes.work]\npaths = ["/nowhere/"]');
+    const { run } = await env.dispatch(`Hunt\nFAKE: sleep 300\nFAKE: prompt ${DIALOG}\nFAKE: sleep 60000`, { kind: "ship" });
+    await env.waitRun(run, (r) => r.liveness === "busy" && r.account === "claude-std", "busy on claude-std");
+    // The dialog comes up; the target account is out of the project's scope, so Flowryn holds instead of moving.
+    await waitUntil(() => items(env, run).some((i) => i.kind === "safeguard_held"), 20_000, "the held P1");
+    expect(items(env, run).find((i) => i.kind === "safeguard_held")!.line).toContain("claude-work cannot take it");
+    expect(events(env, run, "run.safeguard_moved")).toHaveLength(0);
+    expect(env.run(run).account).toBe("claude-std");
+  }, 30_000);
+
   test("in a project without it: nothing moves, the dialog stays the user's", async () => {
     const env = await fleet("");
     const { run } = await env.dispatch(`Hunt\nFAKE: sleep 300\nFAKE: prompt ${DIALOG}\nFAKE: sleep 60000`, { kind: "ship" });
