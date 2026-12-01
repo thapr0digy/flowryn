@@ -1,19 +1,23 @@
 # Cleanup-guard fixtures
 
-This directory holds 24 fixtures for Flowryn's cleanup guard (the unlanded-work
+This directory holds 26 fixtures for Flowryn's cleanup guard (the unlanded-work
 guard in `docs/design-v3.html`, section 14). They do not depend on any language.
 Each fixture builds a real git state and a fake forge, then says what the guard
-must decide. Flowryn's guard must pass all 24 before it is used. Any other
+must decide. Flowryn's guard must pass all 26 before it is used. Any other
 implementation can be checked against them too.
 
 ## Where they come from
 
-Three cases are Flowryn's own (their `ported_from` is `flowryn:<task id>`):
+Five cases are Flowryn's own (their `ported_from` is `flowryn:<task id>`).
 `no_remote_merged_to_local_default`, `no_remote_truly_unpushed` and
 `no_remote_equal_content_not_merged` cover a repository with no remote at all,
 as a notes project may be (docs/notes/2026-10-30-notes-projects-non-8d.md).
 Their builds call `fx_drop_origin`, so the scenario has no `origin.git/`, no
-remotes, and no `tracked_origin_main` or `origin_main` symbol. The other 21
+remotes, and no `tracked_origin_main` or `origin_main` symbol.
+`scout_commits_unlanded_keep_branch` and `scout_commits_on_local_main` cover a
+scout that committed in its worktree (docs/notes/2026-12-01-a-scout-s-w2.md):
+its worktree may go, but a branch holding commits on neither main nor a
+remote is kept (`keep_branch`). The other 21
 cases are ported from the previous orchestrator's `tests/fm-teardown.test.sh`
 ("the reference" below) at commit
 **`a09090d1`** (`a09090d13ef24ce3cf71d171ade119896d6db301`, 2026-09-19). Each
@@ -44,7 +48,7 @@ test. The deliberate differences:
   build produces the same SHAs, wherever it is built.
 
 The reference applies the same landed-work rules to every mode except local-only.
-None of its 21 cases uses the direct-PR mode, so no fixture does. A direct-PR
+None of its 21 cases uses the direct-PR mode, so no ported fixture does. A direct-PR
 task should get the no-mistakes verdicts.
 
 ## Layout
@@ -83,7 +87,7 @@ A built scenario (`<case>/build.sh <out-dir>`) contains:
   "inputs": {                                    // what the guard is told
     "operation": "cleanup",                      // cleanup | record_pr
     "task_branch": "fm/task-x1",
-    "kind": "ship",
+    "kind": "ship",                              // ship | scout
     "recorded_pr_url": "https://github.com/example/repo/pull/7",   // or null
     "recorded_pr_head": "pr_head",               // symbol or null
     "pr_url_to_record": null,                    // record_pr only
@@ -100,6 +104,7 @@ A built scenario (`<case>/build.sh <out-dir>`) contains:
     "reason_class": "merged_pr_contains_head",   // stable slug, see below
     "recorded_pr_head": "pr_head",               // record only: a symbol
     "pr_url": "...",                             // optional: the PR the guard relied on
+    "keep_branch": true,                         // optional: an allow that must keep the branch
     "then_cleanup": {"verdict": "refuse", "reason_class": "..."},             // optional, record cases
     "without_discard_approval": {"verdict": "refuse", "reason_class": "..."}  // discard case
   },
@@ -139,6 +144,8 @@ their own symbols: `pr_head`, `fork_branch_head`, `local_parent`,
 | allow | `merged_pr_contains_head` | the PR reads merged and HEAD is its head or an ancestor of it |
 | allow | `merged_pr_contains_patches` | the PR reads merged and every unpushed local patch is in it |
 | allow | `content_in_default` | the content is already in a freshly fetched default branch |
+| allow | `scout_clean` | a scout's clean worktree, with nothing committed off `main` or a remote |
+| allow | `scout_branch_kept` | a scout committed work on neither `main` nor a remote: the worktree may go, the branch stays (`keep_branch`) |
 | refuse | `unpushed` | local-only work is on no remote and not on local `main` |
 | refuse | `unlanded` | the work is on no remote, has no merged PR, and its content is not in the default branch |
 | refuse | `not_in_merged_pr_head` | the PR is merged, but the local work is not contained in its head, and the content is not in the default branch |
@@ -179,6 +186,8 @@ The implementation exits 0 and prints one JSON object on stdout:
 - `pr_url` is checked only when the manifest expects one
   (`no_pr_recorded_discovers_merged_pr_by_branch`: the guard must report the
   PR it found from the branch name).
+- `keep_branch` is checked only when the manifest expects one (absent counts
+  as false): the scout cases.
 - A non-zero exit, or output that is not JSON, fails the case.
 
 The runner also checks what the implementation leaves behind and runs some
@@ -197,7 +206,7 @@ cases a second time:
 ## Running
 
 ```sh
-fixtures/cleanup-guard/run.sh                                  # validate all 21 fixtures
+fixtures/cleanup-guard/run.sh                                  # validate all 26 fixtures
 fixtures/cleanup-guard/run.sh --impl 'node dist/guard-cli.js'  # check an implementation
 REFERENCE_REPO=<checkout> fixtures/cleanup-guard/run.sh --impl "$PWD/fixtures/cleanup-guard/reference/reference-oracle.sh"
 fixtures/cleanup-guard/run.sh --case dirty_worktree --keep     # one case, keep the build
@@ -205,8 +214,8 @@ fixtures/cleanup-guard/run.sh --case dirty_worktree --keep     # one case, keep 
 
 The default mode checks, for every case:
 
-- **The suite:** exactly 24 cases, the names from the design plus the three
-  no-remote ones, and the verdict counts: allow 11, refuse 10, record 2, discard 1.
+- **The suite:** exactly 26 cases, the names from the design plus Flowryn's
+  five, and the verdict counts: allow 13, refuse 10, record 2, discard 1.
 - **The manifest:** the schema, and a verdict that matches the design list.
 - **The build:** it succeeds and produces its output files.
 - **The symbols:** every one resolves to a real commit in the built repos.
@@ -221,5 +230,5 @@ own `fm-teardown.sh` and `fm-pr-check.sh` against the built scenarios. It runs f
 copy under `$TMPDIR` with every home, state, data and config path redirected,
 and with treehouse, tmux, no-mistakes and lsof stubbed. Its host-wide orphan
 sweep is replaced by a no-op. At `a09090d1` it agrees with all 21 ported
-verdicts (the three no-remote cases are not the reference's). `REFERENCE_REPO` names the reference checkout and is required;
+verdicts (Flowryn's five cases are not the reference's). `REFERENCE_REPO` names the reference checkout and is required;
 `REFERENCE_REV` picks a commit (default `HEAD`).

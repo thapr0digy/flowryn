@@ -2,10 +2,11 @@ import { existsSync, rmSync } from "node:fs";
 import type { CleanupConfig } from "../config/delivery.ts";
 import type { Forge } from "../forge/types.ts";
 import type { PsRunner } from "../runtime/proc.ts";
-import { indexLockPath, judgeCleanup, type GitRunner, type GuardInput, type GuardVerdict, type ReasonClass } from "./landed.ts";
+import { indexLockPath, judgeCleanup, unlandedCommits, type GitRunner, type GuardInput, type GuardVerdict, type ReasonClass } from "./landed.ts";
 import { provablyStale } from "./locks.ts";
 import { concludeParkedRun } from "./nomistakes.ts";
 import { reapUnder } from "./reap.ts";
+import { landScoutCommits, type ScoutLanding } from "./scout-landing.ts";
 
 /**
  * The cleanup procedure (design section 14, "cleanup order"): the landed-work
@@ -20,7 +21,10 @@ import { reapUnder } from "./reap.ts";
  * branch deleted. A pool worktree is returned to its pool instead
  * (`returnWorktree`), forced likewise only for an approved discard. A worktree already gone is pruned; its branch goes only
  * when the guard, judging the branch itself, allows it or a human approved
- * the discard. Each refusal leaves the worktree, its branch and its HEAD
+ * the discard. A scout's commits that are on neither the default branch nor a
+ * remote are landed first where the project allows it (src/policy/scout-landing.ts);
+ * otherwise its branch is kept, and it is checked once more, with the worker
+ * stopped, just before it would be deleted. Each refusal leaves the worktree, its branch and its HEAD
  * exactly as they were. An unexpected error at any step is a refusal too
  * (`guard_error`). fixtures/cleanup-order checks this order and every refusal
  * against any implementation.
@@ -41,6 +45,8 @@ export interface CleanupRequest {
   guard: GuardInput;
   /** The project's primary checkout: git removes the worktree and deletes the branch from here. */
   primary: string;
+  /** The project has verify steps, a merge gate of its own: a scout's commits keep their branch rather than land past it. */
+  verifyGate?: boolean;
 }
 
 export interface CleanupDeps {
@@ -82,6 +88,8 @@ export interface CleanupOutcome {
   branchDeleted: boolean;
   /** The HEAD a discard threw away, so it can still be recovered while git keeps the objects. */
   discardedHead: string | null;
+  /** A scout's own commits: landed on the default branch, or kept on its branch and why; null when it had none. */
+  scout: ScoutLanding | null;
   steps: string[];
 }
 
@@ -135,11 +143,12 @@ export async function runCleanup(req: CleanupRequest, deps: CleanupDeps): Promis
     steps.push("guard_error");
     deps.log(`the cleanup stopped at an unexpected error: ${error instanceof Error ? (error.stack ?? message) : message}`);
     const where = existsSync(req.guard.worktree) ? "the worktree is kept for inspection or a retry" : "the worktree is already gone";
-    return { outcome: "refused", reason: "guard_error", detail: `the cleanup stopped at an unexpected error (${message}); ${where}`, verdict: null, lock: "none", aborted: null, reaped: [], branchDeleted: false, discardedHead: null, steps };
+    return { outcome: "refused", reason: "guard_error", detail: `the cleanup stopped at an unexpected error (${message}); ${where}`, verdict: null, lock: "none", aborted: null, reaped: [], branchDeleted: false, discardedHead: null, scout: null, steps };
   }
 }
 
 async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: string[]): Promise<CleanupOutcome> {
+  let scout: ScoutLanding | null = null;
   const result = (outcome: CleanupOutcome["outcome"], reason: CleanupReason, detail: string, extra: Partial<CleanupOutcome> = {}): CleanupOutcome => ({
     outcome,
     reason,
@@ -150,6 +159,7 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
     reaped: [],
     branchDeleted: false,
     discardedHead: null,
+    scout,
     steps,
     ...extra,
   });
@@ -178,6 +188,17 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
   const blocked = await gate();
   if (blocked) return blocked;
   if (verdict.verdict === "refuse") return result("refused", verdict.reason, verdict.detail, { verdict, lock });
+
+  // A scout's commits off the default branch land on it where the project allows; the verdict is then taken again.
+  if (verdict.keepBranch) {
+    scout = await landScoutCommits(deps.git, { guard: req.guard, primary: req.primary, tip: await scoutTip(req, deps), verifyGate: req.verifyGate ?? false });
+    steps.push(scout.landed ? `scout_landed:${scout.sha}` : "scout_not_landed");
+    deps.log(scout.landed ? `landed the scout's commits on ${req.guard.defaultBranch} at ${scout.sha.slice(0, 8)}` : `kept the scout's commits on ${req.guard.branch}: ${scout.why}`);
+    if (scout.landed) {
+      verdict = await judge();
+      if (verdict.verdict === "refuse") return result("refused", verdict.reason, verdict.detail, { verdict, lock });
+    }
+  }
 
   let aborted: string | null = null;
   if (req.guard.kind === "ship") {
@@ -233,9 +254,35 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
   }
   let branchDeleted = false;
   if ((await deps.git(["rev-parse", "--verify", "--quiet", `refs/heads/${req.guard.branch}`], req.primary)).code === 0) {
-    branchDeleted = (await deps.git(["branch", "-D", req.guard.branch], req.primary)).code === 0;
-    steps.push(`branch_delete:${branchDeleted ? "ok" : "failed"}`);
+    if (!discard && (await scoutBranchHoldsWork(req, deps))) {
+      if (!scout || scout.landed) scout = { landed: false, why: "it committed after the cleanup began", files: [] };
+      steps.push("branch_kept");
+    } else {
+      branchDeleted = (await deps.git(["branch", "-D", req.guard.branch], req.primary)).code === 0;
+      steps.push(`branch_delete:${branchDeleted ? "ok" : "failed"}`);
+    }
   }
   deps.log(`${returned ? "returned worktree to the pool" : "removed worktree"} ${req.guard.worktree}${branchDeleted ? ` and branch ${req.guard.branch}` : ""} (${verdict.reason})`);
   return result("removed", verdict.reason, verdict.detail, { verdict, lock, aborted, reaped: reap.reaped, branchDeleted, discardedHead: discard ? head : null });
+}
+
+/** The commit a scout's landing starts from: the worktree's HEAD, or its branch's tip once the worktree is gone. */
+async function scoutTip(req: CleanupRequest, deps: CleanupDeps): Promise<string> {
+  const [args, cwd] = existsSync(req.guard.worktree) ? [["rev-parse", "HEAD"], req.guard.worktree] : [["rev-parse", "--verify", `refs/heads/${req.guard.branch}^{commit}`], req.primary];
+  const read = await deps.git(args, cwd);
+  const sha = read.stdout.trim();
+  if (read.code !== 0 || !sha) throw new Error(`cannot read the scout's tip in ${cwd}: ${read.stderr.trim() || `git exited ${read.code}`}`);
+  return sha;
+}
+
+/**
+ * A scout's branch, read again just before it would be deleted, with the
+ * worker stopped: commits on neither the default branch nor a remote (or a
+ * read that fails) keep it. Judged on the branch ref, never the worktree,
+ * which a pool may already have handed on.
+ */
+async function scoutBranchHoldsWork(req: CleanupRequest, deps: CleanupDeps): Promise<boolean> {
+  if (req.guard.kind !== "scout") return false;
+  const left = await unlandedCommits(deps.git, req.primary, `refs/heads/${req.guard.branch}`, req.guard.defaultBranch);
+  return left === null || left.length > 0;
 }

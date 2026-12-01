@@ -87,6 +87,9 @@ export type ItemClass = "actionable" | "info";
  * watch_stuck: a task filed with `dispatch --after` waits for an event that
  * cannot happen as things stand (its PR closed unmerged, its scout failed or
  * dropped; src/lifecycle/watches.ts).
+ * scout_branch_kept: a cleaned scout's commits could not land on the default
+ * branch (a forge or verify gate, a busy checkout, a conflict), so its branch
+ * was kept (src/policy/scout-landing.ts).
  * stack_base_lost: a stacked run's base task was dropped, failed or had its PR
  * closed unmerged, so the run cannot land as stacked (src/lifecycle/stacks.ts).
  * worker_stalled: a stopped worker still idle with work left after its idle
@@ -137,6 +140,7 @@ export const LANE_TABLE = {
   checks_red: { lane: "P1", class: "actionable" },
   pr_closed: { lane: "P1", class: "actionable" },
   cleanup_refused: { lane: "P1", class: "actionable" },
+  scout_branch_kept: { lane: "P1", class: "actionable" },
   nomistakes_down: { lane: "P1", class: "actionable" },
   capacity_wait: { lane: "P1", class: "actionable" },
   docker_leftover: { lane: "P1", class: "actionable" },
@@ -258,6 +262,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   checks_red: "act",
   pr_closed: "act",
   cleanup_refused: "act",
+  scout_branch_kept: "act",
   nomistakes_down: "act",
   capacity_wait: "act",
   docker_leftover: "act",

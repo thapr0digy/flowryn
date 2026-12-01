@@ -7,9 +7,9 @@ import { leaderSettings } from "../../src/bridges/claude/settings.ts";
 import { defaultConfig } from "../../src/config/config.ts";
 import { FlowrynError } from "../../src/api/errors.ts";
 import type { CommitInfo } from "../../src/forge/types.ts";
-import { aiAttributionLines, findAiAttribution } from "../../src/policy/ai-attribution.ts";
+import { aiAttributionLines, branchCommits, findAiAttribution } from "../../src/policy/ai-attribution.ts";
 import { gitRunner } from "../../src/policy/git.ts";
-import { branchCommits, checkAiAttribution, type MergeFacts } from "../../src/policy/merge.ts";
+import { checkAiAttribution, type MergeFacts } from "../../src/policy/merge.ts";
 import { configStaticLayers } from "../../src/policy/static.ts";
 
 /** docs/notes/2026-11-08-never-commit-claude-ks.md: settings, the matcher and the merge gate step. */

@@ -81,7 +81,7 @@ try {
       },
       { git, forge, webUrl: fake.webUrl },
     );
-    console.log(JSON.stringify({ verdict: result.verdict, reason_class: result.reason, recorded_pr_head: null, pr_url: result.prUrl, detail: result.detail }));
+    console.log(JSON.stringify({ verdict: result.verdict, reason_class: result.reason, recorded_pr_head: null, pr_url: result.prUrl, keep_branch: result.keepBranch, detail: result.detail }));
   }
 } finally {
   await fake.stop();

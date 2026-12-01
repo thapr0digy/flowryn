@@ -1,0 +1,27 @@
+{
+  "name": "scout_direct_pr_commits_keep_branch",
+  "ported_from": "flowryn:a-scout-s-w2",
+  "description": "A scout in a direct-PR project committed a file in its worktree and delivered its report. Its commits never bypass the project's merge gate: main is left alone, the worktree is removed, and the branch is kept at the scout's commit so nothing is dropped.",
+  "delivery_mode": "direct-PR",
+  "inputs": {
+    "operation": "cleanup",
+    "task_branch": "fm/task-x1",
+    "kind": "scout",
+    "recorded_pr_url": null,
+    "recorded_pr_head": null,
+    "pr_url_to_record": null,
+    "discard_approval": null
+  },
+  "forge": {
+    "reachable": true,
+    "pull_requests": []
+  },
+  "expected": {
+    "outcome": "removed",
+    "reason_class": "scout_branch_kept",
+    "lock": null,
+    "abort": false,
+    "branch": "kept",
+    "on_main": false
+  }
+}

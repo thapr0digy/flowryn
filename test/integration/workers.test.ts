@@ -92,6 +92,38 @@ describe("a scout end to end", () => {
   );
 
   test(
+    "a local-only scout that committed: the commit lands on main before cleanup, and the landing says so (docs/notes/2026-12-01-a-scout-s-w2.md)",
+    async () => {
+      const env = await fleet();
+      const { run } = await env.dispatch("Scout\nFAKE: commit threat-model.md the model\nFAKE: deliver notes.md wrote the threat model\nFAKE: sleep 30000");
+      const cleaned = await env.waitRun(run, (r) => r.state === "cleaned", "the scout cleaned up");
+      const main = Bun.spawnSync(["git", "-C", env.repo, "rev-parse", "main"]).stdout.toString().trim();
+      expect(readFileSync(join(env.repo, "threat-model.md"), "utf8")).toBe("the model\n");
+      expect(Bun.spawnSync(["git", "-C", env.repo, "rev-parse", "--verify", "--quiet", `refs/heads/${cleaned.branch}`]).exitCode).not.toBe(0);
+      expect(items(env, run).find((i) => i.kind === "progress")?.line).toEndWith(`; committed threat-model.md landed on main at ${main.slice(0, 8)}`);
+      expect(items(env, run).some((i) => i.kind === "scout_branch_kept")).toBe(false);
+    },
+    { timeout: 45_000 },
+  );
+
+  test(
+    "a direct-PR scout that committed: main is left alone, the branch is kept, and a P1 names it",
+    async () => {
+      const env = await fleet({ mode: "direct-PR", origin: true });
+      const { run } = await env.dispatch("Scout\nFAKE: commit threat-model.md the model\nFAKE: deliver notes.md wrote the threat model\nFAKE: sleep 30000");
+      const cleaned = await env.waitRun(run, (r) => r.state === "cleaned", "the scout cleaned up");
+      expect(existsSync(cleaned.worktree_path)).toBe(false);
+      expect(existsSync(join(env.repo, "threat-model.md"))).toBe(false);
+      expect(Bun.spawnSync(["git", "-C", env.repo, "rev-parse", "--verify", "--quiet", `refs/heads/${cleaned.branch}`]).exitCode).toBe(0);
+      const kept = items(env, run).find((i) => i.kind === "scout_branch_kept")!;
+      expect(kept).toMatchObject({ lane: "P1", state: "open" });
+      expect(kept.line).toContain(`branch kept: ${cleaned.branch} (committed threat-model.md not on main: the project lands work through direct-PR`);
+      expect(env.events(run)).toContain("scout.branch_kept");
+    },
+    { timeout: 45_000 },
+  );
+
+  test(
     "a scout that leaves uncommitted work lands with its report, but the guard refuses its cleanup: a P1, the worktree kept",
     async () => {
       const env = await fleet();
