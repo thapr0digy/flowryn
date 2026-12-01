@@ -366,8 +366,9 @@ describe("the merge gate", () => {
       db.close();
 
       const body = `Secret\n${PR_STEPS(e.github.apiUrl)}FAKE: deliver-pr\nFAKE: sleep 120000`;
-      const sensitive = await e.fleet.json(["dispatch", "web", "--kind", "ship", "--harness", "claude", "--sensitive", "--body-file", "-"], { stdin: body });
-      const s = sensitive.reply.data as { task: string; run: string };
+      // On a yolo project only you, at your terminal, mark a task sensitive.
+      const sensitive = await e.call("dispatch", { project: "web", kind: "ship", harness: "claude", sensitive: true, body });
+      const s = sensitive.data as { task: string; run: string };
       await delivered(e, s.run);
       expect(openItems(e, "sensitive_action_waiting")).toHaveLength(1);
       const refused = await e.fleet.json(["merge", s.task]);

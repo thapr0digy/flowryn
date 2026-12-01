@@ -82,8 +82,13 @@ function openItems(e: ShipEnv, kind: string, run: string): { line: string }[] {
 
 async function ship(e: ShipEnv, title: string, steps: string[], opts: { sensitive?: boolean } = {}): Promise<{ task: string; run: string }> {
   const body = [title, ...steps, "FAKE: sleep 120000"].join("\n");
-  const args = ["dispatch", "web", "--kind", "ship", "--harness", "claude", ...(opts.sensitive ? ["--sensitive"] : []), "--body-file", "-"];
-  const dispatched = await e.fleet.json(args, { stdin: body });
+  // On a yolo project only you, at your terminal, mark a task sensitive.
+  if (opts.sensitive) {
+    const reply = await e.call("dispatch", { project: "web", kind: "ship", harness: "claude", sensitive: true, body });
+    if (!reply.ok) throw new Error(`dispatch: ${JSON.stringify(reply)}`);
+    return reply.data as { task: string; run: string };
+  }
+  const dispatched = await e.fleet.json(["dispatch", "web", "--kind", "ship", "--harness", "claude", "--body-file", "-"], { stdin: body });
   if (dispatched.code !== 0) throw new Error(`dispatch: ${JSON.stringify(dispatched.reply)}`);
   return dispatched.reply.data as { task: string; run: string };
 }

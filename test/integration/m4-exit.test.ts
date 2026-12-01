@@ -37,15 +37,19 @@ function git(cwd: string, args: string[]): string {
   return result.stdout.toString().trim();
 }
 
-async function ship(e: ShipEnv, title: string, flags: string[] = []): Promise<{ task: string; run: string }> {
+async function ship(e: ShipEnv, title: string, opts: { sensitive?: boolean } = {}): Promise<{ task: string; run: string }> {
   const db = e.fleet.h.db();
   const mode = (db.query("SELECT delivery_mode FROM projects WHERE id = 'web'").get() as { delivery_mode: string }).delivery_mode;
   db.close();
   const begin = mode === "no-mistakes" ? "FAKE: verb stage begin ship\n" : "";
   const steps = mode === "local-only" ? `FAKE: commit ${title}.txt ${title}\nFAKE: deliver-local\n` : `FAKE: commit ${title}.txt ${title}\n${begin}FAKE: push\nFAKE: pr ${e.github.apiUrl} acme/web\nFAKE: deliver-pr\n`;
-  const dispatched = await e.fleet.json(["dispatch", "web", "--kind", "ship", "--harness", "claude", ...flags, "--body-file", "-"], { env: { FLOWRYN_TOKEN: e.leaderToken() }, stdin: `${title}\n${steps}FAKE: sleep 120000` });
-  if (dispatched.code !== 0) throw new Error(`dispatch: ${JSON.stringify(dispatched.reply)}`);
-  const shipped = dispatched.reply.data as { task: string; run: string };
+  const body = `${title}\n${steps}FAKE: sleep 120000`;
+  // On a yolo project only you, at your terminal, mark a task sensitive; the leader dispatches the rest.
+  const dispatched = opts.sensitive
+    ? await e.call("dispatch", { project: "web", kind: "ship", harness: "claude", sensitive: true, body })
+    : (await e.fleet.json(["dispatch", "web", "--kind", "ship", "--harness", "claude", "--body-file", "-"], { env: { FLOWRYN_TOKEN: e.leaderToken() }, stdin: body })).reply;
+  if (!dispatched.ok) throw new Error(`dispatch: ${JSON.stringify(dispatched)}`);
+  const shipped = dispatched.data as { task: string; run: string };
   await e.fleet.waitRun(shipped.run, (r) => r.state === "ready", `${title} delivered`);
   return shipped;
 }
@@ -129,7 +133,7 @@ describe("M4 exit: dispatch to merged and cleaned, on each leader, approval from
       expect(db.query("SELECT COUNT(*) AS n FROM approval_attempts WHERE task_id = ?1").get(routine.task)).toEqual({ n: 0 });
       db.close();
 
-      const secret = await ship(e, "secret", ["--sensitive"]);
+      const secret = await ship(e, "secret", { sensitive: true });
       // Run without a prompt (a spelling the hook misses: no attempt), the merge falls back to yolo, which sensitive work refuses.
       const unprompted = await e.fleet.json(["merge", secret.task], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
       expect(unprompted.code).toBe(2);

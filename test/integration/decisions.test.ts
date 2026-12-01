@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tx } from "../../src/db/db.ts";
 import { createStandaloneDecision } from "../../src/lifecycle/decisions.ts";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
-import { cliJson, makeHome, seedLeader, seedRun, startDaemon, waitUntil, type DaemonProc, type TestHome } from "../helpers/harness.ts";
+import { cliJson, daemonCall, makeHome, seedLeader, seedRun, startDaemon, waitUntil, type DaemonProc, type TestHome } from "../helpers/harness.ts";
 import { makeShipEnv } from "../helpers/ship-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
@@ -176,13 +176,14 @@ describe("decide", () => {
     expect((await env.json(["show", plain.decision])).reply.data).toMatchObject({ reserved: "-" });
 
     const viaDispatch = (await env.json(["decision", "add", "--key", "via-dispatch", "--question", "Ship this way?", "--body-file", "-"], { stdin: "x" })).reply.data as { decision: string; task: string };
-    expect((await env.json(["dispatch", "web", "--kind", "ship", "--sensitive", "--blocked-by", viaDispatch.task, "--body-file", "-"], { stdin: "Build it" })).code).toBe(0);
+    // On a yolo project only you, at your terminal, mark a task sensitive.
+    expect((await daemonCall(env.h.home, "dispatch", { project: "web", kind: "ship", sensitive: true, "blocked-by": [viaDispatch.task], body: "Build it" })).ok).toBe(true);
     expect((await env.json(["show", viaDispatch.decision])).reply.data).toMatchObject({ reserved: "merge" });
     const refused = await env.json(["decide", viaDispatch.decision, "yes", "--rationale", "x"]);
     expect((refused.reply as { error: { code: string } }).error.code).toBe("reserved_decision");
 
-    const sensitive = await env.json(["dispatch", "web", "--kind", "ship", "--sensitive", "--harness", "claude", "--body-file", "-"], { stdin: "Build\nFAKE: sleep 30000" });
-    const shipTask = (sensitive.reply.data as { task: string }).task;
+    const sensitive = await daemonCall(env.h.home, "dispatch", { project: "web", kind: "ship", sensitive: true, harness: "claude", body: "Build\nFAKE: sleep 30000" });
+    const shipTask = (sensitive.data as { task: string }).task;
     const viaBlocks = await env.json(["decision", "add", "--key", "via-blocks", "--question", "Ship this way?", "--blocks", shipTask, "--body-file", "-"], { stdin: "x" });
     expect(viaBlocks.reply.data).toMatchObject({ reserved: "merge" });
   });
