@@ -481,7 +481,7 @@ export function typedReplies(form: ChatForm): string | null {
 /**
  * What a whole typed prompt answers, or null when it is not an answer (the pending item stays).
  * Trimmed and case-insensitive: "pass" or the yes label; the no label alone (unless that choice
- * needs words); "changes: <text>" or "<no label>: <text>" where the no choice takes the user's
+ * needs words); "changes: <text>" where the no choice takes the user's
  * words (a gate's changes). Text that merely contains "pass" is not an answer.
  */
 export function mapTypedAnswer(form: ChatForm, prompt: string): Answered | null {
@@ -499,5 +499,5 @@ export function mapTypedAnswer(form: ChatForm, prompt: string): Answered | null 
   const sendBack = /^([^:\n]+?)\s*:\s*(\S[\s\S]*)$/.exec(text);
   if (!sendBack || !takesWords) return null;
   const head = sendBack[1]!.toLowerCase();
-  return head === no || head === TYPED_CHANGES ? { kind: "grant", choice: pair.no.choice!, words: sendBack[2]!.trim() } : null;
+  return head === TYPED_CHANGES ? { kind: "grant", choice: pair.no.choice!, words: sendBack[2]!.trim() } : null;
 }

@@ -454,6 +454,16 @@ function writeTyped(w: World, shown: string, typed: string, at: number): void {
   appendFileSync(w.transcript, JSON.stringify({ type: "user", sessionId: w.claudeSession, timestamp: new Date(at).toISOString(), origin: { kind: "human" }, message: { content: typed } }) + "\n");
 }
 
+/** One leader entry in Claude's transcript, with the given content parts. */
+function writeAssistant(w: World, content: unknown[], at: number): void {
+  appendFileSync(w.transcript, JSON.stringify({ type: "assistant", sessionId: w.claudeSession, timestamp: new Date(at).toISOString(), message: { content } }) + "\n");
+}
+
+/** One message the user typed, in Claude's transcript. */
+function writeUser(w: World, text: string, at: number): void {
+  appendFileSync(w.transcript, JSON.stringify({ type: "user", sessionId: w.claudeSession, timestamp: new Date(at).toISOString(), origin: { kind: "human" }, message: { content: text } }) + "\n");
+}
+
 /** chat-question's record, then the prompt hook's read of `prompt`. */
 function typeAnswer(w: World, prompt: string, shownAt: number, now: number): string[] {
   const form = chatForm(w.db, w.decision, MERGE_DEFAULTS, shownAt);
@@ -545,6 +555,33 @@ describe("typed answers (docs/notes/2026-11-30-accept-the-user-bk.md)", () => {
     expect(changed.join("\n")).toContain("its facts changed since it was shown");
     expect(w.db.query("SELECT COUNT(*) AS n FROM chat_pending").get()).toEqual({ n: 0 });
     expect(w.db.query("SELECT COUNT(*) AS n FROM captain_grants").get()).toEqual({ n: 0 });
+  });
+
+  test("a later chat-question that cannot be typed ends the pending item", () => {
+    const w = world();
+    const now = Date.now();
+    expect(typeAnswer(w, "what changed?", now - 1_000, now)).toEqual([]);
+    const three = tx(w.db, () => createStandaloneDecision(w.db, { key: "three", question: "Which?", options: ["yes", "no", "later"], recommendation: "yes", origin: "leader", reservedReason: "security", now }));
+    expect(tx(w.db, () => recordPending(w.db, { session: w.session, form: chatForm(w.db, three.id, MERGE_DEFAULTS), now }))).toBe(false);
+    expect(w.db.query("SELECT COUNT(*) AS n FROM chat_pending").get()).toEqual({ n: 0 });
+    expect(tx(w.db, () => typedAnswer(w.db, { session: w.session, prompt: "pass", claudeSession: w.claudeSession, transcriptPath: w.transcript, merge: MERGE_DEFAULTS, now }))).toEqual([]);
+    expect(w.db.query("SELECT COUNT(*) AS n FROM captain_grants").get()).toEqual({ n: 0 });
+  });
+
+  test("the reply answers the question only when the leader's last chat text before it shows the question", () => {
+    const now = Date.now();
+    const moved = world();
+    const movedGrant = grantIn(typeAnswer(moved, "yes", now - 1_000, now));
+    writeAssistant(moved, [{ type: "text", text: chatForm(moved.db, moved.decision, MERGE_DEFAULTS).question.question }], now);
+    writeAssistant(moved, [{ type: "text", text: "Separately: type yes to go ahead with the refactor." }], now);
+    writeUser(moved, "yes", now);
+    expect(() => prepareGrant({ db: moved.db, now: () => now }, { session: moved.session, item: moved.decision, choice: "yes", grantId: movedGrant }, moved.projects)).toThrow("no such answer typed by the user");
+    const toolOnly = world();
+    const toolOnlyGrant = grantIn(typeAnswer(toolOnly, "yes", now - 1_000, now));
+    writeAssistant(toolOnly, [{ type: "text", text: chatForm(toolOnly.db, toolOnly.decision, MERGE_DEFAULTS).question.question }], now);
+    writeAssistant(toolOnly, [{ type: "tool_use", id: "toolu_status", name: "Bash", input: { command: "flowryn status" } }], now);
+    writeUser(toolOnly, "yes", now);
+    expect(prepareGrant({ db: toolOnly.db, now: () => now }, { session: toolOnly.session, item: toolOnly.decision, choice: "yes", grantId: toolOnlyGrant }, toolOnly.projects)).toBe(toolOnlyGrant);
   });
 
   test("an AskUserQuestion may not take a typed answer's tool use id", () => {

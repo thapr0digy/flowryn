@@ -325,7 +325,10 @@ function isTyped(g: Pick<GrantRow, "tool_use_id">): boolean {
  * Call inside a transaction.
  */
 export function recordPending(db: Db, a: { session: string; form: ChatForm; now: number }): boolean {
-  if (!typedPair(a.form)) return false;
+  if (!typedPair(a.form)) {
+    db.query("DELETE FROM chat_pending WHERE session_id = ?1").run(a.session);
+    return false;
+  }
   db.query(
     `INSERT INTO chat_pending (session_id, item, question_hash, created_at) VALUES (?1, ?2, ?3, ?4)
      ON CONFLICT (session_id) DO UPDATE SET item = excluded.item, question_hash = excluded.question_hash, created_at = excluded.created_at`,
@@ -592,10 +595,11 @@ function assistantText(entry: Record<string, unknown>): string {
 /**
  * A typed answer in Claude's transcript: after the question was recorded, the leader's chat text
  * shows the question exactly as Flowryn wrote it, and then the last message you sent is the
- * answer, word for word. Messages after it are judged by laterMessages.
+ * answer, word for word, with that question in the leader's last chat text before it. Messages after it are judged by laterMessages.
  */
 function typedRecord(g: GrantRow, lines: string[], claudeSession: string, answeredFrom: number): string | { lines: string[]; answerLine: number } {
   let shown = false;
+  let lastText = "";
   let answerLine = -1;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -608,8 +612,10 @@ function typedRecord(g: GrantRow, lines: string[], claudeSession: string, answer
     if (!entry || typeof entry !== "object" || entry.sessionId !== claudeSession) continue;
     const at = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
     if (!Number.isFinite(at) || at < answeredFrom) continue;
-    if (assistantText(entry).includes(g.question)) shown = true;
-    if (shown && senderOf(entry) === "you" && messageText(entry)?.trim() === g.answer) answerLine = i;
+    const text = assistantText(entry);
+    if (text.trim()) lastText = text;
+    if (text.includes(g.question)) shown = true;
+    if (lastText.includes(g.question) && senderOf(entry) === "you" && messageText(entry)?.trim() === g.answer) answerLine = i;
   }
   if (!shown) return "Claude's transcript does not show the question in chat as `flowryn chat-question` wrote it";
   if (answerLine < 0) return "Claude's transcript has no such answer typed by the user";
