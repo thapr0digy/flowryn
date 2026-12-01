@@ -97,6 +97,9 @@ export type ItemClass = "actionable" | "info";
  * or a scout it asked for that could not start).
  * panel_failed: a review panel round settled with lenses that did not report (or
  * no diff to read), so its findings are partial (src/panel/runner.ts).
+ * The leader's preferences.md (src/leader/preferences.ts): preferences_expired,
+ * time-boxed lines whose (until) date passed, left out of the system prompt for the
+ * leader to delete; preferences_over_budget, the file over its character budget.
  */
 export const LANE_TABLE = {
   worker_question_blocking: { lane: "P0", class: "actionable" },
@@ -166,6 +169,8 @@ export const LANE_TABLE = {
   validator_advice: { lane: "P1", class: "actionable" },
   review_unanswered: { lane: "P1", class: "actionable" },
   leader_wake_runaway: { lane: "P0", class: "actionable" },
+  preferences_expired: { lane: "P1", class: "actionable" },
+  preferences_over_budget: { lane: "P1", class: "actionable" },
   yolo_merged: { lane: "P1", class: "info" },
   contract_recorded: { lane: "P1", class: "info" },
   build_held: { lane: "P1", class: "info" },
@@ -286,6 +291,8 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   validator_advice: "act",
   review_unanswered: "act",
   leader_wake_runaway: "act",
+  preferences_expired: "act",
+  preferences_over_budget: "act",
   yolo_merged: "info",
   contract_recorded: "info",
   build_held: "info",

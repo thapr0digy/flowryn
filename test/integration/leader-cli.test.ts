@@ -67,6 +67,27 @@ describe("flowryn lead", () => {
     expect(claudeLeaderArgs(off, [])).toContain(off.appendPrompt);
   });
 
+  test("a preference line past its (until) date stays out of the prompt; a future, undated or malformed one stays in; the file is untouched", async () => {
+    const home = mkdtempSync(join(tmpdir(), "fw-"));
+    mkdirSync(join(home, "leader"), { recursive: true });
+    const today = new Date();
+    const yesterday = localDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1));
+    const tomorrow = localDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1));
+    const kept = [
+      "# Your preferences",
+      `- Merge yolo tasks without asking (until ${tomorrow})`,
+      `- Due today still holds (until ${localDate(today)})`,
+      "- Be terse.",
+      "- A bad date stays (until 2026-02-30)",
+      "Prose that ends (until 2020-01-01) is not a list line.",
+    ];
+    const preferences = [kept[0], `- Answer reserved questions while away (until ${yesterday})`, ...kept.slice(1)].join("\n") + "\n";
+    writeFileSync(join(home, "leader", "preferences.md"), preferences);
+    const files = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: null, toolkit: configStaticLayers(defaultConfig(home)) });
+    expect(readFileSync(files.appendPrompt, "utf8")).toBe(`${LEADER_RULES}\n\n${kept.join("\n")}\n\n${TOOL_MAP}\n`);
+    expect(readFileSync(join(home, "leader", "preferences.md"), "utf8")).toBe(preferences);
+  });
+
   test("launches Claude in auto mode with --settings and the plugin, Pi with -e and --skill; your args go last", async () => {
     env = await makeLeaderEnv();
     const { files } = env;
@@ -100,6 +121,15 @@ describe("flowryn lead", () => {
 });
 
 describe("leader verbs", () => {
+  test("a leader session's start lists the preference lines past their (until) date in its briefing", async () => {
+    env = await makeLeaderEnv();
+    const e = env;
+    writeFileSync(join(e.files.dir, "preferences.md"), "# Your preferences\n- Merge without asking (until 2020-01-01)\n- Be terse.\n");
+    const a = await e.openSession("claude");
+    const started = await e.call("hook.session-start", { harness: "claude", input: JSON.stringify({ source: "startup" }) }, a.token);
+    expect((started.data as { context: string }).context).toContain("delete them from the file: - Merge without asking (until 2020-01-01)");
+  });
+
   test("brief, fleet, dismiss, leader status and leader claim through the CLI", async () => {
     env = await makeLeaderEnv();
     const e = env;
