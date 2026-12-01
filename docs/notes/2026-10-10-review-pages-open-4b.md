@@ -10,12 +10,12 @@ When a review gate opens, flowrynd (outside any sandbox) opens its page in your 
 
 1. The worker hosts the page with `lavish-axi --no-open <page>` (its env also has `LAVISH_AXI_NO_OPEN=1`) and hands the URL in with `stage done --review`.
 2. `stage done` opens the gate with `open_state = pending` (`off` when `[review] open_browser = false`).
-3. The daemon's poller (`src/lavish/poller.ts`) starts its `lavish-axi poll` for the gate, then offers the gate to the opener (`src/lavish/opener.ts`).
+3. The daemon's poller (`src/lavish/poller.ts`) starts its `lavish-axi poll` for the gate, then offers the gate to the opener (`src/lavish/opener.ts`). If you are away from the Mac, the gate waits as `deferred` instead (docs/notes/2026-11-30-open-review-pages-q5.md).
 4. The opener waits until Lavish itself shows the page's poll **listening**, at most 60 s (below).
 5. It claims the gate: `open_state = opening` and a `gate.browser_opening` event, committed **before** the spawn.
 6. It runs `/usr/bin/open -a <browser> <url>` (fixed argv, no shell, 10 s timeout) and records `opened` (exit 0) or `failed` with why, on the gate, its gate_ready item and a `gate.browser_opened` / `gate.browser_failed` event, in one transaction (precedent: `src/sched/usage.ts`). The item's short line (200 characters) always ends with the result, ` · opened in <browser>` or ` · NOT opened (<why>); relay the URL to open it by hand`: a long title or URL is cut before it, and the whole text with the full URL stays in `full_line` (`show --full`) and in `flowryn show`.
 
-The claim makes it at most once: a restart, a spool replay or a second offer finds the gate past `pending` and does nothing. A daemon that dies between the claim and the result leaves `opening`, which `flowryn show` reads as "opening, or the daemon stopped while opening HH:MM; open by hand: <url>" (it is also the state for the at most 10 s a running daemon waits on `open`). "Opened" means `open` exited 0: Launch Services handed the URL to the app. Flowryn cannot see the tab render, and says only that.
+The claim makes it at most once: a restart, a spool replay or a second offer finds the gate past `pending` (or `deferred`) and does nothing. A daemon that dies between the claim and the result leaves `opening`, which `flowryn show` reads as "opening, or the daemon stopped while opening HH:MM; open by hand: <url>" (it is also the state for the at most 10 s a running daemon waits on `open`). "Opened" means `open` exited 0: Launch Services handed the URL to the app. Flowryn cannot see the tab render, and says only that.
 
 ## States
 
@@ -29,6 +29,7 @@ The claim makes it at most once: a restart, a spool replay or a second offer fin
 | `failed` | `open` failed, or Lavish never showed the poll listening; `open_detail` says why |
 | `off` | `[review] open_browser = false`, or `FLOWRYN_NOTIFY=off` with no recorder |
 | `skipped` | the run already opened this page for an earlier gate, or the gate was open at upgrade |
+| `deferred` | you were away from the Mac when it was offered; it opens once you are back (migration 78, docs/notes/2026-11-30-open-review-pages-q5.md) |
 
 A merge gate has none (`NULL`). Review gates open when the migration runs become `skipped`, so an upgrade opens no burst of tabs for pages you may already have.
 
