@@ -423,7 +423,9 @@ export function questionsHash(questions: ChatQuestion[]): string {
   return sha256Hex(`flowryn-chat-questions\n${JSON.stringify(questions.map((q) => normalizeQuestion(q)))}`);
 }
 
-export type Mapped = { kind: "grant"; choice: string; words: string | null } | { kind: "declined"; label: string } | { kind: "none"; why: string };
+/** An answer that names an option: a grant, or a decline that grants nothing. */
+export type Answered = { kind: "grant"; choice: string; words: string | null } | { kind: "declined"; label: string };
+export type Mapped = Answered | { kind: "none"; why: string };
 
 /**
  * What an answer authorises. A label (or, for a multi-select, labels joined by commas) names
@@ -443,4 +445,59 @@ export function mapAnswer(form: ChatForm, answer: string, notes: string | null):
   if (text.length === 0) return { kind: "none", why: "no answer" };
   if (form.freeText) return { kind: "grant", choice: form.freeText, words: notes ? `${text}\n${notes}` : text };
   return { kind: "none", why: "a free-text answer names no option, so it authorises nothing" };
+}
+
+/** The labels a typed answer may name as yes (docs/notes/2026-11-30-accept-the-user-bk.md); "pass" always means yes. */
+const AFFIRMATIVE: ReadonlySet<string> = new Set(["pass", "merge", "approve", "yes"]);
+const TYPED_YES = "pass";
+/** The word a typed send-back starts with, besides the no label: "changes: <text>". */
+const TYPED_CHANGES = "changes";
+
+function bareLabel(label: string): string {
+  return (label.endsWith(RECOMMENDED) ? label.slice(0, -RECOMMENDED.length) : label).toLowerCase();
+}
+
+/**
+ * The yes and no options of an item the user may answer by typing: exactly two options, not a
+ * multi-select, and exactly one of them labelled Pass, Merge, Approve or Yes. Anything else
+ * (more options, autonomy, away, discard, a divergence) needs AskUserQuestion: null.
+ */
+export function typedPair(form: ChatForm): { yes: ChatForm["choices"][number]; no: ChatForm["choices"][number] } | null {
+  if (form.question.multiSelect || form.choices.length !== MIN_OPTIONS) return null;
+  const yes = form.choices.filter((c) => c.choice !== null && AFFIRMATIVE.has(bareLabel(c.label)));
+  if (yes.length !== 1) return null;
+  return { yes: yes[0]!, no: form.choices.find((c) => c !== yes[0])! };
+}
+
+/** What the user may type as their whole reply to a typeable item, for chat-question's hint; null when the item needs AskUserQuestion. */
+export function typedReplies(form: ChatForm): string | null {
+  const pair = typedPair(form);
+  if (!pair) return null;
+  const yes = bareLabel(pair.yes.label) === TYPED_YES ? `"pass"` : `"pass" (or "${bareLabel(pair.yes.label)}")`;
+  const takesWords = form.freeText !== null && pair.no.choice === form.freeText;
+  return `${yes} or ${takesWords ? `"${TYPED_CHANGES}: <what to change>"` : `"${bareLabel(pair.no.label)}"`}`;
+}
+
+/**
+ * What a whole typed prompt answers, or null when it is not an answer (the pending item stays).
+ * Trimmed and case-insensitive: "pass" or the yes label; the no label alone (unless that choice
+ * needs words); "changes: <text>" or "<no label>: <text>" where the no choice takes the user's
+ * words (a gate's changes). Text that merely contains "pass" is not an answer.
+ */
+export function mapTypedAnswer(form: ChatForm, prompt: string): Answered | null {
+  const pair = typedPair(form);
+  if (!pair) return null;
+  const text = prompt.trim();
+  const lower = text.toLowerCase();
+  if (lower === TYPED_YES || lower === bareLabel(pair.yes.label)) return { kind: "grant", choice: pair.yes.choice!, words: null };
+  const no = bareLabel(pair.no.label);
+  const takesWords = form.freeText !== null && pair.no.choice === form.freeText;
+  if (lower === no) {
+    if (pair.no.choice === null) return { kind: "declined", label: pair.no.label };
+    return takesWords ? null : { kind: "grant", choice: pair.no.choice, words: null };
+  }
+  const sendBack = /^([^:\n]+?)\s*:\s*(\S[\s\S]*)$/.exec(text);
+  if (!sendBack || !takesWords) return null;
+  const head = sendBack[1]!.toLowerCase();
+  return head === no || head === TYPED_CHANGES ? { kind: "grant", choice: pair.no.choice!, words: sendBack[2]!.trim() } : null;
 }

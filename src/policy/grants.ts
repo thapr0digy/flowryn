@@ -10,10 +10,10 @@ import { findAttempt, type ApprovalAction } from "./approvals.ts";
 import { tx, getMeta, setMeta, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
-import { countSenders } from "./notifications.ts";
 import { discardBindsProblem, discardFacts, type DiscardFacts } from "./discard-facts.ts";
 import { findRun } from "../lifecycle/runs.ts";
-import { bindingRef, chatForm, mapAnswer, normalizeQuestion, questionsHash, sameQuestion, type ChatForm, type ChatQuestion, type GrantAction } from "./chat-questions.ts";
+import { countSenders, senderOf } from "./notifications.ts";
+import { bindingRef, chatForm, mapAnswer, mapTypedAnswer, normalizeQuestion, questionsHash, sameQuestion, typedPair, type ChatForm, type ChatQuestion, type GrantAction, type Answered } from "./chat-questions.ts";
 
 /**
  * Chat-answer grants (docs/notes/2026-10-10-chat-answers-authorise-5g.md): your answer to a
@@ -25,6 +25,8 @@ import { bindingRef, chatForm, mapAnswer, normalizeQuestion, questionsHash, same
  * cannot write (src/policy/static.ts). Plain code: no model reads an answer. A background notice
  * Claude injects as a user turn holds a grant rather than voiding it; the transcript must then show
  * it as a notice, and nothing you typed, after your answer (docs/notes/2026-10-17-chat-answers-survive-es.md).
+ * A two-option item may also be answered by typing "pass" or "changes: <text>" as your next prompt
+ * (docs/notes/2026-11-30-accept-the-user-bk.md): the prompt hook mints the same grant.
  */
 
 /** A grant lives until the turn ends, and at most this long (the user's choice, q43). */
@@ -115,6 +117,7 @@ export function preAsk(db: Db, a: { session: string; toolUseId: string; input: u
   };
   if (nonEmpty(input.answers) || nonEmpty(input.annotations)) return deny("a binding question may not carry its own answers; ask it with questions only, so the user answers");
   if (!a.toolUseId) return deny("no tool use id, so no answer could be bound to this question");
+  if (a.toolUseId.startsWith(TYPED_PREFIX)) return deny(`tool use ${a.toolUseId} is not Claude's`);
   const seen = new Set<string>();
   for (let i = 0; i < questions.length; i++) {
     const ref = refs[i];
@@ -260,27 +263,120 @@ export function postAsk(db: Db, a: PostAsk): string[] {
       refuse(mapped.why);
       continue;
     }
-    replaceEarlierGrants(db, a.session, ref, a.now);
-    if (mapped.kind === "declined") {
-      appendEvent(db, { source: "hook", kind: "grant.declined", taskId: form.task, payload: { session: a.session, tool_use: a.toolUseId, item: ref, answer: mapped.label }, ts: a.now });
-      lines.push(`Flowryn: the user answered "${mapped.label}" to ${ref}; nothing is granted.`);
-      continue;
-    }
-    const id = nextGrantId(db);
-    db.query(
-      `INSERT INTO captain_grants (id, session_id, tool_use_id, item, action, task_id, choice, words, question, answer, binds, transcript_path, created_at, expires_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
-    ).run(id, a.session, a.toolUseId, ref, form.action, form.task, mapped.choice, mapped.words, q.question, answer, form.binds, a.transcriptPath, a.now, a.now + GRANT_TTL_MS);
-    appendEvent(db, {
-      source: "hook",
-      kind: "grant.recorded",
-      taskId: form.task,
-      payload: { grant: id, session: a.session, tool_use: a.toolUseId, item: ref, action: form.action, choice: mapped.choice, words: mapped.words, answer: sanitizeLine(answer, 300), binds: form.binds },
-      ts: a.now,
-    });
-    lines.push(grantLine(getGrant(db, id)!));
+    lines.push(recordAnswer(db, { session: a.session, toolUseId: a.toolUseId, transcriptPath: a.transcriptPath, now: a.now }, form, mapped, answer));
   }
   return lines;
+}
+
+/**
+ * A mapped answer to one item becomes a grant, or a recorded decline: the later answer replaces any
+ * earlier live grant for the item. Returns the line the leader sees. Call inside a transaction.
+ */
+function recordAnswer(db: Db, a: { session: string; toolUseId: string; transcriptPath: string; now: number; via?: "typed" }, form: ChatForm, mapped: Answered, answer: string): string {
+  const ref = form.ref;
+  const via = a.via ? { via: a.via } : {};
+  replaceEarlierGrants(db, a.session, ref, a.now);
+  if (mapped.kind === "declined") {
+    appendEvent(db, { source: "hook", kind: "grant.declined", taskId: form.task, payload: { session: a.session, tool_use: a.toolUseId, item: ref, answer: mapped.label, ...via }, ts: a.now });
+    return `Flowryn: the user answered "${mapped.label}" to ${ref}; nothing is granted.`;
+  }
+  const id = nextGrantId(db);
+  db.query(
+    `INSERT INTO captain_grants (id, session_id, tool_use_id, item, action, task_id, choice, words, question, answer, binds, transcript_path, created_at, expires_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
+  ).run(id, a.session, a.toolUseId, ref, form.action, form.task, mapped.choice, mapped.words, form.question.question, answer, form.binds, a.transcriptPath, a.now, a.now + GRANT_TTL_MS);
+  appendEvent(db, {
+    source: "hook",
+    kind: "grant.recorded",
+    taskId: form.task,
+    payload: { grant: id, session: a.session, tool_use: a.toolUseId, item: ref, action: form.action, choice: mapped.choice, words: mapped.words, answer: sanitizeLine(answer, 300), binds: form.binds, ...via },
+    ts: a.now,
+  });
+  return grantLine(getGrant(db, id)!);
+}
+
+// --- typed answers ------------------------------------------------------------------------------
+
+/**
+ * Typed answers (docs/notes/2026-11-30-accept-the-user-bk.md): `flowryn chat-question` records the
+ * item it printed as this Claude leader session's pending one; the user's next prompt, read by the
+ * prompt hook, may answer it by typing "pass" or "changes: <text>". The grant is the same chat-answer
+ * grant; its tool use is `typed:...`, and its use finds the shown question and the typed answer in
+ * Claude's transcript instead of an AskUserQuestion call.
+ */
+export const PENDING_TTL_MS = 60 * 60_000;
+const TYPED_PREFIX = "typed:";
+
+interface PendingRow {
+  session_id: string;
+  item: string;
+  question_hash: string;
+  created_at: number;
+}
+
+/** A grant from a typed answer, not an AskUserQuestion. */
+function isTyped(g: Pick<GrantRow, "tool_use_id">): boolean {
+  return g.tool_use_id.startsWith(TYPED_PREFIX);
+}
+
+/**
+ * `chat-question` printed this form to the Claude leader session: it is the session's pending item
+ * when the user may type its answer (two options, one of them yes). Returns whether it was recorded.
+ * Call inside a transaction.
+ */
+export function recordPending(db: Db, a: { session: string; form: ChatForm; now: number }): boolean {
+  if (!typedPair(a.form)) return false;
+  db.query(
+    `INSERT INTO chat_pending (session_id, item, question_hash, created_at) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT (session_id) DO UPDATE SET item = excluded.item, question_hash = excluded.question_hash, created_at = excluded.created_at`,
+  ).run(a.session, a.form.ref, questionsHash([a.form.question]), a.now);
+  appendEvent(db, { source: "hook", kind: "chat.pending", taskId: a.form.task, payload: { session: a.session, item: a.form.ref }, ts: a.now });
+  return true;
+}
+
+/** Whether a whole prompt reads as a typed answer at all, so a refusal is worth telling the leader. */
+function looksTyped(prompt: string): boolean {
+  return /^\s*(pass|changes\s*:[\s\S]*)\s*$/i.test(prompt);
+}
+
+/**
+ * The prompt hook: if this session has a live pending item and the whole prompt answers it, mint
+ * the grant AskUserQuestion would and return the leader's line. Anything else mints nothing and
+ * leaves the pending item. Only the Claude leader session calls it (never a reader or a worker).
+ * Call inside a transaction, after the session's earlier grants were voided.
+ */
+export function typedAnswer(db: Db, a: { session: string; prompt: string; claudeSession: string; transcriptPath: string; merge: MergeConfig; now: number }): string[] {
+  const pending = db.query("SELECT * FROM chat_pending WHERE session_id = ?1").get(a.session) as PendingRow | null;
+  if (!pending || pending.created_at + PENDING_TTL_MS <= a.now) return [];
+  const toolUseId = `${TYPED_PREFIX}${a.session}:${pending.created_at}`;
+  const refuse = (why: string): string[] => {
+    db.query("DELETE FROM chat_pending WHERE session_id = ?1").run(a.session);
+    appendEvent(db, { source: "hook", kind: "grant.refused", payload: { session: a.session, tool_use: toolUseId, item: pending.item, why, via: "typed" }, ts: a.now });
+    return [`Flowryn: no grant for ${pending.item} (${why}).`];
+  };
+  let form: ChatForm;
+  try {
+    form = chatForm(db, pending.item, a.merge, a.now);
+  } catch (error) {
+    if (!(error instanceof FlowrynError)) throw error;
+    return looksTyped(a.prompt) ? refuse(error.message) : [];
+  }
+  const mapped = mapTypedAnswer(form, sanitizeBlock(a.prompt));
+  if (!mapped) return [];
+  if (questionsHash([form.question]) !== pending.question_hash) return refuse(`its facts changed since it was shown; ask again: flowryn chat-question ${pending.item}`);
+  const pin = pinnedAt(db, a.session);
+  if (pin !== null && pending.created_at < pin) return refuse("it was shown before the leader was repinned; ask again");
+  if (basename(a.transcriptPath) !== `${a.claudeSession}.jsonl`) return refuse("the transcript does not belong to this session");
+  db.query("DELETE FROM chat_pending WHERE session_id = ?1").run(a.session);
+  db.query("INSERT INTO chat_questions (tool_use_id, session_id, input_hash, refs, created_at, answered_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").run(
+    toolUseId,
+    a.session,
+    pending.question_hash,
+    JSON.stringify([pending.item]),
+    pending.created_at,
+    a.now,
+  );
+  return [recordAnswer(db, { session: a.session, toolUseId, transcriptPath: a.transcriptPath, now: a.now, via: "typed" }, form, mapped, a.prompt.trim())];
 }
 
 // --- voids ------------------------------------------------------------------------------------
@@ -473,6 +569,55 @@ function transcriptRecord(
   } catch {
     return "the transcript cannot be read";
   }
+  return isTyped(g) ? typedRecord(g, lines, claudeSession, answeredFrom) : askedRecord(g, lines, claudeSession, answeredFrom, check.inputHash);
+}
+
+/** The text of a message entry: a typed prompt (a string or text parts) or a queued one. */
+function messageText(entry: Record<string, unknown>): string | null {
+  if (entry.type === "attachment") {
+    const prompt = (entry.attachment as { prompt?: unknown } | undefined)?.prompt;
+    return typeof prompt === "string" ? prompt : null;
+  }
+  const content = (entry.message as { content?: unknown } | undefined)?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return null;
+  return content.map((p) => (p && typeof p === "object" && (p as { type?: unknown }).type === "text" ? String((p as { text?: unknown }).text ?? "") : "")).join("");
+}
+
+/** An assistant entry's text, as the user saw it in chat. */
+function assistantText(entry: Record<string, unknown>): string {
+  return entry.type === "assistant" ? (messageText(entry) ?? "") : "";
+}
+
+/**
+ * A typed answer in Claude's transcript: after the question was recorded, the leader's chat text
+ * shows the question exactly as Flowryn wrote it, and then the last message you sent is the
+ * answer, word for word. Messages after it are judged by laterMessages.
+ */
+function typedRecord(g: GrantRow, lines: string[], claudeSession: string, answeredFrom: number): string | { lines: string[]; answerLine: number } {
+  let shown = false;
+  let answerLine = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    let entry: Record<string, unknown>;
+    try {
+      entry = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (!entry || typeof entry !== "object" || entry.sessionId !== claudeSession) continue;
+    const at = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
+    if (!Number.isFinite(at) || at < answeredFrom) continue;
+    if (assistantText(entry).includes(g.question)) shown = true;
+    if (shown && senderOf(entry) === "you" && messageText(entry)?.trim() === g.answer) answerLine = i;
+  }
+  if (!shown) return "Claude's transcript does not show the question in chat as `flowryn chat-question` wrote it";
+  if (answerLine < 0) return "Claude's transcript has no such answer typed by the user";
+  return { lines, answerLine };
+}
+
+/** An AskUserQuestion call and its answer in Claude's transcript. */
+function askedRecord(g: GrantRow, lines: string[], claudeSession: string, answeredFrom: number, inputHash: string): string | { lines: string[]; answerLine: number } {
   let asked = false;
   let prefilled = false;
   let answerLine = -1;
@@ -493,7 +638,7 @@ function transcriptRecord(
       const p = part as Record<string, unknown>;
       if (entry.type === "assistant" && p.type === "tool_use" && p.id === g.tool_use_id && p.name === "AskUserQuestion") {
         const qs = questionsOf(p.input);
-        if (qs && questionsHash(qs) === check.inputHash) asked = true;
+        if (qs && questionsHash(qs) === inputHash) asked = true;
         const input = (p.input && typeof p.input === "object" ? p.input : {}) as Record<string, unknown>;
         if (nonEmpty(input.answers) || nonEmpty(input.annotations)) prefilled = true;
       }
@@ -567,6 +712,8 @@ export function takeGrant(db: Db, id: string, usedBy: string, now: number): Gran
   const pin = pinnedAt(db, g.session_id);
   if (pin !== null && g.created_at < pin) throw new FlowrynError("approval_required", `grant ${id} was made before the leader was repinned`);
   db.query("UPDATE captain_grants SET consumed_at = ?2, consumed_by = ?3 WHERE id = ?1").run(id, now, usedBy);
+  // The item is answered: the user's next prompt no longer answers it by typing.
+  db.query("DELETE FROM chat_pending WHERE session_id = ?1 AND item = ?2").run(g.session_id, g.item);
   appendEvent(db, { source: "cli", kind: "grant.used", taskId: g.task_id, payload: { grant: id, item: g.item, choice: g.choice, by: usedBy }, ts: now });
   return { ...g, consumed_at: now, consumed_by: usedBy };
 }

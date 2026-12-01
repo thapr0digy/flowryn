@@ -5,9 +5,9 @@ import { mergeConfig } from "../config/merge.ts";
 import { DECISION_VERBS } from "../lifecycle/decision-verbs.ts";
 import { DIVERGENCE_VERBS } from "../lifecycle/divergences.ts";
 import { parseAutonomyRef, parseAutonomyRenewRef, parseAwayRef, stampOf } from "./autonomy.ts";
-import { chatForm, parseRef } from "./chat-questions.ts";
+import { chatForm, parseRef, typedReplies } from "./chat-questions.ts";
 import { GATE_VERBS } from "./gates.ts";
-import { claudeLeaderSession, getGrant, GRANT_ARG, type GrantRow } from "./grants.ts";
+import { claudeLeaderSession, getGrant, GRANT_ARG, recordPending, type GrantRow } from "./grants.ts";
 import { POLICY_VERBS } from "./verbs.ts";
 import { projectRefScope, requireInScope } from "../leader/scope.ts";
 
@@ -31,10 +31,21 @@ const chatQuestion: VerbSpec = {
     // An autonomy item names projects, not a task: each must be in the caller's scope.
     for (const project of (parseAutonomyRef(ref) ?? parseAutonomyRenewRef(ref))?.projects ?? []) requireInScope(ctx.config, ctx.caller, projectRefScope(ctx.db, ctx.config, project), `project ${project}`);
     const form = chatForm(ctx.db, ref, mergeConfig(ctx.config), ctx.now);
+    const typed = claudeLeaderSession(ctx) ? typedReplies(form) : null;
     return {
       data: { item: form.ref, action: form.action, question: JSON.stringify(form.question) },
-      hints: ["pass question unchanged as the one element of AskUserQuestion's questions (up to 4 such questions per call); then flowryn grant use <grant>"],
+      hints: [
+        ...(typed ? [`the user may type ${typed} as their whole reply: show the question's text verbatim in chat, and use AskUserQuestion only if they don't`] : []),
+        "pass question unchanged as the one element of AskUserQuestion's questions (up to 4 such questions per call); then flowryn grant use <grant>",
+      ],
     };
+  },
+  // The Claude leader's read makes the item its pending one, so the user's next prompt may answer it (docs/notes/2026-11-30-accept-the-user-bk.md).
+  afterRead(ctx, result) {
+    const session = claudeLeaderSession(ctx);
+    if (!session) return result;
+    recordPending(ctx.db, { session, form: chatForm(ctx.db, String(result.data.item), mergeConfig(ctx.config()), ctx.now()), now: ctx.now() });
+    return result;
   },
 };
 

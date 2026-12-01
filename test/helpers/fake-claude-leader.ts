@@ -365,6 +365,24 @@ export class FakeClaudeLeader implements BridgeDriver {
     return { contexts, write };
   }
 
+  /** The model ends its turn with chat text; the transcript records it as Claude shows it. */
+  say(text: string): void {
+    appendFileSync(this.transcript, JSON.stringify({ type: "assistant", sessionId: this.sessionId, cwd: this.cwd, timestamp: isoNow(), message: { content: [{ type: "text", text }] } }) + "\n");
+  }
+
+  /**
+   * You type a message while Claude is idle: UserPromptSubmit runs with its text and the transcript
+   * records it. The turn stays open (no Stop), so the model's next tool calls belong to it.
+   * Returns the hook's context lines.
+   */
+  async type(text: string): Promise<string[]> {
+    await this.turnChain;
+    this.busy = true;
+    const contexts = await this.fire("UserPromptSubmit", { prompt: text });
+    appendFileSync(this.transcript, JSON.stringify({ type: "user", sessionId: this.sessionId, cwd: this.cwd, timestamp: isoNow(), origin: { kind: "human" }, message: { content: text } }) + "\n");
+    return contexts;
+  }
+
   /** Run a hook event directly, for race tests that need a precise order. */
   async hook(event: string, extra: Record<string, unknown> = {}, matcher?: string): Promise<string[]> {
     return this.fire(event, extra, matcher);

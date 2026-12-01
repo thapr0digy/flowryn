@@ -42,7 +42,7 @@ import { openGate } from "../lifecycle/stages.ts";
 import { pendingPlanLine } from "../lifecycle/plans.ts";
 import { gateQuestionsLine } from "../lifecycle/gate-questions.ts";
 import { isRoutineMerge, recordAttempt, voidPendingAttempts, type ApprovalAction } from "../policy/approvals.ts";
-import { holdSessionGrants, NEW_MESSAGE, postAsk, preAsk, voidSessionGrants } from "../policy/grants.ts";
+import { claudeLeaderSession, holdSessionGrants, NEW_MESSAGE, postAsk, preAsk, typedAnswer, voidSessionGrants } from "../policy/grants.ts";
 import { bindingRef } from "../policy/chat-questions.ts";
 import { discardFacts, readDiscardFacts, recordDiscardFacts, sameDiscardFacts, type DiscardFacts } from "../policy/discard-facts.ts";
 import { runAndProject } from "../policy/merge-path.ts";
@@ -487,6 +487,7 @@ export function prompt(ctx: HandlerCtx, input: LeaderHookInput, deadline: number
     if (notice) holdSessionGrants(ctx.db, s.session_id, now);
     else voidSessionGrants(ctx.db, s.session_id, NEW_MESSAGE, now);
   }
+  const typed = typedLines(ctx, input, notice, now);
   const late = deadline !== null && now > deadline;
   if (s.harness === "pi" && input.source === "run") {
     if (busyNow(s, now)) refreshBusy(ctx, s, now);
@@ -510,9 +511,10 @@ export function prompt(ctx: HandlerCtx, input: LeaderHookInput, deadline: number
   heartbeat(ctx.db, s.session_id, now);
   if (late) {
     appendEvent(ctx.db, { source: "hook", kind: "leader.digest_late", payload: { session: s.session_id, turn }, ts: now });
-    return { data: taken };
+    // A typed answer's grant is not the digest: the leader is told it even when the digest is late.
+    return { data: typed.length > 0 ? { ...taken, context: typed.join("\n") } : taken };
   }
-  const lines: string[] = [];
+  const lines: string[] = [...typed];
   if (s.banner) {
     lines.push(s.banner);
     setSession(ctx.db, s.session_id, { banner: null });
@@ -538,6 +540,25 @@ export function prompt(ctx: HandlerCtx, input: LeaderHookInput, deadline: number
   }
   if (lines.length === 0) return { data: taken };
   return { data: deadline === null ? { ...taken, context: lines.join("\n") } : { ...taken, context: lines.join("\n"), deadline } };
+}
+
+/**
+ * Your prompt answering the item the Claude leader last printed with `chat-question`, by typing
+ * "pass" or "changes: <text>" (docs/notes/2026-11-30-accept-the-user-bk.md): the grant line, or
+ * nothing. Only this hook's own read of the prompt you submitted mints it, and only for the
+ * leader session (a reader or a worker token never reaches it). Inside a transaction.
+ */
+function typedLines(ctx: HandlerCtx, input: LeaderHookInput, notice: boolean, now: number): string[] {
+  const session = claudeLeaderSession(ctx);
+  if (!session || notice || typeof input.prompt !== "string") return [];
+  return typedAnswer(ctx.db, {
+    session,
+    prompt: input.prompt,
+    claudeSession: String(input.session_id ?? ""),
+    transcriptPath: String(input.transcript_path ?? ""),
+    merge: mergeConfig(ctx.config()),
+    now,
+  });
 }
 
 /**
