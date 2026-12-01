@@ -24,7 +24,8 @@ import { landingQueued, verifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { finishedAtHead } from "../verify/store.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
-import { openItem, findOpenRunItem } from "./items.ts";
+import { openItem, findOpenRunItem, resolveItem } from "./items.ts";
+import { closeItemExplanations } from "./explanations.ts";
 import { keywordClasses, RESERVED_CLASSES, type DecisionsConfig } from "./decisions-policy.ts";
 import { exemptFinding } from "./real-actions.ts";
 
@@ -192,6 +193,22 @@ function parkedGateKey(gate: string): string {
   return `autonomy_parked:${gate}`;
 }
 
+/** The parked mark names the grant, and whether the leader was told to judge the gate (leaderAwayGrant). */
+const LEADER_JUDGES_MARK = " leader";
+
+function parkedForLeader(mark: string): boolean {
+  return mark.endsWith(LEADER_JUDGES_MARK);
+}
+
+/** Resolve the open items a gate's own park opened, so a re-park replaces its next step. */
+function resolveGateParkItems(db: Db, runId: string, gateId: string, now: number): void {
+  const own = db
+    .query("SELECT i.id FROM items i JOIN events e ON e.seq = i.event_seq WHERE i.kind = 'autonomy_parked' AND i.run_id = ?1 AND i.state IN ('open','presented') AND json_extract(e.payload, '$.gate') = ?2")
+    .all(runId, gateId) as { id: string }[];
+  for (const { id } of own) resolveItem(db, id, "daemon", now);
+  closeItemExplanations(db, own.map((i) => i.id), "daemon", now);
+}
+
 /** Open the task's morning item and hold it once. Call inside a transaction. */
 function park(db: Db, row: AutonomyRow, run: RunWithPolicy, what: { decision?: DecisionRow; gate?: GateRow; next?: string }, why: string, klass: string | null, now: number): void {
   const ref = what.decision?.id ?? what.gate?.id ?? run.id;
@@ -205,8 +222,12 @@ function park(db: Db, row: AutonomyRow, run: RunWithPolicy, what: { decision?: D
       recordIntent(db, { file: "backlog", verb: "hold", taskId: run.task_id, positional: [run.task_id], flags: { reason: holdReason(`autonomy parked on ${d.id}`), kind: "captain" }, now });
     }
   }
-  if (what.gate) setMeta(db, parkedGateKey(what.gate.id), row.id);
-  if (!findOpenRunItem(db, "autonomy_parked", run.id)) {
+  if (what.gate) {
+    resolveGateParkItems(db, run.id, what.gate.id, now);
+    setMeta(db, parkedGateKey(what.gate.id), what.next ? `${row.id}${LEADER_JUDGES_MARK}` : row.id);
+  }
+  // The leader's own step always gets its item, even beside another park of the run.
+  if (what.next || !findOpenRunItem(db, "autonomy_parked", run.id)) {
     const next = what.next ?? (what.decision ? `flowryn decide ${what.decision.id} <choice> --by captain` : `flowryn approve ${run.task_id} --gate ${what.gate?.stage ?? ""}`.trim());
     // The leader's own next step leads, so the item's short line never cuts it off.
     const said = what.next ? `${next}; ${sanitizeLine(why, 120)}` : `${sanitizeLine(why, 120)}; ${next}`;
@@ -241,14 +262,15 @@ interface GateCandidate {
   head: string;
 }
 
-/** Open review gates of covered live runs, not held by the leader, whose questions are all answered and that were not parked. */
-function gateCandidates(db: Db, now: number): { gate: GateRow; run: RunWithPolicy }[] {
+/** Open review gates of covered live runs, not held by the leader, whose questions are all answered and that were not parked (or were parked before the leader came to judge them, or stopped). */
+function gateCandidates(db: Db, config: FlowrynConfig, now: number): { gate: GateRow; run: RunWithPolicy }[] {
   const gates = db.query("SELECT g.* FROM gates g WHERE g.kind = 'review' AND g.state = 'open' ORDER BY g.id").all() as GateRow[];
   const out: { gate: GateRow; run: RunWithPolicy }[] = [];
   for (const gate of gates) {
     const run = getRunWithPolicy(db, gate.run_id);
     if (!run || isTerminal(run.state) || isHeld(run) || !autonomyForRun(db, run, now)) continue;
-    if (getMeta(db, parkedGateKey(gate.id))) continue;
+    const parked = getMeta(db, parkedGateKey(gate.id));
+    if (parked && parkedForLeader(parked) === (leaderAwayGrant(db, config, run, gate, now) !== null)) continue;
     if (db.query("SELECT 1 FROM decisions WHERE gate_id = ?1 AND state = 'open'").get(gate.id)) continue;
     out.push({ gate, run });
   }
@@ -364,7 +386,7 @@ export async function autonomyPass(deps: AutonomyPassDeps): Promise<AutonomyOutc
   if (!live) return EMPTY;
   const noCi = await readNoCi(db, deps.git, projectsOf(live), deps.now());
   const heads: GateCandidate[] = [];
-  for (const { gate, run } of gateCandidates(db, deps.now())) {
+  for (const { gate, run } of gateCandidates(db, deps.config(), deps.now())) {
     const head = await deps.git(["rev-parse", "HEAD"], run.worktree_path).catch(() => null);
     if (!head || head.code !== 0) {
       deps.log(`autonomy: cannot read ${run.task_id}'s head; gate ${gate.id} waits`);

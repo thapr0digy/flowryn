@@ -259,6 +259,24 @@ describe("while the user is away, a user-kept design review is the leader's to d
     }
   });
 
+  test("parked for the user before they went away, its item is rewritten for the leader when they leave, and back for the user on their return", async () => {
+    covered({ away: false });
+    expect(await daemonPass()).toMatchObject({ parked: ["g1"] });
+    expect(findOpenRunItem(db, "autonomy_parked", runId)!.line).toContain(USERS_DESIGN_WHY);
+    tx(db, () => startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: "human", now: Date.now() }));
+    expect(await daemonPass()).toMatchObject({ parked: ["g1"] });
+    const open = () => db.query("SELECT line, full_line FROM items WHERE kind = 'autonomy_parked' AND state IN ('open','presented')").all() as { line: string; full_line: string | null }[];
+    expect(open()).toHaveLength(1);
+    expect(open()[0]!.line).toContain(`flowryn gate pass ${taskId} --gate-id g1`);
+    expect(open()[0]!.full_line ?? open()[0]!.line).not.toContain("only they pass it");
+    expect(await daemonPass()).toMatchObject({ parked: [] });
+    tx(db, () => endAway(db, "back", Date.now()));
+    expect(await daemonPass()).toMatchObject({ parked: ["g1"] });
+    expect(open()).toHaveLength(1);
+    expect(open()[0]!.line).toContain(USERS_DESIGN_WHY);
+    expect(gate().state).toBe("open");
+  });
+
   test("the leader's gate pass passes it under the grant, recorded as the grant's and the leader's, never the user's", () => {
     covered();
     const session = leader();
