@@ -52,12 +52,18 @@ function overBudgetLine(chars: number): string {
 }
 
 function expiredLine(lines: string[]): string {
-  return `preferences.md lines past their (until) date, left out of the system prompt; delete them from the file: ${lines.map((l) => l.trim()).join(" · ")}`;
+  return `preferences.md lines past their (until) date no longer apply: stop following them and delete them from the file: ${lines.map((l) => l.trim()).join(" · ")}`;
 }
 
 function reported(db: Db): string[] {
   const raw = getMeta(db, REPORTED_META);
-  return raw ? (JSON.parse(raw) as string[]) : [];
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((l): l is string => typeof l === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 /** One open item while the live file is over budget; resolved once it is under. */
@@ -76,7 +82,8 @@ function checkBudget(db: Db, live: LivePreferences | null, now: number): void {
 
 /**
  * Expired lines are reported once, when they first drop: a new item lists every
- * expired line still in the file. Once the leader deletes them all, the item resolves.
+ * expired line still in the file. A partial delete narrows the open item to the
+ * lines still there; once the leader deletes them all, the item resolves.
  */
 function checkExpired(db: Db, live: LivePreferences | null, now: number): void {
   const expired = live?.expired ?? [];
@@ -91,8 +98,10 @@ function checkExpired(db: Db, live: LivePreferences | null, now: number): void {
     openItem(db, { kind: EXPIRED_KIND, eventSeq: event.seq, line: expiredLine(expired), now });
     return;
   }
-  appendEvent(db, { source: "hook", kind: "leader.preferences_pruned", payload: { removed: gone.length, still_in_file: expired.length }, ts: now });
-  if (expired.length === 0) resolveItems(db, EXPIRED_KIND, null, "preferences.pruned", now);
+  const event = appendEvent(db, { source: "hook", kind: "leader.preferences_pruned", payload: { removed: gone.length, still_in_file: expired.length }, ts: now });
+  if (!findOpenItem(db, EXPIRED_KIND, null)) return;
+  resolveItems(db, EXPIRED_KIND, null, "preferences.pruned", now);
+  if (expired.length > 0) openItem(db, { kind: EXPIRED_KIND, eventSeq: event.seq, line: expiredLine(expired), now });
 }
 
 /** Raise or resolve the preferences items for a leader session's start. Inside a transaction. */

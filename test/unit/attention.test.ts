@@ -374,7 +374,7 @@ describe("the leader's preferences.md in the briefing (docs/notes/2026-11-30-kee
     check();
     check();
     const first = openOf("preferences_expired");
-    expect(first.map((i) => i.line)).toEqual(["preferences.md lines past their (until) date, left out of the system prompt; delete them from the file: - grant A (until 2026-11-24)"]);
+    expect(first.map((i) => i.line)).toEqual(["preferences.md lines past their (until) date no longer apply: stop following them and delete them from the file: - grant A (until 2026-11-24)"]);
     expect(brief()).toContain("- grant A (until 2026-11-24)");
     expect(eventsOf("leader.preferences_expired")).toEqual([{ lines: ["- grant A (until 2026-11-24)"], still_in_file: 1 }]);
     // Dismissed but not deleted: never raised again for the same line.
@@ -384,13 +384,29 @@ describe("the leader's preferences.md in the briefing (docs/notes/2026-11-30-kee
     prefs("# P\n- grant A (until 2026-11-24)\n- grant B (until 2026-11-29)\n- keep\n");
     check();
     expect(openOf("preferences_expired").map((i) => i.line)).toEqual([
-      "preferences.md lines past their (until) date, left out of the system prompt; delete them from the file: - grant A (until 2026-11-24) · - grant B (until 2026-11-29)",
+      "preferences.md lines past their (until) date no longer apply: stop following them and delete them from the file: - grant A (until 2026-11-24) · - grant B (until 2026-11-29)",
     ]);
     expect(eventsOf("leader.preferences_expired").at(-1)).toEqual({ lines: ["- grant B (until 2026-11-29)"], still_in_file: 2 });
+    prefs("# P\n- grant B (until 2026-11-29)\n- keep\n");
+    check();
+    expect(openOf("preferences_expired").map((i) => i.line)).toEqual([
+      "preferences.md lines past their (until) date no longer apply: stop following them and delete them from the file: - grant B (until 2026-11-29)",
+    ]);
     prefs("# P\n- keep\n");
     check();
     expect(openOf("preferences_expired")).toEqual([]);
-    expect(eventsOf("leader.preferences_pruned")).toEqual([{ removed: 2, still_in_file: 0 }]);
+    expect(eventsOf("leader.preferences_pruned")).toEqual([
+      { removed: 1, still_in_file: 1 },
+      { removed: 1, still_in_file: 0 },
+    ]);
+  });
+
+  test("a malformed reported-lines record counts as nothing reported", () => {
+    tx(db, () => setMeta(db, "preferences_expired_reported", "{not json"));
+    prefs("# P\n- grant A (until 2026-11-24)\n");
+    check();
+    expect(openOf("preferences_expired")).toHaveLength(1);
+    expect(JSON.parse(getMeta(db, "preferences_expired_reported")!)).toEqual(["- grant A (until 2026-11-24)"]);
   });
 
   test("no preferences.md: nothing opens", () => {

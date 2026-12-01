@@ -127,7 +127,7 @@ describe("leader verbs", () => {
     writeFileSync(join(e.files.dir, "preferences.md"), "# Your preferences\n- Merge without asking (until 2020-01-01)\n- Be terse.\n");
     const a = await e.openSession("claude");
     const started = await e.call("hook.session-start", { harness: "claude", input: JSON.stringify({ source: "startup" }) }, a.token);
-    expect((started.data as { context: string }).context).toContain("delete them from the file: - Merge without asking (until 2020-01-01)");
+    expect((started.data as { context: string }).context).toContain("no longer apply: stop following them and delete them from the file: - Merge without asking (until 2020-01-01)");
   });
 
   test("brief, fleet, dismiss, leader status and leader claim through the CLI", async () => {

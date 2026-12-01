@@ -98,8 +98,8 @@ export type ItemClass = "actionable" | "info";
  * panel_failed: a review panel round settled with lenses that did not report (or
  * no diff to read), so its findings are partial (src/panel/runner.ts).
  * The leader's preferences.md (src/leader/preferences.ts): preferences_expired,
- * time-boxed lines whose (until) date passed, left out of the system prompt for the
- * leader to delete; preferences_over_budget, the file over its character budget.
+ * time-boxed lines whose (until) date passed, which no longer apply, for the
+ * leader to stop following and delete; preferences_over_budget, the file over its character budget.
  */
 export const LANE_TABLE = {
   worker_question_blocking: { lane: "P0", class: "actionable" },
