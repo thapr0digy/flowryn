@@ -66,6 +66,14 @@ export function grantsIn(db: Db, since: number, until: number): AutonomyRow[] {
   return db.query("SELECT * FROM autonomy_grants WHERE started_at <= ?2 AND (ended_at IS NULL OR ended_at > ?1) ORDER BY started_at").all(since, until) as AutonomyRow[];
 }
 
+/** A parked gate's next step: the user's approve while it is open, else what became of it. */
+function gateParkNext(db: Db, gateId: string, taskId: string | null): string {
+  const gate = db.query("SELECT g.state, a.channel FROM gates g LEFT JOIN approvals a ON a.id = g.approval_id WHERE g.id = ?1").get(gateId) as { state: string; channel: string | null } | null;
+  if (!gate || gate.state === "open") return `; pass or send back: flowryn approve ${taskId ?? "<task>"} --gate <stage>`;
+  if (gate.state === "changes") return "; sent back since";
+  return gate.channel === "autonomous" ? "; the leader passed it while you were away (Gates passed)" : "; passed since";
+}
+
 /**
  * The section for the window, or nothing when no grant was live in it. `lens` filters what a
  * scoped leader sees, as the rest of the brief does.
@@ -105,14 +113,16 @@ export function autonomyLines(db: Db, input: { since: number; until: number; now
   )
     .filter((m) => lens.task(m.task_id))
     .map((m) => `- ${named(db, m.task_id)}: ${sanitizeLine(m.pr_url, 200)} ${m.merge_sha ? `merged as ${m.merge_sha.slice(0, 12)}` : `${m.state} at ${m.head_sha.slice(0, 12)}`}`);
-  const parked = events(db, "autonomy.parked", since, until)
-    .filter(mine)
+  const parkEvents = events(db, "autonomy.parked", since, until).filter(mine);
+  const lastParkOfGate = new Map(parkEvents.flatMap((e) => (typeof payload(e).gate === "string" ? [[payload(e).gate as string, e] as const] : [])));
+  const parked = parkEvents
+    .filter((e) => typeof payload(e).gate !== "string" || lastParkOfGate.get(payload(e).gate as string) === e)
     .map((e) => {
       const p = payload(e);
       const what = typeof p.decision === "string" ? p.decision : typeof p.gate === "string" ? p.gate : "?";
       const d = typeof p.decision === "string" ? (db.query("SELECT state, answer, answered_via FROM decisions WHERE id = ?1").get(p.decision) as { state: string; answer: string | null; answered_via: string | null } | null) : null;
       const answered = d?.answered_via === LEADER_AWAY_VIA ? `; the leader answered ${sanitizeLine(d.answer ?? "?", 60)} while you were away (Decided for you)` : "; answered since";
-      const next = typeof p.decision === "string" ? (d?.state === "open" ? `; answer: flowryn decide ${p.decision} <choice> --by captain` : answered) : `; pass or send back: flowryn approve ${e.task_id ?? "<task>"} --gate <stage>`;
+      const next = typeof p.decision === "string" ? (d?.state === "open" ? `; answer: flowryn decide ${p.decision} <choice> --by captain` : answered) : gateParkNext(db, String(p.gate ?? ""), e.task_id);
       return `- ${named(db, e.task_id)} on ${sanitizeLine(what, 12)}: ${sanitizeLine(String(p.why ?? "?"), 160)}${next}`;
     });
   return [

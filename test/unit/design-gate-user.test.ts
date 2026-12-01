@@ -13,6 +13,8 @@ import { decisionsConfig } from "../../src/attention/decisions-policy.ts";
 import { evidencePass } from "../../src/attention/evidence-pass.ts";
 import { settledValidators, validatorPass, type ValidatorDeps } from "../../src/attention/gate-validator.ts";
 import { findOpenRunItem } from "../../src/attention/items.ts";
+import { autonomyLines } from "../../src/attention/autonomy-report.ts";
+import { SEES_ALL } from "../../src/leader/scope.ts";
 import { loadConfig, parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
@@ -275,6 +277,20 @@ describe("while the user is away, a user-kept design review is the leader's to d
     expect(open()).toHaveLength(1);
     expect(open()[0]!.line).toContain(USERS_DESIGN_WHY);
     expect(gate().state).toBe("open");
+  });
+
+  test("the return brief lists a gate parked twice and then passed by the leader once under Parked, as passed, never with the user's approve", async () => {
+    const since = Date.now() - 1;
+    covered({ away: false });
+    await daemonPass();
+    tx(db, () => startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: "human", now: Date.now() }));
+    await daemonPass();
+    passAs({ role: "leader", session: leader() });
+    const lines = autonomyLines(db, { since, until: Date.now() + 1, now: Date.now() + 1, lens: SEES_ALL });
+    const parkedOnG1 = lines.filter((l) => l.includes(" on g1: "));
+    expect(parkedOnG1).toHaveLength(1);
+    expect(parkedOnG1[0]).toContain("the leader passed it while you were away");
+    expect(lines.join("\n")).not.toContain("flowryn approve");
   });
 
   test("the leader's gate pass passes it under the grant, recorded as the grant's and the leader's, never the user's", () => {
