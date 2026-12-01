@@ -218,7 +218,7 @@ function pushMode(s: LeaderSessionRow, now: number, away: boolean): PushMode | n
   return s.harness === "pi" ? "trigger" : "waiter";
 }
 
-/** What a push carries: one P0, a batch of the leader's action items (LEADER_WAKE_KINDS), or a batch of worker questions. */
+/** What a push carries: one P0, a batch of the leader's action items (LEADER_WAKE_SQL), or a batch of worker questions. */
 export type PushKind = "p0" | "follow_up" | "questions";
 
 export interface Push {
