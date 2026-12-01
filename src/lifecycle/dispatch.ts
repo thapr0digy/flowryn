@@ -426,6 +426,16 @@ export function checkBrief(ctx: Pick<HandlerCtx, "config" | "caller">, args: Rec
   return body;
 }
 
+/**
+ * `--sensitive` adds a human gate to a task's merge. On a yolo project the leader merges its own
+ * work, so only you, at your terminal, may add that gate; a leader (or any other token) is refused.
+ * A project with yolo off already needs your record on every merge, so anyone may mark it.
+ */
+export function checkSensitive(caller: Pick<HandlerCtx["caller"], "role">, args: Record<string, unknown>, project: Pick<ProjectRow, "yolo">): void {
+  if (!boolArg(args as never, "sensitive") || project.yolo !== 1 || caller.role === "human") return;
+  throw new FlowrynError("sensitive_refused", "yolo projects merge the leader's work: a leader cannot mark a task sensitive (the user can, in their terminal)", "dispatch it without --sensitive");
+}
+
 /** A dispatch that skipped the brief check keeps your reason, in its transaction. */
 function recordLoose(ctx: HandlerCtx, args: Record<string, unknown>, taskId: string, runId: string | null, now: number): void {
   const loose = stringArg(args as never, "loose");
@@ -437,6 +447,7 @@ async function prepareDispatch(ctx: HandlerCtx, args: Record<string, unknown>): 
   const project = requireActiveProject(ctx.db, stringArg(args as never, "project")!);
   if (stringArg(args as never, "kind") === "ask") return prepareAsk(ctx, args, project);
   if (args["max-usd"] !== undefined || boolArg(args as never, "no-promote")) throw new FlowrynError("bad_args", "--max-usd and --no-promote go with --kind ask");
+  checkSensitive(ctx.caller, args, project);
   const override = modeOverride(args, project);
   const taskId = stringArg(args as never, "task");
   if (taskId) {
@@ -553,7 +564,7 @@ export const dispatchVerb: VerbSpec = {
     account: { type: "string", help: "the account to run on, from [accounts] (default: the project's, else its scope's); never one outside the project's scope", placeholder: "id", complete: "account" },
     model: { type: "string", help: "the worker's model (default: the workflow's, else the account's, else the harness's); a Pi account takes <provider>/<id>", placeholder: "model" },
     effort: { type: "string", help: "the worker's effort: claude low|medium|high|xhigh|max, pi off|minimal|low|medium|high|xhigh|max (default: the workflow's, else the account's, else the harness's)", placeholder: "level", values: EFFORT_CHOICES },
-    sensitive: { type: "boolean", help: "security-relevant: merges need a human record even under yolo" },
+    sensitive: { type: "boolean", help: "security-relevant: merges need a human record even under yolo (on a yolo project, yours at your terminal only)" },
     workflow: { type: "string", help: "the workflow: feature, feature-ui (with review and visual QA), auto (no design gate), fix, or one from [workflows] (default: the project's; scouts: scout)", placeholder: "id", complete: "workflow" },
     "blocked-by": { type: "list", help: "file it Queued until these tasks land (repeatable)", placeholder: "task", complete: "task" },
     after: { type: "list", help: "file it Queued until this happens, then start it by itself: task:<id> lands, pr:<number> merges, or report:<scout task> lands (repeatable)", placeholder: "event" },

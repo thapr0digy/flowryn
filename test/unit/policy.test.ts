@@ -15,6 +15,7 @@ import { runCleanup } from "../../src/policy/cleanup.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { checkGate, chooseApproval, DAEMON_CALLER, type MergeFacts } from "../../src/policy/merge.ts";
 import { isActive, ownParkedRun, parseNmStatus } from "../../src/policy/nomistakes.ts";
+import { checkSensitive } from "../../src/lifecycle/dispatch.ts";
 import type { RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import type { ProjectRow } from "../../src/lifecycle/projects.ts";
 
@@ -239,6 +240,28 @@ describe("the daemon as merge caller (yolo auto-merge)", () => {
     expect(chooseApproval(d, facts(), { caller: DAEMON_CALLER, allowRed: "ci" }, "merge", now).choice).toBeNull();
     tx(d, () => d.query("UPDATE task_policy SET yolo = 0").run());
     expect(chooseApproval(d, facts(), { caller: DAEMON_CALLER }, "merge", now).choice).toBeNull();
+  });
+});
+
+describe("who may mark a task sensitive (dispatch and promote --sensitive)", () => {
+  const yoloProject = { yolo: 1 };
+  const sensitive = { sensitive: true };
+
+  test("on a yolo project only you, at your terminal, add the human gate: a leader, reader or worker token is refused", () => {
+    for (const role of ["leader", "reader", "worker"] as const) {
+      expect(code(() => checkSensitive({ role }, sensitive, yoloProject))).toBe("sensitive_refused");
+    }
+    expect(() => checkSensitive({ role: "leader" }, sensitive, yoloProject)).toThrow("yolo projects merge the leader's work: a leader cannot mark a task sensitive (the user can, in their terminal)");
+    expect(code(() => checkSensitive({ role: "human" }, sensitive, yoloProject))).toBe("ok");
+  });
+
+  test("a project with yolo off is unchanged: a leader may still mark its task sensitive", () => {
+    expect(code(() => checkSensitive({ role: "leader" }, sensitive, { yolo: 0 }))).toBe("ok");
+  });
+
+  test("a dispatch without --sensitive is never refused", () => {
+    expect(code(() => checkSensitive({ role: "leader" }, {}, yoloProject))).toBe("ok");
+    expect(code(() => checkSensitive({ role: "leader" }, { sensitive: false }, yoloProject))).toBe("ok");
   });
 });
 
