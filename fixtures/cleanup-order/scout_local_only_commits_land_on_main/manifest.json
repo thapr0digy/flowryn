@@ -1,0 +1,27 @@
+{
+  "name": "scout_local_only_commits_land_on_main",
+  "ported_from": "flowryn:a-scout-s-w2",
+  "description": "A scout in a local-only project committed a file in its worktree and delivered its report. Before the worktree goes, the cleanup lands the commit on the primary checkout's local main (a fast-forward, as a local-only ship lands), takes the verdict again, and only then removes the worktree and deletes the branch, which holds nothing main lacks.",
+  "delivery_mode": "local-only",
+  "inputs": {
+    "operation": "cleanup",
+    "task_branch": "fm/task-x1",
+    "kind": "scout",
+    "recorded_pr_url": null,
+    "recorded_pr_head": null,
+    "pr_url_to_record": null,
+    "discard_approval": null
+  },
+  "forge": {
+    "reachable": true,
+    "pull_requests": []
+  },
+  "expected": {
+    "outcome": "removed",
+    "reason_class": "scout_clean",
+    "lock": null,
+    "abort": false,
+    "branch": "deleted",
+    "on_main": true
+  }
+}

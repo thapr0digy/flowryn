@@ -9,6 +9,7 @@
  */
 
 import type { CommitInfo } from "../forge/types.ts";
+import type { GitRunner } from "./landed.ts";
 
 export const ANTHROPIC_NOREPLY = "noreply@anthropic.com";
 
@@ -57,4 +58,22 @@ export function findAiAttribution(commits: readonly CommitInfo[], prBody: string
   }
   if (prBody) for (const line of aiAttributionLines(prBody)) hits.push({ sha: null, line });
   return hits;
+}
+
+const COMMIT_FIELD = "\x00";
+const COMMIT_END = "\x1e";
+
+/** The commits on `head` past the default branch, oldest first, for the attribution check; null when git cannot list them. */
+export async function branchCommits(git: GitRunner, cwd: string, defaultBranch: string, head: string): Promise<CommitInfo[] | null> {
+  const listed = await git(["log", "--reverse", "--format=%H%x00%ae%x00%ce%x00%B%x1e", `refs/heads/${defaultBranch}..${head}`, "--"], cwd);
+  if (listed.code !== 0) return null;
+  const commits: CommitInfo[] = [];
+  for (const entry of listed.stdout.split(COMMIT_END)) {
+    const record = entry.replace(/^\n/, "");
+    if (record.trim() === "") continue;
+    const [sha, authorEmail, committerEmail, ...message] = record.split(COMMIT_FIELD);
+    if (!sha || authorEmail === undefined || committerEmail === undefined) return null;
+    commits.push({ sha, authorEmail, committerEmail, message: message.join(COMMIT_FIELD) });
+  }
+  return commits;
 }
