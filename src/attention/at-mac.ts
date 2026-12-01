@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import type { Db } from "../db/db.ts";
+import { openDb, type Db } from "../db/db.ts";
 import { runBounded } from "../runtime/bounded.ts";
 import { AUTO_AWAY_BY, getAway } from "./away.ts";
 
@@ -48,6 +48,22 @@ export function judgeAtMac(input: { awayFlag: boolean; signals: MacSignals }): A
 export function awayFlagOn(db: Db, now: number): boolean {
   const away = getAway(db, now);
   return away !== null && away.by !== AUTO_AWAY_BY;
+}
+
+/**
+ * awayFlagOn read from flowryn.db opened read-only, for a hook process (the review-page-away
+ * rule, src/policy/toolkit.ts): one meta row, no ioreg. Null when the database cannot be read.
+ */
+export function readAwayFlag(dbPath: string, now: number): boolean | null {
+  let db: Db | null = null;
+  try {
+    db = openDb(dbPath, { readonly: true });
+    return awayFlagOn(db, now);
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
 }
 
 /** Pure: `HIDIdleTime` from `ioreg -c IOHIDSystem` output, in ms; null when absent. */

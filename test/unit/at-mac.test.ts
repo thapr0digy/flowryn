@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { awayFlagOn, IDLE_AWAY_MS, judgeAtMac, parseIdleMs, parseLocked, type MacSignals } from "../../src/attention/at-mac.ts";
+import { awayFlagOn, IDLE_AWAY_MS, judgeAtMac, parseIdleMs, parseLocked, readAwayFlag, type MacSignals } from "../../src/attention/at-mac.ts";
 import { AUTO_AWAY_BY, CHAT_AWAY_BY, startAway } from "../../src/attention/away.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 
@@ -63,6 +63,17 @@ describe("the away flag", () => {
     expect(awayFlagOn(db, now + 60_000)).toBe(false);
     tx(db, () => startAway(db, { until: now + 60_000, words: null, by: AUTO_AWAY_BY, now }));
     expect(awayFlagOn(db, now)).toBe(false);
+  });
+
+  test("a hook reads the same flag from the database file, read-only; an unreadable file is null (fail open)", () => {
+    const now = Date.now();
+    const path = join(dir, "flowryn.db");
+    expect(readAwayFlag(path, now)).toBe(false);
+    tx(db, () => startAway(db, { until: now + 60_000, words: null, by: "human", now }));
+    expect(readAwayFlag(path, now)).toBe(true);
+    tx(db, () => startAway(db, { until: now + 60_000, words: null, by: AUTO_AWAY_BY, now }));
+    expect(readAwayFlag(path, now)).toBe(false);
+    expect(readAwayFlag(join(dir, "missing.db"), now)).toBeNull();
   });
 });
 
