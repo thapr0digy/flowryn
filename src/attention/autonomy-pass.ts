@@ -205,7 +205,7 @@ function resolveGateParkItems(db: Db, runId: string, gateId: string, now: number
 /** Open the task's morning item and hold it once. Call inside a transaction. */
 function park(db: Db, row: AutonomyRow, run: RunWithPolicy, what: { decision?: DecisionRow; gate?: GateRow; next?: string }, why: string, klass: string | null, now: number): void {
   const ref = what.decision?.id ?? what.gate?.id ?? run.id;
-  const event = appendEvent(db, { source: "daemon", kind: "autonomy.parked", runId: run.id, taskId: run.task_id, payload: { autonomy: row.id, ...(what.decision ? { decision: what.decision.id } : {}), ...(what.gate ? { gate: what.gate.id } : {}), class: klass, why: sanitizeLine(why, 200) }, ts: now });
+  const event = appendEvent(db, { source: "daemon", kind: "autonomy.parked", runId: run.id, taskId: run.task_id, payload: { autonomy: row.id, ...(what.decision ? { decision: what.decision.id } : {}), ...(what.gate ? { gate: what.gate.id } : {}), ...(what.next ? { leader: true } : {}), class: klass, why: sanitizeLine(why, 200) }, ts: now });
   if (what.decision) {
     const d = what.decision;
     db.query("UPDATE decisions SET autonomy_state = 'parked', autonomy_id = ?2 WHERE id = ?1").run(d.id, row.id);

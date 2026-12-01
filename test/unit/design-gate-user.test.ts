@@ -17,6 +17,7 @@ import { findOpenRunItem, openItem } from "../../src/attention/items.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { autonomyLines } from "../../src/attention/autonomy-report.ts";
 import { SEES_ALL } from "../../src/leader/scope.ts";
+import { followUpBatch } from "../../src/attention/router.ts";
 import { loadConfig, parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
@@ -261,6 +262,19 @@ describe("while the user is away, a user-kept design review is the leader's to d
       expect(text).not.toContain("only they pass it");
       expect(text).not.toContain("flowryn approve");
     }
+  });
+
+  test("the leader's park wakes the leader as an action item; the user's park never does", async () => {
+    covered({ away: false });
+    const session = leader();
+    await daemonPass();
+    expect(followUpBatch(db, session, 0)).toBeNull();
+    tx(db, () => startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: "human", now: Date.now() }));
+    await daemonPass();
+    const woken = followUpBatch(db, session, 0)!.items;
+    expect(woken).toHaveLength(1);
+    expect(woken[0]).toMatchObject({ kind: "autonomy_parked", run_id: runId });
+    expect(woken[0]!.line).toContain(`flowryn gate pass ${taskId} --gate-id g1`);
   });
 
   test("parked for the user before they went away, its item is rewritten for the leader when they leave, and back for the user once `flowryn back` ends the away and the grant", async () => {

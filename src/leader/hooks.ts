@@ -3,7 +3,7 @@ import type { HandlerCtx, HandlerResult } from "../api/verbs.ts";
 import { awaySuggestion, endAutoAway, expireAway, getAway, takePendingBrief } from "../attention/away.ts";
 import { composeBriefing, composeReturnBrief, readOnlyBanner } from "../attention/briefing.ts";
 import { acceptOffer, carry, confirmTurn, loseCarried, offer, releaseOffer, startedTurnsLastHour, type PresentationPath } from "../attention/presentations.ts";
-import { LEADER_WAKE_KINDS, QUESTION_KINDS, RELAY_KINDS, type ItemKind } from "../attention/items.ts";
+import { FOLLOW_UP_KINDS, QUESTION_KINDS, RELAY_KINDS, type ItemKind } from "../attention/items.ts";
 import {
   composeDigest,
   digestCandidates,
@@ -529,7 +529,7 @@ export function prompt(ctx: HandlerCtx, input: LeaderHookInput, deadline: number
       if (woken.length > 0) lines.push(questionsText(woken, 0, awayProjects(ctx.db, now, visibleTo(ctx, s))));
     }
     if (isFollowUpWake(input.prompt)) {
-      const woken = wokenItems(ctx.db, s.session_id, turn, LEADER_WAKE_KINDS);
+      const woken = wokenItems(ctx.db, s.session_id, turn, FOLLOW_UP_KINDS);
       if (woken.length > 0) lines.push(followUpText(woken));
     }
     if (!isWakePrompt(input.prompt) && !notice) lines.push(...awayLines(ctx, s, now));
