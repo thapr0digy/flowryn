@@ -22,6 +22,10 @@ export type ItemClass = "actionable" | "info";
  * The cutover adds blocked_prompt: a worker stopped by a confirmation prompt mid-run.
  * prompt_repeat: a run blocked by permission prompts 3 times in 30 minutes, so
  * Flowryn stops steering it on by itself (src/lifecycle/prompt-wedge.ts).
+ * safeguard_moved: a worker Claude's safeguards stopped moved to its project's
+ * safeguard_account (informational); safeguard_held: one that cannot move (it
+ * is on that account already, or the account is out of scope), so the dialog
+ * stays the user's (src/lifecycle/safeguard.ts).
  * restart_dropped: a `flowryn daemon restart` that will not happen (its binary
  * failed the check, its supervisor refused, or `--when-idle` expired).
  * restart_failed: a launchd restart that left flowrynd down until something
@@ -126,6 +130,7 @@ export const LANE_TABLE = {
   trust_dialog: { lane: "P1", class: "actionable" },
   blocked_prompt: { lane: "P1", class: "actionable" },
   prompt_repeat: { lane: "P1", class: "actionable" },
+  safeguard_held: { lane: "P1", class: "actionable" },
   overdue_todo: { lane: "P1", class: "actionable" },
   steer_unacked: { lane: "P1", class: "actionable" },
   checkout_tangle: { lane: "P1", class: "actionable" },
@@ -178,6 +183,7 @@ export const LANE_TABLE = {
   conflict_nudged: { lane: "P1", class: "info" },
   review_steered: { lane: "P1", class: "info" },
   policy_sent_back: { lane: "P1", class: "info" },
+  safeguard_moved: { lane: "P1", class: "info" },
   policy_behind: { lane: "P1", class: "info" },
   phase_started: { lane: "P1", class: "info" },
   auto_resumed: { lane: "P1", class: "info" },
@@ -245,6 +251,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   trust_dialog: "act",
   blocked_prompt: "act",
   prompt_repeat: "act",
+  safeguard_held: "act",
   overdue_todo: "act",
   steer_unacked: "act",
   checkout_tangle: "act",
@@ -301,6 +308,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   conflict_nudged: "info",
   review_steered: "info",
   policy_sent_back: "info",
+  safeguard_moved: "info",
   policy_behind: "info",
   phase_started: "info",
   auto_resumed: "info",

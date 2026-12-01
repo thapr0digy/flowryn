@@ -84,7 +84,7 @@ export interface VerifyConfig {
 export const DEFAULT_VERIFY_TIMEOUT_MIN = 30;
 
 // scope and account are read by src/config/accounts.ts, max_workers and review_model by src/config/workflows.ts, release by src/lifecycle/release.ts.
-const KNOWN = new Set(["verify", "verify_binary", "verify_timeout_min", "verify_step_timeout_min", "auto_merge", "auto_verify", "landing", "landing_train_depth", "light_verify", "batch_max", "push_after_landing", "gate_pass", "design_gate", "scope", "account", "max_workers", "review_model", "release"]);
+const KNOWN = new Set(["verify", "verify_binary", "verify_timeout_min", "verify_step_timeout_min", "auto_merge", "auto_verify", "landing", "landing_train_depth", "light_verify", "batch_max", "push_after_landing", "gate_pass", "design_gate", "scope", "account", "safeguard_account", "max_workers", "review_model", "release"]);
 
 /** `gate_pass`'s one value: the daemon passes a design or QA review gate on objective evidence. */
 export const GATE_PASS_EVIDENCE = "evidence";

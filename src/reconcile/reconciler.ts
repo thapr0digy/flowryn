@@ -469,7 +469,9 @@ export class Reconciler {
        * never opens a stall item), worded as a possible stall rather than a
        * confirmation.
        */
-      const suspectedPrompt = run.harness === "claude" ? herdrStatus === "blocked" : herdrStatus !== null && herdrStatus !== "working" && herdrStatus !== "unknown";
+      // A worker the scheduler is replacing (a fresh stage, a relaunch, a safeguard move) is stopped by its identity: its dialog is nobody's to answer.
+      const replacing = run.pending_launch === "stage" || run.pending_launch === "relaunch";
+      const suspectedPrompt = !replacing && (run.harness === "claude" ? herdrStatus === "blocked" : herdrStatus !== null && herdrStatus !== "working" && herdrStatus !== "unknown");
       if ((busy || leaseLapsedWithoutStop) && run.state === "running" && t - lastHook >= tm.prompt_suspect_ms && !idleByDesign(db, run) && suspectedPrompt) {
         openBlockedPrompt(db, run, { suspected: true, screen: null, harness: run.harness as "claude" | "pi", lastHook, herdrStatus }, t);
         return;

@@ -12,7 +12,8 @@ import { getProject } from "./projects.ts";
 import { gatherFacts } from "../policy/merge.ts";
 import { mergeContext, mergeSummary, runAndProject } from "../policy/verbs.ts";
 import { failRun, getRunWithPolicy, isTerminal, recordEvidence, runBase, setLiveness, taskTitle, type RunWithPolicy } from "./runs.ts";
-import { openBlockedPrompt, SCREEN_LINES, settlePromptEpisode, voidPendingEpisodes, type PromptSignal } from "./prompt-wedge.ts";
+import { openBlockedPrompt, settlePromptEpisode, voidPendingEpisodes, type PromptSignal } from "./prompt-wedge.ts";
+import { onSafeguardStop, readHookScreen, readSafeguardFacts, safeguardApplies, safeguardDialogOn, safeguardStopIn, type SafeguardFacts, type SafeguardOutcome } from "./safeguard.ts";
 import { openReviewGate } from "../policy/gates.ts";
 import { pendingPlanLine } from "./plans.ts";
 import { gateQuestionsLine } from "./gate-questions.ts";
@@ -49,6 +50,8 @@ export interface HookInput {
   /** Claude StopFailure: the error type (rate_limit for a claude.ai usage limit) and its details. */
   error?: string | null;
   error_details?: string | null;
+  /** Claude Stop and StopFailure: the last assistant message's text (a safeguard stop names itself there). */
+  last_assistant_message?: string | null;
   /** Claude Notification: its type (quota_auto_resume_fired after a usage limit reset). */
   notification_type?: string | null;
   /** Claude PreToolUse/PostToolUse: the tool call's id, which pairs a start with its end. */
@@ -133,7 +136,8 @@ function markBusy(ctx: HandlerCtx, run: RunWithPolicy, signal: string, hook?: Ho
   recordEvidence(ctx.db, run.id, "hook", 3, { signal, at: now, ...(hook ? { hook } : {}) }, now);
   if (run.liveness !== "dead" && run.liveness !== "orphaned") setLiveness(ctx.db, run, "busy", "hook", { signal }, now);
   // Any hook, not only worker-start, ends a trust wait: Claude runs none before its trust dialog is answered.
-  resolveRunItems(ctx.db, run.id, ["blocked_prompt", "trust_dialog"], `hook ${signal}`, now);
+  // A held safeguard stop ends once the worker works again: the user answered it.
+  resolveRunItems(ctx.db, run.id, ["blocked_prompt", "trust_dialog", "safeguard_held"], `hook ${signal}`, now);
   closeDismissedPromptExplanations(ctx.db, run.id, `hook ${signal}`, "hook", now);
 }
 
@@ -362,7 +366,7 @@ function signalVerb(
         }
         ctx.attention.bus.notify(ctx.caller.session!);
       }
-      if (result.data.usage === "paused" || result.data.usage === "resumed") ctx.sched.kick();
+      if (result.data.usage === "paused" || result.data.usage === "resumed" || result.data.safeguard === "moved") ctx.sched.kick();
       return result;
     },
   };
@@ -598,9 +602,32 @@ function afterPrompt(ctx: HandlerCtx, run: RunWithPolicy, signal: PromptSignal):
  * stays busy until that turn ends; a Pi follow-up that never starts lets the
  * busy lease lapse, and the reconciler's Pi stall backstop flags it.
  */
-const stop = signalVerb("stop", "Hook: a turn ended; may continue it with a pending steer or a turn-end reminder (worker) or a P0 (leader)", (ctx, run, args) => {
+/** A turn that ended on a safeguard stop, in a project with a safeguard_account: what the move needs, read before the transaction. */
+async function prepareTurnEndSafeguard(ctx: HandlerCtx, args: Args): Promise<{ safeguard: SafeguardFacts } | undefined> {
+  if (!safeguardStopIn(parseInput(args).last_assistant_message)) return undefined;
+  const run = ctx.caller.runId ? getRunWithPolicy(ctx.db, ctx.caller.runId) : null;
+  if (!run || !safeguardApplies(ctx.config(), run)) return undefined;
+  return { safeguard: await readSafeguardFacts(ctx, run, await readHookScreen(ctx, run)) };
+}
+
+/** Move or hold a run whose turn ended on a safeguard stop; null when nothing was prepared or Flowryn leaves it alone. Call after markIdle. */
+function turnEndSafeguard(ctx: HandlerCtx, run: RunWithPolicy, prepared: unknown): SafeguardOutcome {
+  const facts = (prepared as { safeguard?: SafeguardFacts } | undefined)?.safeguard;
+  if (!facts) return null;
+  return onSafeguardStop(ctx.db, ctx.config(), run, { via: "turn_end", facts, launching: ctx.fleet.isLaunching(run.id), source: "hook" }, ctx.now());
+}
+
+const stop = signalVerb("stop", "Hook: a turn ended; may continue it with a pending steer or a turn-end reminder (worker) or a P0 (leader)", (ctx, run, args, prepared) => {
   const harness = harnessOf(args);
   claudeSaw(ctx, run, args, "stop");
+  // A safeguard stop: no steer or reminder continues the flagged session; it moves, or waits for the user.
+  const safeguard = harness === "claude" ? turnEndSafeguard(ctx, run, prepared) : null;
+  if (safeguard) {
+    ctx.fleet.continuations.delete(run.id);
+    ctx.fleet.urgent.tools.clear(run.id);
+    markIdle(ctx, run, HOOK_SIGNALS.stop);
+    return withUsage({ data: { run: run.id, safeguard: safeguard.action } }, usageSignal(ctx, harness, runAccountId(run), `worker ${run.task_id}`, { stop: true }));
+  }
   // First, so a follow-up steer for a blocked command can continue this very turn.
   afterPrompt(ctx, run, { hook: "stop" });
   ctx.fleet.urgent.tools.clear(run.id);
@@ -647,12 +674,12 @@ const stop = signalVerb("stop", "Hook: a turn ended; may continue it with a pend
   else markIdle(ctx, run, HOOK_SIGNALS.stop);
   const data = reminder !== null ? { run: run.id, reminder: true, context: reminder } : { run: run.id };
   return withUsage({ data }, usageSignal(ctx, harness, runAccountId(run), `worker ${run.task_id}`, { stop: true }));
-}, (ctx, input, args) => withUsage(leader.stop(ctx), usageSignal(ctx, harnessOf(args), leaderAccount(ctx, input), "the leader", { stop: true })));
+}, (ctx, input, args) => withUsage(leader.stop(ctx), usageSignal(ctx, harnessOf(args), leaderAccount(ctx, input), "the leader", { stop: true })), undefined, prepareTurnEndSafeguard);
 
 const stopFailure = signalVerb(
   "stop-failure",
   "Hook: a turn ended in an API error",
-  (ctx, run, args) => {
+  (ctx, run, args, prepared) => {
     ctx.fleet.continuations.delete(run.id);
     ctx.fleet.urgent.tools.clear(run.id);
     // The turn ended in an API error before any further inference: what it carried was never read.
@@ -660,9 +687,12 @@ const stopFailure = signalVerb(
     markIdle(ctx, run, HOOK_SIGNALS["stop-failure"]);
     const input = parseInput(args);
     appendEvent(ctx.db, { source: "hook", kind: "run.turn_failed", runId: run.id, taskId: run.task_id, payload: { error: typeof input.error === "string" ? input.error : null } });
-    return withUsage({ data: { run: run.id } }, usageSignal(ctx, harnessOf(args), runAccountId(run), `worker ${run.task_id}`, { error: input.error, details: input.error_details }));
+    const safeguard = harnessOf(args) === "claude" ? turnEndSafeguard(ctx, run, prepared) : null;
+    return withUsage({ data: { run: run.id, ...(safeguard ? { safeguard: safeguard.action } : {}) } }, usageSignal(ctx, harnessOf(args), runAccountId(run), `worker ${run.task_id}`, { error: input.error, details: input.error_details }));
   },
   (ctx, input, args) => withUsage(leader.stopFailure(ctx), usageSignal(ctx, harnessOf(args), leaderAccount(ctx, input), "the leader", { error: input.error ?? null, details: input.error_details ?? null })),
+  undefined,
+  prepareTurnEndSafeguard,
 );
 
 const sessionEnd = signalVerb(
@@ -711,9 +741,13 @@ const notify = signalVerb(
       // A confirmed dialog (this notification) opens the item regardless of idleByDesign: a dialog that is
       // actually up is never idle by design, review gate or blocking question notwithstanding.
       if (busy) {
+        const seen = prepared as { screen?: string | null; safeguard?: SafeguardFacts | null } | undefined;
+        // Claude's safeguard dialog in a project with a safeguard_account: a new session there, never an answer.
+        const safeguard = seen?.safeguard ? onSafeguardStop(ctx.db, ctx.config(), run, { via: "dialog", facts: seen.safeguard, launching: ctx.fleet.isLaunching(run.id), source: "hook" }, ctx.now()) : null;
+        if (safeguard?.action === "moved") return { data: { run: run.id, safeguard: "moved" } };
         const lastHook = run.last_hook_at ?? run.launched_at ?? run.started_at;
         const heldTool = ctx.fleet.urgent.tools.latest(run.id);
-        openBlockedPrompt(ctx.db, run, { suspected: false, screen: (prepared as { screen?: string | null } | undefined)?.screen ?? null, harness: "claude", lastHook, heldTool }, ctx.now());
+        openBlockedPrompt(ctx.db, run, { suspected: false, screen: seen?.screen ?? null, harness: "claude", lastHook, heldTool }, ctx.now());
       }
       return { data: { run: run.id } };
     }
@@ -725,16 +759,10 @@ const notify = signalVerb(
     // The screen, read before the transaction; a hook must answer fast, so give up after 1.5 s.
     if (parseInput(args).notification_type !== "permission_prompt") return undefined;
     const run = ctx.caller.runId ? getRunWithPolicy(ctx.db, ctx.caller.runId) : null;
-    const runtime = ctx.fleet.runtime();
-    if (!run?.pane_id || !runtime) return { screen: null };
-    const screen = await Promise.race([
-      runtime.readPane(run.pane_id, SCREEN_LINES).catch((error: unknown) => {
-        ctx.log(`hook notify: reading pane ${run.pane_id} failed: ${(error as Error).message}`);
-        return null;
-      }),
-      Bun.sleep(1_500).then(() => null),
-    ]);
-    return { screen };
+    if (!run) return { screen: null };
+    const screen = await readHookScreen(ctx, run);
+    const safeguard = safeguardDialogOn(screen) && safeguardApplies(ctx.config(), run) ? await readSafeguardFacts(ctx, run, screen) : null;
+    return { screen, safeguard };
   },
 );
 

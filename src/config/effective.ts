@@ -1,5 +1,5 @@
 import { decisionsConfig } from "../attention/decisions-policy.ts";
-import { accountsConfig, accountsView } from "./accounts.ts";
+import { accountsConfig, accountsView, safeguardAccount } from "./accounts.ts";
 import { autoMergeSetting, batchMax, landingMode, landingTrainDepth, pushAfterLanding, verifyConfig } from "../verify/config.ts";
 import { CONFIG_SECTIONS, table, type FlowrynConfig, type SectionName } from "./config.ts";
 import { daemonConfig } from "./daemon.ts";
@@ -56,10 +56,11 @@ function projectsView(config: FlowrynConfig, _env: NodeJS.ProcessEnv, modes: Rea
     const maxWorkers = projectMaxWorkers(config, id);
     const reviewModel = projectReviewModel(config, id);
     const pushRemote = pushAfterLanding(config, id);
+    const safeguard = safeguardAccount(config, id);
     // The config alone: a local-only project (its mode is in the database) also batches when landing is unset.
     landingMode(config, id, modes[id] ?? null);
     const landing = landingMode(config, id, null);
-    out[id] = { ...(verify ? { ...verify, ...(autoMergeSetting(config, id) !== null ? { auto_merge: autoMergeSetting(config, id) } : {}), ...(landing === "queue" ? { landing: "queue", landing_train_depth: landingTrainDepth(config, id, null) } : landing === "batch" ? { landing: "batch", batch_max: batchMax(config, id) } : {}) } : { verify: "none" }), ...(maxWorkers !== null ? { max_workers: maxWorkers } : {}), ...(reviewModel !== null ? { review_model: reviewModel } : {}), ...(pushRemote !== null ? { push_after_landing: pushRemote } : {}) };
+    out[id] = { ...(verify ? { ...verify, ...(autoMergeSetting(config, id) !== null ? { auto_merge: autoMergeSetting(config, id) } : {}), ...(landing === "queue" ? { landing: "queue", landing_train_depth: landingTrainDepth(config, id, null) } : landing === "batch" ? { landing: "batch", batch_max: batchMax(config, id) } : {}) } : { verify: "none" }), ...(maxWorkers !== null ? { max_workers: maxWorkers } : {}), ...(reviewModel !== null ? { review_model: reviewModel } : {}), ...(pushRemote !== null ? { push_after_landing: pushRemote } : {}), ...(safeguard !== null ? { safeguard_account: safeguard } : {}) };
   }
   return out;
 }

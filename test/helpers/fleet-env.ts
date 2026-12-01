@@ -87,6 +87,28 @@ export function setHarnessVersion(h: TestHome, harness: "claude" | "pi", version
 }
 
 /**
+ * A stand-in claude whose `auth status` signs in only the logins listed (by CLAUDE_CONFIG_DIR, or "" for a
+ * declared account on Claude's default login), and only with no inherited key in its environment.
+ */
+export function signInClaude(h: TestHome, signedIn: string[]): void {
+  const path = join(h.home, "bin", "claude");
+  const cases = signedIn.map((dir) => `  ${JSON.stringify(dir)}) echo '{"loggedIn":true}'; exit 0 ;;`).join("\n");
+  const script = `#!/bin/sh
+if [ "$1" = "auth" ]; then
+  [ -n "$ANTHROPIC_API_KEY" ] && { echo '{"loggedIn":true,"authMethod":"api-key"}'; exit 0; }
+  case "$CLAUDE_CONFIG_DIR" in
+${cases}
+  esac
+  echo '{"loggedIn":false}'; exit 1
+fi
+echo "${FAKE_VERSION} (fake claude)"
+`;
+  writeFileSync(`${path}.new`, script);
+  chmodSync(`${path}.new`, 0o755);
+  renameSync(`${path}.new`, path);
+}
+
+/**
  * A stand-in docker: `docker ps` prints the containers the fake workers
  * started (`FAKE: docker-up`), one line each in the format the reconciler
  * asks for. With `docker-silent` in the home it never answers: it starts a
