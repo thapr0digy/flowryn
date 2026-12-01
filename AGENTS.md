@@ -104,6 +104,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | A task verify's lone failing test is rerun alone before it is reported red | test/unit/verify-route.test.ts | fails at c4bf23c, passes at HEAD |
 | A config.toml edit reaches the daemon | test/integration/toolkit.test.ts; hook: config-reload | fails at 37dedb3, passes at HEAD |
 | Cancelling a plan phase whose work is on main is refused | test/unit/cancel-landed-phase.test.ts | fails at 37dedb3, passes at HEAD |
+| No Lavish page opens while the user is away (`flowryn away` on): use a private claude.ai artifact | hook: review-page-away; test/unit/toolkit.test.ts; test/integration/toolkit.test.ts | fails at 9d74aea, passes at HEAD |
 
 ## Maintaining this file
 

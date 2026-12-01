@@ -15,7 +15,7 @@ import { basename, shellCommands, type Command } from "./shell.ts";
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "process-kill", "script-edit", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 /** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
 export const POST_TOOL_RULES = ["config-reload"] as const;
@@ -65,8 +65,15 @@ export const TOOL_MAP = [
   "- Jira: jira-axi; for an option jira-axi lacks, acli jira. Browser: chrome-devtools-axi (a project's playwright test is fine).",
   "- SQLite reads: sqlite-axi. Git worktrees: treehouse.",
   "- A project's backlog.md and todos.md: tasks-axi. Flowryn's own backlog: flowryn verbs.",
-  "- Visuals for review: lavish-axi.",
+  "- Visuals for review: lavish-axi while the user is at the Mac; while they are away, a private claude.ai artifact.",
 ].join("\n");
+
+/** What the hook read beyond the call itself: the paths a line's pushes carry, and whether `flowryn away` is on. */
+export interface HookFacts {
+  pushedPaths?: readonly string[];
+  /** `flowryn away` is on, set by the user or on their words (awayFlagOn, src/attention/at-mac.ts). */
+  userAway?: boolean;
+}
 
 /** Pi leader only: shell calls that need the user or belong to the harness (moved here from the Pi leader bridge). */
 // Over-matches by design (the controller's ruling): a precise `decide ... --by captain` anchor
@@ -102,6 +109,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   pipeline: "no-mistakes axi run --wait",
   "scope-paths": "flowryn",
   "review-page": "$FLOWRYN_BIN review reply",
+  "review-page-away": "the Artifact tool",
   "process-kill": "kill <pid>",
   "script-edit": "the Edit or Write tool",
   rebase: "git merge origin/<base>",
@@ -112,16 +120,16 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   "laws-file": "a row proposed to the user",
 };
 
-/** The verdict for one tool call: the first rule it breaks, or null. `facts`: what the hook read about its pushes. Never throws. */
-export function toolkitVerdict(call: ToolCall, paths: ToolkitPaths, facts: PushFacts | null = null): ToolkitVerdict | null {
+/** The verdict for one tool call: the first rule it breaks, or null. `facts`: what the hook read about it. Never throws. */
+export function toolkitVerdict(call: ToolCall, paths: ToolkitPaths, facts: HookFacts | null = null): ToolkitVerdict | null {
   try {
-    return evaluate(call, paths, facts);
+    return evaluate(call, paths, facts ?? {});
   } catch {
     return null;
   }
 }
 
-function evaluate(call: ToolCall, paths: ToolkitPaths, facts: PushFacts | null): ToolkitVerdict | null {
+function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): ToolkitVerdict | null {
   const tool = call.toolName.toLowerCase();
   if (SHELL_TOOLS.has(tool)) {
     const command = typeof call.toolInput.command === "string" ? call.toolInput.command : "";
@@ -134,10 +142,11 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: PushFacts | null):
       if (pipeline) return deny("pipeline", call, `a backgrounded \`${pipeline.argv.slice(0, 3).join(" ")}\``);
     }
     for (const c of commands) {
-      const hit = commandVerdict(c, call, paths);
+      const hit = commandVerdict(c, call, paths, facts);
       if (hit) return hit;
     }
-    const law = globalLawHit(commands, call.role, facts);
+    const pushFacts: PushFacts | null = facts.pushedPaths ? { pushedPaths: facts.pushedPaths } : null;
+    const law = globalLawHit(commands, call.role, pushFacts);
     if (law) return deny(law.rule, call, law.what);
     return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? scopeShellVerdict(commands, call, paths);
   }
@@ -216,6 +225,10 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
       return "it holds another scope's work, or every scope's tasks; this leader sees its own scope through the flowryn verbs (fleet, show, brief).";
     case "review-page":
       return "Flowryn listens on your review page and hands you the user's words as a steer; answer them with $FLOWRYN_BIN review reply --body-file -.";
+    case "review-page-away":
+      return call.harness === "claude"
+        ? "the user is away: publish the page as a private claude.ai artifact (Artifact tool) and send the link; Lavish opens only when they're back."
+        : "the user is away: send what the page says in chat instead; Lavish opens only when they're back.";
     case "process-kill":
       return PROCESS_KILL_GUIDANCE;
     case "script-edit":
@@ -480,7 +493,28 @@ function isPipelineDrive(c: Command): boolean {
   return c.name === "no-mistakes" && c.argv[1] === "axi" && (c.argv[2] === "run" || c.argv[2] === "respond");
 }
 
-function commandVerdict(c: Command, call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
+/** lavish-axi's subcommands; any other first operand is a page, which `lavish-axi <page>` opens or resumes. */
+const LAVISH_SUBCOMMANDS = new Set(["poll", "reply", "end", "export", "share", "stop", "playbook", "design", "list", "status", "help"]);
+
+/**
+ * `lavish-axi <page>` (with `--reopen` too) opens the page in the browser. `--no-open` or
+ * LAVISH_AXI_NO_OPEN=1 only hosts it: a stage's review page is hosted that way, and the daemon's
+ * opener decides whether it opens (deferred while you are away, src/lavish/opener.ts).
+ */
+export function opensLavishPage(c: Command): boolean {
+  if (c.name !== "lavish-axi") return false;
+  const args = c.argv.slice(1);
+  if (args.includes("--no-open") || c.assignments.LAVISH_AXI_NO_OPEN === "1") return false;
+  const first = args.find((a) => !a.startsWith("-"));
+  return first !== undefined && !LAVISH_SUBCOMMANDS.has(first);
+}
+
+/** Does this shell line open a Lavish page in the browser? The hook reads the away flag only then. */
+export function opensLavishPageIn(command: string): boolean {
+  return shellCommands(command).some(opensLavishPage);
+}
+
+function commandVerdict(c: Command, call: ToolCall, paths: ToolkitPaths, facts: HookFacts): ToolkitVerdict | null {
   const shown = c.argv.slice(0, 3).join(" ");
   const args = c.argv.slice(1);
 
@@ -504,6 +538,8 @@ function commandVerdict(c: Command, call: ToolCall, paths: ToolkitPaths): Toolki
   }
   // A worker's own poll would take the user's words from the daemon, the review page's one listener (hosting a page is fine).
   if (c.name === "lavish-axi" && call.role === "worker" && (args[0] === "poll" || args[0] === "reply")) return deny("review-page", call, `\`lavish-axi ${args[0]}\``);
+  // A tab opened on an empty desk is never seen (docs/notes/2026-11-30-open-review-pages-q5.md); leader, its subagents and workers alike.
+  if (facts.userAway === true && opensLavishPage(c)) return deny("review-page-away", call, "opening a Lavish page");
   for (const target of writtenFiles(c)) {
     const hit = fileVerdict(target, call, paths, `writing ${target} from the shell`);
     if (hit) return hit;

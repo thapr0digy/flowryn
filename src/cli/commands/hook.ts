@@ -6,7 +6,8 @@ import { configPath, flowrynHome, globalLawsPath, socketPath, stateFiles } from 
 import { pushedPathsArgv, pushSources, type PushFacts } from "../../policy/global-laws.ts";
 import { shellCommands } from "../../policy/shell.ts";
 import { runBounded } from "../../runtime/bounded.ts";
-import { toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths, type ToolkitVerdict } from "../../policy/toolkit.ts";
+import { opensLavishPageIn, toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths, type ToolkitVerdict } from "../../policy/toolkit.ts";
+import { readAwayFlag } from "../../attention/at-mac.ts";
 import { CONFIG_VERB, PING_VERB } from "../../daemon/system-verbs.ts";
 import { accountsConfig } from "../../config/accounts.ts";
 import { readScopeDeny, sharedStores } from "../../policy/scope-paths.ts";
@@ -148,8 +149,17 @@ async function localVerdict(io: CliIo, harness: Harness, raw: string): Promise<T
   if (!toolCall) return null;
   const paths = toolkitPaths(io);
   const command = toolCall.toolName.toLowerCase() === "bash" && typeof toolCall.toolInput.command === "string" ? toolCall.toolInput.command : null;
-  const facts = command === null ? null : await pushFacts(command, toolCall.cwd!, paths.home);
-  return toolkitVerdict(toolCall, paths, facts);
+  if (command === null) return toolkitVerdict(toolCall, paths);
+  const pushed = await pushFacts(command, toolCall.cwd!, paths.home);
+  return toolkitVerdict(toolCall, paths, { ...pushed, userAway: opensLavishPageIn(command) && userAway(paths.flowrynDb) });
+}
+
+/**
+ * The review-page-away rule's fact: `flowryn away` is on, read from flowryn.db (one meta row, no
+ * ioreg probe in a hook). Unreadable counts as here: the rule is a convenience, so it fails open.
+ */
+function userAway(dbPath: string): boolean {
+  return readAwayFlag(dbPath, Date.now()) === true;
 }
 
 /** How long the config-reload rule waits for the daemon to record the SIGHUP it sent. */

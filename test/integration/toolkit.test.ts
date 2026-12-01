@@ -124,6 +124,29 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
   }, 60_000);
 });
 
+describe("rule: review-page-away: no Lavish page opens while the user is away", () => {
+  test("refused through the real hook while flowryn away is on, with the daemon down too; at the Mac it works as today", async () => {
+    const env = await fleet();
+    const { run, token } = await worker(env);
+    const open = { command: "lavish-axi .lavish/mockups.html" };
+    expect(await preTool(env, token, "Bash", open)).toBeNull();
+
+    expect((await env.json(["away", "--until", "+8h"])).code).toBe(0);
+    const decision = await preTool(env, token, "Bash", open);
+    expect(decision).toMatchObject({ permissionDecision: "deny" });
+    expect(decision!.permissionDecisionReason).toContain("toolkit rule (review-page-away)");
+    expect(decision!.permissionDecisionReason).toContain("publish the page as a private claude.ai artifact (Artifact tool) and send the link");
+    expect(denials(env, { run }).map((d) => d.rule)).toEqual(["review-page-away"]);
+    // The away flag is read from flowryn.db in the hook process, so the refusal holds with the daemon down.
+    expect(await preTool(env, token, "Bash", open, { FLOWRYN_SOCK: join(env.h.home, "run", "missing.sock") })).toMatchObject({ permissionDecision: "deny" });
+    // A stage's review page is hosted without opening: the daemon's opener decides, so it is left alone.
+    expect(await preTool(env, token, "Bash", { command: "lavish-axi --no-open design/design.html" })).toBeNull();
+
+    expect((await env.json(["back"])).code).toBe(0);
+    expect(await preTool(env, token, "Bash", open)).toBeNull();
+  }, 60_000);
+});
+
 /** A Claude PostToolUse through the real hook: the additionalContext it prints, or null. */
 async function postTool(env: FleetEnv, token: string, toolName: string, toolInput: Record<string, unknown>): Promise<string | null> {
   const input = { tool_name: toolName, tool_input: toolInput, tool_use_id: `toolu_${crypto.randomUUID().slice(0, 8)}`, cwd: env.repo };

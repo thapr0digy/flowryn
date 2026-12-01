@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { shellCommands } from "../../src/policy/shell.ts";
-import { toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths } from "../../src/policy/toolkit.ts";
+import { opensLavishPageIn, toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths } from "../../src/policy/toolkit.ts";
+import { skillMarkdown, STAGE_SKILLS } from "../../src/skills/stages.ts";
 
 const PATHS: ToolkitPaths = {
   home: "/Users/u",
@@ -375,6 +376,50 @@ describe("review-page rule: the daemon is a review page's one listener", () => {
     expect(ruleOf("lavish-axi --no-open /r/design/design.html")).toBeNull();
     expect(ruleOf("lavish-axi playbook diagram")).toBeNull();
     expect(ruleOf("lavish-axi poll /x/page.html", { role: "leader" })).toBeNull();
+  });
+});
+
+describe("rule: review-page-away: no Lavish page opens while the user is away", () => {
+  const away = (command: string, over: Partial<ToolCall> = {}, userAway = true) => toolkitVerdict(call("Bash", { command }, over), PATHS, { userAway });
+
+  test("opening a page is refused for a worker and a leader (and its subagents), naming the artifact", () => {
+    for (const role of ["worker", "leader"] as const) {
+      expect(away("lavish-axi .lavish/mockups.html", { role })?.rule).toBe("review-page-away");
+      expect(away("cd /r && lavish-axi /r/page.html --reopen", { role })?.rule).toBe("review-page-away");
+    }
+    expect(away("lavish-axi mockups.html")!.reason).toContain("the user is away: publish the page as a private claude.ai artifact (Artifact tool) and send the link; Lavish opens only when they're back");
+  });
+
+  test("a Pi session, which has no Artifact tool, is told to send the page's words in chat", () => {
+    expect(away("lavish-axi page.html", { harness: "pi", toolName: "bash" })!.reason).toContain("send what the page says in chat instead");
+  });
+
+  test("assumption: at the Mac (or with the away flag unreadable, which the hook passes as not away) it works as today", () => {
+    expect(away("lavish-axi page.html", {}, false)).toBeNull();
+    expect(bash("lavish-axi page.html", { role: "leader" })).toBeNull();
+  });
+
+  test("assumption: hosting without opening is left alone, so a stage's review page still reaches its gate", () => {
+    expect(away("lavish-axi --no-open $FLOWRYN_REPORT_DIR/design/design.html")).toBeNull();
+    expect(away("LAVISH_AXI_NO_OPEN=1 lavish-axi page.html")).toBeNull();
+    for (const sub of ["poll page.html", "reply page.html --agent-reply hi", "end page.html", "stop", "playbook diagram", "design", "export page.html"]) {
+      expect(away(`lavish-axi ${sub}`, { role: "leader" })).toBeNull();
+    }
+    expect(away("lavish-axi --help")).toBeNull();
+  });
+
+  test("the hook reads the away flag only for a line that opens a page", () => {
+    expect(opensLavishPageIn("lavish-axi page.html")).toBe(true);
+    expect(opensLavishPageIn("echo hi; lavish-axi ./x.html")).toBe(true);
+    expect(opensLavishPageIn("lavish-axi --no-open page.html")).toBe(false);
+    expect(opensLavishPageIn("lavish-axi poll page.html")).toBe(false);
+    expect(opensLavishPageIn("git status")).toBe(false);
+  });
+
+  test("assumption: every stage skill hosts its page without opening it, so none is refused while away", () => {
+    for (const skill of STAGE_SKILLS) {
+      for (const line of skillMarkdown(skill).match(/`lavish-axi [^`]*`/g) ?? []) expect(opensLavishPageIn(line.slice(1, -1))).toBe(false);
+    }
   });
 });
 

@@ -35,6 +35,16 @@ Once opened, the suffix becomes ` · opened in Google Chrome`. `flowryn show <ta
 g1510 review design: open http://… page …; browser: deferred 21:11 (away: idle 42m), opens when you are back at the Mac; open by hand: http://…
 ```
 
+## Agents: no Lavish page while you are away (review-page-away)
+
+The user, 2026-12-01: "No not lavish, a Claude artifact since I'm away. Fix that in flowryn so we do it deterministically", after a leader's subagent ran `lavish-axi <file>` for mockups with `flowryn away` on. The opener above covers the daemon's own opens; the toolkit rule `review-page-away` (src/policy/toolkit.ts) covers everyone else's, in the tool-call hook:
+
+- Refused while `flowryn away` is on (yours or on your words, not `by: auto`): `lavish-axi <page>`, with or without `--reopen`, by a worker, a leader or a leader's subagent (their Bash calls go through the leader's hook). The reason: `the user is away: publish the page as a private claude.ai artifact (Artifact tool) and send the link; Lavish opens only when they're back`. A Pi session has no Artifact tool and is told to send what the page says in chat.
+- Allowed: `lavish-axi --no-open <page>` (or `LAVISH_AXI_NO_OPEN=1`), which only hosts it; every stage skill hosts its review page that way, and the opener above decides whether it opens. `poll`, `reply`, `end`, `stop`, `export`, `playbook`, `design` and the rest are untouched.
+- Away here is the away flag alone (`readAwayFlag`, one meta row of flowryn.db opened read-only), read only when the line opens a page. No ioreg probe in a hook: an idle or locked Mac does not refuse. An unreadable database counts as here (fail open: a convenience rule only adds refusals).
+- The flag is read in the hook process, so the refusal holds with the daemon down. Claude's static settings cannot read state, so the rule has no static layer (src/policy/static.ts).
+- The tool map's line now reads "Visuals for review: lavish-axi while the user is at the Mac; while they are away, a private claude.ai artifact.", and the leader skill says the same.
+
 ## Data
 
 Migration 78 `gate-deferred`: `gates.open_state` takes `deferred`. The CHECK sits on the column alone, so the migration swaps the column (add `open_state_v78` with the wider CHECK, copy, drop, rename) rather than rebuilding `gates`, which other tables reference. Event: `gate.browser_deferred`.
