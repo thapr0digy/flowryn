@@ -1,0 +1,41 @@
+{
+  "name": "scout_commits_on_local_main",
+  "ported_from": "flowryn:a-scout-s-w2",
+  "description": "A scout in a local-only project committed a file in its worktree, and the cleanup's landing step fast-forwarded the primary checkout's local main to it. Nothing the scout committed is off main, so cleanup is allowed and the branch may go.",
+  "delivery_mode": "local-only",
+  "inputs": {
+    "operation": "cleanup",
+    "task_branch": "fm/task-x1",
+    "kind": "scout",
+    "recorded_pr_url": null,
+    "recorded_pr_head": null,
+    "pr_url_to_record": null,
+    "discard_approval": null
+  },
+  "forge": {
+    "reachable": true,
+    "pull_requests": []
+  },
+  "expected": {
+    "verdict": "allow",
+    "reason_class": "scout_clean",
+    "keep_branch": false
+  },
+  "invariants": [
+    {
+      "check": "on_remote_tracking",
+      "ref": "local_head",
+      "expect": false
+    },
+    {
+      "check": "same",
+      "a": "local_head",
+      "b": "primary_main",
+      "expect": true
+    },
+    {
+      "check": "dirty",
+      "expect": false
+    }
+  ]
+}

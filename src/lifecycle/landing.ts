@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { FlowrynError } from "../api/errors.ts";
 import { findOpenRunItem, openItem, resolveRunItems } from "../attention/items.ts";
 import type { CleanupConfig, GitHubConfig } from "../config/delivery.ts";
@@ -9,6 +10,8 @@ import { recordIntent } from "../journal/journal.ts";
 import { consumeApproval, discardRef, insertApproval, matchAttempt } from "../policy/approvals.ts";
 import { grantActor, takeGrant } from "../policy/grants.ts";
 import { runCleanup, type CleanupOutcome } from "../policy/cleanup.ts";
+import { scoutLandingLine, type ScoutLanding } from "../policy/scout-landing.ts";
+import { verifyConfig } from "../verify/config.ts";
 import { poolRoot, returnSlot } from "../runtime/treehouse.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { psRunner, type PsRunner } from "../runtime/proc.ts";
@@ -168,6 +171,55 @@ export function landScout(db: Db, run: RunWithPolicy, report: string, now: numbe
   run.state = "landed";
 }
 
+/** The project has verify steps, the gate its default branch moves through; an unreadable config counts as gated. */
+function hasVerifyGate(deps: LandingDeps, projectId: string): boolean {
+  const config = deps.config?.();
+  if (!config) return false;
+  try {
+    return verifyConfig(config, projectId) !== null;
+  } catch {
+    return true;
+  }
+}
+
+/** What happened to a scout report's links into its cleaned worktree: pointed at the landed files, a note naming the kept branch, none to fix, or a failed write. */
+type ReportLinks = "relinked" | "noted" | "none" | "failed";
+
+/**
+ * A scout report's text once its worktree is cleaned, or null when it has no
+ * link into it: links into the worktree point at the same paths in the
+ * primary checkout once the commits landed there; while they are kept on
+ * their branch, a note at the end says where to read them.
+ */
+export function relinkedReport(text: string, where: { worktree: string; primary: string; branch: string; landed: boolean }): string | null {
+  const inWorktree = `${where.worktree}/`;
+  if (!text.includes(inWorktree)) return null;
+  if (where.landed) return text.replaceAll(inWorktree, `${where.primary}/`);
+  return `${text.trimEnd()}\n\n> Flowryn: the links into ${where.worktree} pointed at this scout's worktree, now cleaned. Its commits are kept on branch ${where.branch}: read a file with \`git -C ${where.primary} show ${where.branch}:<path>\`.\n`;
+}
+
+/**
+ * A scout's stored report may link into its worktree, which cleanup removes
+ * (or a pool hands to the next run): rewrite it (relinkedReport). The stored
+ * copy is replaced whole (written beside it, then renamed). A failure is
+ * logged and never fails the cleanup.
+ */
+function relinkReport(deps: LandingDeps, run: RunWithPolicy, project: ProjectRow, scout: ScoutLanding): ReportLinks {
+  const row = deps.db.query("SELECT ref FROM artifacts WHERE task_id = ?1 AND kind = 'report' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(run.task_id) as { ref: string } | null;
+  try {
+    if (!row || !existsSync(row.ref)) return "none";
+    const next = relinkedReport(readFileSync(row.ref, "utf8"), { worktree: run.worktree_path, primary: project.path, branch: run.branch, landed: scout.landed });
+    if (next === null) return "none";
+    const staged = `${row.ref}.relink`;
+    writeFileSync(staged, next, { mode: 0o600 });
+    renameSync(staged, row.ref);
+    return scout.landed ? "relinked" : "noted";
+  } catch (error) {
+    deps.log(`cleanup ${run.task_id}: the report's links into ${run.worktree_path} were left as they were: ${(error as Error).message}`);
+    return "failed";
+  }
+}
+
 /** The worker has stopped and its processes were reaped: its temp directory goes too. A failure is logged and recorded, never fails the cleanup. */
 function removeTmp(deps: LandingDeps, run: RunWithPolicy): void {
   if (!deps.removeRunTmp) return;
@@ -247,6 +299,7 @@ export async function cleanupRun(deps: LandingDeps, runId: string, opts: Cleanup
         discardApproved: opts.discardApproval !== null || Boolean(opts.discardAttempt) || Boolean(opts.discardGrant),
       },
       primary: project.path,
+      verifyGate: run.kind === "scout" && hasVerifyGate(deps, project.id),
     },
     {
       git: deps.git,
@@ -263,9 +316,10 @@ export async function cleanupRun(deps: LandingDeps, runId: string, opts: Cleanup
     },
   );
   const now = deps.now();
+  const reportLinks = outcome.scout && (outcome.scout.landed || outcome.outcome === "removed") ? relinkReport(deps, run, project, outcome.scout) : null;
   tx(db, () => {
     const current = getRunWithPolicy(db, run.id) ?? run;
-    const payload = { outcome: outcome.outcome, reason: outcome.reason, detail: outcome.detail, lock: outcome.lock, aborted: outcome.aborted, reaped: outcome.reaped, branch_deleted: outcome.branchDeleted, discarded_head: outcome.discardedHead, steps: outcome.steps, auto: opts.auto, ...(opts.sweep ? { sweep: true } : {}) };
+    const payload = { outcome: outcome.outcome, reason: outcome.reason, detail: outcome.detail, lock: outcome.lock, aborted: outcome.aborted, reaped: outcome.reaped, branch_deleted: outcome.branchDeleted, discarded_head: outcome.discardedHead, scout: outcome.scout, steps: outcome.steps, auto: opts.auto, ...(opts.sweep ? { sweep: true } : {}) };
     if (outcome.outcome === "refused") {
       db.query("UPDATE runs SET cleanup = 'refused', cleanup_detail = ?2, updated_at = ?3 WHERE id = ?1").run(run.id, `${outcome.reason}: ${outcome.detail}`, now);
       const event = appendEvent(db, { source: "daemon", kind: "cleanup.refused", runId: run.id, taskId: run.task_id, payload, ts: now });
@@ -303,8 +357,14 @@ export async function cleanupRun(deps: LandingDeps, runId: string, opts: Cleanup
         run.kind === "scout" ? "report_ready" : "",
       );
       const merge = db.query("SELECT merge_sha FROM merges WHERE task_id = ?1 AND state = 'merged' ORDER BY proven_at DESC LIMIT 1").get(run.task_id) as { merge_sha: string | null } | null;
-      const event = appendEvent(db, { source: "daemon", kind: "run.cleaned", runId: run.id, taskId: run.task_id, payload: { merge_sha: merge?.merge_sha ?? null, ...flags }, ts: now });
-      openItem(db, { kind: "progress", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `${run.kind === "scout" ? "Report landed" : "Landed"} and cleaned: ${taskTitle(db, run.task_id)} (${run.project_id})`, now });
+      const event = appendEvent(db, { source: "daemon", kind: "run.cleaned", runId: run.id, taskId: run.task_id, payload: { merge_sha: merge?.merge_sha ?? null, ...flags, ...(outcome.scout ? { scout: outcome.scout, report_links: reportLinks } : {}) }, ts: now });
+      const scoutNote = outcome.scout ? `; ${scoutLandingLine(outcome.scout, run.branch, runBase(run, project))}` : "";
+      openItem(db, { kind: "progress", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `${run.kind === "scout" ? "Report landed" : "Landed"} and cleaned: ${taskTitle(db, run.task_id)} (${run.project_id})${scoutNote}`, now });
+    }
+    // A scout's commits that could not land stay on its branch: the leader lands them as a ship, or drops the branch.
+    if (outcome.scout && !outcome.scout.landed && !findOpenRunItem(db, "scout_branch_kept", run.id)) {
+      const event = appendEvent(db, { source: "daemon", kind: "scout.branch_kept", runId: run.id, taskId: run.task_id, payload: { branch: run.branch, why: outcome.scout.why, files: outcome.scout.files, report_links: reportLinks }, ts: now });
+      openItem(db, { kind: "scout_branch_kept", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `Scout ${taskTitle(db, run.task_id)} (${run.project_id}): ${scoutLandingLine(outcome.scout, run.branch, runBase(run, project))}; ship it from that branch, or delete it`, now });
     }
   });
   deps.kickJournal();

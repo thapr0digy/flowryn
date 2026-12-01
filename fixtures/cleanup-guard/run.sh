@@ -66,8 +66,11 @@ gh_error_and_content_absent refuse
 local_only_force_overrides_unpushed discard
 no_remote_merged_to_local_default allow
 no_remote_truly_unpushed refuse
-no_remote_equal_content_not_merged refuse'
-EXPECTED_TALLY="allow=11 discard=1 record=2 refuse=10"
+no_remote_equal_content_not_merged refuse
+scout_commits_unlanded_keep_branch allow
+scout_commits_on_local_main allow'
+EXPECTED_TALLY="allow=13 discard=1 record=2 refuse=10"
+EXPECTED_COUNT=$(printf '%s\n' "$EXPECTED_CASES" | grep -c .)
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cleanup-guard-fixtures.XXXXXX") || exit 2
 cleanup() { [ "$KEEP" = 1 ] || rm -rf "$WORK"; }
@@ -88,7 +91,7 @@ for d in "$HERE"/*/; do
   fi
 done
 
-[ "${#CASES[@]}" -eq 24 ] || suite_fail "expected 24 cases, found ${#CASES[@]}"
+[ "${#CASES[@]}" -eq "$EXPECTED_COUNT" ] || suite_fail "expected $EXPECTED_COUNT cases, found ${#CASES[@]}"
 listed=$(printf '%s\n' "$EXPECTED_CASES" | awk '{print $1}' | sort)
 present=$(printf '%s\n' "${CASES[@]}" | sort)
 [ "$listed" = "$present" ] || suite_fail "case set differs from the design list:
@@ -121,7 +124,9 @@ manifest_errors() {
           (if $e.verdict == "record" and ($e.recorded_pr_head | str | not)
             then "record verdict needs expected.recorded_pr_head" else empty end),
           (if $e.verdict != "record" and ($e | has("recorded_pr_head"))
-            then "only record verdicts carry expected.recorded_pr_head" else empty end)),
+            then "only record verdicts carry expected.recorded_pr_head" else empty end),
+          (if ($e | has("keep_branch")) and ($e.keep_branch | type) != "boolean"
+            then "expected.keep_branch must be a boolean" else empty end)),
       (.inputs as $i
         | (if $i.operation | IN("cleanup","record_pr") | not
             then "inputs.operation must be cleanup or record_pr" else empty end),
@@ -341,6 +346,10 @@ impl_errors() {
       || echo "recorded_pr_head ${recorded:-null}, expected $(jq -r '.recorded_pr_head_symbol' "$exp") ($(jq -r '.recorded_pr_head' "$exp"))"
   else
     [ -z "$recorded" ] || echo "recorded_pr_head must be null for a $want verdict"
+  fi
+  if jq -e 'has("keep_branch")' "$exp" >/dev/null; then
+    [ "$(jq -r '.keep_branch // false' "$base.out")" = "$(jq -r '.keep_branch' "$exp")" ] \
+      || echo "keep_branch $(jq -r '.keep_branch // false' "$base.out"), expected $(jq -r '.keep_branch' "$exp")"
   fi
   if jq -e '.pr_url' "$exp" >/dev/null; then
     [ "$(jq -r '.pr_url // empty' "$base.out")" = "$(jq -r '.pr_url' "$exp")" ] \

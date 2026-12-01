@@ -22,6 +22,10 @@ landed. This set checks what a cleanup *does* once that verdict allows it:
    pid, in bounded passes. A scan that fails refuses before anything is removed.
 4. Only then is the worktree removed: the abort precedes the reap, which
    precedes the removal.
+5. A scout's commits on neither main nor a remote land on the primary's local
+   main first in a local-only project (a fast-forward, or git's own merge made
+   in the object store), and otherwise keep their branch: the worktree goes,
+   the branch never does (docs/notes/2026-12-01-a-scout-s-w2.md).
 
 Every refusal must leave the worktree, its branch and its HEAD exactly as they
 were.
@@ -29,7 +33,9 @@ were.
 ## Where they come from
 
 The cases are ported from the reference's `tests/fm-teardown.test.sh` at commit
-`a09090d1`, the same revision as the first set. Each `manifest.json` names its
+`a09090d1`, the same revision as the first set, except two of Flowryn's own
+(`ported_from` is `flowryn:<task id>`): `scout_local_only_commits_land_on_main`
+and `scout_direct_pr_commits_keep_branch`. Each `manifest.json` names its
 source test (`ported_from`) and, for the lock cases, the row of that file's
 header matrix. The reference returns its worktree through `treehouse return
 --force`, which fails on a present `index.lock`; Flowryn removes a linked
@@ -92,7 +98,9 @@ The runner then checks, from the manifest's `expected`:
 
 - `outcome`, and `reason_class` when the implementation reports one;
 - after a refusal, the worktree is still there on `fm/task-x1` at `local_head`;
-  after a removal, the worktree and the task branch are gone;
+  after a removal, the worktree is gone, and so is the task branch unless
+  `branch` is `kept` (then it is still at `local_head`);
+- `on_main`: whether `local_head` is on the primary's local `main` afterwards;
 - `lock`: the index.lock is `present` or `absent` afterwards;
 - `abort`: `no-mistakes axi abort --run 01RUN` was called, or no abort was;
 - `processes`: every watched process is `dead` or still `alive`;

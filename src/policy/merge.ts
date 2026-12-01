@@ -9,7 +9,7 @@ import { getMeta, setMeta, tx } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
 import { canonicalPrUrl, parsePrUrl } from "../forge/github.ts";
 import { checksLine, ForgeError, MAX_PR_COMMITS, type ChecksSummary, type CommitInfo, type Forge, type PrRef, type PullRequest } from "../forge/types.ts";
-import { findAiAttribution } from "./ai-attribution.ts";
+import { branchCommits, findAiAttribution } from "./ai-attribution.ts";
 import { getSession, leaseOfSession } from "../lease/lease.ts";
 import { approvalRef, deliveredOf, prEvidenceFrom, recordPrEvidence, remoteHead, type Delivered } from "../lifecycle/delivery.ts";
 import { landRun, type LandedBy } from "../lifecycle/landing.ts";
@@ -204,24 +204,6 @@ export async function gatherFacts(mc: MergeContext, run: RunWithPolicy, project:
   const commits = head === "" ? null : await branchCommits(mc.git, project.path, project.default_branch, head);
   const loosening = await readLoosening(mc.git, run, project, head, false);
   return { ...base, head, primaryBranch, primaryDirty: status === null || status.length > 0, fastForward, commits, ...(local ? { local } : {}), ...(loosening ? { loosening } : {}) };
-}
-
-const COMMIT_FIELD = "\x00";
-const COMMIT_END = "\x1e";
-
-/** The commits on `head` past the default branch, oldest first; null when git cannot list them. */
-export async function branchCommits(git: GitRunner, cwd: string, defaultBranch: string, head: string): Promise<CommitInfo[] | null> {
-  const listed = await git(["log", "--reverse", "--format=%H%x00%ae%x00%ce%x00%B%x1e", `refs/heads/${defaultBranch}..${head}`, "--"], cwd);
-  if (listed.code !== 0) return null;
-  const commits: CommitInfo[] = [];
-  for (const entry of listed.stdout.split(COMMIT_END)) {
-    const record = entry.replace(/^\n/, "");
-    if (record.trim() === "") continue;
-    const [sha, authorEmail, committerEmail, ...message] = record.split(COMMIT_FIELD);
-    if (!sha || authorEmail === undefined || committerEmail === undefined) return null;
-    commits.push({ sha, authorEmail, committerEmail, message: message.join(COMMIT_FIELD) });
-  }
-  return commits;
 }
 
 /**

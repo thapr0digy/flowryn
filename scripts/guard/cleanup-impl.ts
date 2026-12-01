@@ -72,6 +72,7 @@ console.log(
     aborted: outcome.aborted,
     reaped: outcome.reaped,
     branch_deleted: outcome.branchDeleted,
+    scout: outcome.scout,
     steps: outcome.steps,
   }),
 );

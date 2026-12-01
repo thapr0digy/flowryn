@@ -1,0 +1,41 @@
+{
+  "name": "scout_commits_unlanded_keep_branch",
+  "ported_from": "flowryn:a-scout-s-w2",
+  "description": "A scout in a direct-PR project committed a file in its worktree (a threat model) and delivered its report. The commit is on no remote and not on main. A scout's worktree holds nothing else to lose, so cleanup is allowed, but the branch must be kept: deleting it would leave the commit dangling.",
+  "delivery_mode": "direct-PR",
+  "inputs": {
+    "operation": "cleanup",
+    "task_branch": "fm/task-x1",
+    "kind": "scout",
+    "recorded_pr_url": null,
+    "recorded_pr_head": null,
+    "pr_url_to_record": null,
+    "discard_approval": null
+  },
+  "forge": {
+    "reachable": true,
+    "pull_requests": []
+  },
+  "expected": {
+    "verdict": "allow",
+    "reason_class": "scout_branch_kept",
+    "keep_branch": true
+  },
+  "invariants": [
+    {
+      "check": "on_remote_tracking",
+      "ref": "local_head",
+      "expect": false
+    },
+    {
+      "check": "ancestor",
+      "ref": "local_head",
+      "of": "primary_main",
+      "expect": false
+    },
+    {
+      "check": "dirty",
+      "expect": false
+    }
+  ]
+}

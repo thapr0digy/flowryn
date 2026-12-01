@@ -65,7 +65,9 @@ persistent_scan_refuses_after_bounded_retries refused
 process_exit_during_identity_lookup_does_not_refuse removed
 process_spawned_during_grace_is_reaped_on_later_pass removed
 exec_changed_process_is_still_reaped removed
-run_abort_precedes_process_reap_precedes_worktree_removal removed'
+run_abort_precedes_process_reap_precedes_worktree_removal removed
+scout_local_only_commits_land_on_main removed
+scout_direct_pr_commits_keep_branch removed'
 EXPECTED_COUNT=$(printf '%s\n' "$EXPECTED_CASES" | grep -c .)
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cleanup-order-fixtures.XXXXXX") || exit 2
@@ -112,7 +114,9 @@ manifest_errors() {
     [
       (["name","ported_from","description","delivery_mode","inputs","expected"][] | select(. as $k | $root | has($k) | not) | "missing key \(.)"),
       (if .name != $name then "name \(.name) does not match directory \($name)" else empty end),
-      (if (.ported_from | str and test("^tests/fm-teardown\\.test\\.sh:test_[a-z0-9_]+$")) | not then "ported_from must be tests/fm-teardown.test.sh:<test function>" else empty end),
+      (if (.ported_from | str and test("^(tests/fm-teardown\\.test\\.sh:test_[a-z0-9_]+|flowryn:[a-z0-9-]+)$")) | not then "ported_from must be tests/fm-teardown.test.sh:<test function> or flowryn:<task id>" else empty end),
+      (if .expected.branch | IN(null,"kept","deleted") | not then "expected.branch must be kept, deleted or null" else empty end),
+      (if .expected.on_main | IN(null,true,false) | not then "expected.on_main must be a boolean or null" else empty end),
       (if .expected.outcome | IN("removed","refused") | not then "expected.outcome must be removed or refused" else empty end),
       (if (.expected.reason_class | str and test("^[a-z][a-z0-9_]*$")) | not then "expected.reason_class must be a snake_case slug" else empty end),
       (if .expected.lock | IN(null,"absent","present") | not then "expected.lock must be absent, present or null" else empty end),
@@ -135,7 +139,7 @@ alive() { kill -0 "$1" 2>/dev/null; }
 
 # Post-conditions every case shares, from its manifest's expectations.
 state_errors() {
-  local dir=$1 exp=$2 out=$3 wt head lock pid want
+  local dir=$1 exp=$2 out=$3 wt head lock pid want primary got
   wt=$(jq -r '.paths.worktree' "$dir/scenario.json")
   head=$(jq -r '.refs.local_head' "$dir/scenario.json")
   if [ "$(jq -r '.outcome' "$exp")" = refused ]; then
@@ -145,8 +149,18 @@ state_errors() {
       [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ] || echo "worktree HEAD moved off local_head"
     fi
   else
+    primary=$(jq -r '.paths.primary' "$dir/scenario.json")
     [ ! -e "$wt" ] || echo "worktree still exists after removal"
-    ! git -C "$(jq -r '.paths.primary' "$dir/scenario.json")" rev-parse --verify --quiet refs/heads/fm/task-x1 >/dev/null || echo "task branch still exists after removal"
+    if [ "$(jq -r '.branch // "deleted"' "$exp")" = kept ]; then
+      [ "$(git -C "$primary" rev-parse --verify --quiet refs/heads/fm/task-x1 2>/dev/null)" = "$head" ] || echo "task branch was not kept at local_head"
+    else
+      ! git -C "$primary" rev-parse --verify --quiet refs/heads/fm/task-x1 >/dev/null || echo "task branch still exists after removal"
+    fi
+  fi
+  want=$(jq -r 'if .on_main == null then "" else .on_main end' "$exp")
+  if [ -n "$want" ]; then
+    if git -C "$(jq -r '.paths.primary' "$dir/scenario.json")" merge-base --is-ancestor "$head" refs/heads/main 2>/dev/null; then got=true; else got=false; fi
+    [ "$got" = "$want" ] || echo "local_head on the primary's main: $got, expected $want"
   fi
   want=$(jq -r '.lock // empty' "$exp")
   if [ -n "$want" ]; then

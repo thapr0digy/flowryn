@@ -24,6 +24,7 @@ export type ReasonClass =
   | "content_in_default"
   | "worktree_absent"
   | "scout_clean"
+  | "scout_branch_kept"
   | "unpushed"
   | "unlanded"
   | "not_in_merged_pr_head"
@@ -67,8 +68,10 @@ export interface GuardVerdict {
   detail: string;
   /** The PR the verdict relied on (recorded, or discovered from the branch). */
   prUrl: string | null;
-  /** Commits on no remote, newest first (at most 5), for a refusal's message. */
+  /** Commits on no remote, newest first (at most 5), for a refusal's message; for a kept scout branch, its commits not on the default branch. */
   unpushed: string[];
+  /** An allow that removes the worktree but keeps its branch: a scout's commits that are on neither the default branch nor a remote. */
+  keepBranch: boolean;
 }
 
 /** Untracked paths a harness may leave that are not work: Claude's own per-project directory. */
@@ -162,23 +165,49 @@ async function findPr(deps: GuardDeps, input: GuardInput): Promise<PrLookup> {
 }
 
 function verdict(v: Verdict, reason: ReasonClass, detail: string, prUrl: string | null = null, unpushed: string[] = []): GuardVerdict {
-  return { verdict: v, reason, detail, prUrl, unpushed };
+  return { verdict: v, reason, detail, prUrl, unpushed, keepBranch: false };
+}
+
+/**
+ * The commits on `tip` that are on neither local `defaultBranch` nor any
+ * remote, newest first, as `<short sha> <subject>`; null when git cannot say.
+ * A missing local default branch is left out of the comparison, not guessed.
+ */
+export async function unlandedCommits(git: GitRunner, cwd: string, tip: string, defaultBranch: string): Promise<string[] | null> {
+  const local = `refs/heads/${defaultBranch}`;
+  const hasLocal = (await git(["rev-parse", "--verify", "--quiet", `${local}^{commit}`], cwd)).code === 0;
+  const listed = await git(["log", "--format=%h %s", tip, "--not", "--remotes", ...(hasLocal ? [local] : []), "--"], cwd);
+  return listed.code === 0 ? listed.stdout.split("\n").filter(Boolean) : null;
+}
+
+/**
+ * A scout delivers a report, but it may also have committed on its branch.
+ * Commits the default branch or a remote already holds lose nothing; any
+ * others keep the branch (the worktree still goes), so cleanup never drops
+ * them. Landing them first, where a project allows it, is the cleanup's step
+ * (src/policy/scout-landing.ts).
+ */
+async function scoutVerdict(input: GuardInput, deps: GuardDeps, cwd: string, tip: string): Promise<GuardVerdict> {
+  const unlanded = await unlandedCommits(deps.git, cwd, tip, input.defaultBranch);
+  if (unlanded === null) return verdict("refuse", "uninspectable", `cannot compare ${tip} in ${cwd} with ${input.defaultBranch}`);
+  if (unlanded.length === 0) return verdict("allow", "scout_clean", "a scout delivers a report; nothing it committed is off the default branch, so nothing can be lost");
+  const count = `${unlanded.length} commit${unlanded.length === 1 ? "" : "s"}`;
+  return { ...verdict("allow", "scout_branch_kept", `branch ${input.branch} holds ${count} on neither ${input.defaultBranch} nor a remote; the worktree goes, the branch stays`, null, unlanded.slice(0, 5)), keepBranch: true };
 }
 
 /**
  * The worktree is gone, but its branch may still hold the only copy of the
  * work: judge the branch ref from the primary checkout by the same rules as a
- * HEAD. Only a branch that is gone too, or a scout's, has nothing to lose.
+ * HEAD. Only a branch that is gone too has nothing to lose.
  */
 async function absentWorktreeVerdict(input: GuardInput, deps: GuardDeps): Promise<GuardVerdict> {
   const gone = `${input.worktree} is not a git worktree any more`;
-  if (input.kind === "scout") return verdict("allow", "worktree_absent", `${gone}; a scout delivers a report, so nothing can be lost`);
   if (!input.primary) return verdict("refuse", "uninspectable", `${gone}, and there is no primary checkout to judge branch ${input.branch} from`);
   const ref = `refs/heads/${input.branch}`;
   const found = await deps.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], input.primary);
   if (found.code === 1 && found.stdout.trim() === "") return verdict("allow", "worktree_absent", `${gone} and branch ${input.branch} is gone too; nothing can be lost`);
   if (found.code !== 0) return verdict("refuse", "uninspectable", `${gone}, and branch ${input.branch} cannot be read in ${input.primary}: ${found.stderr.trim() || `git exited ${found.code}`}`);
-  const judged = await committedVerdict(input, deps, input.primary, ref);
+  const judged = input.kind === "scout" ? await scoutVerdict(input, deps, input.primary, ref) : await committedVerdict(input, deps, input.primary, ref);
   return { ...judged, detail: `${gone}; its branch ${input.branch}: ${judged.detail}` };
 }
 
@@ -190,7 +219,7 @@ async function landedVerdict(input: GuardInput, deps: GuardDeps): Promise<GuardV
   if (status.code !== 0) return verdict("refuse", "uninspectable", `cannot inspect ${wt} for uncommitted changes: ${status.stderr.trim() || `git exited ${status.code}`}`);
   const dirty = status.stdout.split("\n").filter((l) => l.length > 0 && !IGNORED_UNTRACKED.test(l));
   if (dirty.length > 0) return verdict("refuse", "dirty", `uncommitted changes present in ${wt} (${dirty.length} path${dirty.length === 1 ? "" : "s"})`);
-  if (input.kind === "scout") return verdict("allow", "scout_clean", "a scout delivers a report; its clean worktree holds nothing to lose");
+  if (input.kind === "scout") return scoutVerdict(input, deps, wt, "HEAD");
   return committedVerdict(input, deps, wt, "HEAD");
 }
 
