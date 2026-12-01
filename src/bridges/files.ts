@@ -9,6 +9,7 @@ import { skillMarkdown as workerSkillMarkdown, STAGE_SKILLS } from "../skills/st
 import { TOOL_MAP } from "../policy/toolkit.ts";
 import { readLivePreferences } from "../leader/preferences.ts";
 import type { StaticLayers } from "../policy/static.ts";
+import { LEADER_PLUGIN_NAME } from "../config/leader.ts";
 // Embedded by `bun build --compile` (a $bunfs path there); the source path in development.
 import leaderExtensionAsset from "./pi/flowryn-leader.ts" with { type: "file" };
 
@@ -52,6 +53,8 @@ export interface LeaderFilesInput {
   style: string | null;
   /** The toolkit's static layer for the Claude settings (src/policy/static.ts). */
   toolkit: StaticLayers;
+  /** [leader] disable_plugins, for the Claude settings file (src/config/leader.ts). */
+  disabledPlugins?: readonly string[];
 }
 
 /**
@@ -98,7 +101,7 @@ export async function writeLeaderFiles(input: LeaderFilesInput): Promise<LeaderF
   writeIfChanged(bin, `#!/bin/sh\nexec ${input.command.map((c) => JSON.stringify(c)).join(" ")} "$@"\n`, 0o700);
 
   const claudeSettings = join(dir, "claude-settings.json");
-  writeIfChanged(claudeSettings, JSON.stringify(leaderSettings({ bin, socket: input.socket, toolkit: input.toolkit }), null, 2) + "\n");
+  writeIfChanged(claudeSettings, JSON.stringify(leaderSettings({ bin, socket: input.socket, toolkit: input.toolkit, disabledPlugins: input.disabledPlugins }), null, 2) + "\n");
 
   const skill = skillMarkdown();
   const skillDir = join(dir, "skills", SKILL_NAME);
@@ -110,7 +113,7 @@ export async function writeLeaderFiles(input: LeaderFilesInput): Promise<LeaderF
   ensureDir(join(claudePlugin, "skills", SKILL_NAME), 0o700);
   writeIfChanged(
     join(claudePlugin, ".claude-plugin", "plugin.json"),
-    JSON.stringify({ name: "flowryn-leader", version: VERSION, description: "The Flowryn leader skill, loaded only by flowryn lead" }, null, 2) + "\n",
+    JSON.stringify({ name: LEADER_PLUGIN_NAME, version: VERSION, description: "The Flowryn leader skill, loaded only by flowryn lead" }, null, 2) + "\n",
   );
   writeIfChanged(join(claudePlugin, "skills", SKILL_NAME, "SKILL.md"), skill);
 
