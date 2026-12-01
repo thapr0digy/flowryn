@@ -1,8 +1,8 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FAKE_VERSION, makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
+import { makeFleetEnv, signInClaude, type FleetEnv } from "../helpers/fleet-env.ts";
 import { quotaJson, waitUntil } from "../helpers/harness.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
@@ -43,25 +43,6 @@ scope = "personal"
 config_dir = ${JSON.stringify(PERSONAL)}
 `;
 
-/** A stand-in claude whose `auth status` signs in only the logins listed, and only with no inherited key in its environment. */
-function signInClaude(env: FleetEnv, signedIn: string[]): void {
-  const path = join(env.h.home, "bin", "claude");
-  const cases = signedIn.map((dir) => `  ${JSON.stringify(dir)}) echo '{"loggedIn":true}'; exit 0 ;;`).join("\n");
-  const script = `#!/bin/sh
-if [ "$1" = "auth" ]; then
-  [ -n "$ANTHROPIC_API_KEY" ] && { echo '{"loggedIn":true,"authMethod":"api-key"}'; exit 0; }
-  case "$CLAUDE_CONFIG_DIR" in
-${cases}
-  esac
-  echo '{"loggedIn":false}'; exit 1
-fi
-echo "${FAKE_VERSION} (fake claude)"
-`;
-  writeFileSync(`${path}.new`, script);
-  chmodSync(`${path}.new`, 0o755);
-  renameSync(`${path}.new`, path);
-}
-
 const envs: FleetEnv[] = [];
 afterEach(async () => {
   for (const env of envs.splice(0)) await env.cleanup();
@@ -74,7 +55,7 @@ async function accountsFleet(extra = "", signedIn = [WORK, PERSONAL], accounts =
   // The fleet's project is a work one, so its leader leads the work scope (docs/notes/2026-10-24-leader-scoping-and-vj.md).
   const env = await makeFleetEnv({ origin: true, extraConfig: `${accounts}\n${extra}`, daemonEnv: { ANTHROPIC_API_KEY: "sk-inherited" }, leaderScope: "work" });
   envs.push(env);
-  signInClaude(env, signedIn);
+  signInClaude(env.h, signedIn);
   return env;
 }
 
@@ -154,7 +135,7 @@ describe("accounts", () => {
     expect(openItem(env, "account_signed_out")!.line).toContain(`CLAUDE_CONFIG_DIR=${WORK_SIGNED_OUT} claude, then /login`);
     expect(env.run(runId).proc_pid).toBeNull();
     expect(JSON.stringify((await env.json(["capacity"])).reply.data)).toContain("claude-work-2 signed out");
-    signInClaude(env, [WORK, PERSONAL, WORK_SIGNED_OUT]);
+    signInClaude(env.h, [WORK, PERSONAL, WORK_SIGNED_OUT]);
     await env.waitRun(runId, (r) => r.proc_pid !== null, "the worker once its account is signed in");
     expect(openItem(env, "account_signed_out")).toBeNull();
   });

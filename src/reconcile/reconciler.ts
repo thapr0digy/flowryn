@@ -469,7 +469,9 @@ export class Reconciler {
        * never opens a stall item), worded as a possible stall rather than a
        * confirmation.
        */
-      const suspectedPrompt = run.harness === "claude" ? herdrStatus === "blocked" : herdrStatus !== null && herdrStatus !== "working" && herdrStatus !== "unknown";
+      // A worker the scheduler is replacing (a fresh stage, a relaunch, a safeguard move) is stopped by its identity: its dialog is nobody's to answer.
+      const replacing = run.pending_launch === "stage" || run.pending_launch === "relaunch";
+      const suspectedPrompt = !replacing && (run.harness === "claude" ? herdrStatus === "blocked" : herdrStatus !== null && herdrStatus !== "working" && herdrStatus !== "unknown");
       if ((busy || leaseLapsedWithoutStop) && run.state === "running" && t - lastHook >= tm.prompt_suspect_ms && !idleByDesign(db, run) && suspectedPrompt) {
         openBlockedPrompt(db, run, { suspected: true, screen: null, harness: run.harness as "claude" | "pi", lastHook, herdrStatus }, t);
         return;
@@ -570,7 +572,7 @@ export class Reconciler {
     if (WORK_DONE.includes(run.state)) {
       const exited = observedTransition(db, run, "exited_after_delivery", "reconciler", t, () => {
         setLiveness(db, run, "dead", "reconciler", { reason: "the worker exited after delivering", husk }, t);
-        resolveRunItems(db, run.id, ["blocked_prompt"], "run.died", t);
+        resolveRunItems(db, run.id, ["blocked_prompt", "safeguard_held"], "run.died", t);
         // Its pane holds no live worker any more; a declined delivery resumes it through the scheduler.
         return releaseLeases(db, run.id, run.task_id, { keepWorker: false }, "the worker exited", t);
       });
@@ -587,7 +589,7 @@ export class Reconciler {
     }
     const died = observedTransition(db, run, "died", "reconciler", t, () => {
       const changed = setLiveness(db, run, "dead", "reconciler", { reason: noResume ?? (run.resume_count > 0 ? "died again after its automatic resume" : "no session to resume"), husk }, t);
-      resolveRunItems(db, run.id, ["blocked_prompt"], "run.died", t);
+      resolveRunItems(db, run.id, ["blocked_prompt", "safeguard_held"], "run.died", t);
       // Nothing holds a slot for a dead worker (design section 11); `flowryn resume` asks for them again.
       const released = releaseLeases(db, run.id, run.task_id, { keepWorker: false }, "the worker died", t);
       if (released.length > 0 && run.stage_state === "active") db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = NULL, stage_note = NULL WHERE id = ?1").run(run.id);

@@ -307,6 +307,23 @@ function projectSettings(config: FlowrynConfig, projectId: string): { scope: str
   return { scope: optString(raw.scope, `[projects.${projectId}] scope`), account: optString(raw.account, `[projects.${projectId}] account`) };
 }
 
+/**
+ * `[projects.<id>] safeguard_account` (docs/notes/2026-12-01-a-security-project-pm.md): the declared Claude
+ * account a worker of this project moves to when Claude's safeguards stop it; null without the key. Only the
+ * project that names it can reach it, so a defensive login stays with the security work that asked for it.
+ * Its scope is checked against the project's at the move, as at every launch.
+ */
+export function safeguardAccount(config: FlowrynConfig, projectId: string): string | null {
+  const projects = table(config.extra.projects, "[projects]");
+  const where = `[projects.${projectId}] safeguard_account`;
+  const accountId = optString(table(projects[projectId], `[projects.${projectId}]`).safeguard_account, where);
+  if (accountId === null) return null;
+  const account = accountsConfig(config).accounts[accountId];
+  if (!account?.declared) throw new FlowrynError("config_invalid", `${where}: no declared account ${accountId}`, `add [accounts.${accountId}] with harness = "claude"`);
+  if (account.harness !== "claude") throw new FlowrynError("config_invalid", `${where}: ${accountId} is a ${account.harness} account; a safeguard stop is Claude's, so it must be a Claude account`);
+  return accountId;
+}
+
 function underPrefix(path: string, prefix: string): boolean {
   return prefix === "/" || path === prefix || path.startsWith(`${prefix}/`);
 }

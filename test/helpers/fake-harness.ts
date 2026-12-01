@@ -55,6 +55,9 @@
  *                                    docker's list ($FLOWRYN_HOME/docker-ps.txt), in a compose project if named
  *   FAKE: docker-down <name>         that container stops
  *   FAKE: usage-limit                the turn ends in StopFailure with error rate_limit (a claude.ai usage limit)
+ *   FAKE: safeguard-stop [text...]   the turn ends on a Claude safeguard stop: Stop hook with last_assistant_message
+ *                                    naming it (a canonical message when none given); then waits to be stopped
+ *                                    (the daemon moves or holds the run)
  *   FAKE: prompt <text...>           a permission dialog: the screen shows <text>, hook notify permission_prompt, then
  *                                    no hook until the screen is cleared (the test clears it), then one tool call
  *   FAKE: stall                      a turn that goes quiet: no hooks, no Stop, for good
@@ -523,6 +526,13 @@ async function runStep(step: string): Promise<"continue" | "end-turn" | "await-s
     case "usage-limit":
       await hook("stop-failure", { error: "rate_limit", error_details: "429 Too Many Requests" });
       return "continue";
+    case "safeguard-stop": {
+      // A turn that ended on a Claude safeguard stop: the last assistant message names it (SAFEGUARD_TEXT.stopped).
+      const message = rest.length > 0 ? rest.join(" ") : "Opus 5.5's safeguards flagged this message (https://www.anthropic.com/legal/aup). This sometimes happens with safe, normal conversations.";
+      await hook("stop", { last_assistant_message: message });
+      // The daemon moves the run (or holds it) and stops this worker by its identity; wait for that.
+      for (;;) await Bun.sleep(60_000);
+    }
     case "prompt": {
       const text = rest.join(" ");
       const dir = env.FLOWRYN_REPORT_DIR ?? ".";

@@ -57,7 +57,7 @@ export function idleByDesign(db: Db, run: RunRow): boolean {
  * busy. Call inside a transaction.
  */
 export function clearPrompt(db: Db, run: RunRow, herdrStatus: string | null, source: "reconciler" | "daemon", now: number): void {
-  resolveRunItems(db, run.id, ["blocked_prompt"], "dialog gone", now);
+  resolveRunItems(db, run.id, ["blocked_prompt", "safeguard_held"], "dialog gone", now);
   appendEvent(db, { source, kind: "run.prompt_cleared", runId: run.id, taskId: run.task_id, payload: { agent_status: herdrStatus }, ts: now });
 }
 
