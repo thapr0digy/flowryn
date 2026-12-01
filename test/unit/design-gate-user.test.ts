@@ -20,7 +20,7 @@ import { SEES_ALL } from "../../src/leader/scope.ts";
 import { loadConfig, parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
-import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { cancelRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import type { GateRow } from "../../src/lifecycle/stages.ts";
 import type { Channel } from "../../src/policy/approvals.ts";
 import { designGateIsUsers, GATE_VERBS, recordGatePass, type GateApproval } from "../../src/policy/gates.ts";
@@ -282,6 +282,32 @@ describe("while the user is away, a user-kept design review is the leader's to d
     expect(open()[0]!.line).not.toContain("gate pass");
     expect(await daemonPass()).toMatchObject({ parked: [] });
     expect(gate().state).toBe("open");
+  });
+
+  test("after back, a gate parked beside a parked question gets the user's own item, and a cancelled run's gate gets none", async () => {
+    const back = () => tx(db, () => ATTENTION_VERBS.find((v) => v.name === "back")!.apply!(ctxAs({ role: "human" }), {}, undefined));
+    const open = () => (db.query("SELECT line FROM items WHERE kind = 'autonomy_parked' AND state IN ('open','presented') ORDER BY opened_at, id").all() as { line: string }[]).map((i) => i.line);
+    covered();
+    tx(db, () => {
+      db.query("INSERT INTO decisions (id, task_id, run_id, question, options, blocking, state, autonomy_state, autonomy_id) VALUES ('q1', ?1, ?2, 'Drop the table?', '[]', 1, 'open', 'parked', 'u1')").run(taskId, runId);
+      const event = appendEvent(db, { source: "daemon", kind: "autonomy.parked", runId, taskId, payload: { autonomy: "u1", decision: "q1" }, ts: Date.now() });
+      openItem(db, { kind: "autonomy_parked", eventSeq: event.seq, taskId, runId, line: "Parked under unattended mode on q1", now: Date.now() });
+    });
+    await daemonPass();
+    back();
+    expect(await daemonPass()).toMatchObject({ parked: ["g1"] });
+    expect(open()).toHaveLength(2);
+    expect(open()[0]).toBe("Parked under unattended mode on q1");
+    expect(open()[1]).toContain(USERS_DESIGN_WHY);
+    db.close();
+    h.cleanup();
+
+    covered();
+    await daemonPass();
+    tx(db, () => cancelRun(db, getRunWithPolicy(db, runId)!, "dropped", "cli", Date.now()));
+    back();
+    expect(await daemonPass()).toMatchObject({ parked: [] });
+    expect(open()).toEqual([]);
   });
 
   test("the return brief lists a gate parked twice and then passed by the leader once under Parked, as passed, never with the user's approve", async () => {

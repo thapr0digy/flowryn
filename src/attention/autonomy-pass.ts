@@ -219,8 +219,8 @@ function park(db: Db, row: AutonomyRow, run: RunWithPolicy, what: { decision?: D
     resolveGateParkItems(db, run.id, what.gate.id, now);
     setMeta(db, parkedGateKey(what.gate.id), what.next ? `${row.id}${LEADER_JUDGES_MARK}` : row.id);
   }
-  // The leader's own step always gets its item, even beside another park of the run.
-  if (what.next || !findOpenRunItem(db, "autonomy_parked", run.id)) {
+  // A gate's step always gets its own item, even beside another park of the run.
+  if (what.gate || !findOpenRunItem(db, "autonomy_parked", run.id)) {
     const next = what.next ?? (what.decision ? `flowryn decide ${what.decision.id} <choice> --by captain` : `flowryn approve ${run.task_id} --gate ${what.gate?.stage ?? ""}`.trim());
     // The leader's own next step leads, so the item's short line never cuts it off.
     const said = what.next ? `${next}; ${sanitizeLine(why, 120)}` : `${sanitizeLine(why, 120)}; ${next}`;
@@ -380,7 +380,7 @@ function returnLeaderParks(db: Db, config: FlowrynConfig, now: number, out: Auto
   for (const { mark, ...gate } of marks) {
     const run = getRunWithPolicy(db, gate.run_id);
     const grant = getAutonomy(db, mark.slice(0, -LEADER_JUDGES_MARK.length));
-    if (!run || !grant || leaderAwayGrant(db, config, run, gate, now)) continue;
+    if (!run || isTerminal(run.state) || !grant || leaderAwayGrant(db, config, run, gate, now)) continue;
     park(db, grant, run, { gate }, USERS_DESIGN_WHY, null, now);
     out.parked.push(gate.id);
   }
