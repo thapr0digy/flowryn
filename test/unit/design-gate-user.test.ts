@@ -3,8 +3,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import type { Args, HandlerCtx } from "../../src/api/verbs.ts";
-import { USERS_DESIGN_WHY, autonomyPass } from "../../src/attention/autonomy-pass.ts";
-import { startAway } from "../../src/attention/away.ts";
+import { USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY, autonomyPass } from "../../src/attention/autonomy-pass.ts";
+import { endAway, startAway } from "../../src/attention/away.ts";
+import { inertAttention } from "../../src/attention/services.ts";
+import { openSession } from "../../src/lease/lease.ts";
+import { preToolUse } from "../../src/leader/hooks.ts";
+import { endAutonomy } from "../../src/policy/autonomy.ts";
 import { decisionsConfig } from "../../src/attention/decisions-policy.ts";
 import { evidencePass } from "../../src/attention/evidence-pass.ts";
 import { settledValidators, validatorPass, type ValidatorDeps } from "../../src/attention/gate-validator.ts";
@@ -15,7 +19,7 @@ import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import type { GateRow } from "../../src/lifecycle/stages.ts";
 import type { Channel } from "../../src/policy/approvals.ts";
-import { designGateIsUsers, recordGatePass, type GateApproval } from "../../src/policy/gates.ts";
+import { designGateIsUsers, GATE_VERBS, recordGatePass, type GateApproval } from "../../src/policy/gates.ts";
 import { DESIGN_TEMPLATE, DESIGN_PLACEHOLDERS } from "../../src/skills/design-template.ts";
 import { designGateSetting, verifyConfig } from "../../src/verify/config.ts";
 import { cleanGapCheck } from "../helpers/design-page.ts";
@@ -220,6 +224,92 @@ describe("the daemon's passes leave a user-kept design review open", () => {
     tx(db, () => startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: "human", now: Date.now() - HOUR }));
     expect(await validatorPass(deps({ call: claude(PASS) }))).toEqual(["j1"]);
     await settledValidators();
+  });
+});
+
+describe("while the user is away, a user-kept design review is the leader's to decide (docs/notes/2026-11-23-phase-gates-pass-8f.md)", () => {
+  const verb = GATE_VERBS.find((v) => v.name === "gate pass")!;
+  /** A live grant on web (the run started after the autonomy migration), and, unless `away` is false, an away the user started. */
+  function covered(opts: { away?: boolean; expiresIn?: number } = {}): void {
+    setup(USERS);
+    tx(db, () => {
+      db.query("UPDATE schema_migrations SET applied_at = 0 WHERE name = 'autonomy'").run();
+      db.query("INSERT INTO autonomy_grants (id, channel, actor, projects, terms_hash, started_at, expires_at) VALUES ('u1', 'cli-tty', 'you', '[\"web\"]', 'h', 0, ?1)").run(Date.now() + (opts.expiresIn ?? 8 * HOUR));
+      if (opts.away !== false) startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: "human", now: Date.now() - HOUR });
+    });
+  }
+  const leader = () => tx(db, () => openSession(db, { harness: "claude", pane: "w1:p1", cwd: null, now: Date.now() })).session;
+  const ctxAs = (caller: Record<string, unknown>) => ({ db, now: () => Date.now(), config, caller: { runId: null, taskId: null, ...caller }, attention: inertAttention() }) as unknown as HandlerCtx;
+  const passAs = (caller: Record<string, unknown>) => tx(db, () => verb.apply!(ctxAs(caller), { task: taskId, "gate-id": "g1" }, { runId, gateId: "g1", head: HEAD, grant: null }));
+  const daemonPass = () => autonomyPass({ db, config, decisions: () => decisionsConfig(config()), git: async () => ({ code: 0, stdout: `${HEAD}\n`, stderr: "" }), now: () => Date.now(), log: () => {} });
+
+  test("unattended mode still parks it, but its item tells the leader to judge it and pass it with gate pass, never that only the user can", async () => {
+    covered();
+    expect(await daemonPass()).toMatchObject({ passed: [], parked: ["g1"] });
+    expect(gate().state).toBe("open");
+    const parked = db.query("SELECT payload FROM events WHERE kind = 'autonomy.parked'").get() as { payload: string };
+    expect(JSON.parse(parked.payload)).toMatchObject({ gate: "g1", why: USERS_DESIGN_AWAY_WHY });
+    const item = findOpenRunItem(db, "autonomy_parked", runId)!;
+    // The short line keeps the leader's command whole; the full line adds why.
+    expect(item.line).toContain(`flowryn gate pass ${taskId} --gate-id g1`);
+    expect(item.full_line ?? item.line).toContain(USERS_DESIGN_AWAY_WHY);
+    for (const text of [item.line, item.full_line ?? ""]) {
+      expect(text).not.toContain("only they pass it");
+      expect(text).not.toContain("flowryn approve");
+    }
+  });
+
+  test("the leader's gate pass passes it under the grant, recorded as the grant's and the leader's, never the user's", () => {
+    covered();
+    const session = leader();
+    const out = passAs({ role: "leader", session });
+    expect(out.data).toMatchObject({ gate: "g1", channel: "autonomous" });
+    expect(gate().state).toBe("passed");
+    const approval = db.query("SELECT channel, actor FROM approvals").get() as { channel: string; actor: string };
+    expect(approval.channel).toBe("autonomous");
+    expect(approval.actor).toContain("standing approval u1 (");
+    expect(approval.actor).toContain(`judged by leader ${session}`);
+    expect(db.query("SELECT COUNT(*) AS n FROM decisions WHERE answered_by = 'captain'").get()).toEqual({ n: 0 });
+    const event = db.query("SELECT payload FROM events WHERE kind = 'autonomy.gate_passed'").get() as { payload: string };
+    expect(JSON.parse(event.payload)).toMatchObject({ autonomy: "u1", by: "leader", gate: "g1" });
+  });
+
+  test("the Claude leader's hook does not ask the user for that pass, and still asks once away is off", () => {
+    covered();
+    const session = leader();
+    const input = { tool_name: "Bash", tool_use_id: "t1", tool_input: { command: `flowryn gate pass ${taskId} --gate-id g1` } };
+    expect(preToolUse(ctxAs({ role: "leader", session }), input).data).not.toHaveProperty("permission");
+    tx(db, () => endAway(db, "back", Date.now()));
+    expect(preToolUse(ctxAs({ role: "leader", session }), { ...input, tool_use_id: "t2" }).data).toMatchObject({ permission: "ask" });
+  });
+
+  test("refused, with nothing recorded, without the away, past the grant's end, after back, or for a worker or reader", () => {
+    const refusedFor = (caller: () => Record<string, unknown>) => {
+      expect(thrown(() => passAs(caller())).code).toBe("approval_required");
+      expect(approvals()).toBe(0);
+      expect(gate().state).toBe("open");
+      db.close();
+      h.cleanup();
+    };
+    covered({ away: false });
+    refusedFor(() => ({ role: "leader", session: leader() }));
+    covered({ expiresIn: -HOUR });
+    refusedFor(() => ({ role: "leader", session: leader() }));
+    covered();
+    tx(db, () => endAutonomy(db, Date.now()));
+    refusedFor(() => ({ role: "leader", session: leader() }));
+    covered();
+    refusedFor(() => ({ role: "worker", runId, taskId }));
+    covered();
+    refusedFor(() => ({ role: "reader", session: leader() }));
+  });
+
+  test("assumption: a pass naming a grant that is not the one in force is refused at the gate itself", () => {
+    covered({ away: false });
+    expect(thrown(() => pass({ channel: "autonomous", actor: "daemon", head: HEAD, config: config(), leaderAway: "u1" })).code).toBe("approval_required");
+    tx(db, () => startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: "human", now: Date.now() }));
+    expect(thrown(() => pass({ channel: "autonomous", actor: "daemon", head: HEAD, config: config(), leaderAway: "u9" })).code).toBe("approval_required");
+    expect(approvals()).toBe(0);
   });
 });
 

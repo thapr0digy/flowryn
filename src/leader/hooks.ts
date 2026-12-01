@@ -37,7 +37,8 @@ import { decisionRef } from "../lifecycle/decision-verbs.ts";
 import { captainAnswerable, DEADLINE_VIA, getDecision, isRuleAnswer, LEADER_AWAY_VIA, VALIDATOR_VIA } from "../lifecycle/decisions.ts";
 import { awayProjects } from "../policy/autonomy.ts";
 import { approvalRef, deliveredOf, prEvidence } from "../lifecycle/delivery.ts";
-import { findRun, taskTitle } from "../lifecycle/runs.ts";
+import { findRun, getRunWithPolicy, taskTitle } from "../lifecycle/runs.ts";
+import { leaderAwayGrant } from "../policy/gates.ts";
 import { openGate } from "../lifecycle/stages.ts";
 import { pendingPlanLine } from "../lifecycle/plans.ts";
 import { gateQuestionsLine } from "../lifecycle/gate-questions.ts";
@@ -844,6 +845,14 @@ function chatGrantedMerge(ctx: HandlerCtx, session: string, ref: string, now: nu
   );
 }
 
+/** The task's open review gate is a design review the leader judges while the user is away (leaderAwayGrant): no prompt and no attempt. */
+function leaderAwayGate(ctx: HandlerCtx, ref: string, now: number): boolean {
+  const found = findRun(ctx.db, ref);
+  const run = found ? getRunWithPolicy(ctx.db, found.id) : null;
+  const gate = run ? openGate(ctx.db, run.id, "review") : null;
+  return run !== null && gate !== null && leaderAwayGrant(ctx.db, ctx.config(), run, gate, now) !== null;
+}
+
 /** A yolo, non-sensitive merge: no prompt and no attempt, so the merge gate records yolo. */
 function routineMerge(ctx: HandlerCtx, ref: string): boolean {
   const run = findRun(ctx.db, ref);
@@ -908,6 +917,8 @@ export function preToolUse(ctx: HandlerCtx, input: LeaderHookInput, denied: Tool
     // Your chat answer already covers this exact merge (its head included): no prompt and no
     // attempt; the merge gate uses the grant, after checking it against Claude's transcript.
     if (g.action === "merge" && !waiverAsked && chatGrantedMerge(ctx, s.session_id, g.task, now)) continue;
+    // The user is away under unattended mode and keeps this design review: the leader judges it, so nobody is asked.
+    if (g.action === "gate" && leaderAwayGate(ctx, g.task, now)) continue;
     const facts = promptFacts(ctx, g, command);
     // Refusal by construction: a line naming more than one captain decide, or a waiver whose check
     // cannot be read exactly, is gated and prompted, but no attempt is ever recorded for it, so the

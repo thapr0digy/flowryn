@@ -26,6 +26,8 @@ import type { FlowrynConfig } from "../config/config.ts";
 import { DESIGN_GATE_REVIEW, DESIGN_GATE_USER, designGateSetting } from "../verify/config.ts";
 import { consumeApproval, findAttempt, HUMAN_CHANNELS, insertApproval, matchAttempt, type Channel, type HumanChannel } from "./approvals.ts";
 import { grantActor, prepareCaptainGrant, takeGrant, voidItemGrants } from "./grants.ts";
+import { getAway } from "../attention/away.ts";
+import { AUTONOMOUS_CHANNEL, autonomyActor, autonomyForRun, type AutonomyRow } from "./autonomy.ts";
 import { runAndProject } from "./verbs.ts";
 
 /**
@@ -88,7 +90,10 @@ export interface GatePassed {
  * must bring the config, so the project's `design_gate` is always read for it: the type keeps a
  * daemon pass from skipping the rule below.
  */
-export type GateApproval = { channel: HumanChannel; actor: string; head: string } | { channel: Exclude<Channel, HumanChannel>; actor: string; head: string; config: FlowrynConfig };
+export type GateApproval =
+  | { channel: HumanChannel; actor: string; head: string }
+  /** `leaderAway`: the grant under which the leader judged a design review the user keeps (leaderAwayGrant). */
+  | { channel: Exclude<Channel, HumanChannel>; actor: string; head: string; config: FlowrynConfig; leaderAway?: string };
 
 type DesignGateRun = Pick<RunWithPolicy, "id" | "workflow" | "kind" | "project_id">;
 
@@ -108,11 +113,24 @@ export function designGateIsUsers(db: Db, config: FlowrynConfig, run: DesignGate
   return gate.kind === "review" && stageSkill(db, run, gate.stage) === DESIGN_SKILL && designsAreUsers(db, config, run);
 }
 
-/** A design review the user keeps passes only on their word (docs/notes/2026-11-23-phase-gates-pass-8f.md). */
-export function requireUserForDesign(db: Db, run: RunWithPolicy, gate: GateRow, approval: GateApproval): void {
+/**
+ * While the user is away with unattended mode on, a design review they keep is the leader's to judge
+ * (docs/notes/2026-11-23-phase-gates-pass-8f.md, "While the user is away"): the grant in force covering
+ * the run, while an away is on, for a gate designGateIsUsers. Null otherwise. The gate pass verb, the
+ * Claude leader's ask hook and the parked item all read this one rule.
+ */
+export function leaderAwayGrant(db: Db, config: FlowrynConfig, run: DesignGateRun & Pick<RunWithPolicy, "started_at">, gate: Pick<GateRow, "kind" | "stage">, now: number): AutonomyRow | null {
+  if (!getAway(db, now) || !designGateIsUsers(db, config, run, gate)) return null;
+  return autonomyForRun(db, run, now);
+}
+
+/** A design review the user keeps passes only on their word, or the leader's while they are away (leaderAwayGrant). */
+export function requireUserForDesign(db: Db, run: RunWithPolicy, gate: GateRow, approval: GateApproval, now: number): void {
   if (HUMAN_CHANNELS.includes(approval.channel)) return;
   // Fails closed: a pass without the user's word that brought no config cannot show the rule is off.
   if ("config" in approval && !designGateIsUsers(db, approval.config, run, gate)) return;
+  // Checked again in the pass's own transaction: the grant named must still be the one in force.
+  if ("config" in approval && approval.channel === AUTONOMOUS_CHANNEL && approval.leaderAway !== undefined && leaderAwayGrant(db, approval.config, run, gate, now)?.id === approval.leaderAway) return;
   const why = "config" in approval && designGateSetting(approval.config, run.project_id) === null ? `its workflow has a visual QA stage; [projects.${run.project_id}] design_gate = "${DESIGN_GATE_REVIEW}" opts out` : `[projects.${run.project_id}] design_gate = "${DESIGN_GATE_USER}"`;
   throw new FlowrynError(
     "approval_required",
@@ -126,7 +144,7 @@ export function recordGatePass(db: Db, run: RunWithPolicy, gate: GateRow, approv
   // The user answered "refuse" (q3): a gate with an open question of its own never passes.
   requireGateAnswered(db, gate);
   requireNotHeld(run, approval.channel);
-  requireUserForDesign(db, run, gate, approval);
+  requireUserForDesign(db, run, gate, approval, now);
   requireDraftPageShown(run, gate);
   requireDesignPinned(run, gate);
   const row = insertApproval(db, { task: run.task_id, ref: gateRef(gate), head: approval.head, channel: approval.channel, actor: approval.actor, action: "gate", now });
@@ -177,7 +195,12 @@ const gatePass: VerbSpec = {
     const help = `in your shell: flowryn approve ${run.task_id} --gate ${gate.stage}`;
     const session = ctx.caller.role === "leader" && ctx.caller.session ? getSession(ctx.db, ctx.caller.session) : null;
     let approval: GateApproval | null = null;
-    if (session?.harness === "claude" && grant) {
+    // The user is away under unattended mode and keeps this design review: the leader judges it (leaderAwayGrant).
+    // The user's own word, when the leader brings one (a chat answer, Pi's confirm key), is still recorded as theirs.
+    const away = session && !grant && !stringArg(args, "approval_key") ? leaderAwayGrant(ctx.db, ctx.config(), run, gate, now) : null;
+    if (session && away) {
+      approval = { channel: AUTONOMOUS_CHANNEL, actor: `${autonomyActor(away)}, judged by leader ${session.session_id}`, head, config: ctx.config(), leaderAway: away.id };
+    } else if (session?.harness === "claude" && grant) {
       const used = takeGrant(ctx.db, grant, `gate pass ${gate.id}`, now);
       approval = { channel: "claude-chat", actor: grantActor(used), head };
     } else if (session?.harness === "claude") {
@@ -199,7 +222,10 @@ const gatePass: VerbSpec = {
     }
     if (!approval) throw new FlowrynError("approval_required", "a review gate passes only with your word from a human channel", help);
     const passed = recordGatePass(ctx.db, run, gate, approval, now);
-    return { data: { ...passed }, hints: [`flowryn show ${run.task_id}`] };
+    if (!away) return { data: { ...passed }, hints: [`flowryn show ${run.task_id}`] };
+    // The unattended-mode report lists it with the daemon's passes, for the user to look at on return.
+    appendEvent(ctx.db, { source: "cli", kind: "autonomy.gate_passed", runId: run.id, taskId: run.task_id, payload: { autonomy: away.id, by: "leader", session: session!.session_id, gate: gate.id, stage: gate.stage, approval: passed.approval, review_url: gate.review_url, page: gate.page_path ?? null, spec_path: gate.spec_path ?? null, spec_digest: gate.spec_digest ?? null, head }, ts: now });
+    return { data: { ...passed }, hints: [`passed for the user under ${away.id} while they are away: their return brief lists it`, `flowryn show ${run.task_id}`] };
   },
   async settle(ctx, result) {
     ctx.journal.kick();
