@@ -433,7 +433,7 @@ export function checkBrief(ctx: Pick<HandlerCtx, "config" | "caller">, args: Rec
  */
 export function checkSensitive(caller: Pick<HandlerCtx["caller"], "role">, args: Record<string, unknown>, project: Pick<ProjectRow, "yolo">): void {
   if (!boolArg(args as never, "sensitive") || project.yolo !== 1 || caller.role === "human") return;
-  throw new FlowrynError("sensitive_refused", "yolo projects merge the leader's work: a leader cannot mark a task sensitive (the user can, in their terminal)", "dispatch it without --sensitive");
+  throw new FlowrynError("sensitive_refused", "yolo projects merge the leader's work: a leader cannot mark a task sensitive (the user can, in their terminal)", "run it again without --sensitive");
 }
 
 /** A dispatch that skipped the brief check keeps your reason, in its transaction. */

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hashToken } from "../../src/api/auth.ts";
 import { FlowrynError } from "../../src/api/errors.ts";
-import { parseConfig } from "../../src/config/config.ts";
+import { defaultConfig, parseConfig } from "../../src/config/config.ts";
 import { cleanupConfig, githubConfig } from "../../src/config/delivery.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { tokenSource } from "../../src/forge/github.ts";
@@ -15,7 +15,9 @@ import { runCleanup } from "../../src/policy/cleanup.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { checkGate, chooseApproval, DAEMON_CALLER, type MergeFacts } from "../../src/policy/merge.ts";
 import { isActive, ownParkedRun, parseNmStatus } from "../../src/policy/nomistakes.ts";
-import { checkSensitive } from "../../src/lifecycle/dispatch.ts";
+import { checkSensitive, dispatchVerb } from "../../src/lifecycle/dispatch.ts";
+import { PROMOTE_VERBS } from "../../src/lifecycle/promote.ts";
+import type { HandlerCtx } from "../../src/api/verbs.ts";
 import type { RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import type { ProjectRow } from "../../src/lifecycle/projects.ts";
 
@@ -36,9 +38,21 @@ function freshDb(): Db {
   return db;
 }
 
+const promoteVerb = PROMOTE_VERBS.find((v) => v.name === "promote")!;
+
 function code(fn: () => unknown): string {
   try {
     fn();
+  } catch (error) {
+    if (error instanceof FlowrynError) return error.code;
+    throw error;
+  }
+  return "ok";
+}
+
+async function refusalOf(call: Promise<unknown>): Promise<string> {
+  try {
+    await call;
   } catch (error) {
     if (error instanceof FlowrynError) return error.code;
     throw error;
@@ -262,6 +276,56 @@ describe("who may mark a task sensitive (dispatch and promote --sensitive)", () 
   test("a dispatch without --sensitive is never refused", () => {
     expect(code(() => checkSensitive({ role: "leader" }, {}, yoloProject))).toBe("ok");
     expect(code(() => checkSensitive({ role: "leader" }, { sensitive: false }, yoloProject))).toBe("ok");
+  });
+
+  describe("through the real verbs", () => {
+    let dir: string;
+    let db: Db;
+
+    const ctx = (role: "leader" | "human") => ({ db, caller: { role }, now: () => Date.now(), config: () => defaultConfig(dir) }) as unknown as HandlerCtx;
+    const sensitiveTasks = () => (db.query("SELECT COUNT(*) AS n FROM task_policy WHERE sensitive = 1").get() as { n: number }).n;
+
+    afterEach(() => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const seed = (yolo: number) => {
+      dir = mkdtempSync(join(tmpdir(), "fw-sensitive-"));
+      db = openDb(join(dir, "flowryn.db"));
+      migrate(db);
+      const now = Date.now();
+      tx(db, () => {
+        db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode, yolo) VALUES ('web', 'https://example.test/web.git', '/tmp/web', 'main', 'no-mistakes', ?1)").run(yolo);
+        db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES ('web-scout-a1', 'web', 'scout', 'no-mistakes', ?1, 'scout', ?2)").run(yolo, now);
+        db.query(
+          `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+           VALUES ('r01SCOUT', 'web-scout-a1', 'claude', '2.1.281', 'running', 'busy', 'scout', 'build', '/tmp/wt', 'fm/x', 'abc123', 'h', ?1, ?1)`,
+        ).run(now);
+      });
+    };
+
+    test("a leader's dispatch --sensitive on a yolo project is refused before any task is filed", async () => {
+      seed(1);
+      const before = (db.query("SELECT COUNT(*) AS n FROM task_policy").get() as { n: number }).n;
+      expect(await refusalOf(dispatchVerb.prepare!(ctx("leader"), { project: "web", title: "harden auth", sensitive: true }))).toBe("sensitive_refused");
+      expect(await refusalOf(dispatchVerb.prepare!(ctx("leader"), { project: "web", task: "web-fix-b2", sensitive: true }))).toBe("sensitive_refused");
+      expect((db.query("SELECT COUNT(*) AS n FROM task_policy").get() as { n: number }).n).toBe(before);
+      expect(sensitiveTasks()).toBe(0);
+    });
+
+    test("a leader's promote --sensitive on a yolo project is refused, and the scout's task stays unmarked", async () => {
+      seed(1);
+      expect(await refusalOf(promoteVerb.prepare!(ctx("leader"), { task: "web-scout-a1", sensitive: true }))).toBe("sensitive_refused");
+      expect(sensitiveTasks()).toBe(0);
+    });
+
+    test("you, at your terminal, may promote --sensitive on a yolo project; a leader may on a project with yolo off", async () => {
+      seed(1);
+      expect(await promoteVerb.prepare!(ctx("human"), { task: "web-scout-a1", sensitive: true })).toMatchObject({ mode: "live", runId: "r01SCOUT" });
+      db.query("UPDATE projects SET yolo = 0").run();
+      expect(await promoteVerb.prepare!(ctx("leader"), { task: "web-scout-a1", sensitive: true })).toMatchObject({ mode: "live", runId: "r01SCOUT" });
+    });
   });
 });
 
