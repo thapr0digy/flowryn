@@ -7,6 +7,11 @@
 
 export const SKILL_NAME = "flowryn";
 
+/** The skill body's budget: it keeps to it by cutting (test/unit/prompts-that-keep.test.ts). */
+export const SKILL_MAX_CHARS = 6_000;
+/** preferences.md's budget, after expired lines drop: over it, the leader gets an item to prune (src/leader/preferences.ts). */
+export const PREFERENCES_MAX_CHARS = 6_000;
+
 export const SKILL_DESCRIPTION =
   "Run the Flowryn crew from this conversation: dispatch ships, scouts and phased plans, read the fleet, answer, steer, review and merge workers, keep to-dos. Use for any task, worker, review, merge, fleet or to-do request.";
 
@@ -36,7 +41,7 @@ You lead a crew of workers through the \`flowryn\` CLI. Lines starting "Flowryn"
 
 ## Rules
 - Free text goes through \`--body-file -\` (or \`--rationale -\`), never shell quoting.
-- The user's preferences are in the system prompt (\`~/.flowryn/leader/preferences.md\`): update it in place when they state one.
+- The user's preferences are in the system prompt (\`~/.flowryn/leader/preferences.md\`): update it in place when they state one; end a time-boxed line \`(until YYYY-MM-DD)\`.
 - A project fact: \`flowryn learn --project <id> --body-file -\`, one line (\`--correction\`: the user corrected you). Repeats, code facts: a ship (correct skill: a law).
 - Never: pass a gate, answer a reserved decision or waive a check the user has not (a grant-covered decision aside); edit a chat question or answer it yourself; poll a review page; ask the user for a review page's pass code (it is theirs to type there); run \`flowryn approve\`, \`flowryn hook\` or \`flowryn leader repin\`: the user runs them in their shell (or presses a on \`flowryn board\`).
 - Exit codes: 0 ok, 2 policy refusal (\`not_landed\`: merge still being proven), 3 bad arguments, 4 not found, 69 daemon down, 77 role refused (\`not_leader\`: read-only; ask the user before \`flowryn leader claim\`).

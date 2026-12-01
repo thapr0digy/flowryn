@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SKILL_BODY } from "../../src/bridges/skill.ts";
+import { SKILL_BODY, SKILL_MAX_CHARS } from "../../src/bridges/skill.ts";
 import { DIGEST_HEADER, QUESTIONS_HEADER, RELAY_HEADER } from "../../src/attention/router.ts";
 import { DEFAULT_WORKFLOWS, type WorkflowDef } from "../../src/config/workflows.ts";
 import { deliveryLines, STYLE_BLOCK, workerContract, type ContractDelivery } from "../../src/harness/contract-text.ts";
@@ -43,7 +43,7 @@ describe("rendered sizes stay under fixed limits", () => {
     expect(pointer.length * 10).toBeLessThan(text(feature, 2).length);
   });
 
-  test("assumption: the leader skill keeps to its budget by cutting", () => expect(SKILL_BODY.length).toBeLessThanOrEqual(6_000));
+  test("assumption: the leader skill keeps to its budget by cutting", () => expect(SKILL_BODY.length).toBeLessThanOrEqual(SKILL_MAX_CHARS));
 });
 
 describe("each rule once", () => {

@@ -7,6 +7,7 @@ import { SKILL_NAME, skillMarkdown } from "./skill.ts";
 import { CORRECT_SKILL_NAME } from "../skills/correct.ts";
 import { skillMarkdown as workerSkillMarkdown, STAGE_SKILLS } from "../skills/stages.ts";
 import { TOOL_MAP } from "../policy/toolkit.ts";
+import { readLivePreferences } from "../leader/preferences.ts";
 import type { StaticLayers } from "../policy/static.ts";
 // Embedded by `bun build --compile` (a $bunfs path there); the source path in development.
 import leaderExtensionAsset from "./pi/flowryn-leader.ts" with { type: "file" };
@@ -19,7 +20,8 @@ import leaderExtensionAsset from "./pi/flowryn-leader.ts" with { type: "file" };
  * `system-prompt.md`), all under `<home>/leader/`. `flowryn lead` rewrites
  * them on every launch, so they always match the binary that runs;
  * `preferences.md` itself is yours, written by the retired cutover import or the
- * leader, never by `lead`.
+ * leader, never by `lead`; its lines past an `(until YYYY-MM-DD)` date are left
+ * out of the prompt (src/leader/preferences.ts).
  */
 
 export interface LeaderFiles {
@@ -131,8 +133,8 @@ export async function writeLeaderFiles(input: LeaderFilesInput): Promise<LeaderF
   } else if (existsSync(stylePath)) rmSync(stylePath, { force: true });
 
   // The user's preferences (cutover C3) are theirs: written by the retired import or the leader, never by lead.
-  const preferencesPath = join(dir, "preferences.md");
-  const preferences = existsSync(preferencesPath) ? readFileSync(preferencesPath, "utf8").trimEnd() : null;
+  // A time-boxed line past its (until) date stays out of the prompt; the session-start hook lists it for deletion.
+  const preferences = readLivePreferences(dir, Date.now())?.text ?? null;
   const appendPath = join(dir, "system-prompt.md");
   // The leader rules and the tool map are always there, even with [style] terse = false: they are rules, not style.
   const parts = [input.style, LEADER_RULES, preferences, TOOL_MAP].filter((p): p is string => typeof p === "string" && p.length > 0);

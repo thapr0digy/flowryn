@@ -53,6 +53,8 @@ import { readShellWords } from "../util/shell-word.ts";
 import { syncWakeCeiling } from "./wake-ceiling.ts";
 import { rewakesLastHour } from "./wake-state.ts";
 import { learningsBlock } from "./learnings.ts";
+import { checkPreferences } from "./preferences.ts";
+import { leaderDir } from "../bridges/files.ts";
 
 /**
  * The leader side of the hook verbs (design sections 5, 9 and 10). The
@@ -431,6 +433,8 @@ export function sessionStart(ctx: HandlerCtx, input: LeaderHookInput, prepared: 
     setSession(ctx.db, s.session_id, { banner: null });
   } else {
     const turn = compact && busyNow(s, now) ? s.turn_no : s.turn_no + 1;
+    // Before the briefing, so an expired or over-budget preferences.md is among the items it lists.
+    checkPreferences(ctx.db, leaderDir(ctx.config().home), now);
     const briefing = brief(ctx, s, turn, now);
     listed = briefing.listed;
     context = briefing.text;

@@ -13,6 +13,11 @@ import type { BacklogTask } from "../../src/journal/tasks-axi.ts";
 import { claim, openSession } from "../../src/lease/lease.ts";
 import { localDate } from "../../src/lifecycle/dates.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { leaderDir } from "../../src/bridges/files.ts";
+import { PREFERENCES_MAX_CHARS } from "../../src/bridges/skill.ts";
+import { checkPreferences, livePreferences } from "../../src/leader/preferences.ts";
 
 const DAY = 86_400_000;
 const AGE = DAY;
@@ -315,5 +320,98 @@ describe("decisions in the briefing", () => {
       { id: "web-x-q1", title: "Ship", state: "queued", kind: "ship", repo: "hot", priority: null, body: "", created: null, closed: null, deps: [], hold: null, links: [] },
     ] as BacklogTask[], 1);
     expect(composeBriefing(db, { session: null, now: 10, morningHour: 99, ageMs: AGE, markMorning: false }).text).toContain("Queued: 1 (1 ready).");
+  });
+});
+
+const PREFS_NOW = new Date(2026, 10, 30, 12).getTime();
+
+function prefs(text: string): void {
+  mkdirSync(leaderDir(h.home), { recursive: true });
+  writeFileSync(join(leaderDir(h.home), "preferences.md"), text);
+}
+
+function openOf(kind: string): { id: string; line: string }[] {
+  return db.query("SELECT id, COALESCE(full_line, line) AS line FROM items WHERE kind = ?1 AND state IN ('open','presented')").all(kind) as { id: string; line: string }[];
+}
+
+function eventsOf(kind: string): Record<string, unknown>[] {
+  return (db.query("SELECT payload FROM events WHERE kind = ?1 ORDER BY seq").all(kind) as { payload: string }[]).map((r) => JSON.parse(r.payload) as Record<string, unknown>);
+}
+
+describe("the leader's preferences.md in the briefing (docs/notes/2026-11-30-keep-the-leader-p5.md)", () => {
+  const NOW = PREFS_NOW;
+  const check = (now = NOW) => tx(db, () => checkPreferences(db, leaderDir(h.home), now));
+  const brief = () => composeBriefing(db, { session: null, now: NOW, morningHour: 99, ageMs: AGE, markMorning: false }).text;
+
+  test("past, future and undated lines: only the past one drops", () => {
+    expect(livePreferences("# P\n- old (until 2026-11-29)\n- new (until 2026-12-01)\n- always\n", NOW)).toEqual({ text: "# P\n- new (until 2026-12-01)\n- always", expired: ["- old (until 2026-11-29)"] });
+  });
+
+  test(`a file over ${PREFERENCES_MAX_CHARS} characters after expiry raises one item, listed in the briefing; a pruned one resolves it`, () => {
+    const big = `# P\n${"- a preference line that keeps going on and on\n".repeat(130)}`;
+    const live = livePreferences(big, NOW).text.length;
+    expect(live).toBeGreaterThan(PREFERENCES_MAX_CHARS);
+    prefs(big);
+    check();
+    check();
+    expect(openOf("preferences_over_budget").map((i) => i.line)).toEqual([`preferences.md is ${live.toLocaleString("en-US")} chars, over 6,000: merge or drop lines`]);
+    expect(eventsOf("leader.preferences_over_budget")).toEqual([{ chars: live, max: PREFERENCES_MAX_CHARS }]);
+    expect(brief()).toContain(`preferences.md is ${live.toLocaleString("en-US")} chars, over 6,000`);
+    prefs("# P\n- short\n");
+    check();
+    expect(openOf("preferences_over_budget")).toEqual([]);
+    expect(eventsOf("leader.preferences_within_budget")).toHaveLength(1);
+  });
+
+  test("expired lines alone never count toward the budget", () => {
+    prefs(`# P\n${"- an old grant that has run out by now, long ago (until 2026-11-01)\n".repeat(120)}- keep\n`);
+    check();
+    expect(openOf("preferences_over_budget")).toEqual([]);
+  });
+
+  test("expired lines are listed once, when they first drop; a newly expired one lists every one still in the file; deleting them resolves it", () => {
+    prefs("# P\n- grant A (until 2026-11-24)\n- keep\n");
+    check();
+    check();
+    const first = openOf("preferences_expired");
+    expect(first.map((i) => i.line)).toEqual(["preferences.md lines past their (until) date no longer apply: stop following them and delete them from the file: - grant A (until 2026-11-24)"]);
+    expect(brief()).toContain("- grant A (until 2026-11-24)");
+    expect(eventsOf("leader.preferences_expired")).toEqual([{ lines: ["- grant A (until 2026-11-24)"], still_in_file: 1 }]);
+    // Dismissed but not deleted: never raised again for the same line.
+    tx(db, () => db.query("UPDATE items SET state = 'resolved' WHERE id = ?1").run(first[0]!.id));
+    check();
+    expect(openOf("preferences_expired")).toEqual([]);
+    prefs("# P\n- grant A (until 2026-11-24)\n- grant B (until 2026-11-29)\n- keep\n");
+    check();
+    expect(openOf("preferences_expired").map((i) => i.line)).toEqual([
+      "preferences.md lines past their (until) date no longer apply: stop following them and delete them from the file: - grant A (until 2026-11-24) · - grant B (until 2026-11-29)",
+    ]);
+    expect(eventsOf("leader.preferences_expired").at(-1)).toEqual({ lines: ["- grant B (until 2026-11-29)"], still_in_file: 2 });
+    prefs("# P\n- grant B (until 2026-11-29)\n- keep\n");
+    check();
+    expect(openOf("preferences_expired").map((i) => i.line)).toEqual([
+      "preferences.md lines past their (until) date no longer apply: stop following them and delete them from the file: - grant B (until 2026-11-29)",
+    ]);
+    prefs("# P\n- keep\n");
+    check();
+    expect(openOf("preferences_expired")).toEqual([]);
+    expect(eventsOf("leader.preferences_pruned")).toEqual([
+      { removed: 1, still_in_file: 1 },
+      { removed: 1, still_in_file: 0 },
+    ]);
+  });
+
+  test("a malformed reported-lines record counts as nothing reported", () => {
+    tx(db, () => setMeta(db, "preferences_expired_reported", "{not json"));
+    prefs("# P\n- grant A (until 2026-11-24)\n");
+    check();
+    expect(openOf("preferences_expired")).toHaveLength(1);
+    expect(JSON.parse(getMeta(db, "preferences_expired_reported")!)).toEqual(["- grant A (until 2026-11-24)"]);
+  });
+
+  test("no preferences.md: nothing opens", () => {
+    check();
+    expect(openOf("preferences_expired")).toEqual([]);
+    expect(openOf("preferences_over_budget")).toEqual([]);
   });
 });
