@@ -13,6 +13,8 @@ import { REVIEW_GATE_TEXT } from "../../src/lifecycle/stages.ts";
 import { lavishPresence, recordedPresence, recordOpen, ReviewOpener, type OpenResult, type PresenceResult } from "../../src/lavish/opener.ts";
 import { hashPassKey } from "../../src/policy/pass-key.ts";
 import { recordHostedUrl } from "../../src/lavish/snapshot.ts";
+import { AUTO_AWAY_BY, startAway } from "../../src/attention/away.ts";
+import { recordedMacSignals, type MacSignals } from "../../src/attention/at-mac.ts";
 
 /**
  * Review pages open in your browser (docs/notes/2026-10-10-review-pages-open-4b.md): the
@@ -95,7 +97,10 @@ interface Rig {
 
 const KEYED = /\?flowryn_pass=([A-Za-z0-9_-]{43})$/;
 
-function rig(options: { review?: Partial<ReviewConfig>; mode?: OpenerMode; open?: OpenResult | ((url: string) => OpenResult); presence?: PresenceResult } = {}): Rig {
+/** You at the Mac: input a moment ago, the screen unlocked. */
+const HERE: MacSignals = { idleMs: 1_000, locked: false, problem: null };
+
+function rig(options: { review?: Partial<ReviewConfig>; mode?: OpenerMode; open?: OpenResult | ((url: string) => OpenResult); presence?: PresenceResult; signals?: () => MacSignals; recheckMs?: number } = {}): Rig {
   const opens: { browser: string; url: string }[] = [];
   const keys: string[] = [];
   const keyed: string[] = [];
@@ -118,6 +123,8 @@ function rig(options: { review?: Partial<ReviewConfig>; mode?: OpenerMode; open?
       probes.push(url);
       return options.presence ?? { listening: true };
     },
+    macSignals: async () => (options.signals ? options.signals() : HERE),
+    ...(options.recheckMs === undefined ? {} : { recheckMs: options.recheckMs }),
   });
   return { opener, opens, keys, keyed, probes, logs };
 }
@@ -267,6 +274,8 @@ describe("the opener", () => {
   test("a gate that closes while the opener waits for presence is not opened", async () => {
     seedGate("g1", URL_A);
     let release: (r: PresenceResult) => void = () => {};
+    let markWaiting: () => void = () => {};
+    const waiting = new Promise<void>((resolve) => (markWaiting = resolve));
     const opens: string[] = [];
     const opener = new ReviewOpener({
       db,
@@ -278,9 +287,16 @@ describe("the opener", () => {
         opens.push(url);
         return { ok: true };
       },
-      presence: () => new Promise((resolve) => (release = resolve)),
+      presence: () =>
+        new Promise((resolve) => {
+          release = resolve;
+          markWaiting();
+        }),
+      macSignals: async () => HERE,
     });
     opener.offer("g1");
+    // The opener first asks whether you are at the Mac, then waits on presence: close the gate during that wait.
+    await waiting;
     closeGate("g1");
     release({ listening: true });
     await opener.idle();
@@ -298,11 +314,189 @@ describe("the opener", () => {
       now: Date.now,
       open: async () => ({ ok: true }),
       presence: (_url, _ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve({ listening: false, why: "stopped" }))),
+      macSignals: async () => HERE,
     });
     opener.offer("g1");
     opener.stop();
     await opener.idle();
     expect(gate("g1").open_state).toBe("pending");
+  });
+});
+
+describe("only while you are at the Mac (docs/notes/2026-11-30-open-review-pages-q5.md)", () => {
+  beforeEach(() => seedRun(db));
+
+  const IDLE_42M: MacSignals = { idleMs: 42 * 60_000 + 5_000, locked: false, problem: null };
+  const LOCKED: MacSignals = { idleMs: 0, locked: true, problem: null };
+
+  function away(by = "human"): void {
+    const now = Date.now();
+    tx(db, () => startAway(db, { until: now + 3_600_000, words: "at lunch", by, now }));
+  }
+
+  function passKeyHash(id: string): string | null {
+    return (db.query("SELECT pass_key_hash FROM gates WHERE id = ?1").get(id) as { pass_key_hash: string | null }).pass_key_hash;
+  }
+
+  for (const [name, setup, signals, why] of [
+    ["flowryn away is on, even with fresh input", () => away(), HERE, "away: flowryn away is on"],
+    ["ten minutes and more idle", () => {}, IDLE_42M, "away: idle 42m"],
+    ["the screen is locked", () => {}, LOCKED, "screen locked"],
+  ] as const) {
+    test(`${name}: the gate is deferred with why, on the gate, its item and an event; nothing is probed, opened or keyed`, async () => {
+      seedGate("g1", URL_A);
+      setup();
+      const r = rig({ signals: () => signals });
+      r.opener.offer("g1");
+      await r.opener.idle();
+      r.opener.stop();
+      expect(r.probes).toEqual([]);
+      expect(r.opens).toEqual([]);
+      expect(r.keyed).toEqual([]);
+      expect(passKeyHash("g1")).toBeNull();
+      expect(gate("g1")).toMatchObject({ open_state: "deferred", open_detail: why });
+      expect(itemLine("g1")).toBe(`design ready for review (g1): Feature (web) ${URL_A} · deferred: you are away (${why}); show the page another way (a private claude.ai artifact); it opens here when you are back`);
+      expect(events("gate.browser_")).toEqual([{ kind: "gate.browser_deferred", payload: { gate: "g1", url: URL_A, detail: why } }]);
+    });
+  }
+
+  test("automatic away alone does not defer: it only says you have not typed to the leader", async () => {
+    seedGate("g1", URL_A);
+    away(AUTO_AWAY_BY);
+    const r = rig();
+    r.opener.offer("g1");
+    await r.opener.idle();
+    expect(gate("g1").open_state).toBe("opened");
+  });
+
+  test("deferred → opened once you are back: the recheck opens it once, keys it then, and the item says opened", async () => {
+    seedGate("g1", URL_A);
+    let signals = IDLE_42M;
+    const r = rig({ signals: () => signals, recheckMs: 5 });
+    r.opener.offer("g1");
+    await r.opener.idle();
+    // Still away: rechecks write nothing new.
+    await Bun.sleep(30);
+    await r.opener.idle();
+    expect(gate("g1").open_state).toBe("deferred");
+    expect(events("gate.browser_").map((e) => e.kind)).toEqual(["gate.browser_deferred"]);
+    signals = HERE;
+    const deadline = Date.now() + 2_000;
+    while (gate("g1").open_state !== "opened" && Date.now() < deadline) await Bun.sleep(5);
+    r.opener.offer("g1");
+    await Bun.sleep(30);
+    await r.opener.idle();
+    r.opener.stop();
+    expect(r.opens).toEqual([{ browser: "Google Chrome", url: URL_A }]);
+    expect(r.keys).toHaveLength(1);
+    expect(passKeyHash("g1")).toBe(hashPassKey(r.keys[0]!));
+    expect(gate("g1")).toMatchObject({ open_state: "opened", open_detail: "opened in Google Chrome" });
+    expect(itemLine("g1")).toBe(`design ready for review (g1): Feature (web) ${URL_A} · opened in Google Chrome`);
+    expect(events("gate.browser_").map((e) => e.kind)).toEqual(["gate.browser_deferred", "gate.browser_opening", "gate.browser_opened"]);
+  });
+
+  test("a daemon start's offer of a deferred gate goes through the same claim: a second offer never opens it twice", async () => {
+    seedGate("g1", URL_A, "deferred");
+    const r = rig();
+    r.opener.offer("g1");
+    r.opener.offer("g1");
+    await r.opener.idle();
+    r.opener.offer("g1");
+    await r.opener.idle();
+    expect(r.opens).toHaveLength(1);
+    expect(gate("g1").open_state).toBe("opened");
+  });
+
+  test("a deferred gate that closes is never opened; one whose setting turns off settles off and its item drops the deferral", async () => {
+    seedGate("g1", URL_A);
+    seedGate("g2", URL_B);
+    let signals = LOCKED;
+    let openBrowser = true;
+    const opens: string[] = [];
+    const opener = new ReviewOpener({
+      db,
+      review: () => ({ ...DEFAULT_REVIEW, open_browser: openBrowser }),
+      mode: () => ({ kind: "open" }),
+      log: () => {},
+      now: Date.now,
+      open: async (_b, url) => {
+        opens.push(url);
+        return { ok: true };
+      },
+      presence: async () => ({ listening: true }),
+      macSignals: async () => signals,
+    });
+    opener.offer("g1");
+    opener.offer("g2");
+    await opener.idle();
+    closeGate("g1");
+    signals = HERE;
+    openBrowser = false;
+    opener.recheckDeferred();
+    await opener.idle();
+    opener.stop();
+    expect(opens).toEqual([]);
+    expect(gate("g1").open_state).toBe("deferred");
+    expect(gate("g2")).toMatchObject({ open_state: "off", open_detail: "[review] open_browser = false" });
+    expect(itemLine("g2")).toBe(`design ready for review (g2): Feature (web) ${URL_B}`);
+  });
+
+  test("a deferred gate whose page Lavish never shows listening fails, and the item's deferral gives way to the failure", async () => {
+    seedGate("g1", URL_A);
+    let signals = IDLE_42M;
+    const r = rig({ signals: () => signals, presence: { listening: false, why: "Lavish never showed the page listened to in 60 s" } });
+    r.opener.offer("g1");
+    await r.opener.idle();
+    signals = HERE;
+    r.opener.recheckDeferred();
+    await r.opener.idle();
+    r.opener.stop();
+    expect(gate("g1").open_state).toBe("failed");
+    expect(itemLine("g1")).toBe(`design ready for review (g1): Feature (web) ${URL_A} · NOT opened (Lavish never showed the page listened to in 60 s); relay the URL to open it by hand`);
+  });
+
+  test("signals that cannot be read are not evidence of absence: the page opens and the log says why", async () => {
+    seedGate("g1", URL_A);
+    const r = rig({ signals: () => ({ idleMs: null, locked: null, problem: "idle time unreadable (ioreg exited 127)" }) });
+    r.opener.offer("g1");
+    await r.opener.idle();
+    expect(gate("g1").open_state).toBe("opened");
+    expect(r.logs.join("\n")).toContain("cannot tell whether you are at the Mac (idle time unreadable (ioreg exited 127))");
+  });
+
+  test("the recorder reads the Mac from <path>.at-mac: absent here, `idle <min>`, `locked`", async () => {
+    const path = join(dir, "browser-opens.log");
+    expect(recordedMacSignals(path)).toEqual({ idleMs: 0, locked: false, problem: null });
+    writeFileSync(`${path}.at-mac`, "idle 42\n");
+    expect(recordedMacSignals(path)).toEqual({ idleMs: 42 * 60_000, locked: false, problem: null });
+    writeFileSync(`${path}.at-mac`, "locked\n");
+    expect(recordedMacSignals(path)).toEqual({ idleMs: 0, locked: true, problem: null });
+  });
+});
+
+describe("migration 78", () => {
+  test("open_state takes deferred, keeps every earlier state, and still refuses others", () => {
+    const old = openDb(join(dir, "old.db"));
+    try {
+      migrate(old, MIGRATIONS.filter((m) => m.version < 78));
+      seedRun(old);
+      const now = Date.now();
+      tx(old, () => {
+        old.query("INSERT INTO gates (id, run_id, stage, kind, review_url, state, opened_at, open_state, open_detail) VALUES ('g1', 'r1', 'design', 'review', ?1, 'open', ?2, 'opened', 'opened in Safari')").run(URL_A, now);
+        old.query("INSERT INTO gates (id, run_id, stage, kind, state, opened_at) VALUES ('g2', 'r1', 'ship', 'merge', 'open', ?1)").run(now);
+      });
+      expect(() => old.query("UPDATE gates SET open_state = 'deferred' WHERE id = 'g1'").run()).toThrow();
+      expect(migrate(old, MIGRATIONS.filter((m) => m.version <= 78))).toEqual([78]);
+      expect(old.query("SELECT id, open_state, open_detail FROM gates ORDER BY id").all()).toEqual([
+        { id: "g1", open_state: "opened", open_detail: "opened in Safari" },
+        { id: "g2", open_state: null, open_detail: null },
+      ]);
+      old.query("UPDATE gates SET open_state = 'deferred' WHERE id = 'g1'").run();
+      expect(() => old.query("UPDATE gates SET open_state = 'bogus' WHERE id = 'g1'").run()).toThrow();
+      expect(old.query("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally {
+      old.close();
+    }
   });
 });
 

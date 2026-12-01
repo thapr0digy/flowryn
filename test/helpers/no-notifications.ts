@@ -22,6 +22,8 @@ process.env.TZ = "UTC";
 export const OSASCRIPT = "/usr/bin/osascript";
 /** Review pages open through it (src/lavish/opener.ts); refused like osascript. */
 export const OPEN = "/usr/bin/open";
+/** Whether you are at the Mac is read through it (src/attention/at-mac.ts); tests use a fake. */
+export const IOREG = "/usr/sbin/ioreg";
 
 /**
  * The real treehouse, as PATH finds it before any test changes PATH: only a test home's stand-in
@@ -71,6 +73,10 @@ function refuse(args: unknown[]): void {
     guard.__flowrynOsascriptSpawns!.push(JSON.stringify(args[0]));
     throw new Error("the test suite never runs open: a real browser tab would open on your Mac");
   }
+  if (command === IOREG || command === "ioreg") {
+    guard.__flowrynOsascriptSpawns!.push(JSON.stringify(args[0]));
+    throw new Error("the test suite never runs ioreg: whether you are at the Mac comes from a fake (src/attention/at-mac.ts)");
+  }
 }
 
 const spawn = Bun.spawn;
@@ -92,5 +98,5 @@ export function refusedOsascriptSpawns(): readonly string[] {
 // A notifier swallows a failing channel, so a refused spawn would not fail its own test: the run fails here instead.
 afterAll(() => {
   const spawns = guard.__flowrynOsascriptSpawns!;
-  if (spawns.length > 0) throw new Error(`osascript, open or treehouse spawn(s) refused in this test process so far: ${spawns.length} (${spawns.join("; ")})`);
+  if (spawns.length > 0) throw new Error(`osascript, open, ioreg or treehouse spawn(s) refused in this test process so far: ${spawns.length} (${spawns.join("; ")})`);
 });

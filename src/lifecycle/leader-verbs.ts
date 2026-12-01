@@ -459,6 +459,8 @@ function browserView(g: GateRow): string {
       return `; browser: waits for Flowryn's Lavish poll to listen${byHand}`;
     case "opening":
       return `; browser: opening, or the daemon stopped while opening${at}${byHand}`;
+    case "deferred":
+      return `; browser: deferred${at}${detail}, opens when you are back at the Mac${byHand}`;
     default:
       return `; browser: ${g.open_state}${at}${detail}${byHand}`;
   }

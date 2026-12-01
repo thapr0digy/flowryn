@@ -4,6 +4,7 @@ import type { OpenerMode, ReviewConfig } from "../config/leader.ts";
 import type { Db } from "../db/db.ts";
 import { tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
+import { awayFlagOn, judgeAtMac, readMacSignals, recordedMacSignals, type AtMac, type MacSignals } from "../attention/at-mac.ts";
 import { MAX_LINE_CHARS, sanitizeLine } from "../util/sanitize.ts";
 import { keyedUrl, mintPassKey, redactKey } from "../policy/pass-key.ts";
 import { lavishUrlKey } from "./session-key.ts";
@@ -32,9 +33,16 @@ import { hostedUrl } from "./snapshot.ts";
  * the URL lavish-axi printed when the daemon hosted it (gate.page_hosted), never a host and port
  * the worker named: a worker's listener there would read the key from the request.
  * Events, items and the log keep the review URL without it. Plain code.
+ *
+ * Only while you are at the Mac (src/attention/at-mac.ts, docs/notes/2026-11-30-open-review-pages-q5.md):
+ * before anything else the opener asks whether you are here. If not (`flowryn away`, a locked
+ * screen, ten minutes idle) the gate becomes `deferred` with why, on the gate, its item (which tells
+ * the leader to show the page another way) and an event; nothing is probed, claimed or keyed. While
+ * any gate is deferred the opener looks again every DEFERRED_RECHECK_MS and offers each one; the
+ * first look that finds you here goes on through the same claim, so a page still opens once.
  */
 
-export const GATE_OPEN_STATES = ["pending", "opening", "opened", "failed", "off", "skipped"] as const;
+export const GATE_OPEN_STATES = ["pending", "opening", "opened", "failed", "off", "skipped", "deferred"] as const;
 export type GateOpenState = (typeof GATE_OPEN_STATES)[number];
 
 /** How long the opener waits for Lavish to show the page's poll listening. */
@@ -43,6 +51,10 @@ export const PRESENCE_WAIT_MS = 60_000;
 export const OPEN_TIMEOUT_MS = 10_000;
 /** A probe that could not connect tries again this soon (Lavish may still be starting). */
 const PRESENCE_RETRY_MS = 2_000;
+/** How often a deferred gate looks again for you at the Mac: the page is there within half a minute of your return. */
+export const DEFERRED_RECHECK_MS = 30_000;
+/** The item text a deferred page ends with, up to its reason; a later result replaces it. */
+const DEFERRED_MARK = " · deferred: you are away";
 
 export type OpenResult = { ok: true } | { ok: false; why: string };
 export type PresenceResult = { listening: true } | { listening: false; why: string };
@@ -59,6 +71,10 @@ export interface OpenerDeps {
   presence?(url: string, waitMs: number, signal: AbortSignal): Promise<PresenceResult>;
   /** A gate's pass key changed (minted or taken from the tab): its widget is written again. */
   keyed?(gateId: string): void;
+  /** The Mac's idle time and lock state (default: ioreg, or the recorder's `<path>.at-mac`). */
+  macSignals?(): Promise<MacSignals>;
+  /** How often deferred gates look again (default DEFERRED_RECHECK_MS). */
+  recheckMs?: number;
 }
 
 interface PendingGate {
@@ -74,6 +90,7 @@ export class ReviewOpener {
   private readonly inflight = new Map<string, Promise<void>>();
   private readonly abort = new AbortController();
   private closed = false;
+  private recheck: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly deps: OpenerDeps) {}
 
@@ -100,15 +117,69 @@ export class ReviewOpener {
   stop(): void {
     this.closed = true;
     this.abort.abort();
+    if (this.recheck) clearTimeout(this.recheck);
+    this.recheck = null;
+  }
+
+  /** Offer every deferred gate again (the recheck timer; a daemon start's poller offers them too). */
+  recheckDeferred(): void {
+    const deferred = this.deps.db.query("SELECT id FROM gates WHERE kind = 'review' AND state = 'open' AND open_state = 'deferred'").all() as { id: string }[];
+    for (const { id } of deferred) this.offer(id);
+  }
+
+  private scheduleRecheck(): void {
+    if (this.closed || this.recheck) return;
+    this.recheck = setTimeout(() => {
+      this.recheck = null;
+      try {
+        this.recheckDeferred();
+      } catch (error) {
+        this.deps.log(`browser: cannot look at deferred gates: ${(error as Error).stack ?? String(error)}`);
+        this.scheduleRecheck();
+      }
+    }, this.deps.recheckMs ?? DEFERRED_RECHECK_MS);
+    this.recheck.unref?.();
   }
 
   private pendingGate(gateId: string): PendingGate | null {
     return this.deps.db
       .query(
         `SELECT g.id, g.run_id, r.task_id, g.review_url, g.source_page FROM gates g JOIN runs r ON r.id = g.run_id
-         WHERE g.id = ?1 AND g.kind = 'review' AND g.state = 'open' AND g.open_state = 'pending' AND g.review_url IS NOT NULL`,
+         WHERE g.id = ?1 AND g.kind = 'review' AND g.state = 'open' AND g.open_state IN ('pending','deferred') AND g.review_url IS NOT NULL`,
       )
       .get(gateId) as PendingGate | null;
+  }
+
+  /** Are you at the Mac? The away flag, then the machine's signals. */
+  private async atMac(): Promise<AtMac> {
+    if (awayFlagOn(this.deps.db, this.deps.now())) return judgeAtMac({ awayFlag: true, signals: { idleMs: null, locked: null, problem: null } });
+    const verdict = judgeAtMac({ awayFlag: false, signals: await this.macSignals() });
+    if (verdict.here && verdict.unknown) this.deps.log(`browser: cannot tell whether you are at the Mac (${verdict.unknown}); opening as if you are`);
+    return verdict;
+  }
+
+  private macSignals(): Promise<MacSignals> {
+    if (this.deps.macSignals) return this.deps.macSignals();
+    const mode = this.deps.mode();
+    if (mode.kind === "record") return Promise.resolve(recordedMacSignals(mode.path));
+    return readMacSignals();
+  }
+
+  /**
+   * pending → deferred with why, on the gate, its item and an event, in one transaction; a gate
+   * already deferred keeps its first reason (no write). Either way the recheck is scheduled.
+   */
+  private defer(gate: PendingGate, why: string): void {
+    const now = this.deps.now();
+    const changed = tx(this.deps.db, () => {
+      const changes = this.deps.db.query("UPDATE gates SET open_state = 'deferred', open_detail = ?2, open_at = ?3 WHERE id = ?1 AND open_state = 'pending' AND state = 'open'").run(gate.id, why, now).changes;
+      if (changes === 0) return false;
+      appendEvent(this.deps.db, { source: "daemon", kind: "gate.browser_deferred", runId: gate.run_id, taskId: gate.task_id, payload: { gate: gate.id, url: gate.review_url, detail: why }, ts: now });
+      this.noteOnItem(gate, deferredSuffix(why));
+      return true;
+    });
+    if (changed) this.deps.log(`browser: gate ${gate.id} deferred: ${why}`);
+    this.scheduleRecheck();
   }
 
   /** Off by the setting or the environment, or already opened for this run: settled here, true. */
@@ -128,11 +199,12 @@ export class ReviewOpener {
     const now = this.deps.now();
     let keyed = false;
     tx(this.deps.db, () => {
-      const changed = this.deps.db.query("UPDATE gates SET open_state = ?2, open_detail = ?3, open_at = ?4 WHERE id = ?1 AND open_state = 'pending'").run(gate.id, state, detail, now).changes;
+      const changed = this.deps.db.query("UPDATE gates SET open_state = ?2, open_detail = ?3, open_at = ?4 WHERE id = ?1 AND open_state IN ('pending','deferred')").run(gate.id, state, detail, now).changes;
       if (changed === 0) return;
       const oneClick = state === "skipped" && this.takeTabKey(gate);
       appendEvent(this.deps.db, { source: "daemon", kind: `gate.browser_${state}`, runId: gate.run_id, taskId: gate.task_id, payload: { gate: gate.id, url: gate.review_url, detail, ...(state === "skipped" ? { one_click: oneClick } : {}) }, ts: now });
-      if (state === "failed") this.noteOnItem(gate, failedSuffix(detail));
+      // A failure says so; off and skipped only drop a deferral the item still shows.
+      this.noteOnItem(gate, state === "failed" ? failedSuffix(detail) : "");
       keyed = oneClick;
     });
     this.deps.log(`browser: gate ${gate.id} ${state}: ${detail}`);
@@ -151,6 +223,12 @@ export class ReviewOpener {
   }
 
   private async attempt(gate: PendingGate): Promise<void> {
+    const here = await this.atMac();
+    if (this.closed) return;
+    if (!here.here) {
+      this.defer(gate, here.why);
+      return;
+    }
     const url = this.pageUrl(gate);
     if (url === null) {
       this.settle(gate, "failed", "the daemon never hosted the page's copy with lavish-axi");
@@ -180,7 +258,7 @@ export class ReviewOpener {
   private claim(gate: PendingGate, browser: string, url: string): { key: string | null } | null {
     const now = this.deps.now();
     return tx(this.deps.db, () => {
-      const changed = this.deps.db.query("UPDATE gates SET open_state = 'opening', open_at = ?2 WHERE id = ?1 AND open_state = 'pending' AND state = 'open' AND review_url = ?3").run(gate.id, now, url).changes;
+      const changed = this.deps.db.query("UPDATE gates SET open_state = 'opening', open_at = ?2 WHERE id = ?1 AND open_state IN ('pending','deferred') AND state = 'open' AND review_url = ?3").run(gate.id, now, url).changes;
       if (changed === 0) return null;
       const minted = lavishUrlKey(url) && gate.source_page !== null && hostedUrl(this.deps.db, gate.run_id, gate.id) === url ? mintPassKey() : null;
       if (minted) this.deps.db.query("UPDATE gates SET pass_key_hash = ?2 WHERE id = ?1").run(gate.id, minted.hash);
@@ -208,14 +286,21 @@ export class ReviewOpener {
     this.deps.log(`browser: gate ${gate.id} ${result.ok ? `opened in ${browser}` : `NOT opened: ${detail}`}`);
   }
 
-  /** The gate's gate_ready item says what happened, in the same transaction (precedent: src/sched/usage.ts). */
+  /**
+   * The gate's gate_ready item says what happened, in the same transaction (precedent: src/sched/usage.ts).
+   * A deferral it showed is replaced by the later result; an empty suffix only drops the deferral.
+   */
   private noteOnItem(gate: PendingGate, suffix: string): void {
     const items = this.deps.db
       .query("SELECT id, line, full_line FROM items WHERE kind = 'gate_ready' AND run_id = ?1 AND state IN ('open','presented')")
       .all(gate.run_id) as { id: string; line: string; full_line: string | null }[];
     const item = items.find((i) => (i.full_line ?? i.line).includes(`(${gate.id})`));
     if (!item) return;
-    const lines = linesEndingWith(item.full_line ?? item.line, suffix);
+    const text = item.full_line ?? item.line;
+    const mark = text.indexOf(DEFERRED_MARK);
+    if (suffix === "" && mark === -1) return;
+    const base = mark === -1 ? text : text.slice(0, mark);
+    const lines = suffix === "" ? itemLines(base) : linesEndingWith(base, suffix);
     this.deps.db.query("UPDATE items SET line = ?2, full_line = ?3 WHERE id = ?1").run(item.id, lines.line, lines.full_line);
   }
 
@@ -246,6 +331,11 @@ export function linesEndingWith(text: string, suffix: string): { line: string; f
 
 function failedSuffix(why: string): string {
   return ` · NOT opened (${why}); relay the URL to open it by hand`;
+}
+
+/** The leader shows a deferred page another way; Flowryn opens it here once you are back. */
+function deferredSuffix(why: string): string {
+  return `${DEFERRED_MARK} (${why}); show the page another way (a private claude.ai artifact); it opens here when you are back`;
 }
 
 /** `/usr/bin/open -a <browser> <url>`: no shell, a fixed argv, 10 s at most. */
