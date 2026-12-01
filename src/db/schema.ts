@@ -1433,6 +1433,18 @@ ALTER TABLE panel_rounds ADD COLUMN gate_id TEXT;
 ALTER TABLE panel_findings ADD COLUMN next_check TEXT;
 `;
 
+/**
+ * Migration 78, review pages open only while you are at the Mac (docs/notes/2026-11-30-open-review-pages-q5.md):
+ * `gates.open_state` takes `deferred`. Its CHECK is on the column alone, so the column is swapped
+ * (add, copy, drop, rename) instead of rebuilding `gates`, which other tables reference.
+ */
+const GATE_DEFERRED_SQL = /* sql */ `
+ALTER TABLE gates ADD COLUMN open_state_v78 TEXT CHECK (open_state_v78 IN ('pending','opening','opened','failed','off','skipped','deferred'));
+UPDATE gates SET open_state_v78 = open_state;
+ALTER TABLE gates DROP COLUMN open_state;
+ALTER TABLE gates RENAME COLUMN open_state_v78 TO open_state;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1511,6 +1523,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 75, name: "plan-touches", sql: PLAN_TOUCHES_SQL },
   { version: 76, name: "design-panel", sql: DESIGN_PANEL_SQL },
   { version: 77, name: "verify-build", sql: VERIFY_BUILD_SQL },
+  { version: 78, name: "gate-deferred", sql: GATE_DEFERRED_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { waitUntil } from "../helpers/harness.ts";
 import type { FleetEnv } from "../helpers/fleet-env.ts";
@@ -158,6 +158,35 @@ describe("review pages open in your browser", () => {
     expect(healthy).toContain("; browser: opened ");
     expect(one<{ n: number }>(f, "SELECT COUNT(*) AS n FROM items WHERE kind = 'review_channel'")).toEqual({ n: 1 });
   }, 60_000);
+
+  test("away from the Mac: the page is deferred, the item tells the leader to show it another way, and it opens once when you are back", async () => {
+    ship = await makeShipEnv({ mode: "local-only" });
+    const e = ship;
+    const f = e.fleet;
+    const opens = join(f.h.home, "browser-opens.log");
+    // The recorder's Mac (src/attention/at-mac.ts recordedMacSignals): 42 minutes without input.
+    const atMac = `${opens}.at-mac`;
+    writeFileSync(atMac, "idle 42\n");
+    const { task, run, gate } = await handIn(e);
+
+    await waitUntil(() => one<{ open_state: string }>(f, "SELECT open_state FROM gates WHERE id = ?1", gate.id)?.open_state === "deferred", 30_000, "the page deferred");
+    expect(existsSync(opens)).toBe(false);
+    expect(one<{ open_detail: string; pass_key_hash: string | null }>(f, "SELECT open_detail, pass_key_hash FROM gates WHERE id = ?1", gate.id)).toEqual({ open_detail: "away: idle 42m", pass_key_hash: null });
+    const item = one<{ line: string; full_line: string | null }>(f, "SELECT line, full_line FROM items WHERE kind = 'gate_ready' AND run_id = ?1", run)!;
+    expect(item.full_line ?? item.line).toEndWith(`${gate.review_url} · deferred: you are away (away: idle 42m); show the page another way (a private claude.ai artifact); it opens here when you are back`);
+    const line = await gateLine(e, task, gate.id);
+    expect(line).toContain("; browser: deferred ");
+    expect(line).toContain(`(away: idle 42m), opens when you are back at the Mac; open by hand: ${gate.review_url}`);
+
+    // Back at the Mac; a daemon start offers the deferred gate again (its poll starts), through the same claim.
+    rmSync(atMac);
+    await f.restartDaemon();
+    await waitUntil(() => one<{ open_state: string }>(f, "SELECT open_state FROM gates WHERE id = ?1", gate.id)?.open_state === "opened", 30_000, "the page opened");
+    await Bun.sleep(500);
+    expect(readFileSync(opens, "utf8").trim().split("\n")).toHaveLength(1);
+    const opened = one<{ line: string; full_line: string | null }>(f, "SELECT line, full_line FROM items WHERE kind = 'gate_ready' AND run_id = ?1", run)!;
+    expect(opened.full_line ?? opened.line).toEndWith(`${gate.review_url} · opened in Google Chrome`);
+  }, 90_000);
 
   test("[review] open_browser = false: the gate opens off, and nothing is handed to a browser", async () => {
     ship = await makeShipEnv({ mode: "local-only", extraConfig: "[review]\nopen_browser = false\n" });
