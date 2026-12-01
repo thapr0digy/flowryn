@@ -10,8 +10,8 @@ import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { MIGRATIONS } from "../../src/db/schema.ts";
 import { openSession } from "../../src/lease/lease.ts";
 import { createStandaloneDecision } from "../../src/lifecycle/decisions.ts";
-import { bindingRef, chatForm, mapAnswer, parseRef, questionsHash, sameQuestion } from "../../src/policy/chat-questions.ts";
-import { claudeProjectSlug, findGrant, getGrant, GRANT_TTL_MS, holdSessionGrants, NEW_MESSAGE, postAsk, preAsk, prepareGrant, takeGrant, voidSessionGrants } from "../../src/policy/grants.ts";
+import { bindingRef, chatForm, mapAnswer, mapTypedAnswer, parseRef, questionsHash, sameQuestion, typedPair, typedReplies, type ChatForm } from "../../src/policy/chat-questions.ts";
+import { claudeProjectSlug, findGrant, getGrant, GRANT_TTL_MS, holdSessionGrants, NEW_MESSAGE, PENDING_TTL_MS, postAsk, preAsk, prepareGrant, recordPending, takeGrant, typedAnswer, voidSessionGrants } from "../../src/policy/grants.ts";
 import { staticLayers, leaderStaticLayers } from "../../src/policy/static.ts";
 import { NOTICE_FIXTURES, TYPED_FIXTURES, transcriptFixture, type TranscriptFixture } from "../helpers/transcript-fixtures.ts";
 
@@ -432,6 +432,162 @@ describe("background notices hold a grant (docs/notes/2026-10-17-chat-answers-su
     expect(tx(w.db, () => holdSessionGrants(w.db, w.session, now))).toBe(0);
     expect(() => prepareGrant({ db: w.db, now: () => now }, ask, w.projects)).toThrow("voided: the turn ended");
     expect(w.db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'grant.held'").get()).toEqual({ n: 1 });
+  });
+});
+
+/** A form with two options, as a gate or merge item has, for the typed-answer mapping. */
+function twoOptionForm(labels: [string, string], choices: [string | null, string | null], freeText: string | null = null): ChatForm {
+  return {
+    ref: "g1",
+    action: "gate",
+    task: "T1",
+    question: { question: "g1 · Pass?", header: "g1", options: labels.map((label) => ({ label, description: label })), multiSelect: false },
+    choices: labels.map((label, i) => ({ label, choice: choices[i]! })),
+    binds: null,
+    freeText,
+  };
+}
+
+/** The leader's chat text showing a question, and the user's typed reply, as Claude records them. */
+function writeTyped(w: World, shown: string, typed: string, at: number): void {
+  appendFileSync(w.transcript, JSON.stringify({ type: "assistant", sessionId: w.claudeSession, timestamp: new Date(at).toISOString(), message: { content: [{ type: "text", text: `Please review:\n\n${shown}\n\nType pass or changes.` }] } }) + "\n");
+  appendFileSync(w.transcript, JSON.stringify({ type: "user", sessionId: w.claudeSession, timestamp: new Date(at).toISOString(), origin: { kind: "human" }, message: { content: typed } }) + "\n");
+}
+
+/** One leader entry in Claude's transcript, with the given content parts. */
+function writeAssistant(w: World, content: unknown[], at: number): void {
+  appendFileSync(w.transcript, JSON.stringify({ type: "assistant", sessionId: w.claudeSession, timestamp: new Date(at).toISOString(), message: { content } }) + "\n");
+}
+
+/** One message the user typed, in Claude's transcript. */
+function writeUser(w: World, text: string, at: number): void {
+  appendFileSync(w.transcript, JSON.stringify({ type: "user", sessionId: w.claudeSession, timestamp: new Date(at).toISOString(), origin: { kind: "human" }, message: { content: text } }) + "\n");
+}
+
+/** chat-question's record, then the prompt hook's read of `prompt`. */
+function typeAnswer(w: World, prompt: string, shownAt: number, now: number): string[] {
+  const form = chatForm(w.db, w.decision, MERGE_DEFAULTS, shownAt);
+  expect(tx(w.db, () => recordPending(w.db, { session: w.session, form, now: shownAt }))).toBe(true);
+  return tx(w.db, () => typedAnswer(w.db, { session: w.session, prompt, claudeSession: w.claudeSession, transcriptPath: w.transcript, merge: MERGE_DEFAULTS, now }));
+}
+
+describe("typed answers (docs/notes/2026-11-30-accept-the-user-bk.md)", () => {
+  const gate = twoOptionForm(["Pass", "Changes"], ["pass", "changes"], "changes");
+  const merge = twoOptionForm(["Merge", "Don't merge"], ["merge", null]);
+
+  test("the whole prompt, trimmed and in any case, is the answer; text that merely contains it is not", () => {
+    expect(mapTypedAnswer(gate, "  Pass \n")).toEqual({ kind: "grant", choice: "pass", words: null });
+    expect(mapTypedAnswer(gate, "PASS")).toEqual({ kind: "grant", choice: "pass", words: null });
+    expect(mapTypedAnswer(gate, "changes: make the header blue")).toEqual({ kind: "grant", choice: "changes", words: "make the header blue" });
+    expect(mapTypedAnswer(gate, "Changes : two\nlines")).toEqual({ kind: "grant", choice: "changes", words: "two\nlines" });
+    // A send-back needs the user's words.
+    expect(mapTypedAnswer(gate, "changes")).toBeNull();
+    expect(mapTypedAnswer(gate, "changes:")).toBeNull();
+    for (const text of ["I don't want to pass this", "pass please", "pass.", "ok", "yes", "merge", ""]) expect(mapTypedAnswer(gate, text)).toBeNull();
+    expect(mapTypedAnswer(merge, "merge")).toEqual({ kind: "grant", choice: "merge", words: null });
+    expect(mapTypedAnswer(merge, "pass")).toEqual({ kind: "grant", choice: "merge", words: null });
+    expect(mapTypedAnswer(merge, "don't merge")).toEqual({ kind: "declined", label: "Don't merge" });
+    // Only a choice that takes words takes "changes: ...".
+    expect(mapTypedAnswer(merge, "changes: not yet")).toBeNull();
+  });
+
+  test("only two options with one yes label qualify: multi-option, multi-select, autonomy and away items need AskUserQuestion", () => {
+    expect(typedPair(gate)).not.toBeNull();
+    expect(typedPair(twoOptionForm(["yes (Recommended)", "no"], ["yes", "no"]))?.yes.choice).toBe("yes");
+    expect(typedPair(twoOptionForm(["keep-run", "accept-edit"], ["keep-run", "accept-edit"]))).toBeNull();
+    expect(typedPair(twoOptionForm(["Start autonomy", "No"], ["start", null]))).toBeNull();
+    expect(typedPair(twoOptionForm(["Decide while I'm away", "No"], ["start", null]))).toBeNull();
+    expect(typedPair(twoOptionForm(["Yes", "Approve"], ["a", "b"]))).toBeNull();
+    expect(typedPair({ ...gate, question: { ...gate.question, multiSelect: true } })).toBeNull();
+    const three = world(["yes", "no", "later"]);
+    expect(typedPair(chatForm(three.db, three.decision, MERGE_DEFAULTS))).toBeNull();
+    expect(tx(three.db, () => recordPending(three.db, { session: three.session, form: chatForm(three.db, three.decision, MERGE_DEFAULTS), now: 1 }))).toBe(false);
+    expect(typedReplies(gate)).toBe(`"pass" or "changes: <what to change>"`);
+    expect(typedReplies(merge)).toBe(`"pass" (or "merge") or "don't merge"`);
+  });
+
+  test("typed pass mints the same grant, used once after Claude's transcript shows the question and the reply", () => {
+    const w = world();
+    const now = Date.now();
+    const lines = typeAnswer(w, "Yes", now - 1_000, now);
+    const grant = grantIn(lines);
+    expect(lines[0]).toBe(`Grant ${grant}: your answer to ${w.decision} is "yes". Run it now: flowryn grant use ${grant}. It ends with this turn.`);
+    expect(getGrant(w.db, grant)).toMatchObject({ item: w.decision, choice: "yes", answer: "Yes", tool_use_id: expect.stringMatching(/^typed:/) });
+    const ask = { session: w.session, item: w.decision, choice: "yes", grantId: grant };
+    // Not in the transcript yet: refused, and not voided.
+    expect(() => prepareGrant({ db: w.db, now: () => now }, ask, w.projects)).toThrow("does not show the question in chat");
+    writeTyped(w, `${w.decision} · Rotate the key`, "Yes", now);
+    expect(() => prepareGrant({ db: w.db, now: () => now }, ask, w.projects)).toThrow("does not show the question in chat");
+    writeTyped(w, chatForm(w.db, w.decision, MERGE_DEFAULTS).question.question, "Yes", now);
+    expect(prepareGrant({ db: w.db, now: () => now }, ask, w.projects)).toBe(grant);
+    tx(w.db, () => takeGrant(w.db, grant, "decide", now));
+    expect(w.db.query("SELECT COUNT(*) AS n FROM chat_pending").get()).toEqual({ n: 0 });
+    const kinds = (w.db.query("SELECT kind, source FROM events WHERE kind LIKE 'chat.%' OR kind LIKE 'grant.%' ORDER BY seq").all() as { kind: string; source: string }[]).map((e) => `${e.source}:${e.kind}`);
+    expect(kinds).toEqual(["hook:chat.pending", "hook:grant.recorded", "cli:grant.refused", "cli:grant.refused", "cli:grant.verified", "cli:grant.used"]);
+  });
+
+  test("a message typed after the reply voids the grant; a reply the transcript does not hold is refused", () => {
+    const w = world();
+    const now = Date.now();
+    const grant = grantIn(typeAnswer(w, "yes", now - 1_000, now));
+    const question = chatForm(w.db, w.decision, MERGE_DEFAULTS).question.question;
+    writeTyped(w, question, "yes thanks", now);
+    const ask = { session: w.session, item: w.decision, choice: "yes", grantId: grant };
+    expect(() => prepareGrant({ db: w.db, now: () => now }, ask, w.projects)).toThrow("no such answer typed by the user");
+    writeTyped(w, question, "yes", now);
+    writeEntry(w, "typed-while-idle");
+    expect(() => prepareGrant({ db: w.db, now: () => now }, ask, w.projects)).toThrow(`was voided: ${NEW_MESSAGE}`);
+  });
+
+  test("anything else, an expired or replaced item, or changed facts mint nothing", () => {
+    const w = world();
+    const now = Date.now();
+    expect(typeAnswer(w, "I don't want to pass this", now - 1_000, now)).toEqual([]);
+    expect(w.db.query("SELECT item FROM chat_pending").get()).toEqual({ item: w.decision });
+    expect(typeAnswer(w, "pass", now - PENDING_TTL_MS, now)).toEqual([]);
+    // Another item printed later replaces the pending one.
+    const other = tx(w.db, () => createStandaloneDecision(w.db, { key: "other", question: "Other?", options: ["yes", "no"], recommendation: "yes", origin: "leader", reservedReason: "security", now }));
+    tx(w.db, () => recordPending(w.db, { session: w.session, form: chatForm(w.db, other.id, MERGE_DEFAULTS), now }));
+    expect(w.db.query("SELECT item FROM chat_pending WHERE session_id = ?1").all(w.session)).toEqual([{ item: other.id }]);
+    // Facts that changed after it was shown: refused, and the pending item ends.
+    tx(w.db, () => w.db.query("UPDATE decisions SET question = 'Rotate both keys?' WHERE id = ?1").run(other.id));
+    const changed = tx(w.db, () => typedAnswer(w.db, { session: w.session, prompt: "pass", claudeSession: w.claudeSession, transcriptPath: w.transcript, merge: MERGE_DEFAULTS, now }));
+    expect(changed.join("\n")).toContain("its facts changed since it was shown");
+    expect(w.db.query("SELECT COUNT(*) AS n FROM chat_pending").get()).toEqual({ n: 0 });
+    expect(w.db.query("SELECT COUNT(*) AS n FROM captain_grants").get()).toEqual({ n: 0 });
+  });
+
+  test("a later chat-question that cannot be typed ends the pending item", () => {
+    const w = world();
+    const now = Date.now();
+    expect(typeAnswer(w, "what changed?", now - 1_000, now)).toEqual([]);
+    const three = tx(w.db, () => createStandaloneDecision(w.db, { key: "three", question: "Which?", options: ["yes", "no", "later"], recommendation: "yes", origin: "leader", reservedReason: "security", now }));
+    expect(tx(w.db, () => recordPending(w.db, { session: w.session, form: chatForm(w.db, three.id, MERGE_DEFAULTS), now }))).toBe(false);
+    expect(w.db.query("SELECT COUNT(*) AS n FROM chat_pending").get()).toEqual({ n: 0 });
+    expect(tx(w.db, () => typedAnswer(w.db, { session: w.session, prompt: "pass", claudeSession: w.claudeSession, transcriptPath: w.transcript, merge: MERGE_DEFAULTS, now }))).toEqual([]);
+    expect(w.db.query("SELECT COUNT(*) AS n FROM captain_grants").get()).toEqual({ n: 0 });
+  });
+
+  test("the reply answers the question only when the leader's last chat text before it shows the question", () => {
+    const now = Date.now();
+    const moved = world();
+    const movedGrant = grantIn(typeAnswer(moved, "yes", now - 1_000, now));
+    writeAssistant(moved, [{ type: "text", text: chatForm(moved.db, moved.decision, MERGE_DEFAULTS).question.question }], now);
+    writeAssistant(moved, [{ type: "text", text: "Separately: type yes to go ahead with the refactor." }], now);
+    writeUser(moved, "yes", now);
+    expect(() => prepareGrant({ db: moved.db, now: () => now }, { session: moved.session, item: moved.decision, choice: "yes", grantId: movedGrant }, moved.projects)).toThrow("no such answer typed by the user");
+    const toolOnly = world();
+    const toolOnlyGrant = grantIn(typeAnswer(toolOnly, "yes", now - 1_000, now));
+    writeAssistant(toolOnly, [{ type: "text", text: chatForm(toolOnly.db, toolOnly.decision, MERGE_DEFAULTS).question.question }], now);
+    writeAssistant(toolOnly, [{ type: "tool_use", id: "toolu_status", name: "Bash", input: { command: "flowryn status" } }], now);
+    writeUser(toolOnly, "yes", now);
+    expect(prepareGrant({ db: toolOnly.db, now: () => now }, { session: toolOnly.session, item: toolOnly.decision, choice: "yes", grantId: toolOnlyGrant }, toolOnly.projects)).toBe(toolOnlyGrant);
+  });
+
+  test("an AskUserQuestion may not take a typed answer's tool use id", () => {
+    const w = world();
+    const q = chatForm(w.db, w.decision, MERGE_DEFAULTS).question;
+    expect(tx(w.db, () => preAsk(w.db, { session: w.session, toolUseId: `typed:${w.session}:1`, input: { questions: [q] }, merge: MERGE_DEFAULTS, now: 1 }))).toContain("is not Claude's");
   });
 });
 

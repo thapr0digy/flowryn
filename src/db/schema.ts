@@ -1445,6 +1445,16 @@ ALTER TABLE gates DROP COLUMN open_state;
 ALTER TABLE gates RENAME COLUMN open_state_v78 TO open_state;
 `;
 
+/**
+ * Migration 79, typed chat answers (docs/notes/2026-11-30-accept-the-user-bk.md): the one item a
+ * Claude leader session last printed with `flowryn chat-question`, so the user's next prompt can
+ * answer it by typing "pass" or "changes: <text>". One row per session; a newer one replaces it.
+ */
+const CHAT_PENDING_SQL = /* sql */ `
+CREATE TABLE chat_pending (
+  session_id TEXT PRIMARY KEY, item TEXT NOT NULL, question_hash TEXT NOT NULL, created_at INTEGER NOT NULL);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1524,6 +1534,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 76, name: "design-panel", sql: DESIGN_PANEL_SQL },
   { version: 77, name: "verify-build", sql: VERIFY_BUILD_SQL },
   { version: 78, name: "gate-deferred", sql: GATE_DEFERRED_SQL },
+  { version: 79, name: "chat-pending", sql: CHAT_PENDING_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

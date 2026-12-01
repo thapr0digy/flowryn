@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
+import { hashToken } from "../../src/api/auth.ts";
 import { tx } from "../../src/db/db.ts";
 import { openDivergence } from "../../src/reconcile/divergence.ts";
 import type { FakeClaudeLeader } from "../helpers/fake-claude-leader.ts";
@@ -92,7 +93,8 @@ describe("chat answers authorise captain actions", () => {
       expect(again.code).toBe(2);
       expect(JSON.parse(again.stdout).error).toMatchObject({ code: "approval_required" });
       const kinds = rows<{ kind: string }>(e, "SELECT kind FROM events WHERE kind LIKE 'grant.%' OR kind LIKE 'chat.%' ORDER BY seq").map((r) => r.kind);
-      expect(kinds).toEqual(["chat.question_asked", "grant.recorded", "grant.verified", "grant.used", "grant.refused"]);
+      // A yes/no decision may also be typed, so chat-question records it as pending.
+      expect(kinds).toEqual(["chat.pending", "chat.question_asked", "grant.recorded", "grant.verified", "grant.used", "grant.refused"]);
     },
     { timeout: 60_000 },
   );
@@ -261,6 +263,54 @@ describe("chat answers authorise captain actions", () => {
       expect(approval.actor).toContain(`chat answer ${pass}`);
       const shown = (await f.json(["show", task], token(e))).reply.data as { grants: string[] };
       expect(shown.grants.length).toBe(2);
+    },
+    { timeout: 90_000 },
+  );
+
+  test(
+    "a review gate shown in chat passes when the user types pass, with no AskUserQuestion; other text and a worker's hook mint nothing",
+    async () => {
+      ship = await makeShipEnv({ mode: "local-only" });
+      const e = ship;
+      const f = e.fleet;
+      expect((await f.json(["project", "set", "web", "--workflow", "feature-ui"])).code).toBe(0);
+      const leader = await claudeLeader(e);
+      const steps = ["Feature typed", ...QUIET_DESIGN_PANEL, ...designFinish("FAKE: stage-done --review lavish:design-1/design.html"), "FAKE: sleep 120000"].join("\n");
+      const { run } = (await f.json(["dispatch", "web", "--kind", "ship", "--body-file", "-"], { ...token(e), stdin: steps })).reply.data as { run: string };
+      await f.waitRun(run, (r) => r.stage_state === "review", "the design review");
+      const gate = rows<{ id: string }>(e, "SELECT id FROM gates WHERE run_id = ?1 AND state = 'open'", run)[0]!.id;
+
+      const printed = await e.fleet.json(["chat-question", gate], token(e));
+      expect(printed.reply.hints).toContainEqual(expect.stringContaining(`the user may type "pass" or "changes: <what to change>"`));
+      const q = JSON.parse((printed.reply.data as { question: string }).question) as Question;
+      expect(rows(e, "SELECT item FROM chat_pending")).toEqual([{ item: gate }]);
+      leader.say(`The design review is ready.\n\n${q.question}\n\nType pass, or changes: <what to change>.`);
+
+      // A worker's prompt hook never reaches the leader's typed-answer path.
+      const db = f.h.db();
+      const own = (db.query("SELECT token_hash FROM runs WHERE id = ?1").get(run) as { token_hash: string }).token_hash;
+      db.query("UPDATE runs SET token_hash = ?2 WHERE id = ?1").run(run, hashToken("typed-worker-token"));
+      try {
+        const worker = await e.call("hook.prompt", { harness: "claude", input: JSON.stringify({ prompt: "pass", session_id: "x", transcript_path: "/x/x.jsonl" }) }, "typed-worker-token");
+        expect(worker.ok).toBe(true);
+        expect(JSON.stringify(worker.data)).not.toContain("Grant");
+      } finally {
+        db.query("UPDATE runs SET token_hash = ?2 WHERE id = ?1").run(run, own);
+        db.close();
+      }
+
+      expect((await leader.type("pass please")).join("\n")).not.toContain("Grant");
+      expect(rows(e, "SELECT item FROM chat_pending")).toEqual([{ item: gate }]);
+      expect(rows(e, "SELECT id FROM captain_grants")).toEqual([]);
+
+      const grant = grantOf(await leader.type("Pass"));
+      const passed = await leader.runBash(`flowryn grant use ${grant} --json`, { approve: false });
+      expect(passed).toMatchObject({ prompted: false, ran: true, code: 0 });
+      expect(JSON.parse(passed.stdout).data).toMatchObject({ gate, channel: "claude-chat", grant });
+      expect(rows(e, "SELECT tool_use_id FROM chat_questions WHERE tool_use_id NOT LIKE 'typed:%'")).toEqual([]);
+      expect(rows(e, "SELECT item FROM chat_pending")).toEqual([]);
+      const kinds = rows<{ kind: string; source: string }>(e, "SELECT kind, source FROM events WHERE kind LIKE 'grant.%' OR kind LIKE 'chat.%' ORDER BY seq").map((r) => `${r.source}:${r.kind}`);
+      expect(kinds).toEqual(["hook:chat.pending", "hook:grant.recorded", "cli:grant.verified", "cli:grant.used"]);
     },
     { timeout: 90_000 },
   );
