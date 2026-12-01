@@ -106,12 +106,37 @@ function positiveInts<T extends object>(raw: Record<string, unknown>, defaults: 
   return out;
 }
 
-export function leaderTiming(config: FlowrynConfig): LeaderTiming {
+/** The manifest name of Flowryn's own leader plugin (src/bridges/files.ts), loaded with --plugin-dir as `flowryn-leader@inline`. */
+export const LEADER_PLUGIN_NAME = "flowryn-leader";
+
+function leaderTable(config: FlowrynConfig): Record<string, unknown> {
   const raw = table(config.extra.leader, "[leader]");
   for (const key of Object.keys(raw)) {
-    if (!(key in DEFAULT_LEADER_TIMING)) throw new FlowrynError("config_invalid", `[leader] ${key} is not a known setting`);
+    if (!(key in DEFAULT_LEADER_TIMING) && key !== "disable_plugins") throw new FlowrynError("config_invalid", `[leader] ${key} is not a known setting`);
   }
-  return positiveInts(raw, DEFAULT_LEADER_TIMING, "[leader]", Object.keys(DEFAULT_LEADER_TIMING) as (keyof LeaderTiming)[]);
+  return raw;
+}
+
+export function leaderTiming(config: FlowrynConfig): LeaderTiming {
+  return positiveInts(leaderTable(config), DEFAULT_LEADER_TIMING, "[leader]", Object.keys(DEFAULT_LEADER_TIMING) as (keyof LeaderTiming)[]);
+}
+
+/**
+ * [leader] disable_plugins: Claude plugin ids the leader session starts without
+ * (docs/notes/2026-11-30-turn-off-chosen-r3.md). Flowryn's own leader plugin
+ * carries the leader's skills, so naming it is refused.
+ */
+export function leaderDisabledPlugins(config: FlowrynConfig): string[] {
+  const value = leaderTable(config).disable_plugins;
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((id) => typeof id !== "string" || id.trim().length === 0)) {
+    throw new FlowrynError("config_invalid", `[leader] disable_plugins must be a list of plugin ids, like ["superpowers@anthropic-plugin-directory"]`);
+  }
+  const ids = (value as string[]).map((id) => id.trim());
+  if (ids.some((id) => id.split("@")[0] === LEADER_PLUGIN_NAME)) {
+    throw new FlowrynError("config_invalid", `[leader] disable_plugins cannot name ${LEADER_PLUGIN_NAME}: it carries the leader's own skills`);
+  }
+  return [...new Set(ids)];
 }
 
 export function notifyConfig(config: FlowrynConfig): NotifyConfig {

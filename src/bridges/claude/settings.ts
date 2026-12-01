@@ -44,12 +44,16 @@ export interface LeaderSettingsInput {
   socket: string;
   /** The toolkit's static layer (src/policy/static.ts), built from Flowryn's paths by the caller: the bridge only writes it. */
   toolkit: StaticLayers;
+  /** [leader] disable_plugins: plugin ids this session starts without; this layer beats your user settings key by key. */
+  disabledPlugins?: readonly string[];
 }
 
 export function leaderSettings(input: LeaderSettingsInput): Record<string, unknown> {
   const command = (hook: string) => ({ type: "command", command: `${shellQuote(input.bin)} hook ${hook} --harness claude` });
   const waiter = { ...command("wait-p0"), asyncRewake: true, timeout: LEADER_WAITER_TIMEOUT_S };
+  const disabled = input.disabledPlugins ?? [];
   return {
+    ...(disabled.length > 0 ? { enabledPlugins: Object.fromEntries(disabled.map((id) => [id, false])) } : {}),
     // The leader never commits as Claude's co-author, whatever your own settings say.
     attribution: { ...NO_ATTRIBUTION },
     permissions: {
