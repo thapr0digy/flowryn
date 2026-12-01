@@ -2,7 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defaultConfig, TOOL_BINARIES, TOOL_NAMES, type FlowrynConfig, type ToolName } from "../../src/config/config.ts";
+import type { FlowrynError } from "../../src/api/errors.ts";
+import { DEFAULT_LEADER_TIMING, leaderDisabledPlugins, leaderTiming } from "../../src/config/leader.ts";
+import { defaultConfig, parseConfig, TOOL_BINARIES, TOOL_NAMES, type FlowrynConfig, type ToolName } from "../../src/config/config.ts";
 import { leaderSettings, LEADER_PERMISSIONS } from "../../src/bridges/claude/settings.ts";
 import { workerSettings } from "../../src/harness/claude/adapter.ts";
 import { configStaticLayers, DENIED_MCP_SERVERS, staticLayers, workerBashDenies } from "../../src/policy/static.ts";
@@ -15,6 +17,15 @@ function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "fw-static-"));
   dirs.push(dir);
   return dir;
+}
+/** The error code `[leader] disable_plugins = <value>` is refused with, or undefined when it loads. */
+function refusal(value: string): string | undefined {
+  try {
+    leaderDisabledPlugins(parseConfig(`[leader]\ndisable_plugins = ${value}\n`, tempDir()));
+  } catch (error) {
+    return (error as FlowrynError).code;
+  }
+  return undefined;
 }
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -104,6 +115,24 @@ describe("the toolkit's static layers", () => {
     expect(settings.permissions.deny).toEqual([...LEADER_PERMISSIONS.deny, ...layers.permissionsDeny]);
     expect(settings.sandbox.filesystem.denyWrite).toEqual(layers.denyWrite);
     expect(settings.sandbox.network.allowUnixSockets).toEqual(["/h/run/s.sock"]);
+  });
+
+  test("[leader] disable_plugins turns those plugins off in the leader settings only; an empty list adds no enabledPlugins", () => {
+    const config = parseConfig(`[leader]\ndisable_plugins = ["superpowers@anthropic-plugin-directory", "hookify@anthropic-plugin-directory"]\n`, tempDir());
+    const disabledPlugins = leaderDisabledPlugins(config);
+    const settings = leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: layers, disabledPlugins });
+    expect(settings.enabledPlugins).toEqual({ "superpowers@anthropic-plugin-directory": false, "hookify@anthropic-plugin-directory": false });
+    expect(leaderTiming(config)).toEqual(DEFAULT_LEADER_TIMING);
+    expect(workerSettings("/bin/flowryn", { socket: "/s", writable: [], readOnly: [], deny: [] })).not.toHaveProperty("enabledPlugins");
+
+    const none = leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: layers, disabledPlugins: leaderDisabledPlugins(parseConfig("[leader]\n", tempDir())) });
+    expect(none).not.toHaveProperty("enabledPlugins");
+    expect(none).toEqual(leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: layers }));
+  });
+
+  test("[leader] disable_plugins refuses Flowryn's own leader plugin and anything but a list of ids, with config_invalid", () => {
+    for (const value of [`["flowryn-leader@inline"]`, `["flowryn-leader"]`, `"superpowers@anthropic-plugin-directory"`, `[1]`, `[""]`]) expect(refusal(value)).toBe("config_invalid");
+    expect(refusal(`["remember@anthropic-plugin-directory"]`)).toBeUndefined();
   });
 });
 
