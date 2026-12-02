@@ -88,8 +88,11 @@ export function resumeSteps(from: Verification, steps: readonly VerifyStep[]): V
   return kept > 0 ? out : null;
 }
 
-/** Take the request's slot and insert its running verification. Call inside a transaction; throws OverCapacity when the pool is full. */
-export function admitRequest(db: Db, request: VerifyRequest, config: VerifyConfig, caps: Record<string, number>, root: string, projectPath: string, now: number): Verification {
+/**
+ * Take the request's slot and insert its running verification. Call inside a transaction; throws OverCapacity when the pool is
+ * full, unless `overCap`: a check that runs in the validation slot its own run's stage already holds (src/verify/pre-deliver.ts).
+ */
+export function admitRequest(db: Db, request: VerifyRequest, config: VerifyConfig, caps: Record<string, number>, root: string, projectPath: string, now: number, overCap = false): Verification {
   const policy = verifyPolicyId(config);
   const steps = initialSteps(config.steps, config.when_changed, config.laws === true);
   // A flake rerun, a landing batch's or a task verify's (src/verify/flake.ts): the failed step runs only its failing tests.
@@ -114,7 +117,7 @@ export function admitRequest(db: Db, request: VerifyRequest, config: VerifyConfi
     now,
   });
   // Same transaction as the row: the slot is counted here, so a scheduler grant cannot take it meanwhile.
-  grantJobLease(db, { kind: "verify", id: v.id, taskId: v.task_id }, VERIFY_POOL, caps, now);
+  grantJobLease(db, { kind: "verify", id: v.id, taskId: v.task_id }, VERIFY_POOL, caps, now, overCap);
   markStarted(db, request, v.id, now);
   return v;
 }
@@ -287,7 +290,9 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
     if (!head || head.code !== 0) return { cancel: `cannot read the head of ${request.pr_url}${request.worktree ? ` in ${request.worktree}` : ""}` };
     const sha = head.stdout.trim();
     if (sha !== request.head_sha) return { cancel: headMovedCancel("head", request.head_sha, sha) };
-    return { start: config, projectPath, base: null };
+    // A light check before `deliver` (src/verify/pre-deliver.ts): the worker's head, while its worktree is still there.
+    const light = lightVerifyConfig(config);
+    return { start: light && request.policy_id === verifyPolicyId(light) ? light : config, projectPath, base: null };
   }
   const ref = parsePrUrl(request.pr_url, deps.webUrl());
   if (!ref) return { cancel: `${request.pr_url} is not a pull request URL` };

@@ -270,13 +270,17 @@ function verifyFixture(r: Repo) {
 const GLOBALS = BUILT_IN_LAWS.length;
 
 describe("the laws step in verify", () => {
-  test("every project's verify ends with the laws step; the light check has none", () => {
-    const cfg = verifyConfig(parseConfig('[projects.web]\nlanding = "batch"\nverify = ["true"]\nlight_verify = ["true"]\n', "/h"), "web")!;
+  test("every project's verify ends with the laws step, and so does its light check", () => {
+    const cfg = verifyConfig(parseConfig('[projects.web]\nlanding = "batch"\nverify = ["true"]\nlight_verify = ["make lint"]\n', "/h"), "web")!;
     expect(initialSteps(cfg.steps, cfg.when_changed, cfg.laws).map((s) => [s.name, s.group])).toEqual([
       ["true", 0],
       [LAWS_STEP, 1],
     ]);
-    expect(lightVerifyConfig(cfg)?.laws).toBeUndefined();
+    const light = lightVerifyConfig(cfg)!;
+    expect(initialSteps(light.steps, light.when_changed, light.laws).map((s) => [s.name, s.group])).toEqual([
+      ["make lint", 0],
+      [LAWS_STEP, 1],
+    ]);
   });
 
   test("the laws step runs before a review step, so a broken table fails before the paid review", () => {

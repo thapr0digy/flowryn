@@ -158,12 +158,13 @@ const note = (s: Ship) => (db.query("SELECT stage_note FROM runs WHERE id = ?1")
 const runState = (s: Ship) => getRunWithPolicy(db, s.run)!.state;
 
 describe("config", () => {
-  test("batch needs verify steps and a local-only project; light_verify only with batch; a batch project queues, with no train", () => {
+  test("batch needs verify steps and a local-only project; light_verify on any landing mode; a batch project queues, with no train", () => {
     expect(landingMode(config(), "web", "local-only")).toBe("batch");
     expect(landingMode(config(), "web", null)).toBe("batch");
     expect(() => landingMode(config(), "web", "direct-PR")).toThrow(/landing = "batch" is for local-only projects/);
     expect(() => verifyConfig(parseConfig(`[projects.web]\nlanding = "batch"\n`, dir), "web")).toThrow(/landing = "batch" needs verify steps/);
-    expect(() => verifyConfig(parseConfig(`[projects.web]\nverify = ["x"]\nlight_verify = ["y"]\n`, dir), "web")).toThrow(/light_verify is the light check of landing = "batch"/);
+    // The light check runs before every delivery (src/verify/pre-deliver.ts), so a project on any landing mode may have one.
+    expect(verifyConfig(parseConfig(`[projects.web]\nverify = ["x"]\nlight_verify = ["y"]\n`, dir), "web")?.light).toEqual({ steps: ["y"] });
     expect(() => verifyConfig(parseConfig(`[projects.web]\nverify = ["x"]\nlanding = "batch"\nlight_verify = [{ review = true }]\n`, dir), "web")).toThrow(/light_verify cannot hold the review step/);
     expect(landingQueued(config(), "web", "local-only")).toBe(true);
     expect(landingBatched(config(), "web", "local-only")).toBe(true);
