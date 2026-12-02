@@ -7,6 +7,7 @@ import { applyRepin, planRepin, processCwd, type RepinPlan } from "./repin.ts";
 import { allLeases, attachProcess, claim, closeSession, getLease, getSession, isHolder, openSession, openSessions, UNCONFIRMED_SCOPE, type LeaderHarness, type LeaseRow } from "./lease.ts";
 import { wakeBlockedLine } from "../leader/wake-state.ts";
 import { freshLine, freshState, noteReady } from "../leader/fresh.ts";
+import { busyNow } from "../leader/hooks.ts";
 import { accountById, defaultAccount } from "../config/accounts.ts";
 import { sessionProjectsDir } from "../leader/login.ts";
 
@@ -130,7 +131,7 @@ const leaderStatus: VerbSpec = {
         scope: s.scope === UNCONFIRMED_SCOPE ? "unconfirmed" : s.scope,
         pane: s.pane_id ?? "-",
         lease: holders.has(s.session_id) ? "holder" : "read-only",
-        busy: s.busy === 1 && s.busy_until !== null && s.busy_until > ctx.now ? "yes" : "no",
+        busy: busyNow(s, ctx.now) ? "yes" : "no",
         you: s.user_inactive_since === null ? "active" : "inactive",
         seen: age(ctx.now, s.last_event_at),
         fresh: freshLine(ctx.db, s, ctx.now) ?? "-",

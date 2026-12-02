@@ -3,9 +3,9 @@ import { clockLabel, getAway } from "../attention/away.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { allLeases, getSession, type LeaderSessionRow } from "../lease/lease.ts";
-import { tailLines } from "../policy/grants.ts";
+import { messageText, tailLines } from "../policy/grants.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
-import { leaderPush } from "./hooks.ts";
+import { busyNow, leaderPush } from "./hooks.ts";
 import { paneBlocker, screenBlocker, type RewakeDeps } from "./rewake.ts";
 import { settledStatus } from "../lifecycle/idle-carry.ts";
 
@@ -115,13 +115,6 @@ function parseLine(line: string): Record<string, unknown> | null {
 
 const LOOP_COMMAND = /<command-name>\/loop<\/command-name>\s*(?:<command-args>([\s\S]*?)<\/command-args>)?/;
 
-function userText(entry: Record<string, unknown>): string {
-  const content = (entry.message as { content?: unknown } | undefined)?.content;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("\n");
-}
-
 /**
  * The `/loop` the leader is running, as a line to type back, or null. The
  * loop is running when the last `/loop` command in the transcript (your own,
@@ -153,7 +146,7 @@ export function runningLoop(transcript: string | null): string | null {
       continue;
     }
     if (entry.type !== "user") continue;
-    const command = LOOP_COMMAND.exec(userText(entry));
+    const command = LOOP_COMMAND.exec(messageText(entry) ?? "");
     if (!command) continue;
     if (!scheduled) return null;
     const args = sanitizeLine(command[1] ?? "", LOOP_MAX_CHARS - "/loop ".length);
@@ -221,10 +214,6 @@ export function freshLine(db: Db, s: LeaderSessionRow, now: number): string | nu
   return null;
 }
 
-function busy(s: LeaderSessionRow, now: number): boolean {
-  return s.busy === 1 && s.busy_until !== null && s.busy_until > now;
-}
-
 /**
  * The daemon's half, on the attention tick: types `/clear` into a ready
  * leader's pane at a quiet moment (idle, you inactive or away, no push due,
@@ -281,7 +270,7 @@ export class LeaderFresh {
     if (!state.loop) return drop("no loop");
     if (now() - state.restarted! >= FRESH_LOOP_TIMEOUT_MS) return drop("the pane was not quiet in time");
     // Busy (a push woke it, or you typed) means the conversation goes on without it until it settles.
-    if (busy(s, now())) return;
+    if (busyNow(s, now())) return;
     const runtime = this.deps.runtime();
     if (!runtime || (await this.paneRefuses(s))) return;
     await runtime.typeLine(s.pane_id!, state.loop);
@@ -293,7 +282,7 @@ export class LeaderFresh {
   private quiet(s: LeaderSessionRow): boolean {
     const { db, attention, config, now } = this.deps;
     const t = now();
-    if (busy(s, t)) return false;
+    if (busyNow(s, t)) return false;
     if (s.user_inactive_since === null && getAway(db, t) === null) return false;
     return leaderPush({ db, attention, config }, s, t).push === null;
   }

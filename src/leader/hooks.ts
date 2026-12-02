@@ -118,7 +118,8 @@ export function leaderSession(ctx: HandlerCtx): LeaderSessionRow {
   return session;
 }
 
-function busyNow(s: LeaderSessionRow, now: number): boolean {
+/** The session's turn runs: busy, and its busy lease not yet expired. */
+export function busyNow(s: Pick<LeaderSessionRow, "busy" | "busy_until">, now: number): boolean {
   return s.busy === 1 && s.busy_until !== null && s.busy_until > now;
 }
 
