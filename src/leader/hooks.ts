@@ -56,6 +56,7 @@ import { rewakesLastHour } from "./wake-state.ts";
 import { learningsBlock } from "./learnings.ts";
 import { checkPreferences } from "./preferences.ts";
 import { leaderDir } from "../bridges/files.ts";
+import { contextTokens, freshAskLine, freshDue, freshState, noteAsked, noteConversationStart } from "./fresh.ts";
 
 /**
  * The leader side of the hook verbs (design sections 5, 9 and 10). The
@@ -412,6 +413,7 @@ export function sessionStart(ctx: HandlerCtx, input: LeaderHookInput, prepared: 
     setSession(ctx.db, s.session_id, { busy: 0, busy_until: null, continuations: 0 });
     loseCarried(ctx.db, s.session_id, null, now);
     s.busy = 0;
+    noteConversationStart(ctx.db, s, source, now);
   }
   const loginProblem = checkLogin(ctx, s, input, login, now);
   let claimed: Claimed | null = null;
@@ -967,14 +969,25 @@ export function approvalKey(ctx: HandlerCtx): HandlerResult {
 
 // --- turn end -------------------------------------------------------------------------------
 
+/** What the Stop hook reads before its transaction: the context the session's last response read. */
+export interface StopFacts {
+  tokens: number | null;
+}
+
+export async function prepareStop(ctx: HandlerCtx): Promise<StopFacts> {
+  const s = leaderSession(ctx);
+  return { tokens: s.harness === "claude" ? contextTokens(s.transcript_path) : null };
+}
+
 /**
  * The turn ended (Claude Stop, Pi agent_settled): what it carried is
  * presented. A busy-time P0 continues a Claude turn, at most twice in a row;
  * Stop asks once, and a P0 that arrives after goes to the waiter. Otherwise
  * worker questions and items to relay (RELAY_KINDS) not yet shown to the
- * session continue it once each, together.
+ * session continue it once each, together. With none of those, a session due
+ * a fresh conversation is asked for one (src/leader/fresh.ts).
  */
-export function stop(ctx: HandlerCtx): HandlerResult {
+export function stop(ctx: HandlerCtx, prepared: StopFacts | null = null): HandlerResult {
   const s = leaderSession(ctx);
   const now = ctx.now();
   // Fail-closed (design section 7): a declined prompt that ends the turn here, rather than at the
@@ -1021,6 +1034,14 @@ export function stop(ctx: HandlerCtx): HandlerResult {
         texts.push(followUpText(actions, follow!.more));
       }
       return { data: { context: texts.join("\n"), item: (questions[0] ?? relayed[0] ?? actions[0])!.id, presented } };
+    }
+    // Nothing else rides this Stop: a quiet point to ask for a fresh conversation (src/leader/fresh.ts).
+    const fresh = freshState(ctx.db, s);
+    const reason = freshDue(s, fresh, prepared?.tokens ?? null, now);
+    if (reason) {
+      setSession(ctx.db, s.session_id, { continuations: s.continuations + 1, busy: 1, busy_until: now + ctx.attention.timing().busy_lease_ms });
+      noteAsked(ctx.db, fresh, reason, now);
+      return { data: { context: freshAskLine(reason), presented } };
     }
   }
   markIdle(ctx, s, now, "stop");

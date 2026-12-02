@@ -4,8 +4,9 @@ import { appendEvent } from "../db/events.ts";
 import { grantsConfig } from "../config/leader.ts";
 import { readIdentity } from "../runtime/proc.ts";
 import { applyRepin, planRepin, processCwd, type RepinPlan } from "./repin.ts";
-import { allLeases, attachProcess, claim, closeSession, getLease, getSession, openSession, openSessions, UNCONFIRMED_SCOPE, type LeaderHarness, type LeaseRow } from "./lease.ts";
+import { allLeases, attachProcess, claim, closeSession, getLease, getSession, isHolder, openSession, openSessions, UNCONFIRMED_SCOPE, type LeaderHarness, type LeaseRow } from "./lease.ts";
 import { wakeBlockedLine } from "../leader/wake-state.ts";
+import { freshLine, freshState, noteReady } from "../leader/fresh.ts";
 import { accountById, defaultAccount } from "../config/accounts.ts";
 import { sessionProjectsDir } from "../leader/login.ts";
 
@@ -132,6 +133,7 @@ const leaderStatus: VerbSpec = {
         busy: s.busy === 1 && s.busy_until !== null && s.busy_until > ctx.now ? "yes" : "no",
         you: s.user_inactive_since === null ? "active" : "inactive",
         seen: age(ctx.now, s.last_event_at),
+        fresh: freshLine(ctx.db, s, ctx.now) ?? "-",
       }));
     const view = (lease: LeaseRow) => {
       const holder = lease.session_id ? getSession(ctx.db, lease.session_id) : null;
@@ -188,6 +190,32 @@ const leaderClaim: VerbSpec = {
     if (typeof result.data.previous === "string" && result.data.previous !== "-") ctx.attention.bus.forget(result.data.previous);
     ctx.attention.bus.notify(String(result.data.session));
     return result;
+  },
+};
+
+/**
+ * `flowryn leader fresh`: the leader brought .claude/SESSION.md up to date
+ * after the Stop hook asked (src/leader/fresh.ts); the daemon types `/clear`
+ * into its pane at the next quiet moment. Only the lease holder, a Claude
+ * leader in Flowryn's Herdr, can be cleared that way.
+ */
+const leaderFresh: VerbSpec = {
+  name: "leader fresh",
+  summary: "SESSION.md is up to date: clear this leader's conversation at the next quiet moment (lease, briefing and /loop kept)",
+  positionals: [],
+  flags: {},
+  kind: "mutation",
+  roles: ["leader"],
+  scope: { kind: "self" },
+  apply(ctx) {
+    const session = getSession(ctx.db, sessionOfCaller(ctx));
+    if (!session || session.ended_at !== null) throw new FlowrynError("not_found", "this leader session has ended");
+    if (!isHolder(ctx.db, session.session_id)) throw new FlowrynError("role_refused", "only the lease holder starts a fresh conversation", "flowryn leader status");
+    if (session.harness !== "claude" || !session.pane_id) throw new FlowrynError("bad_args", "Flowryn clears only a Claude leader in its Herdr; type /clear yourself");
+    const state = freshState(ctx.db, session);
+    if (state.ready !== null || state.cleared !== null) return { data: { session: session.session_id, already: true } };
+    noteReady(ctx.db, state, ctx.now());
+    return { data: { session: session.session_id, ready: true }, hints: ["end your turn: Flowryn types /clear at the next quiet moment"] };
   },
 };
 
@@ -275,4 +303,4 @@ const leaderRepinConfirm: VerbSpec = {
   },
 };
 
-export const LEASE_VERBS: VerbSpec[] = [leadOpen, leadAttach, leadClose, leaderStatus, leaderClaim, leaderRepinBegin, leaderRepinConfirm];
+export const LEASE_VERBS: VerbSpec[] = [leadOpen, leadAttach, leadClose, leaderStatus, leaderClaim, leaderFresh, leaderRepinBegin, leaderRepinConfirm];
