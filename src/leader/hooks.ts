@@ -272,30 +272,27 @@ export function leaderPush(ctx: PushCtx, s: LeaderSessionRow, now: number): Push
   const startsTurn = mode === "waiter" || mode === "trigger";
   const timing = ctx.attention.timing();
   const visible = visibleTo(ctx, s);
-  const candidates: { push: Push; dueAt: number }[] = [];
   const item = p0Candidate(ctx.db, s.session_id, now, timing.age_ms, visible);
-  if (item) candidates.push({ push: { items: [item], mode, kind: "p0", more: 0 }, dueAt: now });
   const follow = followUpBatch(ctx.db, s.session_id, timing.action_batch_ms, visible);
-  if (follow) candidates.push({ push: { items: follow.items, mode, kind: "follow_up", more: follow.more }, dueAt: follow.dueAt });
   const questions = questionBatch(ctx.db, s.session_id, timing.question_batch_ms, visible);
-  if (questions) candidates.push({ push: { items: questions.items, mode, kind: "questions", more: questions.more }, dueAt: questions.dueAt });
+  const batches = [questions, follow].filter((b) => b !== null);
   // A running turn takes what waits at once; only a push that starts a turn waits for its batch window.
-  const ready = candidates.find((c) => !startsTurn || c.dueAt <= now);
-  const later = candidates.filter((c) => c.dueAt > now).map((c) => c.dueAt);
-  const dueAt = later.length > 0 ? Math.min(...later) : null;
-  if (!ready) return { ...none, dueAt };
+  const batchDue = batches.length > 0 && (!startsTurn || batches.some((b) => b.dueAt <= now));
+  if (!item && !batchDue) return { ...none, dueAt: batches.length > 0 ? Math.min(...batches.map((b) => b.dueAt)) : null };
   if (startsTurn) {
     const started = wakesLastHour(ctx.db, s.session_id, now);
     if (started >= timing.wake_ceiling_per_hour) return { push: null, dueAt: null, ceiling: { started, limit: timing.wake_ceiling_per_hour } };
   }
-  if (ready.push.kind === "p0") return { push: ready.push, dueAt, ceiling: null };
+  if (item) {
+    const waiting = batches.map((b) => b.dueAt).filter((at) => at > now);
+    return { push: { items: [item], mode, kind: "p0", more: 0 }, dueAt: waiting.length > 0 ? Math.min(...waiting) : null, ceiling: null };
+  }
   // One wake for what arrived together: a due batch takes the other batch along, due or not, so nothing is left due later.
-  const together = [questions, follow].filter((b) => b !== null);
   const push: Push = {
-    items: together.flatMap((b) => b.items),
+    items: batches.flatMap((b) => b.items),
     mode,
     kind: follow ? "follow_up" : "questions",
-    more: together.reduce((n, b) => n + b.more, 0),
+    more: batches.reduce((n, b) => n + b.more, 0),
   };
   return { push, dueAt: null, ceiling: null };
 }
@@ -311,8 +308,15 @@ function pushText(push: Push, items: RankedItem[], harness: string, away: readon
   const questions = items.filter(isQuestionItem);
   const actions = items.filter((i) => !isQuestionItem(i));
   if (wakeLine) return actions.length > 0 ? followUpWakeLine(items) : questionWakeLine(questions);
-  const texts = [questions.length > 0 ? questionsText(questions, actions.length > 0 ? 0 : push.more, away) : "", actions.length > 0 ? followUpText(actions, push.more) : ""];
-  return texts.filter(Boolean).join("\n");
+  return batchTexts(questions, actions, push.more, away).join("\n");
+}
+
+/** What one wake carries, in full: the questions' block, then the action items' block; "+N more" goes on the last block. */
+function batchTexts(questions: RankedItem[], actions: RankedItem[], more: number, away: readonly string[]): string[] {
+  const texts: string[] = [];
+  if (questions.length > 0) texts.push(questionsText(questions, actions.length > 0 ? 0 : more, away));
+  if (actions.length > 0) texts.push(followUpText(actions, more));
+  return texts;
 }
 
 /** The items of these kinds a wake carried into `turn`, for that turn's prompt hook. */
@@ -541,9 +545,8 @@ export function prompt(ctx: HandlerCtx, input: LeaderHookInput, deadline: number
     // A question or follow-up wake's line names the items; the woken turn gets each one in full (one wake may carry both).
     if (isQuestionWake(input.prompt) || isFollowUpWake(input.prompt)) {
       const questions = wokenItems(ctx.db, s.session_id, turn, QUESTION_KINDS);
-      if (questions.length > 0) lines.push(questionsText(questions, 0, awayProjects(ctx.db, now, visibleTo(ctx, s))));
-      const actions = wokenItems(ctx.db, s.session_id, turn, FOLLOW_UP_KINDS);
-      if (actions.length > 0) lines.push(followUpText(actions));
+      const away = questions.length > 0 ? awayProjects(ctx.db, now, visibleTo(ctx, s)) : [];
+      lines.push(...batchTexts(questions, wokenItems(ctx.db, s.session_id, turn, FOLLOW_UP_KINDS), 0, away));
     }
     if (!isWakePrompt(input.prompt) && !notice) lines.push(...awayLines(ctx, s, now));
     const digest = composeDigest(digestCandidates(ctx.db, s.session_id, now, ageMs(ctx), visibleTo(ctx, s)));
