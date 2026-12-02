@@ -52,4 +52,5 @@ Plan p104, proposal 7, widened by task an-idle-run-9p. On 2026-11-22 at 08:4x, 2
   - a worker that holds its slot carries on with a steer, and one gone otherwise resumes.
 - `test/unit/observed.test.ts`: a held run's retired worker is read dead with no resume and no failure item.
 - `test/integration/workflows.test.ts`: a no-mistakes PR delivery frees the worker slot.
+- Every send-back path's integration test (the conflict nudge, `decline`, the away validator's changes, a failed auto-merge or auto-verify, PR review feedback, a stacked base's landing, a policy follow-up) scripts the build session apart from the fresh ship-stage session (`FAKE: in <stage>`) and reads the send-back in the fresh session's task file. `test/integration/capacity.test.ts`: two deliveries start the two oldest runs waiting for a worker.
 - `test/integration/landing-batch.test.ts`, with a real daemon and fake workers: a delivery frees the slot, the idle worker is retired and read dead, the light check's send-back starts a fresh session (no auto-resume), which commits the fix carried in the failure and delivers again, and the branch lands.
