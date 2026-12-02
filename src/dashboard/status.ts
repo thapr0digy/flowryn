@@ -5,6 +5,7 @@ import { restartHoldingVerifies } from "../daemon/restart.ts";
 import { SEES_ALL } from "../leader/scope.ts";
 import { taskTitle } from "../lifecycle/runs.ts";
 import { liveCounts } from "../sched/pools.ts";
+import { dockerWorkWait } from "../sched/host.ts";
 import { hostState } from "../sched/scheduler.ts";
 import { capacityView } from "../sched/verbs.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
@@ -169,9 +170,8 @@ function perProject<T>(read: (project: string) => T): (project: string) => T {
 function queueHeldBy(db: Db, now: number, running: number, free: number): string | null {
   const restart = restartHoldingVerifies(db, now);
   if (restart) return "a daemon restart waits for the running verifies first";
-  const host = hostState(db);
-  if (host && !host.ok) return `the host check fails (${text(host.reason, 80)})`;
-  if (host?.docker_hold) return `Docker work waits (${text(host.docker_hold, 80)})`;
+  const hostWait = dockerWorkWait(hostState(db));
+  if (hostWait) return text(hostWait, 120);
   if (running + free === 0) return `other work holds every ${VERIFY_POOL} slot`;
   return null;
 }

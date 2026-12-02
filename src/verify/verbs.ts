@@ -11,7 +11,7 @@ import { getProject, listProjects, type ProjectRow } from "../lifecycle/projects
 import { runAndProject } from "../policy/verbs.ts";
 import { isForgeOutage, noteForgeDown } from "../reconcile/forge-health.ts";
 import { capacityConfig } from "../config/workflows.ts";
-import { admitsDocker, type HostVerdict } from "../sched/host.ts";
+import { admitsDocker, dockerWorkWait, type HostVerdict } from "../sched/host.ts";
 import { tx } from "../db/db.ts";
 import { verifyConfig, type VerifyConfig } from "./config.ts";
 import { suggestProjectVerify } from "./recommended.ts";
@@ -248,8 +248,7 @@ const verifyStart: VerbSpec = {
 export function requestView(db: Db, request: VerifyRequest, caps: Record<string, number>, now: number, host?: HostVerdict): Record<string, unknown> {
   const place = positionOf(db, request.id);
   let waiting = request.state === "queued" ? waitingOn(db, request, caps, now) : "-";
-  if (host && !host.ok && waiting === "starting") waiting = `the host check fails (${host.reason})`;
-  if (host?.docker_hold && waiting === "starting") waiting = `Docker work waits: ${host.docker_hold}`;
+  if (host && waiting === "starting") waiting = dockerWorkWait(host) ?? waiting;
   return {
     request: request.id,
     queued: request.state === "queued",

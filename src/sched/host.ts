@@ -98,6 +98,12 @@ export function admitsDocker(verdict: HostVerdict): boolean {
   return verdict.ok && !verdict.docker_hold;
 }
 
+/** Why Docker work (a verify) waits on a host verdict or recorded host state, in plain words, or null when it may start. */
+export function dockerWorkWait(host: Pick<HostVerdict, "ok" | "reason" | "docker_hold"> | null): string | null {
+  if (host && !host.ok) return `the host check fails (${host.reason})`;
+  return host?.docker_hold ? `Docker work waits: ${host.docker_hold}` : null;
+}
+
 /** Why a grant of `needs` waits on the Docker VM's disk, or null: only a grant that takes a docker_env slot does. */
 export function dockerHoldFor(host: Pick<HostVerdict, "docker_hold"> | null, needs: readonly string[]): string | null {
   return host?.docker_hold && needs.includes(DOCKER_POOL) ? host.docker_hold : null;

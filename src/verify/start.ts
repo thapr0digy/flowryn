@@ -8,7 +8,7 @@ import { parsePrUrl } from "../forge/github.ts";
 import { deliveredOf, prEvidence } from "../lifecycle/delivery.ts";
 import { ForgeError, type Forge } from "../forge/types.ts";
 import { isForgeOutage } from "../reconcile/forge-health.ts";
-import { admitsDocker, type HostVerdict } from "../sched/host.ts";
+import { admitsDocker, dockerWorkWait, type HostVerdict } from "../sched/host.ts";
 import { fullPools, grantJobLease, liveCounts, OverCapacity, poolHolders } from "../sched/pools.ts";
 import { hostState } from "../sched/scheduler.ts";
 import { BASE_REF_PREFIX, BATCH_REF_PREFIX, liveBaselineAt, liveBatchAt } from "./batch-store.ts";
@@ -166,10 +166,7 @@ export function waitingOn(db: Db, request: VerifyRequest, caps: Record<string, n
   if (ahead.length > 0) return `behind ${ahead.join(", ")}`;
   const hold = queueHold(db, caps, now);
   if (hold) return hold;
-  const host = hostState(db);
-  if (host && !host.ok) return `the host check fails (${host.reason})`;
-  if (host?.docker_hold) return `Docker work waits: ${host.docker_hold}`;
-  return "starting";
+  return dockerWorkWait(hostState(db)) ?? "starting";
 }
 
 export interface QueueDeps extends VerifyDeps {
