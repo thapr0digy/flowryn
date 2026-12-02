@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { correctionsPass, CORRECTIONS_SHIPS_KIND } from "../../src/leader/corrections.ts";
+import { appendEvent } from "../../src/db/events.ts";
+import { correctionsPass, CORRECTIONS_PASS_KIND, CORRECTIONS_SHIPS_KIND } from "../../src/leader/corrections.ts";
+import { maintainabilityPass, MAINTAINABILITY_FIXES_KIND } from "../../src/leader/maintainability.ts";
 import { listProjects } from "../../src/lifecycle/projects.ts";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
@@ -69,5 +71,56 @@ describe("the weekly corrections scout", () => {
     const item = check.query("SELECT line FROM items WHERE run_id = ?1 AND kind = 'report_ready'").get(run) as { line: string };
     check.close();
     expect(item.line).toContain(`; 1 check filed as ships (${filed.plan}), 1 refused`);
+  });
+});
+
+describe("the weekly maintainability scout (docs/notes/2026-12-01-a-weekly-maintainability-45.md)", () => {
+  test("starts as a scout; the fixes its report ranks first become fix ships; a bad entry is refused", async () => {
+    const env = await makeFleetEnv();
+    envs.push(env);
+    expect((await env.json(["project", "set", "web", "--autonomy", "manual"])).code).toBe(0);
+    const report = [
+      "# Maintainability in web",
+      "## Short answer",
+      "One repeated bug.",
+      "## Fixes to ship",
+      "### Every handler forgets the tenant check",
+      "Kind: pattern",
+      "Where: src/handlers/a.ts:20, src/handlers/b.ts:31",
+      "Check the tenant in the shared middleware once.",
+      "### A style nit",
+      "Kind: style",
+      "Where: src/a.ts:1",
+      "Words.",
+      "## Not filed",
+      "None.",
+    ].join("\\n");
+    const db = env.h.db();
+    const now = Date.now();
+    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES ('web-landed-a1', 'web', 'ship', 'local-only', 0, 'fix', ?1)").run(now - 60_000);
+    appendEvent(db, { source: "daemon", kind: "run.landed", taskId: "web-landed-a1", payload: {}, ts: now - 60_000 });
+    // Last week's weekly pass: the first pass ever files nothing.
+    appendEvent(db, { source: "daemon", kind: CORRECTIONS_PASS_KIND, payload: {}, ts: now - 7 * 86_400_000 });
+    const pass = maintainabilityPass(db, listProjects(db), now);
+    expect(pass.filed.map((f) => f.project)).toEqual(["web"]);
+    const scout = pass.filed[0]!.task;
+    db.query("UPDATE plan_phases SET body = body || ?2 WHERE task_id = ?1").run(scout, `\nFAKE: deliver-raw report.md ${report}\nFAKE: sleep 30000`);
+    db.close();
+
+    const started = await env.json(["dispatch", "web", "--task", scout, "--harness", "claude"]);
+    expect(started.code).toBe(0);
+    const run = (started.reply.data as { run: string }).run;
+    expect((started.reply.data as { workflow: string }).workflow).toBe("scout");
+    await env.waitRun(run, (r) => r.state === "landed" || r.state === "cleaned", "the scout's report landed");
+
+    const check = env.h.db();
+    const event = check.query("SELECT payload FROM events WHERE kind = ?1 AND run_id = ?2").get(MAINTAINABILITY_FIXES_KIND, run) as { payload: string };
+    const filed = JSON.parse(event.payload) as { plan: string; ships: string[]; refused: { title: string; why: string }[] };
+    expect(filed.ships).toHaveLength(1);
+    expect(filed.refused).toEqual([{ title: "A style nit", why: "Kind: must be one of pattern, duplication, dead code, complexity, option" }]);
+    expect(check.query("SELECT title, workflow FROM plan_phases WHERE task_id = ?1").get(filed.ships[0]!)).toEqual({ title: "Every handler forgets the tenant check", workflow: "fix" });
+    const item = check.query("SELECT line FROM items WHERE run_id = ?1 AND kind = 'report_ready'").get(run) as { line: string };
+    check.close();
+    expect(item.line).toContain(`; 1 fix filed as ships (${filed.plan}), 1 refused`);
   });
 });

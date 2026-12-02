@@ -241,26 +241,30 @@ export function repeatedClass(all: readonly Correction[], since: number): string
   return null;
 }
 
-/** Two corrections from different tasks whose content words overlap (CLASS_SHARED_MIN shared, CLASS_SHARE_MIN of the shorter). */
+/** Two corrections from different tasks whose content words overlap. */
 function sameClass(x: Correction, y: Correction, words: ReadonlyMap<string, Set<string>>): boolean {
   if (x.id === y.id || (x.task !== null && x.task === y.task)) return false;
-  const [a, b] = [words.get(x.id)!, words.get(y.id)!];
+  return wordsOverlap(words.get(x.id)!, words.get(y.id)!);
+}
+
+/** Two texts say the same thing: CLASS_SHARED_MIN content words shared, and at least CLASS_SHARE_MIN of the shorter one's. */
+export function wordsOverlap(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   const shared = [...a].filter((w) => b.has(w)).length;
   return shared >= CLASS_SHARED_MIN && shared >= CLASS_SHARE_MIN * Math.min(a.size, b.size);
 }
 
-/** A scout's run has ended once it has delivered its report (landed) or stopped. */
-const SCOUT_ENDED: readonly RunState[] = ["landed", ...TERMINAL_STATES];
+/** A task's work has ended once its run has landed (a scout's report delivered, a ship merged) or stopped. */
+export const TASK_ENDED: readonly RunState[] = ["landed", ...TERMINAL_STATES];
 
-/** The latest corrections scout of a project that has not ended, or null. */
-function openScout(db: Db, project: string): string | null {
+/** The latest scout of a project, filed by `filer`, that has not ended, or null. */
+export function openScout(db: Db, project: string, filer: string = CORRECTIONS_FILER): string | null {
   const tasks = db
     .query(`SELECT ph.task_id FROM plan_phases ph JOIN plans pl ON pl.id = ph.plan_id WHERE pl.project_id = ?1 AND pl.filed_by = ?2 AND pl.state = 'approved' ORDER BY pl.created_at DESC`)
-    .all(project, CORRECTIONS_FILER) as { task_id: string }[];
+    .all(project, filer) as { task_id: string }[];
   for (const { task_id } of tasks) {
     if (isDropped(db, task_id)) continue;
     const latest = db.query("SELECT state FROM runs WHERE task_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1").get(task_id) as { state: string } | null;
-    if (!latest || !(SCOUT_ENDED as readonly string[]).includes(latest.state)) return task_id;
+    if (!latest || !(TASK_ENDED as readonly string[]).includes(latest.state)) return task_id;
   }
   return null;
 }
@@ -396,7 +400,7 @@ export interface CheckEntry {
 }
 
 /** A report's `## <heading>` section: its lines up to the next `##`, or null when it has none. */
-function section(report: string, heading: string): string[] | null {
+export function section(report: string, heading: string): string[] | null {
   const lines = report.split("\n");
   const start = lines.findIndex((l) => l.trim().toLowerCase() === `## ${heading.toLowerCase()}`);
   if (start < 0) return null;
@@ -405,14 +409,19 @@ function section(report: string, heading: string): string[] | null {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
-/** The `## Checks to ship` entries of a report: `### <title>`, then `Evidence:` and `Law:` lines and the words. */
-export function parseChecks(report: string): CheckEntry[] {
+/** The `### <title>` entries of a report's `## <heading>` section, each as its lines, the title line first. */
+export function sectionEntries(report: string, heading: string): string[][] {
   const entries: string[][] = [];
-  for (const line of section(report, CHECKS_HEADING) ?? []) {
+  for (const line of section(report, heading) ?? []) {
     if (/^###\s/.test(line)) entries.push([line]);
     else if (entries.length > 0) entries[entries.length - 1]!.push(line);
   }
-  return entries.map((entry) => {
+  return entries;
+}
+
+/** The `## Checks to ship` entries of a report: `### <title>`, then `Evidence:` and `Law:` lines and the words. */
+export function parseChecks(report: string): CheckEntry[] {
+  return sectionEntries(report, CHECKS_HEADING).map((entry) => {
     const evidenceLine = entry.find((l) => /^evidence:/i.test(l.trim()));
     const evidence = evidenceLine ? [...new Set(evidenceLine.trim().slice("evidence:".length).split(/[,\s]+/).map((id) => id.trim()).filter(Boolean))] : [];
     const lawLine = entry.find((l) => /^law:/i.test(l.trim()))?.trim().slice("law:".length).trim();
@@ -547,11 +556,11 @@ function shipBody(entry: CheckEntry, scoutTask: string, skillPath: string | null
   ].join("\n");
 }
 
-/** The report-ready item's words for what a corrections scout or sweep filed, each refusal with its reason, all on one line. */
-export function filedNote(filed: FiledChecks | null): string {
+/** The report-ready item's words for what a scout filed (checks, or a maintainability scout's fixes), each refusal with its reason, all on one line. */
+export function filedNote(filed: FiledChecks | null, noun: "check" | "fix" = "check"): string {
   if (!filed) return "";
   const refused = filed.refused.map((r) => `${sanitizeLine(r.title, REFUSED_TITLE_MAX)}: ${sanitizeLine(r.why, TITLE_MAX)}`).join(" · ");
-  const ships = `${filed.ships.length} check${filed.ships.length === 1 ? "" : "s"} filed as ships${filed.plan ? ` (${filed.plan})` : ""}${filed.refused.length > 0 ? `, ${filed.refused.length} refused: ${refused}` : ""}`;
+  const ships = `${filed.ships.length} ${filed.ships.length === 1 ? noun : `${noun}${noun === "fix" ? "es" : "s"}`} filed as ships${filed.plan ? ` (${filed.plan})` : ""}${filed.refused.length > 0 ? `, ${filed.refused.length} refused: ${refused}` : ""}`;
   const stale = filed.swept && filed.swept.stale.length > 0 ? `; ${filed.swept.stale.length} stale lesson${filed.swept.stale.length === 1 ? "" : "s"} proposed for flowryn unlearn: ${filed.swept.stale.map((s) => s.id).join(", ")}` : "";
   return `; ${ships}${stale}`;
 }
