@@ -2,12 +2,11 @@ import { existsSync } from "node:fs";
 import { clockLabel, getAway } from "../attention/away.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
-import { allLeases, getSession, type LeaderSessionRow } from "../lease/lease.ts";
+import { getSession, type LeaderSessionRow } from "../lease/lease.ts";
 import { messageText, tailLines } from "../policy/grants.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { busyNow, leaderPush } from "./hooks.ts";
-import { paneBlocker, screenBlocker, type RewakeDeps } from "./rewake.ts";
-import { settledStatus } from "../lifecycle/idle-carry.ts";
+import { HolderTick, paneKeysBlocker, typeWhenSafe, type RewakeDeps } from "./rewake.ts";
 
 /**
  * A fresh leader conversation (task a-fresh-leader-7i). A Claude leader that
@@ -156,8 +155,8 @@ export function runningLoop(transcript: string | null): string | null {
 }
 
 /** Why this leader should start a fresh conversation now, or null. Pure. */
-export function freshDue(s: Pick<LeaderSessionRow, "harness" | "pane_id">, state: FreshState, tokens: number | null, now: number): string | null {
-  if (s.harness !== "claude" || !s.pane_id) return null;
+export function freshDue(s: Pick<LeaderSessionRow, "harness" | "pane_id" | "proc_pid">, state: FreshState, tokens: number | null, now: number): string | null {
+  if (paneKeysBlocker(s)) return null;
   if (state.ready !== null || state.cleared !== null || state.restarted !== null) return null;
   if (state.asked !== null && now - state.asked < FRESH_ASK_AGAIN_MS) return null;
   if (tokens !== null && tokens >= LEADER_CONTEXT_CEILING) return `this conversation reads ${Math.round(tokens / 1000)}k tokens of context, past the ${LEADER_CONTEXT_CEILING / 1000}k ceiling`;
@@ -221,27 +220,15 @@ export function freshLine(db: Db, s: LeaderSessionRow, now: number): string | nu
  * an empty composer, read again right before the keys), then the `/loop` once
  * the new conversation has started.
  */
-export class LeaderFresh {
-  private running = false;
-
-  constructor(private readonly deps: RewakeDeps) {}
-
-  async tick(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
-    try {
-      for (const lease of allLeases(this.deps.db)) if (lease.session_id) await this.checkHolder(lease.session_id);
-    } catch (error) {
-      this.deps.log(`fresh: ${(error as Error).message}`);
-    } finally {
-      this.running = false;
-    }
+export class LeaderFresh extends HolderTick {
+  constructor(deps: RewakeDeps) {
+    super(deps, "fresh");
   }
 
-  private async checkHolder(holder: string): Promise<void> {
+  protected async checkHolder(holder: string): Promise<void> {
     const { db, now } = this.deps;
     const s = getSession(db, holder);
-    if (!s || s.ended_at !== null || s.harness !== "claude" || !s.pane_id || s.proc_pid === null) return;
+    if (!s || s.ended_at !== null || paneKeysBlocker(s)) return;
     const state = freshState(db, s);
     if (state.restarted !== null) return this.typeLoop(s, state);
     if (state.cleared !== null) {
@@ -252,13 +239,14 @@ export class LeaderFresh {
     }
     if (state.ready === null || !this.quiet(s)) return;
     const runtime = this.deps.runtime();
-    if (!runtime || (await this.paneRefuses(s))) return;
-    // Read again right before the keys: a turn, a push or a draft since wins.
-    const late = getSession(db, holder);
-    if (!late || !this.quiet(late) || !settledStatus(await runtime.agentStatus(s.pane_id).catch(() => null))) return;
-    if (await screenBlocker(runtime, s.pane_id).catch(() => "unreadable")) return;
+    if (!runtime) return;
+    // Re-checked right before the keys: a turn or a push since wins.
+    const outcome = await typeWhenSafe(runtime, s, () => {
+      const late = getSession(db, holder);
+      return late && this.quiet(late) ? "/clear" : null;
+    });
+    if (!("typed" in outcome)) return;
     const loop = runningLoop(s.transcript_path);
-    await runtime.typeLine(s.pane_id, "/clear");
     const t = now();
     tx(db, () => saveFresh(db, { ...freshState(db, s), cleared: t, loop }, "leader.fresh_cleared", { pane: s.pane_id, loop: loop !== null }, t));
     this.deps.log(`fresh: typed /clear into leader ${s.session_id}'s pane ${s.pane_id}${loop ? `; ${loop} follows` : ""}`);
@@ -270,10 +258,13 @@ export class LeaderFresh {
     if (!state.loop) return drop("no loop");
     if (now() - state.restarted! >= FRESH_LOOP_TIMEOUT_MS) return drop("the pane was not quiet in time");
     // Busy (a push woke it, or you typed) means the conversation goes on without it until it settles.
-    if (busyNow(s, now())) return;
     const runtime = this.deps.runtime();
-    if (!runtime || (await this.paneRefuses(s))) return;
-    await runtime.typeLine(s.pane_id!, state.loop);
+    if (!runtime || busyNow(s, now())) return;
+    const outcome = await typeWhenSafe(runtime, s, () => {
+      const late = getSession(db, s.session_id);
+      return late && !busyNow(late, now()) ? state.loop : null;
+    });
+    if (!("typed" in outcome)) return;
     tx(db, () => saveFresh(db, { ...state, restarted: null, loop: null }, "leader.fresh_looped", { loop: state.loop }, now()));
     this.deps.log(`fresh: typed ${state.loop} into leader ${s.session_id}'s pane ${s.pane_id}`);
   }
@@ -285,13 +276,5 @@ export class LeaderFresh {
     if (busyNow(s, t)) return false;
     if (s.user_inactive_since === null && getAway(db, t) === null) return false;
     return leaderPush({ db, attention, config }, s, t).push === null;
-  }
-
-  private async paneRefuses(s: LeaderSessionRow): Promise<boolean> {
-    try {
-      return (await paneBlocker(this.deps.runtime()!, s)) !== null;
-    } catch {
-      return true;
-    }
   }
 }

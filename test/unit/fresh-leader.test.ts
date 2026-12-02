@@ -81,13 +81,15 @@ function fresh(fields: Partial<FreshState> = {}): FreshState {
 }
 
 describe("when a fresh conversation is due", () => {
-  const claude = { harness: "claude" as const, pane_id: "p1" };
-  test("past the context ceiling or a day old; only a Claude leader in Herdr", () => {
+  const claude = { harness: "claude" as const, pane_id: "p1", proc_pid: PID };
+  test("past the context ceiling or a day old; only a leader whose pane takes keys", () => {
     expect(freshDue(claude, fresh(), LEADER_CONTEXT_CEILING - 1, clock)).toBeNull();
     expect(freshDue(claude, fresh(), LEADER_CONTEXT_CEILING, clock)).toContain("past the 250k ceiling");
     expect(freshDue(claude, fresh({ since: clock - LEADER_CONVERSATION_MAX_MS }), 10, clock)).toBe("this conversation is 24h old");
-    expect(freshDue({ harness: "pi", pane_id: "p1" }, fresh(), LEADER_CONTEXT_CEILING, clock)).toBeNull();
-    expect(freshDue({ harness: "claude", pane_id: null }, fresh(), LEADER_CONTEXT_CEILING, clock)).toBeNull();
+    // Only a pane Flowryn can type into (paneKeysBlocker): Claude, in Herdr, its process known.
+    expect(freshDue({ ...claude, harness: "pi" }, fresh(), LEADER_CONTEXT_CEILING, clock)).toBeNull();
+    expect(freshDue({ ...claude, pane_id: null }, fresh(), LEADER_CONTEXT_CEILING, clock)).toBeNull();
+    expect(freshDue({ ...claude, proc_pid: null }, fresh(), LEADER_CONTEXT_CEILING, clock)).toBeNull();
   });
 
   test("asked again only after an hour; never while one is under way", () => {

@@ -970,6 +970,11 @@ export function approvalKey(ctx: HandlerCtx): HandlerResult {
 
 // --- turn end -------------------------------------------------------------------------------
 
+/** The Stop hook continues the turn: one more of its MAX_LEADER_CONTINUATIONS, and the busy lease runs on. */
+function continueAtStop(ctx: HandlerCtx, s: LeaderSessionRow, now: number): void {
+  setSession(ctx.db, s.session_id, { continuations: s.continuations + 1, busy: 1, busy_until: now + ctx.attention.timing().busy_lease_ms });
+}
+
 /** What the Stop hook reads before its transaction: the context the session's last response read. */
 export interface StopFacts {
   tokens: number | null;
@@ -1004,7 +1009,7 @@ export function stop(ctx: HandlerCtx, prepared: StopFacts | null = null): Handle
     const visible = visibleTo(ctx, s);
     const item = p0Candidate(ctx.db, s.session_id, now, ageMs(ctx), visible);
     if (item && carry(ctx.db, { itemId: item.id, session: s.session_id, turn: s.turn_no, path: "continuation", now })) {
-      setSession(ctx.db, s.session_id, { continuations: s.continuations + 1, busy: 1, busy_until: now + ctx.attention.timing().busy_lease_ms });
+      continueAtStop(ctx, s, now);
       appendEvent(ctx.db, { source: "hook", kind: "leader.p0_pushed", payload: { session: s.session_id, item: item.id, path: "continuation", turn: s.turn_no }, ts: now });
       return { data: { context: p0Line(item), item: item.id, presented } };
     }
@@ -1020,7 +1025,7 @@ export function stop(ctx: HandlerCtx, prepared: StopFacts | null = null): Handle
     const follow = followUpBatch(ctx.db, s.session_id, ctx.attention.timing().action_batch_ms, visible, RELAY_KINDS);
     const actions = (follow?.items ?? []).filter(carryNow);
     if (questions.length > 0 || relayed.length > 0 || actions.length > 0) {
-      setSession(ctx.db, s.session_id, { continuations: s.continuations + 1, busy: 1, busy_until: now + ctx.attention.timing().busy_lease_ms });
+      continueAtStop(ctx, s, now);
       const texts: string[] = [];
       if (questions.length > 0) {
         appendEvent(ctx.db, { source: "hook", kind: "leader.questions_pushed", payload: { session: s.session_id, items: questions.map((q) => q.id), path: "continuation", turn: s.turn_no }, ts: now });
@@ -1040,7 +1045,7 @@ export function stop(ctx: HandlerCtx, prepared: StopFacts | null = null): Handle
     const fresh = freshState(ctx.db, s);
     const reason = freshDue(s, fresh, prepared?.tokens ?? null, now);
     if (reason) {
-      setSession(ctx.db, s.session_id, { continuations: s.continuations + 1, busy: 1, busy_until: now + ctx.attention.timing().busy_lease_ms });
+      continueAtStop(ctx, s, now);
       noteAsked(ctx.db, fresh, reason, now);
       return { data: { context: freshAskLine(reason), presented } };
     }

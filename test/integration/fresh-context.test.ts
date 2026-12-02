@@ -68,6 +68,8 @@ describe("a fresh leader conversation", () => {
           return openItem(db, { kind: "failure_needs_you", eventSeq: event.seq, line: "the nightly build broke", now: Date.now() });
         });
         await leader.prompt("look");
+        // `flowryn lead` attaches the harness process; only a pane whose process is known takes keys.
+        db.query("UPDATE leader_sessions SET proc_pid = ?2 WHERE session_id = ?1").run(session, PID);
         const lease = db.query("SELECT session_id, epoch FROM leader_lease").get() as { session_id: string; epoch: number };
         expect(lease.session_id).toBe(session);
 
@@ -95,7 +97,6 @@ describe("a fresh leader conversation", () => {
 
         // The daemon's tick at a quiet moment: you inactive, the pane settled and empty.
         await leader.goInactive();
-        db.query("UPDATE leader_sessions SET proc_pid = ?2 WHERE session_id = ?1").run(session, PID);
         const pane = new QuietPane();
         const fresh = new LeaderFresh({ db, attention: inertAttention(), config: () => parseConfig("", e.fleet.h.home), runtime: () => pane, now: Date.now, log: () => {}, startedAt: Date.now() - 60_000 });
         await fresh.tick();

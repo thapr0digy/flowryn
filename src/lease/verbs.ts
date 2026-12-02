@@ -8,6 +8,7 @@ import { allLeases, attachProcess, claim, closeSession, getLease, getSession, is
 import { wakeBlockedLine } from "../leader/wake-state.ts";
 import { freshLine, freshState, noteReady } from "../leader/fresh.ts";
 import { busyNow } from "../leader/hooks.ts";
+import { paneKeysBlocker } from "../leader/rewake.ts";
 import { accountById, defaultAccount } from "../config/accounts.ts";
 import { sessionProjectsDir } from "../leader/login.ts";
 
@@ -197,8 +198,8 @@ const leaderClaim: VerbSpec = {
 /**
  * `flowryn leader fresh`: the leader brought .claude/SESSION.md up to date
  * after the Stop hook asked (src/leader/fresh.ts); the daemon types `/clear`
- * into its pane at the next quiet moment. Only the lease holder, a Claude
- * leader in Flowryn's Herdr, can be cleared that way.
+ * into its pane at the next quiet moment. Only the lease holder can, and
+ * only a pane Flowryn types into (paneKeysBlocker).
  */
 const leaderFresh: VerbSpec = {
   name: "leader fresh",
@@ -212,7 +213,8 @@ const leaderFresh: VerbSpec = {
     const session = getSession(ctx.db, sessionOfCaller(ctx));
     if (!session || session.ended_at !== null) throw new FlowrynError("not_found", "this leader session has ended");
     if (!isHolder(ctx.db, session.session_id)) throw new FlowrynError("role_refused", "only the lease holder starts a fresh conversation", "flowryn leader status");
-    if (session.harness !== "claude" || !session.pane_id) throw new FlowrynError("bad_args", "Flowryn clears only a Claude leader in its Herdr; type /clear yourself");
+    const never = paneKeysBlocker(session);
+    if (never) throw new FlowrynError("bad_args", `Flowryn cannot type /clear into this leader's pane (${never}); type /clear yourself`);
     const state = freshState(ctx.db, session);
     if (state.ready !== null || state.cleared !== null) return { data: { session: session.session_id, already: true } };
     noteReady(ctx.db, state, ctx.now());
