@@ -49,7 +49,7 @@ export type LaunchMode = "fresh" | "resume" | "stage" | "relaunch";
 
 /** The prompt a relaunched session starts with: its contract or stage changed, so it reads its task file again. */
 export function relaunchPrompt(instructionsFile: string): string {
-  return `Flowryn restarted you because your task changed or a new stage started. Read ${instructionsFile} again, then go on from there.`;
+  return `Flowryn restarted you because your task changed, a new stage started or your delivery was sent back. Read ${instructionsFile} again, then go on from there.`;
 }
 
 export interface GitResult {

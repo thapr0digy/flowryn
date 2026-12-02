@@ -368,7 +368,7 @@ const gateReopen: VerbSpec = {
     appendEvent(ctx.db, { source: "cli", kind: "gate.reopened", runId: run.id, taskId: run.task_id, payload: { gate: gate.id, stage, by: ctx.caller.role, words }, ts: now });
     resolveRunItems(ctx.db, run.id, ["validator_failed", "validator_held", "validator_advice"], `gate.reopened ${gate.id}`, now);
     releaseLeases(ctx.db, run.id, run.task_id, { keepWorker: true }, `gate.reopened ${gate.id}`, now);
-    run.pending_launch = workerReturnLaunch(ctx.db, run) ?? run.pending_launch;
+    run.pending_launch = workerReturnLaunch(ctx.db, run, pos.def.stages[index]!) ?? run.pending_launch;
     const passer = gatePasser(ctx.db, gate);
     requestStage(ctx.db, run, pos.def, index, `The user reopened the ${stage} review ${passer} passed (${gate.id}): ${words} Back to stage ${stage}; when it is ready, submit it for review again.`, now);
     openUserActed(ctx.db, ctx.caller.role, { action: "gate_changes", taskId: run.task_id, runId: run.id, line: `The user reopened the ${stage} review of ${taskTitle(ctx.db, run.task_id)} (${run.task_id}) that ${passer} passed; the worker got their words`, now });

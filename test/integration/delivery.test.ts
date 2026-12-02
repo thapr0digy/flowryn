@@ -442,6 +442,7 @@ describe("no-mistakes, local-only, decline and cleanup", () => {
       const { task, run } = await shipPr(e);
       await delivered(e, run);
       expect((await e.approve(task)).ok).toBe(true);
+      const session = e.fleet.run(run).agent_session;
       const declined = await e.fleet.json(["decline", task, "--body-file", "-"], { stdin: "Rename the flag." });
       expect(declined.code).toBe(0);
       expect(e.fleet.run(run).state).toBe("running");
@@ -449,10 +450,12 @@ describe("no-mistakes, local-only, decline and cleanup", () => {
       const standing = db.query("SELECT COUNT(*) AS n FROM approvals WHERE task_id = ?1 AND consumed_at IS NULL").get(task) as { n: number };
       db.close();
       expect(standing.n).toBe(0);
-      // The delivery freed the worker slot: your words reach a fresh session as its task file's note.
+      // The delivery freed the worker slot: your words reach the worker's own session, relaunched, as its task file's note.
       const taskFile = join(e.fleet.h.stateDir, "runs", run, "task.md");
-      await waitUntil(() => existsSync(taskFile) && readFileSync(taskFile, "utf8").includes("Rename the flag."), 15_000, "your words in the fresh session's task file");
-      expect(e.fleet.events(run)).toContain("run.fresh_worker");
+      await waitUntil(() => existsSync(taskFile) && readFileSync(taskFile, "utf8").includes("Rename the flag."), 15_000, "your words in the relaunched session's task file");
+      expect(e.fleet.events(run)).toContain("run.relaunch");
+      expect(e.fleet.events(run)).not.toContain("run.fresh_worker");
+      expect(e.fleet.run(run).agent_session).toBe(session);
     },
     { timeout: 60_000 },
   );

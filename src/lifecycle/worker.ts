@@ -557,7 +557,7 @@ const deliver: VerbSpec = {
       if (steered.length > 0) data.stacked_steered = steered.join(" ");
       if (run.stage_state !== "done") recordStageDelivered(ctx.db, run, finished, now, handoff, outcome.small);
       // The worker waits on a merge from here, on any landing mode: its slot is free, the scheduler retires the idle
-      // worker, and a send-back starts a fresh one (docs/notes/2026-11-22-phase-free-the-rn.md).
+      // worker, and a send-back resumes its stored session (src/lifecycle/send-back.ts workerReturnLaunch).
       releaseLeases(ctx.db, run.id, run.task_id, { keepWorker: false }, FREED_AT_DELIVERY, now);
       const ship = outcome.ship;
       // A queue project's delivery waits its turn in the landing queue (src/verify/landing-queue.ts), which merges it.
