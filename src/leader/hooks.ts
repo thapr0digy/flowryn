@@ -3,7 +3,7 @@ import type { HandlerCtx, HandlerResult } from "../api/verbs.ts";
 import { awaySuggestion, endAutoAway, expireAway, getAway, takePendingBrief } from "../attention/away.ts";
 import { composeBriefing, composeReturnBrief, readOnlyBanner } from "../attention/briefing.ts";
 import { acceptOffer, carry, confirmTurn, loseCarried, offer, releaseOffer, startedTurnsLastHour, type PresentationPath } from "../attention/presentations.ts";
-import { FOLLOW_UP_KINDS, QUESTION_KINDS, RELAY_KINDS, type ItemKind } from "../attention/items.ts";
+import { FOLLOW_UP_KINDS, isQuestionItem, QUESTION_KINDS, RELAY_KINDS, type ItemKind } from "../attention/items.ts";
 import {
   composeDigest,
   digestCandidates,
@@ -304,16 +304,12 @@ function pushTurn(s: LeaderSessionRow, mode: PushMode): number {
   return mode === "continuation" ? s.turn_no : s.turn_no + 1;
 }
 
-function isQuestion(item: Pick<RankedItem, "kind">): boolean {
-  return QUESTION_KINDS.includes(item.kind as ItemKind);
-}
-
 /** The text a push hands over: the P0 line; for a batch, the wake line (Claude's waiter) or every item's line, questions first. */
 function pushText(push: Push, items: RankedItem[], harness: string, away: readonly string[]): string {
   const wakeLine = push.mode === "waiter" && harness === "claude";
   if (push.kind === "p0") return p0Line(items[0]!);
-  const questions = items.filter(isQuestion);
-  const actions = items.filter((i) => !isQuestion(i));
+  const questions = items.filter(isQuestionItem);
+  const actions = items.filter((i) => !isQuestionItem(i));
   if (wakeLine) return actions.length > 0 ? followUpWakeLine(items) : questionWakeLine(questions);
   const texts = [questions.length > 0 ? questionsText(questions, actions.length > 0 ? 0 : push.more, away) : "", actions.length > 0 ? followUpText(actions, push.more) : ""];
   return texts.filter(Boolean).join("\n");
@@ -1170,7 +1166,7 @@ export function takeP0(ctx: HandlerCtx, outcome: WaitOutcome): HandlerResult {
   if (push.kind === "questions") appendEvent(ctx.db, { source: "hook", kind: "leader.questions_pushed", payload: { session: s.session_id, items: ids, path, turn }, ts: now });
   else if (push.kind === "follow_up") appendEvent(ctx.db, { source: "hook", kind: "leader.follow_ups_pushed", payload: { session: s.session_id, items: ids, path, turn }, ts: now });
   else appendEvent(ctx.db, { source: "hook", kind: "leader.p0_pushed", payload: { session: s.session_id, item: ids[0], path, turn }, ts: now });
-  return { data: { fire: { id: ids[0], items: ids, line: pushText(push, taken, s.harness, taken.some(isQuestion) ? awayProjects(ctx.db, now, visibleTo(ctx, s)) : []), mode: push.mode } } };
+  return { data: { fire: { id: ids[0], items: ids, line: pushText(push, taken, s.harness, taken.some(isQuestionItem) ? awayProjects(ctx.db, now, visibleTo(ctx, s)) : []), mode: push.mode } } };
 }
 
 /**

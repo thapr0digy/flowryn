@@ -1,6 +1,6 @@
 import type { Db } from "../db/db.ts";
 import { MAX_INFO_ATTEMPTS } from "./presentations.ts";
-import { FOLLOW_UP_FIRST_SQL, LANE_TABLE, LEADER_ROUTE, LEADER_WAKE_SQL, QUESTION_KINDS, RELAY_KINDS, type ItemKind, type ItemRow } from "./items.ts";
+import { FOLLOW_UP_FIRST_SQL, isQuestionItem, LANE_TABLE, LEADER_ROUTE, LEADER_WAKE_SQL, QUESTION_KINDS, RELAY_KINDS, type ItemKind, type ItemRow } from "./items.ts";
 
 /**
  * The attention router's reads (design section 9). The lane table decides an
@@ -268,7 +268,7 @@ export function followUpWakeLine(items: Pick<RankedItem, "id" | "kind">[]): stri
   const held = count("auto_merge_held");
   const ci = count("main_ci");
   const phases = count("phase_started");
-  const questions = items.filter((i) => QUESTION_KINDS.includes(i.kind as ItemKind)).length;
+  const questions = items.filter(isQuestionItem).length;
   const other = items.length - acted - landed - passes - ready - held - ci - phases - questions;
   const parts = [
     acted > 0 ? `the user acted outside this session (${acted})` : "",

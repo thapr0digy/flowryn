@@ -211,6 +211,11 @@ export type ItemKind = keyof typeof LANE_TABLE;
  */
 export const QUESTION_KINDS: readonly ItemKind[] = ["worker_question", "worker_question_blocking", "review_feedback", "review_summary"];
 
+/** A question for the user (QUESTION_KINDS), not an action item: how one coalesced wake splits what it carries. */
+export function isQuestionItem(item: { kind: string }): boolean {
+  return QUESTION_KINDS.includes(item.kind as ItemKind);
+}
+
 /**
  * Items the leader handles by relaying them to you or dismissing them: a
  * Claude leader's turn end carries each once (relayBatch in router.ts), so a

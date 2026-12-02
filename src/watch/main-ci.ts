@@ -6,6 +6,7 @@ import { checksLine, type ChecksSummary, type Forge } from "../forge/types.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
+import { newestLanding } from "../verify/landing-push.ts";
 
 /**
  * CI on main (docs/notes/2026-12-02-the-leader-wakes-xn.md): for each project
@@ -22,8 +23,9 @@ import { sanitizeLine } from "../util/sanitize.ts";
  *   wakes the leader only when red.
  * - A newer result resolves the project's open main_ci item (red, then green
  *   again, wakes the leader to say CI recovered).
- * - The item rides on the task of the project's newest landing, so a scoped
- *   leader sees only its own projects' results.
+ * - The item rides on the task of the project's newest landing-queue landing
+ *   (newestLanding, as landing_push_held does), so a scoped leader sees only
+ *   its own projects' results; task-less before the project's first landing.
  */
 
 export const MAIN_CI_EVENT = "main_ci.result";
@@ -81,14 +83,6 @@ function openMainCiItem(db: Db, projectId: string): string | null {
   return row?.id ?? null;
 }
 
-/** The task of the project's newest landing: the item's scope. */
-function newestLandedTask(db: Db, projectId: string): string | null {
-  const row = db
-    .query(`SELECT r.task_id FROM runs r JOIN task_policy tp ON tp.task_id = r.task_id WHERE tp.project_id = ?1 AND r.state IN ('landed','cleaned') ORDER BY r.updated_at DESC, r.rowid DESC LIMIT 1`)
-    .get(projectId) as { task_id: string } | null;
-  return row?.task_id ?? null;
-}
-
 /**
  * Record one read of the project's main: a new settled result appends its
  * event and, unless it is a green baseline, opens the main_ci item (resolving
@@ -108,5 +102,5 @@ export function recordMainCi(db: Db, project: Pick<ProjectRow, "id" | "default_b
   if (older) resolveItem(db, older, MAIN_CI_EVENT, now);
   const next = summary.state === "red" ? "; file a fix ship unless one is in flight" : "";
   const line = sanitizeLine(`CI on ${project.id} ${project.default_branch} at ${short}: ${checksLine(summary)}${next}`, LINE_CHARS);
-  return openItem(db, { kind: "main_ci", eventSeq: event.seq, taskId: newestLandedTask(db, project.id), line, now });
+  return openItem(db, { kind: "main_ci", eventSeq: event.seq, taskId: newestLanding(db, project.id)?.task_id ?? null, line, now });
 }

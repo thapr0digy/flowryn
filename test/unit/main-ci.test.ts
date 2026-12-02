@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { followUpBatch } from "../../src/attention/router.ts";
 import { tx, type Db } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
 import { GitHubForge } from "../../src/forge/github.ts";
 import type { ChecksSummary } from "../../src/forge/types.ts";
 import type { GitRunner } from "../../src/policy/landed.ts";
 import { recordMainCi, watchMainCi } from "../../src/watch/main-ci.ts";
 import { FakeGitHub } from "../helpers/fake-github.ts";
-import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
+import { makeHome, type TestHome } from "../helpers/harness.ts";
 
 /** CI on main wakes the leader (docs/notes/2026-12-02-the-leader-wakes-xn.md). */
 
@@ -95,13 +96,18 @@ describe("recordMainCi: one item per settled result on main", () => {
     expect(followUpBatch(db, "L1", 0)?.items.map((i) => i.id)).toEqual([id]);
   });
 
-  test("the item rides on the project's newest landed task, so a scoped leader sees only its own projects' CI", () => {
-    seedRun(h, "web-old-a1", "r1");
-    seedRun(h, "web-new-a2", "r2");
-    tx(db, () => {
-      db.query("UPDATE runs SET state = 'cleaned', updated_at = 1 WHERE id = 'r1'").run();
-      db.query("UPDATE runs SET state = 'landed', updated_at = 2 WHERE id = 'r2'").run();
-    });
+  test("the item rides on the task of the project's newest landing, as landing_push_held does, so a scoped leader sees only its own projects' CI", () => {
+    // Before any landing it has no task.
+    const first = record(summary(SHA_A, [[1, "red"]]))!;
+    expect(db.query("SELECT task_id FROM items WHERE id = ?1").get(first)).toEqual({ task_id: null });
+    for (const [n, task] of [[1, "web-old-a1"], [2, "web-new-a2"]] as const) {
+      tx(db, () => {
+        db.query("INSERT INTO landing_queue (id, project_id, run_id, task_id, ref, entered_head, head_sha, state, enqueued_at, state_since, updated_at) VALUES (?1, 'web', ?2, ?3, 'b', 'h', 'h', 'landed', 0, 0, 0)").run(`lq${n}`, `r${n}`, task);
+        appendEvent(db, { source: "daemon", kind: "landing.landed", runId: `r${n}`, taskId: task, payload: { landing: `lq${n}`, from: "landing" } });
+      });
+    }
+    // A later touch of the older entry does not move the scope: the landing event's order decides.
+    tx(db, () => db.query("UPDATE landing_queue SET updated_at = 99 WHERE id = 'lq1'").run());
     const id = record(summary(SHA_A, [[2, "red"]]))!;
     expect(db.query("SELECT task_id, run_id FROM items WHERE id = ?1").get(id)).toEqual({ task_id: "web-new-a2", run_id: null });
   });
