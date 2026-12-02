@@ -1,3 +1,4 @@
+import { replyObject } from "../util/reply-json.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 
 /**
@@ -64,49 +65,9 @@ export function cutChars(text: string, max: number): string {
   return points.length <= max ? text : `${points.slice(0, max - 1).join("")}…`;
 }
 
-/** At most this many `{` are tried as an object's start, so reading a reply full of braces stays bounded. */
-const MAX_OBJECT_STARTS = 256;
-
-/** One past the `}` that closes the object opening at `start` (braces counted outside JSON strings); -1 if it never closes. */
-function objectEnd(text: string, start: number): number {
-  let depth = 0;
-  let inString = false;
-  for (let i = start; i < text.length; i++) {
-    const c = text[i];
-    if (inString) {
-      if (c === "\\") i++;
-      else if (c === '"') inString = false;
-    } else if (c === '"') inString = true;
-    else if (c === "{") depth++;
-    else if (c === "}" && --depth === 0) return i + 1;
-  }
-  return -1;
-}
-
-function parsed(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The first complete JSON object in a model's reply whose `key` is a list: the whole reply, or one wrapped in
- * prose, a code fence or trailing text. Parsed as data, never run; null when the reply holds none. A complete
- * object without the list is skipped whole (its insides are not looked at), so a list nested in it never counts.
- */
-function replyObject(text: string, key: string): Record<string, unknown> | null {
-  let start = text.indexOf("{");
-  for (let tries = 0; start !== -1 && tries < MAX_OBJECT_STARTS; tries++) {
-    const end = objectEnd(text, start);
-    const value = end === -1 ? undefined : parsed(text.slice(start, end));
-    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-      if (Array.isArray((value as Record<string, unknown>)[key])) return value as Record<string, unknown>;
-      start = text.indexOf("{", end);
-    } else start = text.indexOf("{", start + 1);
-  }
-  return null;
+/** The first object in a reply with `key` as a list (src/util/reply-json.ts). */
+function listObject(text: string, key: string): Record<string, unknown> | null {
+  return replyObject(text, (value) => Array.isArray(value[key]));
 }
 
 /** A path inside the checkout: relative, no `..` segment, no drive or scheme. */
@@ -125,7 +86,7 @@ function safeFile(value: unknown): string | null {
  * fence around it ignored. Each finding is checked strictly; a malformed one is dropped with a note. Never throws.
  */
 export function parseLensReply(lens: string, text: string): LensReply {
-  const raw = replyObject(text, "findings");
+  const raw = listObject(text, "findings");
   if (raw === null) return { ok: false, reason: "the reply was not the JSON object the lens contract asks for" };
   const items = raw.findings as unknown[];
   const notes: string[] = [];
@@ -235,7 +196,7 @@ export function mergeFindings(all: readonly LensFinding[], lensOrder: readonly s
  * renumbered list and how many groups were applied; an unreadable reply leaves the list as it was.
  */
 export function applyLeadGroups(merged: readonly MergedFinding[], text: string): { findings: MergedFinding[]; applied: number; note: string | null } {
-  const groups = replyObject(text, "same")?.same as unknown[] | undefined;
+  const groups = listObject(text, "same")?.same as unknown[] | undefined;
   if (!groups) return { findings: [...merged], applied: 0, note: 'the lead\'s reply held no {"same": [...]} object; the merge stands' };
   const byId = new Map(merged.map((f) => [f.id, f]));
   const taken = new Set<string>();
