@@ -268,6 +268,67 @@ describe("yolo auto-merge", () => {
   );
 });
 
+/** The watcher's last read of the run's PR: when, and its checks' state. */
+function evidence(e: ShipEnv, run: string): { observed_at: number; checks: { state: string } | null } | null {
+  const [row] = query<{ value: string; observed_at: number }>(e, "SELECT value, observed_at FROM run_evidence WHERE run_id = ?1 AND source = 'github'", run);
+  return row ? { observed_at: row.observed_at, checks: (JSON.parse(row.value) as { checks: { state: string } | null }).checks } : null;
+}
+
+describe("a yolo direct-PR project with no verify steps (docs/notes/2026-12-02-a-yolo-pr-kc.md)", () => {
+  test(
+    "it waits on pending checks with no local verify, and lands on green with channel yolo",
+    async () => {
+      env = await makeShipEnv({ mode: "direct-PR", yolo: true });
+      const e = env;
+      e.github.repo("acme/web").defaultChecks = [{ name: "ci/test", state: "pending" }];
+      const { task, run } = await ship(e, "Lands on CI", prSteps(e));
+      const [waiting] = await waitAuto(e, run, (rows) => rows[0]?.state === "waiting_checks", "the row waiting on checks", 60_000);
+      expect(waiting).toMatchObject({ merge: 1, verification_id: null });
+      await waitUntil(() => evidence(e, run)?.checks?.state === "pending", 30_000, "the watcher to read the pending checks");
+      expect(autoRows(e, run)[0]!.state).toBe("waiting_checks");
+      expect(e.github.pr("acme/web", 1).merged).toBe(false);
+      expect(openItems(e, "pr_ready", run)[0]!.line).toContain("auto-merge: no verify steps, waiting on checks");
+
+      e.github.repo("acme/web").defaultChecks = [{ name: "ci/test", state: "green" }];
+      await e.fleet.waitRun(run, (r) => r.state === "landed" || r.state === "cleaned", "green checks to land it", 60_000);
+      const [row] = await waitAuto(e, run, (rows) => rows[0]?.state === "merged", "the row merged");
+      expect(e.github.pr("acme/web", 1).merged).toBe(true);
+      const merge = query<{ id: string; channel: string; local_green: string | null }>(e, "SELECT m.id, a.channel, m.local_green FROM merges m JOIN approvals a ON a.id = m.approval_id WHERE m.task_id = ?1", task);
+      expect(merge).toEqual([{ id: row!.merge_id!, channel: "yolo", local_green: null }]);
+      // Nothing was verified on this machine.
+      expect(query(e, "SELECT id FROM verify_queue WHERE task_id = ?1", task)).toEqual([]);
+      expect(query(e, "SELECT id FROM verifications WHERE task_id = ?1", task)).toEqual([]);
+      expect(query(e, "SELECT session_id FROM leader_sessions")).toEqual([]);
+    },
+    { timeout: 120_000 },
+  );
+
+  test(
+    "no checks reported yet is waited on, never merged; a red check then holds it with red_checks",
+    async () => {
+      env = await makeShipEnv({ mode: "direct-PR", yolo: true });
+      const e = env;
+      e.github.repo("acme/web").defaultChecks = [];
+      const { task, run } = await ship(e, "No CI yet", prSteps(e));
+      await waitAuto(e, run, (rows) => rows[0]?.state === "waiting_checks", "the row waiting on checks", 60_000);
+      await waitUntil(() => evidence(e, run)?.checks?.state === "none", 30_000, "the watcher to read no checks");
+      // Several watcher passes, each followed by an auto-merge pass.
+      const first = evidence(e, run)!.observed_at;
+      await waitUntil(() => (evidence(e, run)?.observed_at ?? 0) > first + 1_000, 30_000, "more watcher passes");
+      expect(autoRows(e, run)[0]!.state).toBe("waiting_checks");
+      expect(e.github.pr("acme/web", 1).merged).toBe(false);
+      expect(e.fleet.run(run).state).toBe("ready");
+
+      e.github.repo("acme/web").defaultChecks = [{ name: "ci/test", state: "red" }];
+      const [row] = await waitAuto(e, run, (rows) => rows[0]?.state === "held", "the red check to hold it", 60_000);
+      expect(row).toMatchObject({ reason: "red_checks", verification_id: null });
+      expect(e.github.pr("acme/web", 1).merged).toBe(false);
+      expect(openItems(e, "auto_merge_held", run)[0]!.line).toContain(`flowryn merge ${task} --allow-red`);
+    },
+    { timeout: 120_000 },
+  );
+});
+
 describe("auto-verify and the yolo default (docs/notes/2026-11-06-auto-verify-every-t8.md)", () => {
   test(
     "a delivery on a project that neither queues nor auto-merges starts its verify by itself; a pass ends verified and the merge waits for you",

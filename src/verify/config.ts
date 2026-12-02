@@ -324,11 +324,13 @@ export function autoMergeSetting(config: FlowrynConfig, projectId: string): bool
  * `[projects.<id>] auto_merge` (docs/notes/2026-10-22-daemon-run-verify-y3.md, phase 2):
  * the daemon verifies and merges the project's yolo deliveries itself. Unset,
  * it follows the project's yolo posture (docs/notes/2026-11-06-auto-verify-every-t8.md):
- * a yolo project auto-merges, and `auto_merge = false` opts out. Never without
- * verify steps; throws config_invalid like verifyConfig.
+ * a yolo project auto-merges, and `auto_merge = false` opts out. Without verify
+ * steps only a direct-PR delivery does, on GitHub's checks alone
+ * (docs/notes/2026-12-02-a-yolo-pr-kc.md): `deliveryMode` is the run's. Throws
+ * config_invalid like verifyConfig.
  */
-export function autoMergeEnabled(config: FlowrynConfig, projectId: string, projectYolo = false): boolean {
-  if (!verifyConfig(config, projectId)) return false;
+export function autoMergeEnabled(config: FlowrynConfig, projectId: string, projectYolo = false, deliveryMode: string | null = null): boolean {
+  if (!verifyConfig(config, projectId) && deliveryMode !== "direct-PR") return false;
   return autoMergeSetting(config, projectId) ?? projectYolo;
 }
 

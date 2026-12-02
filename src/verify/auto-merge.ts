@@ -49,6 +49,10 @@ import { finishedAtHead, getVerification, interruptedByStop, runningVerification
  * then waits as it did, on an approval or the landing queue), and a failure
  * goes back to the worker or is held exactly as an auto-merge's. Unset,
  * `auto_merge` follows the project's yolo posture.
+ *
+ * No verify steps (docs/notes/2026-12-02-a-yolo-pr-kc.md): a yolo direct-PR
+ * delivery's row starts at waiting_checks (ciOnly) and merges once GitHub
+ * reports its checks, all green.
  */
 
 export const AUTO_MERGE_STATES = ["queued", "verifying", "waiting_checks", "merging", "merged", "held", "superseded", "sent_back", "verified"] as const;
@@ -93,6 +97,11 @@ export function evidenceHead(db: Db, row: Pick<AutoMergeRow, "task_id" | "head_s
 /** Whether the PR's checks are still running on GitHub. */
 export function checksPending(pr: Pick<PrEvidence, "checks"> | null): boolean {
   return !!pr?.checks && (pr.checks.state === "pending" || pr.checks.pending.length > 0);
+}
+
+/** Whether GitHub reported at least one check for the PR's head. */
+function hasChecks(pr: Pick<PrEvidence, "checks"> | null): boolean {
+  return !!pr?.checks && pr.checks.state !== "none";
 }
 
 /** The controller's fallback pass; a finished verify, a watcher pass and a delivery kick it sooner. */
@@ -168,7 +177,7 @@ function progressOf(db: Db, row: AutoMergeRow): string | null {
     case "verifying":
       return `verifying (${row.verification_id ?? "-"})`;
     case "waiting_checks":
-      return `verify ${row.verification_id ?? "-"} passed, waiting on checks`;
+      return ciOnly(row) ? "no verify steps, waiting on checks" : `verify ${row.verification_id ?? "-"} passed, waiting on checks`;
     case "merging":
       return `merging (${row.merge_id ?? "-"})`;
     case "held":
@@ -244,14 +253,23 @@ function projectYolo(db: Db, projectId: string): boolean {
   return (db.query("SELECT yolo FROM projects WHERE id = ?1").get(projectId) as { yolo: number } | null)?.yolo === 1;
 }
 
-/** Whether the project auto-merges: `auto_merge`, else its yolo posture (src/verify/config.ts). */
-export function autoMergeOn(db: Db, config: FlowrynConfig, projectId: string): boolean {
-  return autoMergeEnabled(config, projectId, projectYolo(db, projectId));
+/** Whether the project auto-merges a run delivered in `deliveryMode`: `auto_merge`, else its yolo posture (src/verify/config.ts). */
+export function autoMergeOn(db: Db, config: FlowrynConfig, projectId: string, deliveryMode: string | null): boolean {
+  return autoMergeEnabled(config, projectId, projectYolo(db, projectId), deliveryMode);
 }
 
-function optedIn(db: Db, config: FlowrynConfig, projectId: string): boolean {
+/**
+ * A row with no local verify behind it (docs/notes/2026-12-02-a-yolo-pr-kc.md): a
+ * direct-PR delivery on a project with no verify steps, merged on GitHub's checks
+ * alone. Every other row that merges reached waiting_checks through a passed verify.
+ */
+export function ciOnly(row: Pick<AutoMergeRow, "merge" | "verification_id">): boolean {
+  return row.merge !== 0 && row.verification_id === null;
+}
+
+function optedIn(db: Db, config: FlowrynConfig, run: RunWithPolicy): boolean {
   try {
-    return autoMergeOn(db, config, projectId);
+    return autoMergeOn(db, config, run.project_id, run.delivery_mode);
   } catch {
     // An invalid [projects.<id>] table: the daemon refused that config, and nothing merges by itself on it.
     return false;
@@ -277,7 +295,7 @@ export function startAutoMerge(db: Db, config: FlowrynConfig, run: RunWithPolicy
   supersedeAutoMerge(db, run.id, "redelivered", `delivered again at ${d.head.slice(0, 8)}`, now, "cli");
   // A stacked run cannot merge until the task beneath it lands; its delivery after the retarget starts one.
   if (run.kind !== "ship" || run.stacked_on) return null;
-  if (!run.sensitive && isYolo(db, run.task_id) && optedIn(db, config, run.project_id)) return createAutoMerge(db, config, run, d, now);
+  if (!run.sensitive && isYolo(db, run.task_id) && optedIn(db, config, run)) return createAutoMerge(db, config, run, d, now);
   return startAutoVerify(db, config, run, d, now);
 }
 
@@ -303,16 +321,22 @@ export function supersedeAutoMerge(db: Db, runId: string, reason: string, detail
  * A new row for the delivered head, whoever asked (a delivery on an opted-in
  * project, or the landing queue's head of line, approved or routine): it
  * follows a verify of this head that passed, is running or is queued, or else
- * queues one (source auto). The caller has superseded any live row. Call
- * inside a transaction.
+ * queues one (source auto). A PR on a project with no verify steps starts
+ * waiting on GitHub's checks (ciOnly); a local branch there, or a row that only
+ * verifies, is refused (verify_required). The caller has superseded any live
+ * row. Call inside a transaction.
  */
 export function createAutoMerge(db: Db, config: FlowrynConfig, run: RunWithPolicy, d: AutoMergeDelivery, now: number, opts: { merge?: boolean } = {}): AutoMergeRow {
   const merge = opts.merge ?? true;
-  const policy = verifyPolicyId(verifyConfig(config, run.project_id)!);
+  const verify = verifyConfig(config, run.project_id);
+  if (!verify && (!merge || d.ref.startsWith("local:"))) {
+    throw new FlowrynError("verify_required", `project ${run.project_id} has no verify steps: only a PR auto-merges without them, on GitHub's checks`, `add [projects.${run.project_id}] verify steps to config.toml`);
+  }
+  const policy = verify ? verifyPolicyId(verify) : null;
   const next = Number(getMeta(db, "next_auto_merge_no") ?? "1");
   setMeta(db, "next_auto_merge_no", String(next + 1));
   const id = `am${next}`;
-  const { state, requestId, verificationId } = verifyOfHead(db, run, policy, d, merge, now);
+  const { state, requestId, verificationId } = policy ? verifyOfHead(db, run, policy, d, merge, now) : { state: "waiting_checks" as const, requestId: null, verificationId: null };
   db.query(
     `INSERT INTO auto_merges (id, run_id, task_id, project_id, ref, head_sha, state, request_id, verification_id, created_at, state_since, updated_at, merge)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?10, ?11)`,
@@ -605,7 +629,7 @@ export class AutoMerger {
     if (run.sensitive && findAwayApproval(db, { task: row.task_id, ref: row.ref, head: row.head_sha, now: this.deps.now() })) return null;
     let enabled: boolean;
     try {
-      enabled = autoMergeOn(db, this.deps.config(), row.project_id);
+      enabled = autoMergeOn(db, this.deps.config(), row.project_id, run.delivery_mode);
     } catch {
       // The daemon refuses an invalid config and keeps the last good one; this one is what it runs.
       return null;
@@ -767,11 +791,16 @@ export class AutoMerger {
         if (now - since <= HEAD_MOVED_WAIT_MS) return row;
         return tx(db, () => this.hold(row, "head_moved", `the PR head moved from ${row.head_sha.slice(0, 8)} (delivered) to ${pr.head.slice(0, 8)} over ${HEAD_MOVED_WAIT_MS / 60_000} min ago, and nothing was delivered since`, `flowryn steer ${row.task_id} --body-file -`, now));
       }
-      if (pr && checksPending(pr)) {
+      // With no local verify behind it, GitHub's checks are the only proof: none reported yet is waited on like pending ones.
+      const unreported = ciOnly(row) && !hasChecks(pr);
+      if (checksPending(pr) || unreported) {
         const limit = (await this.noCi(row.project_id)) ? NO_CI_CHECKS_WAIT_MS : CHECKS_WAIT_MS;
         if (now - row.state_since <= limit) return row;
-        return tx(db, () => this.hold(row, "checks_timeout", `GitHub's checks have been pending for over ${limit / 3_600_000} h (${pr.checks!.pending.join(", ") || pr.checks!.line})`, `flowryn show ${row.task_id}; once they finish: flowryn merge ${row.task_id}`, now));
+        const what = unreported ? `GitHub has reported no checks for over ${limit / 3_600_000} h, and with no verify steps they are the only proof` : `GitHub's checks have been pending for over ${limit / 3_600_000} h (${pr!.checks!.pending.join(", ") || pr!.checks!.line})`;
+        return tx(db, () => this.hold(row, "checks_timeout", what, `flowryn show ${row.task_id}; once they finish: flowryn merge ${row.task_id}`, now));
       }
+    } else if (ciOnly(row)) {
+      return tx(db, () => this.hold(row, "verify_required", "a delivery with no verify steps merges only as a PR, on GitHub's checks", `flowryn show ${row.task_id}`, now));
     }
     if (this.deps.landing && !(await this.deps.landing.beforeMerge(row))) return getAutoMerge(db, row.id) ?? row;
     return this.merge(row);
@@ -783,6 +812,8 @@ export class AutoMerger {
     let applied: HandlerResult | null;
     try {
       const prepared = await prepareDaemonMerge(this.deps, row.task_id);
+      // The gate passes a PR with no checks when the project has no verify steps; this row's only proof is green checks, so it waits for them.
+      if (ciOnly(row) && !prepared.gate.alreadyMerged && (prepared.facts.checks?.state ?? "none") === "none") return row;
       applied = tx(db, () => {
         const fresh = getAutoMerge(db, row.id);
         if (fresh?.state !== "waiting_checks") return null;
