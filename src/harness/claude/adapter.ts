@@ -25,6 +25,19 @@ export const WAITER_TIMEOUT_S = 28_800;
  */
 export const NO_ATTRIBUTION = { commit: "", pr: "" } as const;
 
+/**
+ * Claude's prompt-cache TTLs, for the main conversation and for everything
+ * else (subagents, helpers), as Claude Code 2.1.334's `promptCacheTtl` and
+ * `subagentPromptCacheTtl` settings. Unset, an interactive session on a
+ * subscription writes the 1-hour cache, billed at twice the base input rate
+ * against 1.25 times for 5 minutes. A worker is busy between its requests, so
+ * it takes 5 minutes; only the leader, idle between event-driven wakes, keeps
+ * 1 hour (docs/notes/2026-12-02-the-right-cache-wy.md).
+ */
+export function promptCacheTtl(main: "5m" | "1h"): { promptCacheTtl: "5m" | "1h"; subagentPromptCacheTtl: "5m" } {
+  return { promptCacheTtl: main, subagentPromptCacheTtl: "5m" };
+}
+
 /** Claude's default model for a subagent whose definition names none (Claude Code 2.1.334; `inherit` keeps the session's). */
 export const SUBAGENT_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL";
 
@@ -63,6 +76,7 @@ export function workerSettings(
   const waiter = { ...command("wait-steer"), asyncRewake: true, timeout: WAITER_TIMEOUT_S };
   return {
     attribution: { ...NO_ATTRIBUTION },
+    ...promptCacheTtl("5m"),
     ...(access.subagentModel ? { env: { [SUBAGENT_MODEL_ENV]: access.subagentModel } } : {}),
     ...(access.deny && access.deny.length > 0 ? { permissions: { deny: access.deny } } : {}),
     hooks: {

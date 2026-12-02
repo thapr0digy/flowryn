@@ -90,6 +90,8 @@ describe("model and effort", () => {
     await env.waitRun(runId, (r) => r.proc_pid !== null, "the worker launched");
     const settings = JSON.parse(readFileSync(join(env.h.stateDir, "runs", runId, "claude-settings.json"), "utf8")) as { env?: Record<string, string> };
     expect(settings.env).toEqual({ CLAUDE_CODE_SUBAGENT_MODEL: "haiku" });
+    // docs/notes/2026-12-02-the-right-cache-wy.md: a worker writes the 5-minute prompt cache.
+    expect(settings).toMatchObject({ promptCacheTtl: "5m", subagentPromptCacheTtl: "5m" });
     expect(payload(env, runId, "run.launched")).toMatchObject({ subagent_model: "haiku" });
     const shown = await env.json(["show", task]);
     expect(shown.reply.data).toMatchObject({ subagents: "haiku ([workers.claude] subagent_model)" });
