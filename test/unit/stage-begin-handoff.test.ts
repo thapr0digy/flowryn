@@ -8,8 +8,8 @@ import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { migrate, openDb, type Db } from "../../src/db/db.ts";
 import { handoffsOf } from "../../src/lifecycle/handoffs.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
-import type { WorkflowDef } from "../../src/config/workflows.ts";
-import { beginLastStage, deliveryHandoff, recordStageDelivered, smallChangeSkips, startPooledStages } from "../../src/lifecycle/stages.ts";
+import { DEFAULT_WORKFLOWS, type WorkflowDef } from "../../src/config/workflows.ts";
+import { beginLastStage, deliveryHandoff, deliveryStages, recordStageDelivered, smallChangeSkips, startPooledStages } from "../../src/lifecycle/stages.ts";
 
 /**
  * `stage begin <last stage>`, and a direct-PR or local-only `deliver`, from a build stage owe
@@ -55,6 +55,13 @@ function seed(workflow: "feature" | "fix" | "pooled", opts: { startedAt?: number
      VALUES (?1, ?2, 'claude', '2.1.281', 'running', 'busy', ?3, ?8, ?4, ?5, '/tmp/wt', 'fm/x', 'abc123', 'h', ?6, ?7)`,
   ).run(RUN, TASK, workflow, opts.stage ?? "build", opts.stageState ?? "active", opts.startedAt ?? now + 1000, now, opts.workflowDef ? JSON.stringify(opts.workflowDef) : null);
 }
+
+/**
+ * The built-in feature workflow as a [workflows] table that names its ship's validation slot: explicit pools hold
+ * for every delivery mode, whereas the built-in ship holds none for direct-PR and local-only
+ * (docs/notes/2026-12-02-ship-stages-take-rg.md).
+ */
+const POOLED_FEATURE: WorkflowDef = { ...DEFAULT_WORKFLOWS.feature!, stages: DEFAULT_WORKFLOWS.feature!.stages.map(({ no_mistakes_pools: _, ...s }) => s) };
 
 /** The run's change as git shows it: a one-line fix, too small for the fix workflow's review panel (src/panel/route.ts). */
 const ONE_LINE_DIFF = "diff --git a/src/cache.ts b/src/cache.ts\n--- a/src/cache.ts\n+++ b/src/cache.ts\n@@ -1 +1 @@\n-const ttl = 1;\n+const ttl = 60;\n";
@@ -153,8 +160,15 @@ const DELIVERY: Record<"direct-PR" | "local-only", string> = { "direct-PR": "$FL
 
 describe("a delivery straight from a build stage", () => {
   for (const mode of ["direct-PR", "local-only"] as const) {
-    test(`${mode}: the pooled ship stage it starts is refused without a handoff, and nothing moves`, async () => {
+    test(`${mode}: the built-in ship stage holds no slot, so the delivery starts no stage and ends build itself`, async () => {
       seed("feature", { mode });
+      expect(await startPooledStages(ctxFor(ENFORCED), RUN)).toEqual({ handoffKept: false });
+      expect(stageOf()).toEqual({ stage: "build", stage_state: "active" });
+      expect(deliveryStages(db, getRunWithPolicy(db, RUN)!)).toEqual(["ship"]);
+    });
+
+    test(`${mode}: the pooled ship stage it starts is refused without a handoff, and nothing moves`, async () => {
+      seed("feature", { mode, workflowDef: POOLED_FEATURE });
       const error = await refusal(startPooledStages(ctxFor(ENFORCED), RUN));
       expect(error.code).toBe("handoff_invalid");
       expect(error.message).toBe("stage build ends with a handoff to the next stage: what you did, deviations from the spec and why, open risks");
@@ -164,7 +178,7 @@ describe("a delivery straight from a build stage", () => {
     });
 
     test(`${mode}: a given handoff is kept under build, on the stage.done event of the stage it ends`, async () => {
-      seed("feature", { mode });
+      seed("feature", { mode, workflowDef: POOLED_FEATURE });
       await startPooledStages(ctxFor(ENFORCED), RUN, HANDOFF);
       expect(stageOf().stage).toBe("ship");
       expect(handoffsOf(db, TASK).map((h) => [h.stage, h.text])).toEqual([["build", HANDOFF]]);
@@ -189,7 +203,7 @@ describe("a delivery straight from a build stage", () => {
   }
 
   test("assumption: a run started before the rich-briefs migration owes no handoff when it delivers either", async () => {
-    seed("feature", { mode: "local-only", startedAt: 0 });
+    seed("feature", { mode: "local-only", startedAt: 0, workflowDef: POOLED_FEATURE });
     await startPooledStages(ctxFor(ENFORCED), RUN);
     expect(stageOf().stage).toBe("ship");
     expect(handoffsOf(db, TASK)).toEqual([]);
@@ -214,14 +228,13 @@ describe("a delivery straight from a build stage", () => {
     seed("fix", { mode: "direct-PR" });
     const small = await smallChangeSkips(ctxFor(ENFORCED), RUN);
     expect([...small]).toEqual([["review", "2 code lines changed, under 10"]]);
-    await startPooledStages(ctxFor(ENFORCED), RUN, undefined, small);
-    expect(stageOf().stage).toBe("ship");
+    expect(deliveryHandoff(ctxFor(ENFORCED), getRunWithPolicy(db, RUN)!, undefined)).toBeNull();
+    expect(deliveryStages(db, getRunWithPolicy(db, RUN)!, small)).toEqual(["review", "ship"]);
   });
 
-  test("the fix workflow's review is passed only with the small-change verdict", async () => {
+  test("the fix workflow's review is passed only with the small-change verdict", () => {
     seed("fix", { mode: "direct-PR" });
-    const error = await refusal(startPooledStages(ctxFor(ENFORCED), RUN));
-    expect(error.code).toBe("wrong_stage");
+    expect(() => deliveryStages(db, getRunWithPolicy(db, RUN)!)).toThrow(expect.objectContaining({ code: "wrong_stage" }));
     expect(stageOf()).toEqual({ stage: "build", stage_state: "active" });
   });
 });

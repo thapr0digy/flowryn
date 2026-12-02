@@ -7,7 +7,7 @@ import { openItem, resolveRunItems, settleAutonomyParked } from "../attention/it
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
 import { stageEffort, stageModel } from "../config/model-choice.ts";
 import { reviewConfig } from "../config/leader.ts";
-import { buildStageBefore, capacityConfig, DEFAULT_WORKFLOWS, DESIGN_SKILL, isVerifier, projectMaxWorkers, readsDesign, sendsBack, WORKER_POOL, type StageDef, type WorkflowDef } from "../config/workflows.ts";
+import { buildStageBefore, capacityConfig, DEFAULT_WORKFLOWS, DESIGN_SKILL, forDelivery, isVerifier, projectMaxWorkers, readsDesign, sendsBack, WORKER_POOL, type StageDef, type WorkflowDef } from "../config/workflows.ts";
 import { prDiff, smallChange } from "../verify/review.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta, tx } from "../db/db.ts";
@@ -90,11 +90,19 @@ function usable(def: WorkflowDef | undefined | null): def is WorkflowDef {
 /**
  * The workflow a run was dispatched with, frozen then, so a later config edit
  * never reshapes a running run. A run open before M5 has its workflow frozen
- * by the migration instead (runs.workflow_def).
+ * by the migration instead (runs.workflow_def). Its pools are the ones the
+ * task's delivery mode holds (forDelivery), read as the mode is now.
  */
 export function runWorkflow(db: Db, run: Pick<RunRow, "id" | "workflow">, kind?: "ship" | "scout"): WorkflowDef {
-  const migrated = db.query("SELECT workflow_def FROM runs WHERE id = ?1").get(run.id) as { workflow_def: string | null } | null;
-  const carried = migrated?.workflow_def ? (JSON.parse(migrated.workflow_def) as WorkflowDef) : null;
+  const stored = db.query("SELECT r.workflow_def, tp.delivery_mode FROM runs r LEFT JOIN task_policy tp ON tp.task_id = r.task_id WHERE r.id = ?1").get(run.id) as {
+    workflow_def: string | null;
+    delivery_mode: string | null;
+  } | null;
+  return forDelivery(frozenWorkflow(db, run, stored?.workflow_def ?? null, kind), stored?.delivery_mode ?? null);
+}
+
+function frozenWorkflow(db: Db, run: Pick<RunRow, "id" | "workflow">, migrated: string | null, kind?: "ship" | "scout"): WorkflowDef {
+  const carried = migrated ? (JSON.parse(migrated) as WorkflowDef) : null;
   if (usable(carried)) return carried;
   const row = db.query("SELECT payload FROM events WHERE run_id = ?1 AND kind = 'run.dispatched' ORDER BY seq LIMIT 1").get(run.id) as { payload: string } | null;
   const frozen = row ? (JSON.parse(row.payload) as DispatchedPayload).workflow_def : undefined;

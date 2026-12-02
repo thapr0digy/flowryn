@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { FlowrynError } from "../api/errors.ts";
 import { boolArg, stringArg, type HandlerCtx, type HandlerResult, type VerbSpec } from "../api/verbs.ts";
 import { resolveRunItems, settleAutonomyParked } from "../attention/items.ts";
-import { freezeWorkflow, projectReviewModel, workflowFor, type WorkflowDef } from "../config/workflows.ts";
+import { forDelivery, freezeWorkflow, projectReviewModel, workflowFor, type WorkflowDef } from "../config/workflows.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { deliveryLines } from "../harness/contract-text.ts";
@@ -69,7 +69,7 @@ function projectOf(db: Db, run: RunWithPolicy): ProjectRow {
 
 /** What the promoted worker is told: the task is a ship now, what that asks of its branch, and how it delivers. */
 function promotionNote(project: ProjectRow, run: RunWithPolicy, workflow: WorkflowDef, words: string, reportPath: string | null): string {
-  const last = workflow.stages[workflow.stages.length - 1]!;
+  const last = forDelivery(workflow, project.delivery_mode).stages.at(-1)!;
   const delivery = deliveryLines({ kind: "ship", mode: project.delivery_mode, defaultBranch: project.default_branch, lastStage: { id: last.id, pools: last.pools }, harness: run.harness })
     .map((l) => l.replace(/^-\s*/, "").trim())
     .join(" ");

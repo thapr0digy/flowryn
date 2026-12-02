@@ -238,8 +238,10 @@ describe("M5 exit: 20 workers under the caps, the host check and the queue", () 
       const steps = [waitForFileShell(go), "true"];
       ship = await makeShipEnv({
         mode: "direct-PR",
-        // The verify is started by hand here, so the daemon's own verify of the delivery is off.
-        extraConfig: `[projects.web]\nverify = ${JSON.stringify(steps)}\nauto_verify = false\nauto_merge = false\n[capacity]\nvalidation = 1\n[sched]\npass_ms = 300\n`,
+        // The verify is started by hand here, so the daemon's own verify of the delivery is off. A built-in direct-PR
+        // ship holds no validation slot (docs/notes/2026-12-02-ship-stages-take-rg.md); a [workflows] table that names
+        // one on ship keeps it, so this ship shares the budget.
+        extraConfig: `[projects.web]\nverify = ${JSON.stringify(steps)}\nauto_verify = false\nauto_merge = false\n[capacity]\nvalidation = 1\n[sched]\npass_ms = 300\n[workflows.fix]\nstages = [ { id = "build" }, { id = "ship", pools = ["validation"], gate = "merge" } ]\n`,
       });
       const s = ship;
       const f = s.fleet;
