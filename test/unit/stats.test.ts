@@ -641,8 +641,42 @@ describe("flowryn timings", () => {
       { measure: "ready→landed", n: 1, median: "50m", p90: "50m" },
       { measure: "landed→pushed", n: 1, median: "10m", p90: "10m" },
     ]);
-    expect(data.send_backs).toBe("1 of 1 delivered ship runs sent back (100%); 1 send-backs");
+    // A verify.sent_back from before send-backs were marked (no run.sent_back beside it) still counts, as verify's.
+    expect(data.send_backs).toBe("1 of 1 delivered ship runs sent back (100%); 1 send-backs: verify.sent_back 1; 0 came back in the worker's own session");
     expect(data.gaps).toEqual([]);
+  });
+
+  test("send-backs by cause, how many came back in the worker's own session, and the paths that keep conflicting", () => {
+    const t0 = NOW - 5 * HOUR;
+    for (const [task, run] of [["t20", "r20"], ["t21", "r21"], ["t22", "r22"]] as const) {
+      addRun(task, run, "web", "ready", null, { started: t0 });
+      ev("run.launched", t0, run);
+      ev("run.delivered", t0 + HOUR, run);
+    }
+    // Every send-back appends run.sent_back beside its cause's own event, at the same instant: counted once.
+    const sentBack = (run: string, at: number, cause: string, launch: string, files?: string[]) => {
+      ev(cause, at, run, files ? { files } : {});
+      ev("run.sent_back", at, run, { cause, launch });
+    };
+    sentBack("r20", t0 + 2 * HOUR, "verify.sent_back", "relaunch");
+    sentBack("r20", t0 + 3 * HOUR, "run.conflict_nudged", "relaunch", ["ui/budget_test.go", "DESIGN.md"]);
+    sentBack("r21", t0 + 2 * HOUR, "run.conflict_nudged", "stage", ["ui/budget_test.go"]);
+    sentBack("r21", t0 + 3 * HOUR, "run.declined", "steer");
+    // A conflict long before the window does not make a hotspot.
+    ev("run.conflict_nudged", NOW - 9 * DAY, "r22", { files: ["DESIGN.md"] });
+    const data = read({});
+    expect(rowOf(data, "t20")).toMatchObject({ send_backs: 2 });
+    expect(rowOf(data, "t22")).toMatchObject({ send_backs: 0 });
+    expect(data.send_backs).toBe(
+      "2 of 3 delivered ship runs sent back (67%); 4 send-backs: run.conflict_nudged 2, run.declined 1, verify.sent_back 1; 3 came back in the worker's own session",
+    );
+    expect(data.conflict_hotspots).toBe("ui/budget_test.go 2: each conflicted in 2 or more send-backs; give it a merge rule (.gitattributes merge=union, or regenerate it after the merge)");
+  });
+
+  test("no conflict hotspot is reported when no path conflicted twice", () => {
+    addRun("t23", "r23", "web", "ready", null, { started: NOW - HOUR });
+    ev("run.conflict_nudged", NOW - MIN, "r23", { files: ["a.go"] });
+    expect(read({})).not.toHaveProperty("conflict_hotspots");
   });
 
   test("--kind keeps one task kind; without push events the column is left out and said", () => {
