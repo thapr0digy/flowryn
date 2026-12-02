@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { waitUntil } from "../helpers/harness.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
@@ -119,9 +121,11 @@ describe("sensitive merges while you are away", () => {
       await verified(e, s.run);
       expect((await e.call("away", { until: "+8h" })).ok).toBe(true);
       await waitUntil(() => rounds(e, s.task).some((r) => r.state === "changes"), 60_000, "the changes round");
-      await waitUntil(() => query(e, "SELECT 1 FROM messages WHERE run_id = ?1 AND body LIKE '%The independent validator (j1) checked this PR%'", s.run).length === 1, 30_000, "the worker's findings");
-      const body = query<{ body: string }>(e, "SELECT body FROM messages WHERE run_id = ?1 AND body LIKE '%independent validator%'", s.run)[0]!.body;
-      expect(body).toContain("1. (requirement: Requirement 2) A failed check still merges. Fix: Refuse on a failed check.");
+      // The delivery freed the worker slot: the findings reach a fresh session as its task file's note.
+      const taskFile = join(e.fleet.h.stateDir, "runs", s.run, "task.md");
+      const read = () => (existsSync(taskFile) ? readFileSync(taskFile, "utf8") : "");
+      await waitUntil(() => read().includes("The independent validator (j1) checked this PR"), 30_000, "the worker's findings");
+      expect(read()).toContain("1. (requirement: Requirement 2) A failed check still merges. Fix: Refuse on a failed check.");
       expect(landed(e, s.run)).toBe(false);
       expect(query(e, "SELECT 1 FROM approvals WHERE channel = 'away-validator'")).toHaveLength(0);
       expect(query(e, "SELECT 1 FROM merges WHERE task_id = ?1", s.task)).toHaveLength(0);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { waitUntil } from "../helpers/harness.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
@@ -73,15 +73,17 @@ function stackedPlan(api: string): string {
     "FAKE: deliver-pr",
     "FAKE: sleep 120000",
     "## Phase 2: Change shared",
-    "FAKE: wait-file base",
-    "FAKE: commit shared.txt two",
-    "FAKE: commit two.txt two",
-    "FAKE: push",
-    `FAKE: pr ${api} acme/web base:@base`,
-    "FAKE: deliver-pr",
-    "FAKE: wait-file again",
-    "FAKE: push",
-    "FAKE: deliver-pr",
+    // Its delivery frees the worker slot, so the send-back on phase 1's landing starts a fresh session at stage ship.
+    "FAKE: in build wait-file base",
+    "FAKE: in build commit shared.txt two",
+    "FAKE: in build commit two.txt two",
+    "FAKE: in build push",
+    `FAKE: in build pr ${api} acme/web base:@base`,
+    "FAKE: in build deliver-pr",
+    "FAKE: in build sleep 120000",
+    "FAKE: in ship wait-file again",
+    "FAKE: in ship push",
+    "FAKE: in ship deliver-pr",
     "FAKE: sleep 120000",
   ].join("\n");
 }
@@ -134,12 +136,16 @@ describe("stacked plans", () => {
       const event = query<{ payload: string }>(e, "SELECT payload FROM events WHERE kind = 'run.retargeted' AND task_id = ?1", two);
       expect(JSON.parse(event!.payload)).toMatchObject({ from: first.branch, to: "main", on: one });
 
-      // The send-back's steer names the merges; a plain merge of main would conflict, the named ones do not.
-      // The stage-start steer is written when the scheduler grants the stage again.
-      const sql = "SELECT body FROM messages WHERE run_id = ?1 AND body LIKE '%landed in main%' ORDER BY created_at DESC LIMIT 1";
-      await waitUntil(() => query(e, sql, retargeted.id) !== null, 30_000, "the send-back's steer");
-      const steer = query<{ body: string }>(e, sql, retargeted.id);
-      const steps = steer!.body.split("\n").filter((line) => line.startsWith("git "));
+      // The send-back names the merges; a plain merge of main would conflict, the named ones do not.
+      // It reaches the fresh session as its task file's note, written when the scheduler grants the stage again.
+      const taskFile = join(e.fleet.h.stateDir, "runs", retargeted.id, "task.md");
+      const note = () => {
+        const text = existsSync(taskFile) ? readFileSync(taskFile, "utf8") : "";
+        const at = text.indexOf("the task beneath you, landed in main");
+        return at < 0 ? null : text.slice(at, text.indexOf("deliver again.", at));
+      };
+      await waitUntil(() => note() !== null, 30_000, "the send-back in the fresh session's task file");
+      const steps = note()!.split("\n").filter((line) => line.startsWith("git "));
       expect(steps).toHaveLength(5);
       const worktree = retargeted.worktree_path;
       expect(git(worktree, ["fetch", "-q", "origin", "main"]).code).toBe(0);

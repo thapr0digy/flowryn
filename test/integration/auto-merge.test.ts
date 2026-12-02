@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { waitUntil } from "../helpers/harness.ts";
@@ -97,6 +97,18 @@ const verifyOnlyConfig = (steps: string[], extra = "") => `[projects.web]\nverif
 
 const prSteps = (e: ShipEnv, file = "a.txt") => [`FAKE: commit ${file} change`, "FAKE: push", `FAKE: pr ${e.github.apiUrl} acme/web`, "FAKE: deliver-pr"];
 
+/**
+ * A delivery frees the worker slot, so a send-back starts a fresh session at stage ship (docs/notes/2026-11-22-phase-free-the-rn.md):
+ * the build session opens and delivers the PR, and the fresh one runs only `after`.
+ */
+const sentBackSteps = (e: ShipEnv, after: string[]) => [...prSteps(e).map((s) => s.replace("FAKE: ", "FAKE: in build ")), "FAKE: in build sleep 120000", ...after.map((s) => s.replace("FAKE: ", "FAKE: in ship "))];
+
+/** The run's task file: a fresh session reads the send-back there, as its note. */
+function taskFile(e: ShipEnv, run: string): string {
+  const path = join(e.fleet.h.stateDir, "runs", run, "task.md");
+  return existsSync(path) ? readFileSync(path, "utf8") : "";
+}
+
 describe("yolo auto-merge", () => {
   test(
     "an opted-in yolo PR is verified and lands with channel yolo, by: auto, and no leader call",
@@ -179,11 +191,12 @@ describe("yolo auto-merge", () => {
     async () => {
       env = await makeShipEnv({ mode: "direct-PR", yolo: true, extraConfig: autoConfig(FAILING_UNTIL_FIXED) });
       const e = env;
-      const { task, run } = await ship(e, "Fails twice", [...prSteps(e), "FAKE: wait-file again", "FAKE: deliver-pr"]);
+      const { task, run } = await ship(e, "Fails twice", sentBackSteps(e, ["FAKE: wait-file again", "FAKE: deliver-pr"]));
       const [first] = await waitAuto(e, run, (rows) => rows[0]?.state === "sent_back", "the send-back", 60_000);
       expect(first).toMatchObject({ reason: "verify_failed" });
       await e.fleet.waitRun(run, (r) => r.state === "running" && r.stage === "ship" && r.stage_state === "active", "the ship stage to start again");
-      const steer = query<{ body: string }>(e, "SELECT body FROM messages WHERE run_id = ?1 ORDER BY created_at DESC LIMIT 1", run)[0]!.body;
+      await waitUntil(() => taskFile(e, run).includes("boom: fixed.txt is missing"), 30_000, "the failure in the fresh session's task file");
+      const steer = taskFile(e, run);
       expect(steer).toContain(`flowryn verify ${first!.verification_id} of your work at ${first!.head_sha.slice(0, 8)} failed`);
       expect(steer).toContain("exited 3");
       expect(steer).toContain("boom: fixed.txt is missing");
@@ -209,7 +222,7 @@ describe("yolo auto-merge", () => {
       const flag = join(dir, "go");
       env = await makeShipEnv({ mode: "direct-PR", yolo: true, extraConfig: autoConfig([`test -f ${flag} || { echo 'boom: not yet'; exit 3; }`]) });
       const e = env;
-      const { task, run } = await ship(e, "Held then verified", [...prSteps(e), "FAKE: wait-file again", "FAKE: deliver-pr"]);
+      const { task, run } = await ship(e, "Held then verified", sentBackSteps(e, ["FAKE: wait-file again", "FAKE: deliver-pr"]));
       await waitAuto(e, run, (rows) => rows[0]?.state === "sent_back", "the send-back", 60_000);
       await e.fleet.waitRun(run, (r) => r.state === "running" && r.stage === "ship" && r.stage_state === "active", "the ship stage to start again");
       writeFileSync(join(e.fleet.h.dataDir, task, "again"), "");
@@ -307,11 +320,12 @@ describe("auto-verify and the yolo default (docs/notes/2026-11-06-auto-verify-ev
     async () => {
       env = await makeShipEnv({ mode: "direct-PR", yolo: false, extraConfig: verifyOnlyConfig(FAILING_UNTIL_FIXED) });
       const e = env;
-      const { run } = await ship(e, "Fails its verify", prSteps(e));
+      const { run } = await ship(e, "Fails its verify", sentBackSteps(e, []));
       const [row] = await waitAuto(e, run, (rows) => rows[0]?.state === "sent_back", "the send-back", 60_000);
       expect(row).toMatchObject({ merge: 0, reason: "verify_failed" });
       await e.fleet.waitRun(run, (r) => r.state === "running" && r.stage === "ship" && r.stage_state === "active", "the ship stage to start again");
-      const steer = query<{ body: string }>(e, "SELECT body FROM messages WHERE run_id = ?1 ORDER BY created_at DESC LIMIT 1", run)[0]!.body;
+      await waitUntil(() => taskFile(e, run).includes("Auto-verify:"), 30_000, "the failure in the fresh session's task file");
+      const steer = taskFile(e, run);
       expect(steer).toContain("Auto-verify:");
       expect(steer).toContain("boom: fixed.txt is missing");
     },

@@ -446,11 +446,13 @@ describe("no-mistakes, local-only, decline and cleanup", () => {
       expect(declined.code).toBe(0);
       expect(e.fleet.run(run).state).toBe("running");
       const db = e.fleet.h.db();
-      const steer = db.query("SELECT body FROM messages WHERE run_id = ?1").get(run) as { body: string };
       const standing = db.query("SELECT COUNT(*) AS n FROM approvals WHERE task_id = ?1 AND consumed_at IS NULL").get(task) as { n: number };
       db.close();
-      expect(steer.body).toContain("Rename the flag.");
       expect(standing.n).toBe(0);
+      // The delivery freed the worker slot: your words reach a fresh session as its task file's note.
+      const taskFile = join(e.fleet.h.stateDir, "runs", run, "task.md");
+      await waitUntil(() => existsSync(taskFile) && readFileSync(taskFile, "utf8").includes("Rename the flag."), 15_000, "your words in the fresh session's task file");
+      expect(e.fleet.events(run)).toContain("run.fresh_worker");
     },
     { timeout: 60_000 },
   );

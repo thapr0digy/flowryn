@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { waitUntil } from "../helpers/harness.ts";
@@ -68,6 +68,12 @@ function steers(e: ShipEnv, run: string): string[] {
   }
 }
 
+/** The run's task file, as its latest session read it. */
+function taskFile(e: ShipEnv, run: string): string {
+  const path = join(e.fleet.h.stateDir, "runs", run, "task.md");
+  return existsSync(path) ? readFileSync(path, "utf8") : "";
+}
+
 function events(e: ShipEnv, kind: string): Record<string, unknown>[] {
   const db = e.fleet.h.db();
   try {
@@ -86,11 +92,14 @@ describe("nudge a ship whose PR conflicts", () => {
       env = await makeShipEnv({ mode: "direct-PR", extraConfig: "[upkeep]\nsync_primary = false" });
       const e = env;
       conflictingMergeOnOrigin(e.fleet.origin!);
-      const { run } = await e.fleet.dispatch(shipSteps(e.github.apiUrl, "FAKE: sleep 4000\nFAKE: deliver-pr\n"), { kind: "ship" });
+      // The build session delivers; the send-back's fresh session (launched at ship) delivers the same head again.
+      const build = ["commit fix.txt fixed", "push", `pr ${e.github.apiUrl} acme/web`, "deliver-pr", "sleep 120000"].map((s) => `FAKE: in build ${s}`);
+      const { run } = await e.fleet.dispatch(["Fix the login loop", ...build, "FAKE: in ship deliver-pr", "FAKE: sleep 120000"].join("\n"), { kind: "ship" });
       await waitUntil(() => openItems(e, "conflict_nudged").length === 1, 30_000, "the nudge");
       expect(openItems(e, "conflict_nudged")[0]).toBe("PR conflicts with main: Fix the login loop (web); sent back to merge origin/main and deliver again (nudge 1 of 3)");
-      await waitUntil(() => steers(e, run).some((s) => s.includes("conflicts with main")), 15_000, "the nudge's steer");
-      const nudge = steers(e, run).find((s) => s.includes("conflicts with main"))!;
+      // The delivery freed the worker slot: the nudge reaches a fresh session as its task file's note.
+      await waitUntil(() => taskFile(e, run).includes("conflicts with main"), 15_000, "the nudge in the fresh session's task file");
+      const nudge = taskFile(e, run);
       expect(nudge).toContain(`Your PR ${e.github.prUrl("acme/web", 1)} conflicts with main`);
       expect(nudge).toContain("git merge origin/main");
       expect(nudge).toContain("Never rebase or force-push.");
