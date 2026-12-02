@@ -218,7 +218,7 @@ function pushMode(s: LeaderSessionRow, now: number, away: boolean): PushMode | n
   return s.harness === "pi" ? "trigger" : "waiter";
 }
 
-/** What a push carries: one P0, a batch of the leader's action items (LEADER_WAKE_SQL), or a batch of worker questions. */
+/** What a push carries: one P0, a batch of the leader's action items (LEADER_WAKE_SQL) with any worker questions that wait, or a batch of worker questions alone. */
 export type PushKind = "p0" | "follow_up" | "questions";
 
 export interface Push {
@@ -251,8 +251,11 @@ export function wakesLastHour(db: Db, session: string, now: number): number {
  * (LEADER_ROUTE) is pushed: a P0 first, one at a time and at once; then the
  * leader's P1 action items as one batch, once the oldest has waited
  * action_batch_ms; then worker questions as one batch, once the oldest has
- * waited question_batch_ms (`dueAt` says when, so the waiter wakes then). An
- * item is pushed to a session once. There is no hourly cap: a session that
+ * waited question_batch_ms (`dueAt` says when, so the waiter wakes then).
+ * Whichever batch comes due first carries the other along, so what opens
+ * within about a minute wakes the leader once
+ * (docs/notes/2026-12-02-the-leader-wakes-xn.md). An item is pushed to a
+ * session once. There is no hourly cap: a session that
  * started wake_ceiling_per_hour turns in the last hour (typed rewakes
  * included) is woken no more until the hour drains (`ceiling`), the runaway
  * guard. A push that rides a running turn (Pi's continuation) is never held.
@@ -285,19 +288,35 @@ export function leaderPush(ctx: PushCtx, s: LeaderSessionRow, now: number): Push
     const started = wakesLastHour(ctx.db, s.session_id, now);
     if (started >= timing.wake_ceiling_per_hour) return { push: null, dueAt: null, ceiling: { started, limit: timing.wake_ceiling_per_hour } };
   }
-  return { push: ready.push, dueAt, ceiling: null };
+  if (ready.push.kind === "p0") return { push: ready.push, dueAt, ceiling: null };
+  // One wake for what arrived together: a due batch takes the other batch along, due or not, so nothing is left due later.
+  const together = [questions, follow].filter((b) => b !== null);
+  const push: Push = {
+    items: together.flatMap((b) => b.items),
+    mode,
+    kind: follow ? "follow_up" : "questions",
+    more: together.reduce((n, b) => n + b.more, 0),
+  };
+  return { push, dueAt: null, ceiling: null };
 }
 
 function pushTurn(s: LeaderSessionRow, mode: PushMode): number {
   return mode === "continuation" ? s.turn_no : s.turn_no + 1;
 }
 
-/** The text a push hands over: the P0 line; for a batch, the wake line (Claude's waiter) or every item's line. */
+function isQuestion(item: Pick<RankedItem, "kind">): boolean {
+  return QUESTION_KINDS.includes(item.kind as ItemKind);
+}
+
+/** The text a push hands over: the P0 line; for a batch, the wake line (Claude's waiter) or every item's line, questions first. */
 function pushText(push: Push, items: RankedItem[], harness: string, away: readonly string[]): string {
   const wakeLine = push.mode === "waiter" && harness === "claude";
   if (push.kind === "p0") return p0Line(items[0]!);
-  if (push.kind === "follow_up") return wakeLine ? followUpWakeLine(items) : followUpText(items, push.more);
-  return wakeLine ? questionWakeLine(items) : questionsText(items, push.more, away);
+  const questions = items.filter(isQuestion);
+  const actions = items.filter((i) => !isQuestion(i));
+  if (wakeLine) return actions.length > 0 ? followUpWakeLine(items) : questionWakeLine(questions);
+  const texts = [questions.length > 0 ? questionsText(questions, actions.length > 0 ? 0 : push.more, away) : "", actions.length > 0 ? followUpText(actions, push.more) : ""];
+  return texts.filter(Boolean).join("\n");
 }
 
 /** The items of these kinds a wake carried into `turn`, for that turn's prompt hook. */
@@ -523,14 +542,12 @@ export function prompt(ctx: HandlerCtx, input: LeaderHookInput, deadline: number
   if (isHolder(ctx.db, s.session_id)) {
     // Taken over mid-conversation: the full briefing first, then whatever it does not list.
     if (s.brief_pending === 1) lines.push(brief(ctx, s, turn, now).text);
-    // A question or follow-up wake's line names the items; the woken turn gets each one in full.
-    if (isQuestionWake(input.prompt)) {
-      const woken = wokenItems(ctx.db, s.session_id, turn, QUESTION_KINDS);
-      if (woken.length > 0) lines.push(questionsText(woken, 0, awayProjects(ctx.db, now, visibleTo(ctx, s))));
-    }
-    if (isFollowUpWake(input.prompt)) {
-      const woken = wokenItems(ctx.db, s.session_id, turn, FOLLOW_UP_KINDS);
-      if (woken.length > 0) lines.push(followUpText(woken));
+    // A question or follow-up wake's line names the items; the woken turn gets each one in full (one wake may carry both).
+    if (isQuestionWake(input.prompt) || isFollowUpWake(input.prompt)) {
+      const questions = wokenItems(ctx.db, s.session_id, turn, QUESTION_KINDS);
+      if (questions.length > 0) lines.push(questionsText(questions, 0, awayProjects(ctx.db, now, visibleTo(ctx, s))));
+      const actions = wokenItems(ctx.db, s.session_id, turn, FOLLOW_UP_KINDS);
+      if (actions.length > 0) lines.push(followUpText(actions));
     }
     if (!isWakePrompt(input.prompt) && !notice) lines.push(...awayLines(ctx, s, now));
     const digest = composeDigest(digestCandidates(ctx.db, s.session_id, now, ageMs(ctx), visibleTo(ctx, s)));
@@ -1153,7 +1170,7 @@ export function takeP0(ctx: HandlerCtx, outcome: WaitOutcome): HandlerResult {
   if (push.kind === "questions") appendEvent(ctx.db, { source: "hook", kind: "leader.questions_pushed", payload: { session: s.session_id, items: ids, path, turn }, ts: now });
   else if (push.kind === "follow_up") appendEvent(ctx.db, { source: "hook", kind: "leader.follow_ups_pushed", payload: { session: s.session_id, items: ids, path, turn }, ts: now });
   else appendEvent(ctx.db, { source: "hook", kind: "leader.p0_pushed", payload: { session: s.session_id, item: ids[0], path, turn }, ts: now });
-  return { data: { fire: { id: ids[0], items: ids, line: pushText(push, taken, s.harness, push.kind === "questions" ? awayProjects(ctx.db, now, visibleTo(ctx, s)) : []), mode: push.mode } } };
+  return { data: { fire: { id: ids[0], items: ids, line: pushText(push, taken, s.harness, taken.some(isQuestion) ? awayProjects(ctx.db, now, visibleTo(ctx, s)) : []), mode: push.mode } } };
 }
 
 /**

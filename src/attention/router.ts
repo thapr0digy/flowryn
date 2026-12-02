@@ -266,17 +266,24 @@ export function followUpWakeLine(items: Pick<RankedItem, "id" | "kind">[]): stri
   const passes = count("pass_requested");
   const ready = count("pr_ready");
   const held = count("auto_merge_held");
-  const other = items.length - acted - landed - passes - ready - held;
+  const ci = count("main_ci");
+  const phases = count("phase_started");
+  const questions = items.filter((i) => QUESTION_KINDS.includes(i.kind as ItemKind)).length;
+  const other = items.length - acted - landed - passes - ready - held - ci - phases - questions;
   const parts = [
     acted > 0 ? `the user acted outside this session (${acted})` : "",
     landed > 0 ? `${landed === 1 ? "a merge" : `${landed} merges`} landed` : "",
     passes > 0 ? `${passes === 1 ? "a review pass was" : `${passes} review passes were`} requested` : "",
     ready > 0 ? `${ready === 1 ? "a PR is" : `${ready} PRs are`} ready` : "",
     held > 0 ? `${held === 1 ? "an auto-merge is" : `${held} auto-merges are`} held` : "",
+    ci > 0 ? `${ci === 1 ? "a CI result" : `${ci} CI results`} on main` : "",
+    phases > 0 ? `${phases === 1 ? "a plan phase" : `${phases} plan phases`} started` : "",
+    questions > 0 ? `${questions === 1 ? "a question" : `${questions} questions`} for the user` : "",
     other > 0 ? `${other === 1 ? "an action item waits" : `${other} action items wait`}` : "",
   ].filter(Boolean);
-  // At most FOLLOW_UP_BATCH_MAX ids, so the line stays well under P0_LINE_MAX.
-  return `${head}${parts.join("; ")}. Details: flowryn fleet`;
+  // A batch and the questions riding with it: within P0_LINE_MAX, or the count alone (the woken turn lists each item).
+  const line = `${head}${parts.join("; ")}. Details: flowryn fleet`;
+  return line.length <= P0_LINE_MAX ? line : `${head}${items.length} items wait. Details: flowryn fleet`;
 }
 
 const REWAKE = "Flowryn wake [";

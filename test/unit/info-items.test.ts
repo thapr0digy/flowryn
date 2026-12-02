@@ -136,7 +136,7 @@ describe("presented info items close after the retention window", () => {
   test("within the window, or never presented, an info item stays", () => {
     const recent = open("auto_resumed", "recent", NOW - 2 * INFO_KEEP_MS);
     present(recent, NOW - INFO_KEEP_MS + 1);
-    const unseen = open("phase_started", "unseen", NOW - 5 * INFO_KEEP_MS);
+    const unseen = open("review_recap", "unseen", NOW - 5 * INFO_KEEP_MS);
     expect(closeSeenInfoItems(db, NOW)).toEqual([]);
     expect(state(recent).state).toBe("presented");
     expect(state(unseen).state).toBe("open");

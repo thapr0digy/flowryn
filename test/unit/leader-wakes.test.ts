@@ -125,14 +125,17 @@ describe("leader follow-ups: your own actions wake the leader", () => {
     expect(first).not.toBe(second);
   });
 
-  test("assumption: a landing the leader's own merge proved opens nothing; any other proof opens one landed item", () => {
+  test("assumption: a landing the leader's own merge proved opens nothing; any other proof, the daemon's included, opens one landed item", () => {
     seedRun(h, "t-r1", "r1");
     seedRun(h, "t-r2", "r2");
+    seedRun(h, "t-r3", "r3");
     tx(db, () => db.query("UPDATE runs SET state = 'merging'").run());
     tx(db, () => landRun(db, getRunWithPolicy(db, "r1")!, { mergeSha: "a".repeat(40), how: "merge", by: "leader" }, clock));
     tx(db, () => landRun(db, getRunWithPolicy(db, "r2")!, { mergeSha: "b".repeat(40), how: "merged_elsewhere", by: "other" }, clock));
-    const landed = db.query("SELECT run_id, line FROM items WHERE kind = 'landed'").all() as { run_id: string; line: string }[];
-    expect(landed.map((r) => r.run_id)).toEqual(["r2"]);
+    // The landing queue or a yolo auto-merge: no leader turn saw it, so it wakes the leader (docs/notes/2026-12-02-the-leader-wakes-xn.md).
+    tx(db, () => landRun(db, getRunWithPolicy(db, "r3")!, { mergeSha: "c".repeat(40), how: "merge", by: "auto" }, clock));
+    const landed = db.query("SELECT run_id, line FROM items WHERE kind = 'landed' ORDER BY rowid").all() as { run_id: string; line: string }[];
+    expect(landed.map((r) => r.run_id)).toEqual(["r2", "r3"]);
     expect(landed[0]!.line).toContain("at bbbbbbbb");
   });
 });
@@ -466,5 +469,126 @@ describe("rewake: a leader whose waiter is gone", () => {
   test("[leader] waiter_grace_ms is a setting, default 30 s", () => {
     expect(DEFAULT_LEADER_TIMING.waiter_grace_ms).toBe(30_000);
     expect(leaderTiming(parseConfig("[leader]\nwaiter_grace_ms = 5000\n", h.home)).waiter_grace_ms).toBe(5_000);
+  });
+});
+
+/**
+ * The routine wakes (docs/notes/2026-12-02-the-leader-wakes-xn.md): every
+ * event the leader's loop polled for opens an item that wakes it, events
+ * within about a minute share one wake, and a quiet fleet never wakes it, so
+ * the loop's own timer is only a 2-3 hour heartbeat.
+ */
+describe("routine wakes: what the loop polled for wakes the leader instead", () => {
+  const EVENTS = [
+    ["a branch ready to merge", "pr_ready"],
+    ["a landing", "landed"],
+    ["a landing's push held", "landing_push_held"],
+    ["a CI result on main", "main_ci"],
+    ["a gate or design review opening", "gate_ready"],
+    ["a worker question", "worker_question"],
+    ["an item for the leader", "worker_report"],
+    ["a plan phase starting", "phase_started"],
+  ] as const;
+
+  for (const [event, kind] of EVENTS) {
+    test(`${event} (${kind}) drives exactly one rewake`, async () => {
+      holder();
+      const id = open(kind, event, { at: clock });
+      const runtime = new StubRuntime();
+      const r = rewaker(runtime);
+      // Inside its batch window nothing is typed: more may come.
+      await ticks(r, 3);
+      expect(runtime.typed).toEqual([]);
+      clock += DEFAULT_LEADER_TIMING.action_batch_ms;
+      await ticks(r, 2);
+      expect(runtime.typed).toEqual([{ pane: "p1", line: rewakeLine([id]) }]);
+      clock += GRACE * 10;
+      await ticks(r, 5);
+      expect(runtime.typed).toHaveLength(1);
+    });
+  }
+
+  test("assumption: events within about a minute, questions and action items alike, coalesce into one rewake", async () => {
+    const s = holder();
+    const runtime = new StubRuntime();
+    const r = rewaker(runtime);
+    const start = clock;
+    const ids: Record<string, string> = {};
+    for (const [event, kind] of EVENTS) {
+      ids[kind] = open(kind, event, { at: clock });
+      await ticks(r, 2);
+      clock += 8_000;
+    }
+    // The question came due 30 s after it opened, at start + 70 s; the first action item at start + 60 s.
+    expect(clock).toBe(start + 64_000);
+    await ticks(r, 2);
+    expect(runtime.typed).toHaveLength(1);
+    const pushed = leaderPush(pushCtx(), getSession(db, s.session_id)!, clock).push!;
+    // One push: the question first, then the oldest action items; the rest ride the woken turn.
+    expect(pushed.items[0]!.id).toBe(ids.worker_question!);
+    expect(pushed.items.map((i) => i.id).slice(1)).toEqual([ids.pr_ready!, ids.landed!, ids.landing_push_held!, ids.main_ci!]);
+    expect(pushed.more).toBe(3);
+    expect(runtime.typed[0]!.line).toBe(rewakeLine(pushed.items.map((i) => i.id)));
+    clock += GRACE * 10;
+    await ticks(r, 5);
+    expect(runtime.typed).toHaveLength(1);
+  });
+
+  test("the waiter path: a due question batch takes the action items along, so one wake carries both", () => {
+    const s = holder();
+    const action = open("landed", "Landed: t1", { at: clock - 10_000 });
+    const question = open("worker_question", "t2 asks", { at: clock - DEFAULT_LEADER_TIMING.question_batch_ms });
+    const { push, dueAt } = leaderPush(pushCtx(), s, clock);
+    expect(push).toMatchObject({ kind: "follow_up", mode: "waiter", more: 0 });
+    expect(push!.items.map((i) => i.id)).toEqual([question, action]);
+    expect(dueAt).toBeNull();
+    expect(followUpWakeLine(push!.items)).toBe(`Flowryn follow-up [${question},${action}]: a merge landed; a question for the user. Details: flowryn fleet`);
+    // Before either batch is due, nothing goes, and the waiter is told when.
+    const fresh = holder();
+    tx(db, () => db.query("UPDATE items SET state = 'resolved'").run());
+    open("main_ci", "CI on web main", { at: clock });
+    expect(leaderPush(pushCtx(), fresh, clock)).toEqual({ push: null, dueAt: clock + DEFAULT_LEADER_TIMING.action_batch_ms, ceiling: null });
+  });
+
+  test("the wake line names CI results and phase starts, and stays within one P0 line for a full coalesced batch", () => {
+    expect(followUpWakeLine([{ id: "i1", kind: "main_ci" }, { id: "i2", kind: "phase_started" }])).toBe("Flowryn follow-up [i1,i2]: a CI result on main; a plan phase started. Details: flowryn fleet");
+    const kinds = ["user_acted", "landed", "pass_requested", "pr_ready", "auto_merge_held", "main_ci", "phase_started", "worker_question_blocking"] as const;
+    const line = followUpWakeLine(kinds.map((kind, n) => ({ id: `i${1000 + n}`, kind })));
+    expect(line.length).toBeLessThanOrEqual(P0_LINE_MAX);
+    expect(isFollowUpWake(line)).toBe(true);
+  });
+
+  test("the runaway ceiling still holds: past [leader] wake_ceiling_per_hour, a routine event types nothing and opens the runaway P0", async () => {
+    holder();
+    const attention = inertAttention({ timing: () => ({ ...DEFAULT_LEADER_TIMING, waiter_grace_ms: GRACE, wake_ceiling_per_hour: 1 }) });
+    const runtime = new StubRuntime();
+    const r = rewaker(runtime, { attention });
+    open("landed", "Landed: t1");
+    await ticks(r, 2);
+    expect(runtime.typed).toHaveLength(1);
+    // The leader answered; then CI on main and a phase start arrive within the hour.
+    tx(db, () => db.query("UPDATE leader_sessions SET last_event_at = ?1").run(clock + 1));
+    tx(db, () => db.query("UPDATE items SET state = 'resolved'").run());
+    open("main_ci", "CI on web main: red");
+    open("phase_started", "Phase 2 started");
+    clock += GRACE * 2;
+    await ticks(r, 4);
+    expect(runtime.typed).toHaveLength(1);
+    expect(db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'leader_wake_runaway' AND state = 'open'").get()).toEqual({ n: 1 });
+  });
+
+  test("a quiet fleet never wakes the leader: three hours of ticks type nothing, so only the loop's heartbeat wakes it", async () => {
+    const s = holder();
+    // Informational items only: nothing for the leader to act on.
+    for (const kind of ["progress", "auto_resumed", "yolo_merged", "steer_acked"] as const) open(kind, kind, { at: clock - 3_600_000 });
+    const runtime = new StubRuntime();
+    const r = rewaker(runtime);
+    const end = clock + 3 * 3_600_000;
+    for (; clock < end; clock += 60_000) {
+      await r.tick();
+      expect(leaderPush(pushCtx(), getSession(db, s.session_id)!, clock)).toEqual({ push: null, dueAt: null, ceiling: null });
+    }
+    expect(runtime.typed).toEqual([]);
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind LIKE 'leader.rewake%'").get()).toEqual({ n: 0 });
   });
 });

@@ -506,7 +506,7 @@ describe("the controller, without GitHub", () => {
     expect(getAutoMerge(f.db, row.id)).toMatchObject({ state: "held", reason: "verify_error" });
   });
 
-  test("restart: a row merging across a restart ends merged when the watcher proves its merge, landed by: auto with no landed wake", async () => {
+  test("restart: a row merging across a restart ends merged when the watcher proves its merge, landed by: auto, and its landed item wakes the leader", async () => {
     const f = fixture();
     const cfg = config(OPTED_IN);
     const row = tx(f.db, () => startAutoMerge(f.db, cfg, f.run(), f.delivery, 5_000))!;
@@ -523,7 +523,8 @@ describe("the controller, without GitHub", () => {
     tx(f.db, () => recordMergeResult(f.db, f.run(), "mg1", { state: "merged", sha: "m".repeat(40), detail: "the watcher read the PR merged" }, 7_000));
     await auto.pass();
     expect(getAutoMerge(f.db, row.id)?.state).toBe("merged");
-    expect(f.db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'landed'").get()).toEqual({ n: 0 });
+    // A daemon landing wakes the leader to report it, as any landing but its own does (docs/notes/2026-12-02-the-leader-wakes-xn.md).
+    expect(f.db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'landed'").get()).toEqual({ n: 1 });
     expect(f.db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'yolo_merged'").get()).toEqual({ n: 1 });
     const landed = f.db.query("SELECT payload FROM events WHERE kind = 'run.landed'").get() as { payload: string };
     expect(JSON.parse(landed.payload)).toMatchObject({ by: "auto" });
