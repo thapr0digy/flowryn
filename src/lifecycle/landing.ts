@@ -44,10 +44,11 @@ const SETTLED_BY_LANDING = ["user_acted", "pr_ready", "sensitive_action_waiting"
 
 /**
  * Who proved a landing: the leader's own merge call (its reply says it
- * landed), the daemon's yolo auto-merge (src/verify/auto-merge.ts: no leader
- * turn; its yolo_merged item records it), or anything else (your merge, the
- * delivery watcher's later proof, a merge on GitHub), which opens a landed
- * item so the leader reports it.
+ * landed), the daemon (its yolo auto-merge or landing queue, src/verify/), or
+ * anything else (your merge, the delivery watcher's later proof, a merge on
+ * GitHub). Every landing but the leader's own opens a landed item, so an idle
+ * leader wakes to report it instead of polling for it
+ * (docs/notes/2026-12-02-the-leader-wakes-xn.md).
  */
 export type LandedBy = "leader" | "auto" | "other";
 
@@ -74,7 +75,7 @@ export function landRun(db: Db, run: RunWithPolicy, proof: LandingProof, now: nu
   // Nothing is left for the worker: its slot goes too, and the scheduler retires it once idle, cleanup or not.
   releaseLeases(db, run.id, run.task_id, { keepWorker: false }, FREED_AT_LANDING, now);
   const event = appendEvent(db, { source: proof.how === "merge" ? "daemon" : "github", kind: "run.landed", runId: run.id, taskId: run.task_id, payload: { merge_sha: proof.mergeSha, how: proof.how, merge: proof.mergeId ?? null, by: proof.by }, ts: now });
-  if (proof.by === "other") openItem(db, { kind: "landed", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: landedLine(db, run, proof.mergeSha), now });
+  if (proof.by !== "leader") openItem(db, { kind: "landed", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: landedLine(db, run, proof.mergeSha), now });
   run.state = "landed";
 }
 

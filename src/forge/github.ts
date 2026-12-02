@@ -278,12 +278,14 @@ export class GitHubForge implements Forge {
 
   async checks(repo: RepoRef, sha: string): Promise<ChecksSummary> {
     const checks: Check[] = [];
+    let headSha = "";
     const base = `/repos/${enc(repo.owner)}/${enc(repo.repo)}/commits/${enc(sha)}`;
     for (let page = 1; page <= MAX_PAGES; page++) {
       const { body } = await this.request("GET", `${base}/check-runs?per_page=${PER_PAGE}&page=${page}`);
       const runs = (body as { check_runs?: unknown; total_count?: unknown } | null)?.check_runs;
       if (!Array.isArray(runs)) throw new ForgeError("protocol", "check runs answer has no check_runs list");
-      for (const run of runs as { id?: unknown; name?: unknown; status?: unknown; conclusion?: unknown; app?: { slug?: unknown } | null; output?: { annotations_count?: unknown } | null }[]) {
+      for (const run of runs as { id?: unknown; name?: unknown; status?: unknown; conclusion?: unknown; head_sha?: unknown; app?: { slug?: unknown } | null; output?: { annotations_count?: unknown } | null }[]) {
+        headSha ||= str(run.head_sha);
         const check: Check = { name: str(run.name) || "check", state: checkRunState(run), detail: str(run.conclusion) || str(run.status) };
         if (typeof run.id === "number") check.id = run.id;
         if (typeof run.app?.slug === "string") check.app = run.app.slug;
@@ -300,7 +302,8 @@ export class GitHubForge implements Forge {
         checks.push({ name: str(status.context) || "status", state: statusState(status.state), detail: str(status.state) });
       }
     }
-    return summarize(checks);
+    headSha ||= str((body as { sha?: unknown } | null)?.sha);
+    return headSha ? { ...summarize(checks), headSha } : summarize(checks);
   }
 
   async annotations(repo: RepoRef, checkRunId: number): Promise<Annotation[]> {
