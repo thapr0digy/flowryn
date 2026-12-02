@@ -123,7 +123,7 @@ export function capacityView(ctx: CapacityFacts, lens: ScopeLens): CapacityView 
   const queued = queuedRequests(ctx.db);
   if (queued.length > 0) data.verify_queue = queued.map((r) => ({ request: r.id, pr: r.pr_url, task: r.task_id ?? "-", waited: age(ctx.now, r.requested_at), why: waitingOn(ctx.db, r, cfg.pools, ctx.now) }));
   if (waiting.length > MAX_WAITING_ROWS) data.more = `${waiting.length - MAX_WAITING_ROWS} more waiting`;
-  const hints = waiting.length > 0 ? ["flowryn show <task>"] : [`every run holds a ${WORKER_POOL} slot while its worker lives`];
+  const hints = waiting.length > 0 ? ["flowryn show <task>"] : [`a run holds a ${WORKER_POOL} slot while its worker has work; one that waits on a merge or a hold frees it`];
   const held = [...new Set([...pauses.keys(), ...[...quotas].filter(([a]) => quotaHolds(ctx.db, a)).map(([a]) => a)])];
   return { data, hints: [...held.map(resumeCommand), ...hints] };
 }

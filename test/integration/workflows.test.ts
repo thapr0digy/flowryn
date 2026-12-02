@@ -384,6 +384,8 @@ describe("capacity is the contract for a delivery", () => {
       writeFileSync(join(f.h.dataDir, task, "go"), "");
       await f.waitRun(run, (r) => r.state === "ready" && r.stage === "ship" && r.stage_state === "done", "the delivery");
       expect(one<{ released_by: string }>(f, "SELECT released_by FROM pool_leases WHERE run_id = ?1 AND pool = 'validation'", run)!.released_by).toBe("stage ship delivered");
+      // A PR delivery waits on a merge: its worker slot is free too (docs/notes/2026-11-22-phase-free-the-rn.md).
+      expect(one<{ released_by: string }>(f, "SELECT released_by FROM pool_leases WHERE run_id = ?1 AND pool = 'worker' ORDER BY id DESC LIMIT 1", run)!.released_by).toBe("delivered to the landing line");
       expect(rows(f, "SELECT 1 FROM items WHERE kind = 'validation_outside_cap' AND run_id = ?1", run)).toEqual([]);
     },
     { timeout: 90_000 },

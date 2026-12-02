@@ -20,7 +20,7 @@ import { reportLink } from "./launcher.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
 import { failOperation, openOperation } from "./operations.ts";
 import { getRunWithPolicy, isTerminal, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
-import { releaseLeases } from "../sched/pools.ts";
+import { FREED_AT_LANDING, releaseLeases } from "../sched/pools.ts";
 import { closeMergeGate } from "./stages.ts";
 import { dismissRunQuestions } from "./gate-questions.ts";
 import { failedReleases, projectRelease, runRelease } from "./release.ts";
@@ -71,7 +71,8 @@ export function landRun(db: Db, run: RunWithPolicy, proof: LandingProof, now: nu
   resolveRunItems(db, run.id, [...SETTLED_BY_LANDING], `run.landed ${proof.mergeSha.slice(0, 8)}`, now);
   const merge = proof.mergeId ? (db.query("SELECT approval_id FROM merges WHERE id = ?1").get(proof.mergeId) as { approval_id: string } | null) : null;
   closeMergeGate(db, run, { passed: true, approvalId: merge?.approval_id ?? null }, now);
-  releaseLeases(db, run.id, run.task_id, { keepWorker: true }, "run.landed", now);
+  // Nothing is left for the worker: its slot goes too, and the scheduler retires it once idle, cleanup or not.
+  releaseLeases(db, run.id, run.task_id, { keepWorker: false }, FREED_AT_LANDING, now);
   const event = appendEvent(db, { source: proof.how === "merge" ? "daemon" : "github", kind: "run.landed", runId: run.id, taskId: run.task_id, payload: { merge_sha: proof.mergeSha, how: proof.how, merge: proof.mergeId ?? null, by: proof.by }, ts: now });
   if (proof.by === "other") openItem(db, { kind: "landed", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: landedLine(db, run, proof.mergeSha), now });
   run.state = "landed";
@@ -166,7 +167,7 @@ export function landScout(db: Db, run: RunWithPolicy, report: string, now: numbe
   if (run.state === "landed" || isTerminal(run.state)) return;
   db.query("UPDATE runs SET state = 'landed', updated_at = ?2 WHERE id = ?1").run(run.id, now);
   resolveRunItems(db, run.id, ["worker_idle", "steer_unacked", "prompt_repeat", "worker_report"], "run.landed report", now);
-  releaseLeases(db, run.id, run.task_id, { keepWorker: true }, "run.landed", now);
+  releaseLeases(db, run.id, run.task_id, { keepWorker: false }, FREED_AT_LANDING, now);
   appendEvent(db, { source: "daemon", kind: "run.landed", runId: run.id, taskId: run.task_id, payload: { how: "report", report }, ts: now });
   run.state = "landed";
 }

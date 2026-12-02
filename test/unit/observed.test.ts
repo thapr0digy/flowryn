@@ -11,6 +11,7 @@ import { cancelRun, getRun, setLiveness, type RunRow } from "../../src/lifecycle
 import type { SteerBus } from "../../src/lifecycle/steers.ts";
 import { contractRevision } from "../../src/contracts/revision.ts";
 import { Reconciler } from "../../src/reconcile/reconciler.ts";
+import { FREED_WHILE_HELD } from "../../src/sched/pools.ts";
 import { HerdrError } from "../../src/runtime/herdr/client.ts";
 import type { HerdrRuntime, PaneProcesses } from "../../src/runtime/herdr/runtime.ts";
 
@@ -363,6 +364,19 @@ describe("the automatic resume racing newer truth", () => {
 
     expect(getRun(db, "r1")!.liveness).toBe("starting");
     expect(staleEvents(db).map((e) => e.transition)).toEqual(["exited_after_delivery"]);
+  });
+
+  test("a held run's worker retired on its freed slot is read dead with no resume and no failure: the release relaunches it", async () => {
+    const db = runDb();
+    db.query("UPDATE runs SET held_at = ?1, held_reason = 'wait' WHERE id = 'r1'").run(Date.now());
+    db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at, released_at, released_by) VALUES ('worker', 'r1', 'investigate', 0, 1, ?1)").run(FREED_WHILE_HELD);
+    const launches: string[] = [];
+    const reconciler = reconcilerFor(db, { processes: husk, ps: () => Promise.resolve("") }, launches);
+    expect(await reconciler.reconcileRun(getRun(db, "r1")!, "steady")).toBe("dead");
+
+    expect(launches).toEqual([]);
+    expect(getRun(db, "r1")!).toMatchObject({ liveness: "dead", resume_count: 0 });
+    expect(db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'failure_needs_you'").get()).toEqual({ n: 0 });
   });
 
   test("with nothing newer, the same observation still claims the one resume", async () => {

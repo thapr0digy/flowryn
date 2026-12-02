@@ -24,7 +24,7 @@ import type { GitRunner } from "../policy/landed.ts";
 import { noteHerdrUp } from "./herdr-health.ts";
 import { applyDocker, listLabelled } from "./docker.ts";
 import { checkInvariant } from "./invariant.ts";
-import { releaseLeases } from "../sched/pools.ts";
+import { releaseLeases, workerFreedWhileHeld } from "../sched/pools.ts";
 import type { HarnessId } from "../harness/types.ts";
 import type { HarnessCheck } from "../lifecycle/harness-gate.ts";
 import { closeDismissedPromptExplanations, explain } from "../attention/explanations.ts";
@@ -565,13 +565,16 @@ export class Reconciler {
   private async handleDeath(run: RunRow, panes: PaneProcesses | null, noResume: string | null = null): Promise<"dead" | "resumed" | "stale"> {
     const { db, now } = this.deps;
     const husk = panes !== null && panes.foregroundGroup === panes.shellPid;
-    const resumeDue = noResume === null && !WORK_DONE.includes(run.state) && run.resume_count === 0 && run.agent_session !== null;
+    // A held run's idle worker was retired on its freed slot: `flowryn release` resumes it through a grant.
+    const retiredWhileHeld = run.held_at !== null && workerFreedWhileHeld(db, run.id);
+    const exitedWaiting = WORK_DONE.includes(run.state) || retiredWhileHeld;
+    const resumeDue = noResume === null && !exitedWaiting && run.resume_count === 0 && run.agent_session !== null;
     const gate = resumeDue ? await this.harnessCheck(run.harness) : null;
     if (gate && gate.state !== "verified") return this.deferResume(run, gate, husk);
     const t = now();
-    if (WORK_DONE.includes(run.state)) {
+    if (exitedWaiting) {
       const exited = observedTransition(db, run, "exited_after_delivery", "reconciler", t, () => {
-        setLiveness(db, run, "dead", "reconciler", { reason: "the worker exited after delivering", husk }, t);
+        setLiveness(db, run, "dead", "reconciler", { reason: retiredWhileHeld ? "the worker was retired while held" : "the worker exited after delivering", husk }, t);
         resolveRunItems(db, run.id, ["blocked_prompt", "safeguard_held"], "run.died", t);
         // Its pane holds no live worker any more; a declined delivery resumes it through the scheduler.
         return releaseLeases(db, run.id, run.task_id, { keepWorker: false }, "the worker exited", t);

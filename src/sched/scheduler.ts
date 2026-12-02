@@ -23,7 +23,7 @@ import { activateStage, neededPools, positionOf, projectLimit, type StagePos } f
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
 import { checkHost, type HostReadingAt, type HostVerdict } from "./host.ts";
-import { FREED_AT_DELIVERY, fullPools, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
+import { freeHeldWorkers, fullPools, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
 import { moveLegacyCapacity } from "./legacy.ts";
@@ -238,13 +238,15 @@ export class Scheduler {
   }
 
   /**
-   * A batch project's delivery freed its worker's slot (docs/notes/2026-11-22-phase-free-the-rn.md):
-   * once the reconciler judges that worker idle, it exits by its recorded identity, so no worker runs
-   * without a slot. A send-back then starts a fresh one through a grant. A refused exit waits out the
-   * same backoff as a refused replacement, and is tried again.
+   * A worker that only waits on a human or another system runs on no slot (docs/notes/2026-11-22-phase-free-the-rn.md):
+   * a delivery or a landing freed it, or here, a held run's idle worker gives it back. Once the reconciler judges that
+   * worker idle, it exits by its recorded identity, so no worker runs without a slot. A send-back or `flowryn release`
+   * then gets one through a grant. A refused exit waits out the same backoff as a refused replacement, and is tried again.
    */
   private async retireFreedWorkers(): Promise<void> {
     const { db, now } = this.deps;
+    const held = tx(db, () => freeHeldWorkers(db, now()));
+    if (held.length > 0) this.deps.log(`sched: freed the worker slot of held ${held.join(", ")}`);
     for (const { id } of workersToRetire(db)) {
       // Read again: an earlier exit was awaited, and a steer or a send-back since then keeps this worker.
       const candidate = workersToRetire(db, id)[0];
@@ -252,12 +254,12 @@ export class Scheduler {
       const exited = await this.verifiedExit(candidate.id);
       if (!exited.ok) {
         const attempts = this.backOff(candidate.id);
-        this.deps.log(`sched: the delivered worker of ${candidate.id} did not exit (${exited.detail ?? "unverified"}; attempt ${attempts})`);
+        this.deps.log(`sched: the idle worker of ${candidate.id}, its slot freed (${candidate.reason}), did not exit (${exited.detail ?? "unverified"}; attempt ${attempts})`);
         continue;
       }
       this.exitRefusals.delete(candidate.id);
       tx(db, () =>
-        appendEvent(db, { source: "daemon", kind: "run.worker_retired", runId: candidate.id, taskId: candidate.task_id, payload: { pid: candidate.proc_pid, reason: FREED_AT_DELIVERY, detail: exited.detail ?? null }, ts: now() }),
+        appendEvent(db, { source: "daemon", kind: "run.worker_retired", runId: candidate.id, taskId: candidate.task_id, payload: { pid: candidate.proc_pid, reason: candidate.reason, detail: exited.detail ?? null }, ts: now() }),
       );
     }
   }

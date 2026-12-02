@@ -4,6 +4,7 @@ import { resolveRunItems, type ItemKind } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { HUMAN_CHANNELS, type Channel } from "../policy/approvals.ts";
+import { workerFreedWhileHeld } from "../sched/pools.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { findRun, isTerminal, type RunRow } from "./runs.ts";
 import { createSteer } from "./steers.ts";
@@ -16,7 +17,10 @@ import { createSteer } from "./steers.ts";
  * review gates or starts its merge, the scheduler grants it no stage, and no
  * plan phase it blocks starts.
  * `flowryn release` lifts it and steers the worker with the leader's
- * instruction. Leases, worktree and capacity are untouched.
+ * instruction. Once the held worker is idle, the scheduler frees its slots
+ * and retires it (src/sched/pools.ts freeHeldWorkers); the release then asks
+ * for them again through a grant, which relaunches the worker's session. The
+ * worktree is untouched.
  */
 
 /** The wait the turn-end guard and idle nudges read for a held run. */
@@ -90,9 +94,15 @@ export function releaseRun(db: Db, run: RunRow, instructionText: string, by: str
   if (!isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is not held`, `flowryn show ${run.task_id}`);
   const instruction = sanitizeBlock(instructionText).trim();
   if (instruction.length === 0) throw new FlowrynError("bad_args", "the instruction for the worker goes in --body-file -");
-  db.query("UPDATE runs SET held_at = NULL, held_reason = NULL, waiting_since = CASE WHEN waiting_since IS NULL THEN NULL ELSE ?2 END, updated_at = ?2 WHERE id = ?1").run(run.id, now);
+  // A worker retired on a slot freed while held comes back only through the scheduler's grant: a relaunch exits it if it
+  // still lives, and resumes its session either way.
+  const regrant = !isTerminal(run.state) && workerFreedWhileHeld(db, run.id);
+  db.query(
+    `UPDATE runs SET held_at = NULL, held_reason = NULL, pending_launch = CASE WHEN ?3 = 1 THEN 'relaunch' ELSE pending_launch END,
+       waiting_since = CASE WHEN ?3 = 1 THEN ?2 WHEN waiting_since IS NULL THEN NULL ELSE ?2 END, updated_at = ?2 WHERE id = ?1`,
+  ).run(run.id, now, regrant ? 1 : 0);
   const steer = isTerminal(run.state) ? null : createSteer(db, run, releaseSteer(instruction), now, null, false, false, by, "release").id;
-  appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length }, ts: now });
+  appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length, ...(regrant ? { launch: "relaunch" } : {}) }, ts: now });
   return { steer };
 }
 

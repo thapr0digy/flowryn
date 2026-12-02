@@ -553,6 +553,9 @@ const deliver: VerbSpec = {
       const steered = outcome.ship.kind === "pr" ? steerStackedOnRedelivery(ctx.db, run.task_id, previous?.head ?? null, outcome.ship.pr.headSha, run.branch, now) : [];
       if (steered.length > 0) data.stacked_steered = steered.join(" ");
       if (run.stage_state !== "done") recordStageDelivered(ctx.db, run, finished, now, handoff);
+      // The worker waits on a merge from here, on any landing mode: its slot is free, the scheduler retires the idle
+      // worker, and a send-back starts a fresh one (docs/notes/2026-11-22-phase-free-the-rn.md).
+      releaseLeases(ctx.db, run.id, run.task_id, { keepWorker: false }, FREED_AT_DELIVERY, now);
       const ship = outcome.ship;
       // A queue project's delivery waits its turn in the landing queue (src/verify/landing-queue.ts), which merges it.
       // A PR's verify starts now all the same, so a failure goes back to the worker before its turn comes; a local
@@ -562,9 +565,7 @@ const deliver: VerbSpec = {
         // The watcher's pass kicks the auto-merger, whose pass takes it into the line.
         ctx.delivery.watch(run.id);
         // A batch project's branch gets its light check, then lands in a batch (src/verify/landing-batch.ts).
-        // Its worker slot is free from here: the scheduler retires the idle worker, and a send-back starts a fresh one.
         const landing = landingBatched(ctx.config(), run.project_id, run.delivery_mode) ? "batch" : "queue";
-        if (landing === "batch") releaseLeases(ctx.db, run.id, run.task_id, { keepWorker: false }, FREED_AT_DELIVERY, now);
         return { data: { ...data, landing, ...(verify ? { auto_verify: verify.id } : {}) }, hints: ["end your turn"] };
       }
       // A yolo delivery on a project that auto-merges is verified and merged by the daemon; any other is verified by it (src/verify/auto-merge.ts).
