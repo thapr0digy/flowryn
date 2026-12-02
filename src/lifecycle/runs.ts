@@ -218,29 +218,21 @@ export function cancelRun(db: Db, run: RunRow, reason: string, source: EventSour
 /**
  * The run's model and effort as its last launch used them (dispatch's lookup before the first),
  * each with where it came from: the newest dispatch, overflow or launch event that recorded it.
+ * `subagents`: the model a Claude launch gave the worker's subagents ([workers.claude] subagent_model,
+ * docs/notes/2026-12-02-cheaper-models-where-5y.md); absent before one, on Pi, or from a launch before the key.
  */
-export function modelView(db: Db, run: Pick<RunRow, "id" | "model" | "effort">): { model: string; effort: string } {
+export function modelView(db: Db, run: Pick<RunRow, "id" | "model" | "effort">): { model: string; effort: string; subagents?: string } {
   const row = db
     .query(
-      `SELECT json_extract(payload, '$.model_source') AS model_source, json_extract(payload, '$.effort_source') AS effort_source FROM events
+      `SELECT json_extract(payload, '$.model_source') AS model_source, json_extract(payload, '$.effort_source') AS effort_source,
+         json_extract(payload, '$.subagent_model') AS subagent_model FROM events
        WHERE run_id = ?1 AND kind IN ('run.dispatched', 'run.launched', 'sched.overflow') AND json_extract(payload, '$.model_source') IS NOT NULL
        ORDER BY seq DESC LIMIT 1`,
     )
-    .get(run.id) as { model_source: string; effort_source: string } | null;
-  return { model: choiceLine(run.model, row?.model_source ?? "recorded"), effort: choiceLine(run.effort, row?.effort_source ?? "recorded") };
-}
-
-/**
- * The model the worker's last launch gave its subagents ([workers.claude] subagent_model,
- * docs/notes/2026-12-02-cheaper-models-where-5y.md), from its run.launched event; null before a
- * Claude launch recorded one (a Pi run, a run not launched yet, or one launched before the key).
- */
-export function subagentModelOf(db: Db, runId: string): string | null {
-  const row = db
-    .query(
-      `SELECT json_extract(payload, '$.subagent_model') AS model FROM events
-       WHERE run_id = ?1 AND kind = 'run.launched' ORDER BY seq DESC LIMIT 1`,
-    )
-    .get(runId) as { model: string | null } | null;
-  return row?.model ?? null;
+    .get(run.id) as { model_source: string; effort_source: string; subagent_model: string | null } | null;
+  return {
+    model: choiceLine(run.model, row?.model_source ?? "recorded"),
+    effort: choiceLine(run.effort, row?.effort_source ?? "recorded"),
+    ...(row?.subagent_model ? { subagents: `${row.subagent_model} ([workers.claude] subagent_model)` } : {}),
+  };
 }

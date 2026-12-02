@@ -18,7 +18,7 @@ Every Claude worker's settings file (`<state>/runs/<run>/claude-settings.json`, 
 - **Not forced.** Flowryn never sets `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`. An agent that sets its own model keeps it: Explore stays on Haiku, and a plugin agent pinned to Opus stays on Opus. A worker can still pass `model` on its Agent call.
 - **One key, not per account or workflow.** Subagents do the same kind of work for every run. A run that needs a different model sets `inherit`.
 - **Claude only.** Pi has no subagents, so a Pi launch writes nothing.
-- **`flowryn show <task>`** prints `subagents: sonnet ([workers.claude] subagent_model)`, taken from the run's latest `run.launched` event (its `subagent_model`). A run launched before this change, a Pi run, or a run not launched yet has no such line.
+- **`flowryn show <task>`** prints `subagents: sonnet ([workers.claude] subagent_model)`, beside `model` and `effort` and from the same event (`modelView`): the `subagent_model` the Claude adapter's launch plan reports, recorded in `run.launched`. A run launched before this change, a Pi run (its plan reports none), or a run not launched yet has no such line.
 - A config edit applies at the worker's next launch or resume, as `model` does.
 
 ## Scouts by workflow

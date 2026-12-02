@@ -119,11 +119,14 @@ function plan(run: RunContext, config: WorkersConfig, sessionArgs: string[], pro
   const settingsPath = join(run.runDir, "claude-settings.json");
   // Claude's sandbox sets TMPDIR from CLAUDE_CODE_TMPDIR, so both name the run's own directory (src/lifecycle/run-tmp.ts).
   const env: Record<string, string> = { ...workerTmpEnv("claude", run.tmpDir), ...loginEnv(config.claude) };
+  const subagentModel = config.claude.subagent_model;
+  const settings = workerSettings(run.flowrynBin, { socket: run.daemonSocket, writable: run.writable, readOnly: run.readOnly, deny: run.permissionsDeny, subagentModel });
   return {
     kind: "claude",
     args: [...sessionArgs, ...sharedArgs(run, config, settingsPath), prompt],
     env,
-    files: [{ path: settingsPath, content: JSON.stringify(workerSettings(run.flowrynBin, { socket: run.daemonSocket, writable: run.writable, readOnly: run.readOnly, deny: run.permissionsDeny, subagentModel: config.claude.subagent_model }), null, 2) + "\n", mode: 0o600 }],
+    files: [{ path: settingsPath, content: JSON.stringify(settings, null, 2) + "\n", mode: 0o600 }],
+    subagentModel,
   };
 }
 

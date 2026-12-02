@@ -28,7 +28,7 @@ import { wakeLineFor } from "../leader/wake-state.ts";
 import { lensFor } from "../leader/scope.ts";
 import { pinHistory } from "../lease/repin.ts";
 import { getDecision } from "./decisions.ts";
-import { findRun, getRunWithPolicy, isTerminal, modelView, subagentModelOf, taskTitle, type RunRow } from "./runs.ts";
+import { findRun, getRunWithPolicy, isTerminal, modelView, taskTitle, type RunRow } from "./runs.ts";
 import { heldLine } from "./hold.ts";
 import { createSteer, recentSteers, steerBrief, steerStatus } from "./steers.ts";
 import { openActionable } from "../attention/router.ts";
@@ -1038,7 +1038,6 @@ const show: VerbSpec = {
       .map((e) => `${age(ctx.now, e.ts)} ago ${e.kind}`);
     const report = latestReport(ctx, run.id, text);
     const whole = text.full ? fullReportsView(ctx, run.id, run.task_id, policy.kind === "scout") : null;
-    const subagents = subagentModelOf(ctx.db, run.id);
     return {
       data: {
         task: run.task_id,
@@ -1049,7 +1048,6 @@ const show: VerbSpec = {
         mode: policy.mode_reason ? `${policy.delivery_mode} (${policy.mode_reason})` : policy.delivery_mode,
         harness: `${run.harness} ${run.harness_version}`,
         ...modelView(ctx.db, run),
-        ...(subagents ? { subagents: `${subagents} ([workers.claude] subagent_model)` } : {}),
         // Only a declared account: the implicit one is named after its harness, already shown.
         ...(run.account && run.account !== run.harness ? { account: run.account } : {}),
         state: run.state,

@@ -55,6 +55,8 @@ function settingsEnv(text: string): Record<string, string> | undefined {
   const plans = [claudeAdapter.launch(context(), workers), claudeAdapter.resume(context(), workers)];
   const envs = plans.map((plan) => (JSON.parse(plan.files.find((f) => f.path.endsWith("claude-settings.json"))!.content) as { env?: Record<string, string> }).env);
   expect(envs[1]).toEqual(envs[0]);
+  // The plan reports what its settings file gave the subagents: the one source the launch records for show.
+  for (const plan of plans) expect(plan.subagentModel).toBe(envs[0]?.[SUBAGENT_MODEL_ENV]);
   return envs[0];
 }
 

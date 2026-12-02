@@ -408,9 +408,7 @@ export class Launcher {
     await runtime.startAgent(paneId, { kind: plan.kind, name: agentName, args: plan.args });
     const harness = await runtime.harnessProcess(paneId, (p) => adapter.matchesProcess(p, binary), timing.launch_timeout_ms);
     if (!harness) throw new Error(`the ${run.harness} process did not appear in pane ${paneId} within ${timing.launch_timeout_ms} ms${paneEvidence(await this.paneScreen(runtime, paneId))}`);
-    // What the launch gave the worker's subagents, for show: Claude's settings file carries it; Pi has no subagents.
-    const subagents = run.harness === "claude" ? { subagent_model: workers.claude.subagent_model } : {};
-    return this.recordWorker(run, mode, claimed, paneId, harness, { ...choice, ...subagents });
+    return this.recordWorker(run, mode, claimed, paneId, harness, choice, plan.subagentModel);
   }
 
   /**
@@ -419,7 +417,7 @@ export class Launcher {
    * worker-start races this) or a cancel superseded the launch, so the process
    * can still be found; then it is stopped here. Whether the worker stays.
    */
-  private async recordWorker(run: RunWithPolicy, mode: LaunchMode, claimed: OperationRow, paneId: string, harness: HarnessProcess, choice: ModelChoice & { subagent_model?: string }): Promise<boolean> {
+  private async recordWorker(run: RunWithPolicy, mode: LaunchMode, claimed: OperationRow, paneId: string, harness: HarnessProcess, choice: ModelChoice, subagentModel: string | undefined): Promise<boolean> {
     const { db, now } = this.deps;
     const timing = timingConfig(this.deps.config());
     const stop = tx(db, () => {
@@ -448,7 +446,7 @@ export class Launcher {
         kind: "run.launched",
         runId: run.id,
         taskId: run.task_id,
-        payload: { mode, pane: paneId, pid: harness.identity.pid, exe: harness.identity.exe, argv0: harness.process.argv0, operation: claimed.id, ...choice },
+        payload: { mode, pane: paneId, pid: harness.identity.pid, exe: harness.identity.exe, argv0: harness.process.argv0, operation: claimed.id, ...choice, ...(subagentModel ? { subagent_model: subagentModel } : {}) },
       });
       return isTerminal(current.state);
     });
