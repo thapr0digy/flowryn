@@ -7,6 +7,7 @@ import { appendEvent, type EventSource } from "../db/events.ts";
 import { deliveredOf, prEvidence, type PrEvidence } from "../lifecycle/delivery.ts";
 import { autonomyForRun } from "../policy/autonomy.ts";
 import { findAwayApproval } from "../attention/away-merge.ts";
+import type { ChecksSummary } from "../forge/types.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import { DAEMON_CALLER, latestMerge, type MergeRow } from "../policy/merge.ts";
@@ -99,8 +100,8 @@ export function checksPending(pr: Pick<PrEvidence, "checks"> | null): boolean {
   return !!pr?.checks && (pr.checks.state === "pending" || pr.checks.pending.length > 0);
 }
 
-/** Whether GitHub reported at least one check for the PR's head. */
-function hasChecks(pr: Pick<PrEvidence, "checks"> | null): boolean {
+/** Whether GitHub reported at least one check for the PR's head: in the watcher's evidence or the merge gate's fresh read. */
+function hasChecks(pr: { checks: Pick<ChecksSummary, "state"> | null } | null): boolean {
   return !!pr?.checks && pr.checks.state !== "none";
 }
 
@@ -813,7 +814,7 @@ export class AutoMerger {
     try {
       const prepared = await prepareDaemonMerge(this.deps, row.task_id);
       // The gate passes a PR with no checks when the project has no verify steps; this row's only proof is green checks, so it waits for them.
-      if (ciOnly(row) && !prepared.gate.alreadyMerged && (prepared.facts.checks?.state ?? "none") === "none") return row;
+      if (ciOnly(row) && !prepared.gate.alreadyMerged && !hasChecks(prepared.facts)) return row;
       applied = tx(db, () => {
         const fresh = getAutoMerge(db, row.id);
         if (fresh?.state !== "waiting_checks") return null;
