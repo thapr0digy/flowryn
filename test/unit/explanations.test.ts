@@ -32,7 +32,8 @@ import { noteUsageLimit, resumeCommand } from "../../src/sched/usage.ts";
 const HOME = "/tmp/fw-explain";
 const PROC_START = new Date(2026, 9, 12, 10, 0, 0).getTime();
 const PS_LINE = "999999 Mon Oct 12 10:00:00 2026 claude\n";
-const CONFIG = `[tools]\nclaude = "/bin/true"\n[capacity]\ngpu = 1\n[workflows.twopass]\nstages = [ { id = "build" }, { id = "check", pools = ["gpu"] }, { id = "ship", gate = "merge" } ]`;
+const CONFIG = `[tools]\nclaude = "/bin/true"\n[capacity]\ngpu = 1\n[workflows.twopass]\nstages = [ { id = "build" }, { id = "check", pools = ["gpu"] }, { id = "ship", gate = "merge" } ]
+[workflows.qapass]\nstages = [ { id = "build" }, { id = "qa", pools = ["docker_env"] }, { id = "ship", gate = "merge" } ]`;
 
 let dir: string;
 let db: Db;
@@ -120,10 +121,15 @@ function scheduler(opts: { now: () => number; host?: HostVerdict | ((previous: H
 
 /** r2 waits to start the check stage, which needs the one gpu slot; `holder` holds it. */
 function waitForGpu(holder: string | null, at: number, runId = "r2"): void {
-  const def = JSON.stringify(workflowFor(parseConfig(CONFIG, HOME), "twopass", "ship"));
+  waitForStage(runId, "twopass", "check", at);
+  if (holder) tx(db, () => grantLeases(db, holder, holder.replace("r", "t"), "check", ["gpu"], { gpu: 1 }, at));
+}
+
+/** `runId` waits to start `stage` of `workflow`. */
+function waitForStage(runId: string, workflow: string, stage: string, at: number): void {
+  const def = JSON.stringify(workflowFor(parseConfig(CONFIG, HOME), workflow, "ship"));
   tx(db, () => {
-    db.query("UPDATE runs SET workflow = 'twopass', workflow_def = ?2, stage = 'check', stage_state = 'waiting', waiting_since = ?1 WHERE id = ?3").run(at, def, runId);
-    if (holder) grantLeases(db, holder, holder.replace("r", "t"), "check", ["gpu"], { gpu: 1 }, at);
+    db.query("UPDATE runs SET workflow = ?4, workflow_def = ?2, stage = ?5, stage_state = 'waiting', waiting_since = ?1 WHERE id = ?3").run(at, def, runId, workflow, stage);
   });
 }
 
@@ -334,10 +340,41 @@ describe("capacity: a scheduler wait", () => {
     expect(JSON.parse(open[0]!.unblock)).toEqual([{ by: "flowryn", action: "grants once the host check passes (2 GB free, load per core under 1.25, system-wide memory free over 20%, swap-out under 5 MB/s, Docker VM CPU pressure under 30%)" }]);
   });
 
+  test("a nearly full Docker VM disk holds a docker_env stage, names what frees it, and lets other work start", async () => {
+    let clock = 3_000_000;
+    waitForStage("r2", "qapass", "qa", clock);
+    waitForGpu(null, clock, "r3");
+    const hold = "Docker VM disk 3.2 GB free, under 5 GB; run `docker builder prune` and remove leftover flowryn-* volumes";
+    const full = scheduler({ now: () => clock, host: { ok: true, sample: null, reason: "ok", holds: [], docker_hold: hold } });
+    await full.passNow();
+    full.stop();
+    const stages = () => db.query("SELECT id, stage_state FROM runs WHERE id IN ('r2', 'r3') ORDER BY id").all();
+    expect(stages()).toEqual([
+      { id: "r2", stage_state: "waiting" },
+      { id: "r3", stage_state: "active" },
+    ]);
+    const [why] = show("t2", { why: true }, clock).waiting as Record<string, unknown>[];
+    expect(why).toMatchObject({ rule: "capacity.docker_disk", reason: `Docker work waits: ${hold}` });
+    expect(why!.unblock).toEqual(["flowryn: grants once the Docker VM's disk has over 6 GB free", expect.stringMatching(/^captain: docker builder prune; docker volume ls --filter name=flowryn- /)]);
+    expect(hostState(db)).toMatchObject({ ok: true, docker_hold: hold });
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'sched.docker_disk_held'").get()).toEqual({ n: 1 });
+
+    clock += 60_000;
+    const freed = scheduler({ now: () => clock, host: { ok: true, sample: null, reason: "ok", holds: [] } });
+    await freed.passNow();
+    freed.stop();
+    expect(stages()).toEqual([
+      { id: "r2", stage_state: "active" },
+      { id: "r3", stage_state: "active" },
+    ]);
+    expect(hostState(db)?.docker_hold).toBeNull();
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'sched.docker_disk_ok'").get()).toEqual({ n: 1 });
+  });
+
   test("the scheduler keeps its last host sample for flowryn capacity, without sampling again", async () => {
     let clock = 4_500_000;
     let checks = 0;
-    const sample = { free_mem_gb: 20, load_per_core: 0.3, source: "probe" as const, mem_free_pct: 43, swap: { out_bytes: null, at: clock, out_mb_s: 0, used_gb: 15 }, vm_cpu: null, notes: [] };
+    const sample = { free_mem_gb: 20, load_per_core: 0.3, source: "probe" as const, mem_free_pct: 43, swap: { out_bytes: null, at: clock, out_mb_s: 0, used_gb: 15 }, vm_cpu: null, vm_disk: null, notes: [] };
     const s = scheduler({ now: () => clock, host: () => (checks++, { ok: true, sample, reason: "ok", holds: [] }) });
     expect(s.lastHostSample()).toBeNull();
     await s.hostCheck();

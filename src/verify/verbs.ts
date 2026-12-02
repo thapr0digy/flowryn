@@ -11,7 +11,7 @@ import { getProject, listProjects, type ProjectRow } from "../lifecycle/projects
 import { runAndProject } from "../policy/verbs.ts";
 import { isForgeOutage, noteForgeDown } from "../reconcile/forge-health.ts";
 import { capacityConfig } from "../config/workflows.ts";
-import type { HostVerdict } from "../sched/host.ts";
+import { admitsDocker, type HostVerdict } from "../sched/host.ts";
 import { tx } from "../db/db.ts";
 import { verifyConfig, type VerifyConfig } from "./config.ts";
 import { suggestProjectVerify } from "./recommended.ts";
@@ -220,7 +220,7 @@ const verifyStart: VerbSpec = {
       now,
     });
     // It starts now only when nothing waits ahead of it, no restart holds verifies back, a slot is free and the host check passes; else it waits its turn.
-    if (ahead || !host.ok || queueHold(ctx.db, caps, now)) return { data: { ...requestView(ctx.db, request, caps, now, host), attached: false } };
+    if (ahead || !admitsDocker(host) || queueHold(ctx.db, caps, now)) return { data: { ...requestView(ctx.db, request, caps, now, host), attached: false } };
     const v = admitRequest(ctx.db, request, config, caps, verifyRoot(ctx), target.project.path, now);
     // The PR's base, which when_changed diffs against; settle hands it to the job.
     const base = "baseRef" in pr && pr.baseRef ? pr.baseRef : null;
@@ -249,6 +249,7 @@ export function requestView(db: Db, request: VerifyRequest, caps: Record<string,
   const place = positionOf(db, request.id);
   let waiting = request.state === "queued" ? waitingOn(db, request, caps, now) : "-";
   if (host && !host.ok && waiting === "starting") waiting = `the host check fails (${host.reason})`;
+  if (host?.docker_hold && waiting === "starting") waiting = `Docker work waits: ${host.docker_hold}`;
   return {
     request: request.id,
     queued: request.state === "queued",

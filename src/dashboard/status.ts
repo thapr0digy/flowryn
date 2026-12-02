@@ -165,12 +165,13 @@ function perProject<T>(read: (project: string) => T): (project: string) => T {
   };
 }
 
-/** Why no queued request gets an estimate now, or null: a restart holding verifies back, a failing host check, no slot for verifies at all. */
+/** Why no queued request gets an estimate now, or null: a restart holding verifies back, a failing host check or its Docker disk hold, no slot for verifies at all. */
 function queueHeldBy(db: Db, now: number, running: number, free: number): string | null {
   const restart = restartHoldingVerifies(db, now);
   if (restart) return "a daemon restart waits for the running verifies first";
   const host = hostState(db);
   if (host && !host.ok) return `the host check fails (${text(host.reason, 80)})`;
+  if (host?.docker_hold) return `Docker work waits (${text(host.docker_hold, 80)})`;
   if (running + free === 0) return `other work holds every ${VERIFY_POOL} slot`;
   return null;
 }
