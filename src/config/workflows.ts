@@ -3,7 +3,7 @@ import { FlowrynError } from "../api/errors.ts";
 import { STYLE_BLOCK } from "../harness/contract-text.ts";
 import { HARNESS_IDS, type HarnessId } from "../harness/types.ts";
 import type { FlowrynConfig } from "./config.ts";
-import { checkEffort, checkModelName, STAGE_EFFORT_LEVELS, type ModelPins } from "./model-choice.ts";
+import { checkEffort, checkModelName, NO_PINS, overPins, STAGE_EFFORT_LEVELS, type ModelPins } from "./model-choice.ts";
 import { toAbsolute } from "./paths.ts";
 
 /**
@@ -187,7 +187,10 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
       stage("ship", { pools: ["validation"], gate: "merge" }),
     ],
   },
-  scout: { id: "scout", stages: [stage("investigate")] },
+  // Scouts by workflow (docs/notes/2026-12-02-cheaper-models-where-5y.md): `scout` (visual reviews, gap scouts,
+  // area reviewers) defaults to Sonnet; `deep-scout` (threat models, security reviews, hunts) stays on Opus.
+  scout: { id: "scout", stages: [stage("investigate")], models: { claude: { model: "sonnet", effort: null } } },
+  "deep-scout": { id: "deep-scout", stages: [stage("investigate")], models: { claude: { model: "opus", effort: null } } },
   // The weekly corrections scout (docs/notes/2026-11-22-phase-corrections-become-7t.md): a scout whose stage carries the correct skill.
   corrections: { id: "corrections", stages: [stage("investigate", { skill: "correct" })] },
   // A notes project's ships (docs/notes/2026-10-30-notes-projects-non-8d.md): one file, shown as the review
@@ -546,10 +549,19 @@ function parseModels(t: Record<string, unknown>, id: string): Partial<Record<Har
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** A [workflows.<id>.<harness>] table's keys over a built-in workflow's defaults, key by key: `effort` alone keeps the built-in's model. */
+function overModels(own: Partial<Record<HarnessId, ModelPins>> | undefined, builtIn: Partial<Record<HarnessId, ModelPins>> | undefined): Partial<Record<HarnessId, ModelPins>> | undefined {
+  if (!own || !builtIn) return own ?? builtIn;
+  const out: Partial<Record<HarnessId, ModelPins>> = { ...builtIn };
+  for (const harness of HARNESS_IDS) if (own[harness]) out[harness] = overPins(own[harness], builtIn[harness] ?? NO_PINS);
+  return out;
+}
+
 /**
  * Every workflow: the built-in ones, replaced or extended by [workflows.<id>]
  * tables. A table without stages on a built-in id keeps its stages and only
- * sets the model and effort defaults.
+ * sets the model and effort defaults; with or without stages, the built-in's
+ * own defaults (the scouts' models) stand where the table sets nothing.
  */
 export function workflowsConfig(config: FlowrynConfig): Record<string, WorkflowDef> {
   const pools = capacityConfig(config).pools;
@@ -559,8 +571,8 @@ export function workflowsConfig(config: FlowrynConfig): Record<string, WorkflowD
     if (!WORKFLOW_ID.test(id)) throw new FlowrynError("config_invalid", `[workflows.${id}]: a workflow id is lowercase letters, digits and dashes`);
     const t = table(value, `[workflows.${id}]`);
     unknownKeys(t, ["stages", ...HARNESS_IDS], `[workflows.${id}]`);
-    const models = parseModels(t, id);
     const builtIn = DEFAULT_WORKFLOWS[id];
+    const models = overModels(parseModels(t, id), builtIn?.models);
     if (t.stages === undefined && builtIn) {
       out[id] = models ? { ...builtIn, models } : builtIn;
       continue;

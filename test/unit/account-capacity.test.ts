@@ -64,15 +64,18 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-/** A run waiting for its launch on an account: a fresh first launch, or a resume. */
+/**
+ * A run waiting for its launch on an account: a fresh first launch, or a resume. A scout on the
+ * `corrections` workflow, which sets no model of its own, so each account's model shows through.
+ */
 function waiting(run: string, account: string, mode: "fresh" | "resume" = "fresh", at = 1, harness = "claude"): void {
   const task = run.replace("r", "t");
   tx(db, () => {
-    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', 'scout', 'local-only', 0, 'scout', 0)").run(task);
+    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', 'scout', 'local-only', 0, 'corrections', 0)").run(task);
     db.query(
       `INSERT INTO runs (id, task_id, harness, harness_version, model, state, liveness, workflow, stage, agent_session, worktree_path, branch, base_sha,
          token_hash, started_at, updated_at, stage_state, waiting_since, pending_launch, account)
-       VALUES (?1, ?2, ?7, '1', 'opus', 'launching', 'starting', 'scout', 'scout', 'sess', ?3, 'b', 'abc', 'h', ?4, ?4, 'waiting', ?4, ?5, ?6)`,
+       VALUES (?1, ?2, ?7, '1', 'opus', 'launching', 'starting', 'corrections', 'investigate', 'sess', ?3, 'b', 'abc', 'h', ?4, ?4, 'waiting', ?4, ?5, ?6)`,
     ).run(run, task, join(dir, task), at, mode, account, harness);
   });
 }
