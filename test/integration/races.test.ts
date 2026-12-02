@@ -84,7 +84,7 @@ describe("design section 9 races", () => {
       // An informational item: a question or a leader action item would ride the Stop below
       // (worker-questions-wake, no-idle-workers-23), and this race is the digest's.
       const item = env.withDb((db) =>
-        tx(db, () => openItem(db, { kind: "phase_started", eventSeq: appendEvent(db, { source: "cli", kind: "test.item", payload: {} }).seq, line: "FLOWRYN-MARK-R2 phase 2 started" })),
+        tx(db, () => openItem(db, { kind: "review_recap", eventSeq: appendEvent(db, { source: "cli", kind: "test.item", payload: {} }).seq, line: "FLOWRYN-MARK-R2 review recap" })),
       );
       // The hook process started 40 s ago: past the budget, Claude would already have dropped its context.
       const late = await hook(env, opened.token, "prompt", { prompt: "hi" }, { "started-at": Date.now() - 40_000 });

@@ -67,6 +67,8 @@ export interface ChecksSummary {
   /** red if any is red, else pending if any is pending, else green; none when the head has no checks. */
   state: CheckState | "none";
   checks: Check[];
+  /** The commit the checks are for, when the forge said: what a branch name was read as. */
+  headSha?: string;
 }
 
 /** Who wrote a review or a comment. */

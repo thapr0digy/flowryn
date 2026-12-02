@@ -22,6 +22,7 @@ import { applyFeedback, openInlineThreads } from "../reconcile/reviews.ts";
 import { feedbackItems } from "../forge/feedback.ts";
 import { asForgeCaller } from "../forge/spend.ts";
 import type { AutoMergeDelivery } from "../verify/auto-merge.ts";
+import { watchMainCi } from "./main-ci.ts";
 
 /**
  * The delivery watchers (design section 4, src/watch): GitHub PR state, head
@@ -29,8 +30,9 @@ import type { AutoMergeDelivery } from "../verify/auto-merge.ts";
  * quiet poll costs nothing), the proof of a merge still unproven, local-only
  * merges, the reviews and comments on delivered PRs (src/reconcile/reviews.ts),
  * the read-only no-mistakes status of validating runs, and landed
- * runs whose cleanup never ran (the daemon stopped in between), and the
- * CI-wait watchdog's question (src/lifecycle/ci-wait.ts). They observe;
+ * runs whose cleanup never ran (the daemon stopped in between), the
+ * CI-wait watchdog's question (src/lifecycle/ci-wait.ts), and CI on the
+ * default branch of projects that push after landing (src/watch/main-ci.ts). They observe;
  * src/reconcile/delivery.ts applies. A failing forge backs off, it is never
  * retried in a tight loop.
  */
@@ -70,6 +72,8 @@ export interface DeliveryWatcherDeps {
   reviewReraiseMs?(): number;
   /** A steer was recorded for a live run: ring it now. */
   notifySteer?(runId: string): void;
+  /** `[projects.<id>] push_after_landing`: the remote whose default branch's CI is read (src/watch/main-ci.ts); absent: none is. */
+  pushRemote?(projectId: string): string | null;
   log(line: string): void;
   now(): number;
 }
@@ -126,6 +130,8 @@ export class DeliveryWatcher {
   private readonly feedbackReadAt = new Map<string, number>();
   /** Each PR's last check summary, the head it is for and when it was read: a settled one is not read again for the same head. */
   private readonly lastChecks = new Map<string, { headSha: string; checks: ChecksSummary; notStarted: number[]; at: number }>();
+  /** When the projects' main CI was last read: every QUIET_READ_POLLS polls. */
+  private mainCiReadAt = Number.NEGATIVE_INFINITY;
   /** The pass's PR reads, by PR URL: one `pull` per PR per pass, shared by every watcher. */
   private passPulls = new Map<string, Promise<PullRequest>>();
 
@@ -190,6 +196,7 @@ export class DeliveryWatcher {
       this.landDeliveredScouts();
       this.resumeCleanups();
       await asForgeCaller("watch.after", () => this.settleWatches());
+      await asForgeCaller("watch.main-ci", () => this.watchMainCi());
     } catch (error) {
       this.deps.log(`delivery watcher: ${(error as Error).stack ?? String(error)}`);
     }
@@ -458,6 +465,19 @@ export class DeliveryWatcher {
       if (tx(db, () => (watchOfTask(db, watch.task_id)?.state === "open" ? applyVerdict(db, watch, current, now()) : false))) fired = true;
     }
     if (fired) this.deps.kickScheduler();
+  }
+
+  /** CI on the default branch of each project that pushes after landing (src/watch/main-ci.ts), every QUIET_READ_POLLS polls. */
+  private async watchMainCi(): Promise<void> {
+    const { pushRemote, now } = this.deps;
+    if (!pushRemote || now() < this.forgeQuietUntil || now() - this.mainCiReadAt < this.quietGapMs()) return;
+    this.mainCiReadAt = now();
+    try {
+      await watchMainCi({ db: this.deps.db, forge: this.deps.forge, webUrl: this.deps.webUrl, git: this.deps.git, pushRemote, now, log: this.deps.log });
+    } catch (error) {
+      if (error instanceof ForgeError && error.kind === "not_found") this.deps.log(`delivery watcher: main CI: ${(error as Error).message}`);
+      else this.forgeFailed(error);
+    }
   }
 
   /** GitHub failed: back off (to a rate limit's own end when it names one), never retrying in a tight loop. */

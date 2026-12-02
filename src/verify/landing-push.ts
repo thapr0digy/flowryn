@@ -44,7 +44,7 @@ export interface LandingPushDeps {
 }
 
 /** The newest landing.landed of a project: the event's seq and its entry's task and run. */
-interface Landing {
+export interface Landing {
   seq: number;
   task_id: string;
   run_id: string;
@@ -174,8 +174,11 @@ export class LandingPush {
   }
 }
 
-/** The project's newest landing.landed event and its entry's task and run; through the queue's project index and events_run, never a scan of events. */
-function newestLanding(db: Db, projectId: string): Landing | null {
+/**
+ * The project's newest landing.landed event and its entry's task and run; through the queue's project index and events_run,
+ * never a scan of events. Main's per-project items (landing_push_held, main_ci in src/watch/main-ci.ts) ride on its task.
+ */
+export function newestLanding(db: Db, projectId: string): Landing | null {
   return db
     .query("SELECT e.seq, l.task_id, l.run_id FROM landing_queue l JOIN events e ON e.run_id = l.run_id AND e.kind = 'landing.landed' AND json_extract(e.payload, '$.landing') = l.id WHERE l.project_id = ?1 ORDER BY e.seq DESC LIMIT 1")
     .get(projectId) as Landing | null;
