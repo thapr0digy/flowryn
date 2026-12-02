@@ -42,8 +42,8 @@ export function panelLines(db: Db, now: number, visible: (taskId: string) => boo
 }
 
 /** One finding as `show` and the worker's `stage show` list it: id, severity, file:line, lenses, text and its answer. */
-export function findingLine(f: FindingRow, line: (text: string, max: number) => string): string {
-  const answer = f.answer ? ` → ${f.answer}: ${line(f.why ?? "", 100)}` : " → unanswered";
+export function findingLine(f: FindingRow, line: (text: string, max: number) => string, withAnswer = true): string {
+  const answer = !withAnswer ? "" : f.answer ? ` → ${f.answer}: ${line(f.why ?? "", 100)}` : " → unanswered";
   const check = f.next_check ? ` (check: ${line(f.next_check, 200)})` : "";
   return `${f.id} ${f.severity} ${f.file}${f.line !== null ? `:${f.line}` : ""} [${(JSON.parse(f.lenses) as string[]).join(", ")}] ${line(f.finding, 500)}${check}${answer}`;
 }

@@ -46,6 +46,12 @@ export interface StageDef {
    */
   fanout?: LensDef[];
   /**
+   * A fan-out stage whose panel routes the run itself (docs/notes/2026-12-01-the-fix-workflow-ty.md): a blocker or
+   * major finding sends it back to build, else it goes on with the minor findings for the PR body; a small change
+   * skips the panel. Absent on an ordinary stage, whose builder answers every finding.
+   */
+  send_back?: boolean;
+  /**
    * A verifier stage (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md): a fresh session that has not seen
    * the builder's reasoning tries to disprove the brief's acceptance claims in the running app; plain code routes
    * its verdict (all hold: on; one failed: back to build). Implies fresh; absent on an ordinary stage.
@@ -103,6 +109,9 @@ export function designPanel(): LensDef[] {
   return DESIGN_PANEL_LENSES.map((lens) => lensDef(lens));
 }
 
+/** The `fix` workflow's review (docs/notes/2026-12-01-the-fix-workflow-ty.md): one lens, so it stays cheap. */
+export const FIX_REVIEW_LENS = "maintainability";
+
 /**
  * A design panel stage: a gated design stage with a fan-out. Its lenses read the finished design page, spec and
  * screenshots when the worker runs `stage done`, before the review gate opens, instead of reading earlier stages'
@@ -141,7 +150,9 @@ function stage(id: string, extra: Partial<StageDef> = {}): StageDef {
  * [workflows.feature-ui] table without the fanout turns it off). `auto` is an autonomous
  * project's: the design is written but not gated. `draft` is a notes
  * project's: the draft file reviewed, then landed as approved
- * (docs/notes/2026-11-28-phase-built-in-vt.md).
+ * (docs/notes/2026-11-28-phase-built-in-vt.md). `fix` has a one-lens
+ * maintainability review between build and ship that routes the run itself
+ * (docs/notes/2026-12-01-the-fix-workflow-ty.md).
  */
 export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
   feature: {
@@ -170,7 +181,14 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
       stage("ship", { pools: ["validation"], gate: "merge" }),
     ],
   },
-  fix: { id: "fix", stages: [stage("build"), stage("ship", { pools: ["validation"], gate: "merge" })] },
+  fix: {
+    id: "fix",
+    stages: [
+      stage("build"),
+      stage("review", { fanout: [lensDef(FIX_REVIEW_LENS)], send_back: true }),
+      stage("ship", { pools: ["validation"], gate: "merge" }),
+    ],
+  },
   scout: { id: "scout", stages: [stage("investigate")] },
   // The weekly corrections scout (docs/notes/2026-11-22-phase-corrections-become-7t.md): a scout whose stage carries the correct skill.
   corrections: { id: "corrections", stages: [stage("investigate", { skill: "correct" })] },
@@ -357,7 +375,7 @@ export function projectWorkerLimits(config: FlowrynConfig): { project: string; m
 
 function parseStage(raw: unknown, where: string, pools: Record<string, number>): StageDef {
   const t = table(raw, where);
-  unknownKeys(t, ["id", "skill", "gate", "pools", "fresh", "effort", "model", "review", "fanout", "verifier"], where);
+  unknownKeys(t, ["id", "skill", "gate", "pools", "fresh", "effort", "model", "review", "fanout", "verifier", "send_back"], where);
   if (typeof t.id !== "string" || !STAGE_ID.test(t.id)) throw new FlowrynError("config_invalid", `${where} id must be a stage id such as build`);
   const skill = t.skill === undefined ? null : t.skill;
   if (skill !== null && (typeof skill !== "string" || !SKILL_NAME.test(skill))) throw new FlowrynError("config_invalid", `${where} skill must be a skill name such as flowryn-design`);
@@ -372,6 +390,7 @@ function parseStage(raw: unknown, where: string, pools: Record<string, number>):
   if (t.fresh !== undefined && typeof t.fresh !== "boolean") throw new FlowrynError("config_invalid", `${where} fresh must be true or false`);
   if (t.review !== undefined && typeof t.review !== "boolean") throw new FlowrynError("config_invalid", `${where} review must be true or false`);
   if (t.verifier !== undefined && typeof t.verifier !== "boolean") throw new FlowrynError("config_invalid", `${where} verifier must be true or false`);
+  if (t.send_back !== undefined && typeof t.send_back !== "boolean") throw new FlowrynError("config_invalid", `${where} send_back must be true or false`);
   const verifier = t.verifier === true;
   if (verifier && t.fresh === false) throw new FlowrynError("config_invalid", `${where}: a verifier is always a fresh session; drop fresh = false`);
   if (t.fanout !== undefined) checkPanelKind(t.fanout, skill === DESIGN_SKILL, gate, where);
@@ -383,7 +402,13 @@ function parseStage(raw: unknown, where: string, pools: Record<string, number>):
     fresh: t.fresh === true || verifier,
     ...optionalStageKeys(t, where),
     ...(verifier ? { verifier: true } : {}),
+    ...(t.send_back === true ? { send_back: true } : {}),
   };
+}
+
+/** A fan-out stage whose panel routes the run: back to build on a major finding, else on (src/panel/route.ts). */
+export function sendsBack(def: Pick<StageDef, "send_back" | "fanout">): boolean {
+  return def.send_back === true && (def.fanout?.length ?? 0) > 0;
 }
 
 /** A verifier stage: its verdict, not the worker, decides where the run goes next, so no path skips it. */
@@ -482,7 +507,15 @@ export function checkWorkflow(wf: WorkflowDef): void {
     // A design panel reads its own stage's design page, so only it may be first.
     if (s.fanout && i === 0 && !readsDesign(s)) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: a review panel reads earlier stages' work, so it cannot be the first stage`);
     if (isVerifier(s)) checkVerifier(wf, s, i);
+    if (s.send_back) checkSendBack(wf, s, i);
   });
+}
+
+function checkSendBack(wf: WorkflowDef, s: StageDef, i: number): void {
+  const where = `[workflows.${wf.id}] ${s.id}`;
+  if (!s.fanout?.length || readsDesign(s)) throw new FlowrynError("config_invalid", `${where}: send_back routes a review panel's findings, so it needs a fanout that reads the change`);
+  if (s.gate !== "none") throw new FlowrynError("config_invalid", `${where}: a send_back panel routes the run itself; drop its gate`);
+  if (buildStageBefore(wf, i) === null) throw new FlowrynError("config_invalid", `${where}: send_back sends a major finding back to a build stage before it (no pools, gate, fan-out, review or verifier), and there is none`);
 }
 
 function checkVerifier(wf: WorkflowDef, s: StageDef, i: number): void {

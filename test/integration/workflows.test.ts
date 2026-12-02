@@ -420,7 +420,7 @@ describe("capacity is the contract for a delivery", () => {
       expect((await f.json(["cancel", holder.task])).code).toBe(0);
       const started = await f.waitRun(run, (r) => r.stage === "ship" && r.stage_state === "active", "the ship stage granted");
       expect(validation()).toEqual([run]);
-      expect(one<{ body: string }>(f, "SELECT body FROM messages WHERE run_id = ?1 AND body LIKE '%Stage ship has started%'", run)!.body).toContain("Flowryn stage ship (2 of 2");
+      expect(one<{ body: string }>(f, "SELECT body FROM messages WHERE run_id = ?1 AND body LIKE '%Stage ship has started%'", run)!.body).toContain("Flowryn stage ship (3 of 3");
 
       // The pipeline runs (no-mistakes reports it active, then passed) under the slot; the delivery then releases it.
       const statusFile = join(f.h.home, "nm-status");
