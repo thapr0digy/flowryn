@@ -216,6 +216,16 @@ describe("a held run", () => {
     expect(holdsLease(db, "r1", "worker")).toBe(true);
   });
 
+  test("a held delivered ship whose worker was retired is released with no steer and no relaunch", () => {
+    delivered("r1", "freed", "dead");
+    tx(db, () => holdRun(db, getRun(db, "r1")!, "hold it before it lands", "leader", now()));
+    const released = tx(db, () => releaseRun(db, getRun(db, "r1")!, "land it", "leader", now()));
+    expect(released.steer).toBeNull();
+    expect(getRun(db, "r1")).toMatchObject({ held_at: null, pending_launch: null });
+    // Only the hold's end-turn steer was recorded; the release steer would reach the retired worker, so none is.
+    expect(db.query("SELECT COUNT(*) AS n FROM messages WHERE run_id = 'r1'").get()).toEqual({ n: 1 });
+  });
+
   test("flowryn release gets a slot again through the scheduler's grant, which relaunches the worker's session", async () => {
     heldRun();
     await pass(fresh());

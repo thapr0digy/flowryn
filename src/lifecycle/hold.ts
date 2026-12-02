@@ -101,7 +101,8 @@ export function releaseRun(db: Db, run: RunRow, instructionText: string, by: str
     `UPDATE runs SET held_at = NULL, held_reason = NULL, pending_launch = CASE WHEN ?3 = 1 THEN 'relaunch' ELSE pending_launch END,
        waiting_since = CASE WHEN ?3 = 1 THEN ?2 WHEN waiting_since IS NULL THEN NULL ELSE ?2 END, updated_at = ?2 WHERE id = ?1`,
   ).run(run.id, now, regrant ? 1 : 0);
-  const steer = isTerminal(run.state) ? null : createSteer(db, run, releaseSteer(instruction), now, null, false, false, by, "release").id;
+  const reaches = regrant || (!isTerminal(run.state) && run.liveness !== "dead");
+  const steer = reaches ? createSteer(db, run, releaseSteer(instruction), now, null, false, false, by, "release").id : null;
   appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length, ...(regrant ? { launch: "relaunch" } : {}) }, ts: now });
   return { steer };
 }
