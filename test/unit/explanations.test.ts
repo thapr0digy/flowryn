@@ -32,7 +32,7 @@ import { noteUsageLimit, resumeCommand } from "../../src/sched/usage.ts";
 const HOME = "/tmp/fw-explain";
 const PROC_START = new Date(2026, 9, 12, 10, 0, 0).getTime();
 const PS_LINE = "999999 Mon Oct 12 10:00:00 2026 claude\n";
-const CONFIG = `[tools]\nclaude = "/bin/true"\n[capacity]\ngpu = 1\n[workflows.twopass]\nstages = [ { id = "build" }, { id = "check", pools = ["gpu"] }, { id = "ship", gate = "merge" } ]`;
+const CONFIG = `[tools]\nclaude = "/bin/true"\n[capacity]\ngpu = 1\n[workflows.twopass]\nstages = [ { id = "build" }, { id = "check", pools = ["gpu"] }, { id = "ship", gate = "merge" } ]\n[workflows.gpuship]\nstages = [ { id = "build" }, { id = "ship", gate = "merge", pools = ["gpu"] } ]`;
 
 let dir: string;
 let db: Db;
@@ -331,13 +331,37 @@ describe("capacity: a scheduler wait", () => {
     blocked.stop();
     const open = openExplanations(db, "r2");
     expect(open.map((r) => [r.rule, r.reason])).toEqual([["capacity.host_check", "the host check fails: free memory 1 GB under 8 GB"]]);
-    expect(JSON.parse(open[0]!.unblock)).toEqual([{ by: "flowryn", action: "grants once the host check passes (2 GB free, load per core under 1.25, system-wide memory free over 20%, swap-out under 5 MB/s, Docker VM CPU pressure under 30%)" }]);
+    expect(JSON.parse(open[0]!.unblock)).toEqual([{ by: "flowryn", action: "grants once the host check passes (2 GB free, load per core under 1.25, system-wide memory free over 20%, swap-out under 5 MB/s (heavy starts), Docker VM CPU pressure under 30%)" }]);
+  });
+
+  test("swap-out holds a heavy stage start but not a direct ship stage; a light grant's wait names only the holds it waits on", async () => {
+    const clock = 5_000_000;
+    const def = JSON.stringify(workflowFor(parseConfig(CONFIG, HOME), "gpuship", "ship"));
+    db.query("UPDATE runs SET workflow = 'gpuship', workflow_def = ?2, stage = 'ship', stage_state = 'waiting', waiting_since = ?1 WHERE id IN ('r1', 'r3')").run(clock, def);
+    db.query("UPDATE task_policy SET delivery_mode = 'no-mistakes' WHERE task_id = 't3'").run();
+    waitForGpu(null, clock);
+    const swapping: HostVerdict = { ok: false, sample: null, reason: "swapping out 153.6 MB/s, over 5 MB/s", holds: ["swap_out"] };
+    const s = scheduler({ now: () => clock, host: swapping });
+    await s.passNow();
+    s.stop();
+    const stageState = (runId: string) => (db.query("SELECT stage_state FROM runs WHERE id = ?1").get(runId) as { stage_state: string }).stage_state;
+    expect([stageState("r1"), stageState("r2"), stageState("r3")]).toEqual(["active", "waiting", "waiting"]);
+    for (const heavy of ["r2", "r3"]) expect(openExplanations(db, heavy).map((r) => [r.rule, r.reason])).toEqual([["capacity.host_check", "the host check fails: swapping out 153.6 MB/s, over 5 MB/s"]]);
+
+    tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: true }, "test", clock));
+    db.query("UPDATE runs SET stage_state = 'waiting' WHERE id = 'r1'").run();
+    const loaded: HostVerdict = { ok: false, sample: null, reason: "load 2.57 per core, over 1.25; swapping out 153.6 MB/s, over 5 MB/s", holds: ["load", "swap_out"] };
+    const s2 = scheduler({ now: () => clock + 60_000, host: loaded });
+    await s2.passNow();
+    s2.stop();
+    expect(stageState("r1")).toBe("waiting");
+    expect(openExplanations(db, "r1").map((r) => r.reason)).toEqual(["the host check fails: load 2.57 per core, over 1.25"]);
   });
 
   test("the scheduler keeps its last host sample for flowryn capacity, without sampling again", async () => {
     let clock = 4_500_000;
     let checks = 0;
-    const sample = { free_mem_gb: 20, load_per_core: 0.3, source: "probe" as const, mem_free_pct: 43, swap: { out_bytes: null, at: clock, out_mb_s: 0, used_gb: 15 }, vm_cpu: null, notes: [] };
+    const sample = { free_mem_gb: 20, load_per_core: 0.3, source: "probe" as const, mem_free_pct: 43, swap: { out_bytes: null, at: clock, out_mb_s: 0, used_gb: 15, over_windows: 0 }, vm_cpu: null, notes: [] };
     const s = scheduler({ now: () => clock, host: () => (checks++, { ok: true, sample, reason: "ok", holds: [] }) });
     expect(s.lastHostSample()).toBeNull();
     await s.hostCheck();

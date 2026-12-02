@@ -19,10 +19,10 @@ import { shownPhase, type PhaseRow } from "../lifecycle/plans.ts";
 import { phaseReadiness } from "../lifecycle/stacks.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
-import { activateStage, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
+import { activateStage, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
-import { checkHost, type HostReadingAt, type HostVerdict } from "./host.ts";
+import { checkHost, verdictFor, type HostReadingAt, type HostVerdict } from "./host.ts";
 import { freeHeldWorkers, fullPools, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
@@ -519,7 +519,9 @@ export class Scheduler {
     }
     if (c.needs.length > 0) {
       pass.host ??= await this.hostVerdict(capacity.host);
-      if (!pass.host.ok) return this.refuse(c, hostRefusal(hostState(db), capacity.host, pass.host.reason, now()));
+      const weight = grantWeight(c.run, c.pos);
+      const seen = verdictFor(pass.host, weight);
+      if (!seen.ok) return this.refuse(c, hostRefusal(hostState(db), capacity.host, seen.reason, now(), weight));
       const full = fullPools(db, capacity.pools, c.needs);
       if (full.length > 0) return this.refuse(c, poolsRefusal(db, capacity.pools, full, now()));
       // A worker slot also counts against the project's own limit; a live worker's next stage keeps its slot, so it is never held here.

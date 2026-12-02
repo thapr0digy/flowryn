@@ -1,6 +1,6 @@
 import type { Fact, Unblock } from "../attention/explanations.ts";
 import type { HostCheckConfig } from "../config/workflows.ts";
-import { hostNeeds } from "./host.ts";
+import { hostNeeds, withoutSwapOut, type GrantWeight } from "./host.ts";
 import type { Db } from "../db/db.ts";
 import { harnessFacts, harnessUnblock, harnessWaitReason, type AutoAttempt, type HarnessCheck } from "../lifecycle/harness-gate.ts";
 import type { OperationRow } from "../lifecycle/operations.ts";
@@ -91,13 +91,19 @@ export function harnessRefusalOf(check: Exclude<HarnessCheck, { state: "verified
   };
 }
 
-export function hostRefusal(host: HostState | null, cfg: HostCheckConfig, reason: string, now: number): Refusal {
+/**
+ * The host check's refusal. It names the reason recorded when the holds began (stable while they last, so the
+ * explanation is not rewritten each check), without swap-out for a light grant, which does not wait on it.
+ */
+export function hostRefusal(host: HostState | null, cfg: HostCheckConfig, reason: string, now: number, weight: GrantWeight = "heavy"): Refusal {
   const since = host?.since ?? now;
+  const recorded = host && weight === "light" ? withoutSwapOut(host.reason) : host?.reason;
+  const held = recorded || reason;
   return {
     rule: "capacity.host_check",
-    reason: `the host check fails: ${host?.reason ?? reason}`,
+    reason: `the host check fails: ${held}`,
     facts: [
-      { name: "host check", value: host?.reason ?? reason, at: since },
+      { name: "host check", value: held, at: since },
       ...(host?.free_mem_gb != null ? [{ name: "free memory", value: `${host.free_mem_gb} GB (needs ${cfg.min_free_mem_gb})`, at: since }] : []),
       ...(host?.load_per_core != null ? [{ name: "load per core", value: `${host.load_per_core} (under ${cfg.max_load_per_core})`, at: since }] : []),
     ],
