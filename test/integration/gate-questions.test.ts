@@ -571,7 +571,8 @@ describe("the daemon listens on every review page", () => {
       const summary = one<{ line: string }>(f, "SELECT COALESCE(full_line, line) AS line FROM items WHERE kind = 'review_summary' AND run_id = ?1", run)!.line;
       expect(summary).toStartWith(`Review of ${task} (design gate ${gate.id}): the user ended the session; 2 messages from the user, 1 reply; still open: ask the user to pass or send changes (their words may read as a pass`);
       await waitUntil(async () => (await leader.saw(`Review of ${task}`)) > 0, 15_000, "the leader woken with the summary");
-      expect(leader.seen.some((s) => s.via === "waiter" && s.text.includes("Flowryn questions ["))).toBe(true);
+      // A question wake, or a follow-up wake the questions ride in when an action item waits too (docs/notes/2026-12-02-the-leader-wakes-xn.md).
+      expect(leader.seen.some((s) => s.via === "waiter" && (s.text.includes("Flowryn questions [") || s.text.includes("Flowryn follow-up [")))).toBe(true);
       expect(one<{ lavish_ended: number; state: string }>(f, "SELECT lavish_ended, state FROM gates WHERE id = ?1", gate.id)).toEqual({ lavish_ended: 1, state: "open" });
 
       const passed = await e.approve(task, { gate: "design" });

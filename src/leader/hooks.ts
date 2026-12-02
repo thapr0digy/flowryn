@@ -3,7 +3,7 @@ import type { HandlerCtx, HandlerResult } from "../api/verbs.ts";
 import { awaySuggestion, endAutoAway, expireAway, getAway, takePendingBrief } from "../attention/away.ts";
 import { composeBriefing, composeReturnBrief, readOnlyBanner } from "../attention/briefing.ts";
 import { acceptOffer, carry, confirmTurn, loseCarried, offer, releaseOffer, startedTurnsLastHour, type PresentationPath } from "../attention/presentations.ts";
-import { FOLLOW_UP_KINDS, QUESTION_KINDS, RELAY_KINDS, type ItemKind } from "../attention/items.ts";
+import { FOLLOW_UP_KINDS, isQuestionItem, QUESTION_KINDS, RELAY_KINDS, type ItemKind } from "../attention/items.ts";
 import {
   composeDigest,
   digestCandidates,
@@ -220,7 +220,7 @@ function pushMode(s: LeaderSessionRow, now: number, away: boolean): PushMode | n
   return s.harness === "pi" ? "trigger" : "waiter";
 }
 
-/** What a push carries: one P0, a batch of the leader's action items (LEADER_WAKE_SQL), or a batch of worker questions. */
+/** What a push carries: one P0, a batch of the leader's action items (LEADER_WAKE_SQL) with any worker questions that wait, or a batch of worker questions alone. */
 export type PushKind = "p0" | "follow_up" | "questions";
 
 export interface Push {
@@ -253,8 +253,11 @@ export function wakesLastHour(db: Db, session: string, now: number): number {
  * (LEADER_ROUTE) is pushed: a P0 first, one at a time and at once; then the
  * leader's P1 action items as one batch, once the oldest has waited
  * action_batch_ms; then worker questions as one batch, once the oldest has
- * waited question_batch_ms (`dueAt` says when, so the waiter wakes then). An
- * item is pushed to a session once. There is no hourly cap: a session that
+ * waited question_batch_ms (`dueAt` says when, so the waiter wakes then).
+ * Whichever batch comes due first carries the other along, so what opens
+ * within about a minute wakes the leader once
+ * (docs/notes/2026-12-02-the-leader-wakes-xn.md). An item is pushed to a
+ * session once. There is no hourly cap: a session that
  * started wake_ceiling_per_hour turns in the last hour (typed rewakes
  * included) is woken no more until the hour drains (`ceiling`), the runaway
  * guard. A push that rides a running turn (Pi's continuation) is never held.
@@ -271,35 +274,51 @@ export function leaderPush(ctx: PushCtx, s: LeaderSessionRow, now: number): Push
   const startsTurn = mode === "waiter" || mode === "trigger";
   const timing = ctx.attention.timing();
   const visible = visibleTo(ctx, s);
-  const candidates: { push: Push; dueAt: number }[] = [];
   const item = p0Candidate(ctx.db, s.session_id, now, timing.age_ms, visible);
-  if (item) candidates.push({ push: { items: [item], mode, kind: "p0", more: 0 }, dueAt: now });
   const follow = followUpBatch(ctx.db, s.session_id, timing.action_batch_ms, visible);
-  if (follow) candidates.push({ push: { items: follow.items, mode, kind: "follow_up", more: follow.more }, dueAt: follow.dueAt });
   const questions = questionBatch(ctx.db, s.session_id, timing.question_batch_ms, visible);
-  if (questions) candidates.push({ push: { items: questions.items, mode, kind: "questions", more: questions.more }, dueAt: questions.dueAt });
+  const batches = [questions, follow].filter((b) => b !== null);
   // A running turn takes what waits at once; only a push that starts a turn waits for its batch window.
-  const ready = candidates.find((c) => !startsTurn || c.dueAt <= now);
-  const later = candidates.filter((c) => c.dueAt > now).map((c) => c.dueAt);
-  const dueAt = later.length > 0 ? Math.min(...later) : null;
-  if (!ready) return { ...none, dueAt };
+  const batchDue = batches.length > 0 && (!startsTurn || batches.some((b) => b.dueAt <= now));
+  if (!item && !batchDue) return { ...none, dueAt: batches.length > 0 ? Math.min(...batches.map((b) => b.dueAt)) : null };
   if (startsTurn) {
     const started = wakesLastHour(ctx.db, s.session_id, now);
     if (started >= timing.wake_ceiling_per_hour) return { push: null, dueAt: null, ceiling: { started, limit: timing.wake_ceiling_per_hour } };
   }
-  return { push: ready.push, dueAt, ceiling: null };
+  if (item) {
+    const waiting = batches.map((b) => b.dueAt).filter((at) => at > now);
+    return { push: { items: [item], mode, kind: "p0", more: 0 }, dueAt: waiting.length > 0 ? Math.min(...waiting) : null, ceiling: null };
+  }
+  // One wake for what arrived together: a due batch takes the other batch along, due or not, so nothing is left due later.
+  const push: Push = {
+    items: batches.flatMap((b) => b.items),
+    mode,
+    kind: follow ? "follow_up" : "questions",
+    more: batches.reduce((n, b) => n + b.more, 0),
+  };
+  return { push, dueAt: null, ceiling: null };
 }
 
 function pushTurn(s: LeaderSessionRow, mode: PushMode): number {
   return mode === "continuation" ? s.turn_no : s.turn_no + 1;
 }
 
-/** The text a push hands over: the P0 line; for a batch, the wake line (Claude's waiter) or every item's line. */
+/** The text a push hands over: the P0 line; for a batch, the wake line (Claude's waiter) or every item's line, questions first. */
 function pushText(push: Push, items: RankedItem[], harness: string, away: readonly string[]): string {
   const wakeLine = push.mode === "waiter" && harness === "claude";
   if (push.kind === "p0") return p0Line(items[0]!);
-  if (push.kind === "follow_up") return wakeLine ? followUpWakeLine(items) : followUpText(items, push.more);
-  return wakeLine ? questionWakeLine(items) : questionsText(items, push.more, away);
+  const questions = items.filter(isQuestionItem);
+  const actions = items.filter((i) => !isQuestionItem(i));
+  if (wakeLine) return actions.length > 0 ? followUpWakeLine(items) : questionWakeLine(questions);
+  return batchTexts(questions, actions, push.more, away).join("\n");
+}
+
+/** What one wake carries, in full: the questions' block, then the action items' block; "+N more" goes on the last block. */
+function batchTexts(questions: RankedItem[], actions: RankedItem[], more: number, away: readonly string[]): string[] {
+  const texts: string[] = [];
+  if (questions.length > 0) texts.push(questionsText(questions, actions.length > 0 ? 0 : more, away));
+  if (actions.length > 0) texts.push(followUpText(actions, more));
+  return texts;
 }
 
 /** The items of these kinds a wake carried into `turn`, for that turn's prompt hook. */
@@ -526,14 +545,11 @@ export function prompt(ctx: HandlerCtx, input: LeaderHookInput, deadline: number
   if (isHolder(ctx.db, s.session_id)) {
     // Taken over mid-conversation: the full briefing first, then whatever it does not list.
     if (s.brief_pending === 1) lines.push(brief(ctx, s, turn, now).text);
-    // A question or follow-up wake's line names the items; the woken turn gets each one in full.
-    if (isQuestionWake(input.prompt)) {
-      const woken = wokenItems(ctx.db, s.session_id, turn, QUESTION_KINDS);
-      if (woken.length > 0) lines.push(questionsText(woken, 0, awayProjects(ctx.db, now, visibleTo(ctx, s))));
-    }
-    if (isFollowUpWake(input.prompt)) {
-      const woken = wokenItems(ctx.db, s.session_id, turn, FOLLOW_UP_KINDS);
-      if (woken.length > 0) lines.push(followUpText(woken));
+    // A question or follow-up wake's line names the items; the woken turn gets each one in full (one wake may carry both).
+    if (isQuestionWake(input.prompt) || isFollowUpWake(input.prompt)) {
+      const questions = wokenItems(ctx.db, s.session_id, turn, QUESTION_KINDS);
+      const away = questions.length > 0 ? awayProjects(ctx.db, now, visibleTo(ctx, s)) : [];
+      lines.push(...batchTexts(questions, wokenItems(ctx.db, s.session_id, turn, FOLLOW_UP_KINDS), 0, away));
     }
     if (!isWakePrompt(input.prompt) && !notice) lines.push(...awayLines(ctx, s, now));
     const digest = composeDigest(digestCandidates(ctx.db, s.session_id, now, ageMs(ctx), visibleTo(ctx, s)));
@@ -1180,7 +1196,7 @@ export function takeP0(ctx: HandlerCtx, outcome: WaitOutcome): HandlerResult {
   if (push.kind === "questions") appendEvent(ctx.db, { source: "hook", kind: "leader.questions_pushed", payload: { session: s.session_id, items: ids, path, turn }, ts: now });
   else if (push.kind === "follow_up") appendEvent(ctx.db, { source: "hook", kind: "leader.follow_ups_pushed", payload: { session: s.session_id, items: ids, path, turn }, ts: now });
   else appendEvent(ctx.db, { source: "hook", kind: "leader.p0_pushed", payload: { session: s.session_id, item: ids[0], path, turn }, ts: now });
-  return { data: { fire: { id: ids[0], items: ids, line: pushText(push, taken, s.harness, push.kind === "questions" ? awayProjects(ctx.db, now, visibleTo(ctx, s)) : []), mode: push.mode } } };
+  return { data: { fire: { id: ids[0], items: ids, line: pushText(push, taken, s.harness, taken.some(isQuestionItem) ? awayProjects(ctx.db, now, visibleTo(ctx, s)) : []), mode: push.mode } } };
 }
 
 /**

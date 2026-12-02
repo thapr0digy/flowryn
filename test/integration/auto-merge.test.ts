@@ -130,8 +130,8 @@ describe("yolo auto-merge", () => {
       // The daemon queued the verify itself; nobody ran flowryn verify or flowryn merge.
       expect(query(e, "SELECT id FROM verify_queue WHERE task_id = ?1 AND source <> 'auto'", task)).toEqual([]);
       expect(query(e, "SELECT session_id FROM leader_sessions")).toEqual([]);
-      // Recorded as a yolo merge, with no landed wake for a leader.
-      expect(query(e, "SELECT id FROM items WHERE kind = 'landed' AND task_id = ?1", task)).toEqual([]);
+      // Recorded as a yolo merge, and a landed item wakes the leader to report it (docs/notes/2026-12-02-the-leader-wakes-xn.md).
+      expect(query(e, "SELECT id FROM items WHERE kind = 'landed' AND task_id = ?1", task)).toHaveLength(1);
       expect(query(e, "SELECT id FROM items WHERE kind = 'yolo_merged' AND task_id = ?1", task)).toHaveLength(1);
       const landed = query<{ payload: string }>(e, "SELECT payload FROM events WHERE kind = 'run.landed' AND run_id = ?1", run);
       expect(JSON.parse(landed[0]!.payload)).toMatchObject({ by: "auto", how: "merge" });

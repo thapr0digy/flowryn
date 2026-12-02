@@ -132,10 +132,10 @@ describe("M5 exit: a two-phase feature, phase 2 by itself", () => {
       expect(merge1.code).toBe(0);
       await merged(e, run, task);
 
-      // Phase 2 starts by itself, with one informational line, and ships the same way.
+      // Phase 2 starts by itself, with one line that wakes the leader, and ships the same way.
       await waitUntil(() => query(e, "SELECT 1 FROM runs WHERE task_id = ?1", phase2).length === 1, 20_000, "phase 2 to start by itself");
       const started = query<{ line: string; class: string }>(e, "SELECT line, class FROM items WHERE kind = 'phase_started' AND task_id = ?1", phase2)[0]!;
-      expect(started.class).toBe("info");
+      expect(started.class).toBe("actionable");
       expect(started.line).toContain(`Phase 2 of 2 in "`);
       expect(started.line).toContain("started by itself");
       const run2 = query<{ id: string; workflow: string }>(e, "SELECT id, workflow FROM runs WHERE task_id = ?1", phase2)[0]!;

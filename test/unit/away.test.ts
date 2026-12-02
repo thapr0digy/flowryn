@@ -186,10 +186,12 @@ describe("the wake rule, away or not (steer m569: away no longer changes what wa
 
   test("every action kind wakes, idle and capacity waits included; info kinds never do", () => {
     const now = Date.now();
-    for (const kind of ["phase_started", "progress", "steer_acked"] as const) open(kind, now);
+    for (const kind of ["auto_resumed", "progress", "steer_acked"] as const) open(kind, now);
     expect(followUpBatch(db, "L1", 0)).toBeNull();
-    const ids = (["worker_idle", "steer_unacked", "capacity_wait", "gate_ready"] as const).map((kind) => open(kind, now));
-    expect(followUpBatch(db, "L1", 0)?.items.map((i) => i.id)).toEqual(ids);
+    const ids = (["worker_idle", "steer_unacked", "capacity_wait", "gate_ready", "phase_started", "main_ci"] as const).map((kind) => open(kind, now));
+    const batch = followUpBatch(db, "L1", 0)!;
+    expect([...batch.items.map((i) => i.id), ...followUpBatch(db, "L1", 0, undefined, ["worker_idle", "steer_unacked", "capacity_wait", "gate_ready"])!.items.map((i) => i.id)]).toEqual(ids);
+    expect(batch.more).toBe(2);
     expect(p0Candidate(db, "L1", now, AGE)).toBeNull();
   });
 

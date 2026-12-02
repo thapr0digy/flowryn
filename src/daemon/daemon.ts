@@ -94,7 +94,7 @@ import { evidencePass } from "../attention/evidence-pass.ts";
 import { awayMergePass } from "../attention/away-merge.ts";
 import { askRoot, drainAsks, recoverAsks, resetAskRunner, stopAsks, type AskDeps } from "../ask/runner.ts";
 import { drainPanels, recoverPanels, resetPanelRunner, stopPanels, type PanelDeps } from "../panel/runner.ts";
-import { verifyConfig } from "../verify/config.ts";
+import { pushAfterLanding, verifyConfig } from "../verify/config.ts";
 import { projectReprover } from "../verify/reprove.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { drainVerifyQueue, verifyRoot } from "../verify/start.ts";
@@ -560,6 +560,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       steerReviews: () => upkeepConfig(config).steer_reviews,
       reviewReraiseMs: () => upkeepConfig(config).review_reraise_hours * 3_600_000,
       notifySteer: (runId) => bus.notify(runId),
+      pushRemote: (projectId) => pushAfterLanding(config, projectId),
       kickScheduler: () => scheduler?.kick(),
       verifyPolicy: (projectId) => {
         const steps = verifyConfig(config, projectId);

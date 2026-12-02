@@ -106,6 +106,8 @@ export interface FakeRepo {
   /** Checks per head SHA; heads without an entry get `defaultChecks`. */
   checks: Map<string, FakeCheck[]>;
   defaultChecks: FakeCheck[];
+  /** Branch heads, for a checks read by branch name (setBranchHead); any other ref reads as a SHA. */
+  heads: Map<string, string>;
   mergeMode: MergeMode;
   deleteBranchOnMerge: boolean;
 }
@@ -178,6 +180,7 @@ export class FakeGitHub {
       prs: [],
       checks: new Map(),
       defaultChecks: options.defaultChecks ?? [{ name: "ci/test", state: "green" }],
+      heads: new Map(),
       mergeMode: "real",
       deleteBranchOnMerge: options.deleteBranchOnMerge ?? true,
     };
@@ -261,6 +264,11 @@ export class FakeGitHub {
 
   setChecks(fullName: string, sha: string, checks: FakeCheck[]): void {
     this.repo(fullName).checks.set(sha, checks);
+  }
+
+  /** A checks read by `branch` reads the checks of `sha`, and names it, as GitHub does. */
+  setBranchHead(fullName: string, branch: string, sha: string): void {
+    this.repo(fullName).heads.set(branch, sha);
   }
 
   /** An accepted-but-unproven merge now reads merged, the way GitHub catches up. */
@@ -497,14 +505,16 @@ export class FakeGitHub {
     }
     const commit = /^commits\/([^/]+)\/(check-runs|status)$/.exec(rest);
     if (req.method === "GET" && commit) {
-      const checks = repo.checks.get(commit[1]!) ?? repo.defaultChecks;
+      const sha = repo.heads.get(commit[1]!) ?? commit[1]!;
+      const checks = repo.checks.get(sha) ?? repo.defaultChecks;
       if (commit[2] === "check-runs") {
         const runs = checks.filter((c) => !c.status).map((c) => {
-          const id = this.checkRunId(`${repo.owner}/${repo.repo}`, commit[1]!, c.name);
+          const id = this.checkRunId(`${repo.owner}/${repo.repo}`, sha, c.name);
           this.checkRuns.set(id, c);
           return {
             id,
             name: c.name,
+            head_sha: sha,
             status: c.state === "pending" ? "in_progress" : "completed",
             conclusion: c.state === "pending" ? null : c.state === "green" ? "success" : "failure",
             app: { slug: "github-actions" },
@@ -515,7 +525,7 @@ export class FakeGitHub {
       }
       const statuses = checks.filter((c) => c.status).map((c) => ({ context: c.name, state: c.state === "green" ? "success" : c.state === "red" ? "failure" : "pending" }));
       const state = statuses.some((s) => s.state === "failure") ? "failure" : statuses.some((s) => s.state === "pending") ? "pending" : "success";
-      return this.json(req, path, 200, { state, total_count: statuses.length, statuses });
+      return this.json(req, path, 200, { state, sha, total_count: statuses.length, statuses });
     }
     const annotations = /^check-runs\/(\d+)\/annotations$/.exec(rest);
     if (req.method === "GET" && annotations) {
