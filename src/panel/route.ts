@@ -43,7 +43,7 @@ function fileOf(round: RoundRow): string {
  * The note that starts the next stage: what the panel found, and the minor findings the PR body carries. `unread`:
  * why the panel read nothing (a small change, an empty or unreadable diff).
  */
-export function passedNote(db: Db, round: RoundRow, findings: readonly FindingRow[], unread: string | null): string {
+function passedNote(db: Db, round: RoundRow, findings: readonly FindingRow[], unread: string | null): string {
   if (unread !== null) return `${who(db, round)} did not read the change${at(round)}: ${unread}.`;
   const missing = notReported(db, round.id);
   const note = [round.note, ...(missing.length > 0 ? [`did not report: ${missing.map((m) => `${m.lens} (${m.reason})`).join("; ")}`] : [])].filter((n) => n !== null).join("; ");
@@ -57,7 +57,7 @@ export function passedNote(db: Db, round: RoundRow, findings: readonly FindingRo
 }
 
 /** The note that sends the run back to build: each major finding, then how to come back. */
-export function sentBackNote(db: Db, round: RoundRow, findings: readonly FindingRow[], buildStage: string, review: string): string {
+function sentBackNote(db: Db, round: RoundRow, findings: readonly FindingRow[], buildStage: string, review: string): string {
   const majors = findings.filter(isMajor);
   const minors = findings.length - majors.length;
   return [

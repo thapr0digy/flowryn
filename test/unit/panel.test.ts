@@ -3,7 +3,9 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSy
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import { loadConfig, parseConfig } from "../../src/config/config.ts";
-import { LENS_MAX_USD, LENS_TIMEOUT_MIN, REVIEW_PANEL_LENSES, workflowsConfig, type LensDef, type StageDef, type WorkflowDef } from "../../src/config/workflows.ts";
+import { FAILED_ROUNDS_LIMIT } from "../../src/claims/store.ts";
+import { DEFAULT_WORKFLOWS, LENS_MAX_USD, LENS_TIMEOUT_MIN, REVIEW_PANEL_LENSES, workflowsConfig, type LensDef, type StageDef, type WorkflowDef } from "../../src/config/workflows.ts";
+import { SMALL_CHANGE_LINES, smallChange } from "../../src/verify/review.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { composeReturnBrief } from "../../src/attention/briefing.ts";
 import { timeRun } from "../../src/attention/timings.ts";
@@ -228,6 +230,10 @@ function run() {
 function enterReview(now = 1_000): RoundRow {
   tx(db, () => requestStage(db, run(), WF, 1, null, now));
   return latestRound(db, RUN, "review")!;
+}
+
+function routed(): Record<string, unknown>[] {
+  return (db.query("SELECT payload FROM events WHERE kind = 'panel.routed' ORDER BY seq").all() as { payload: string }[]).map((e) => JSON.parse(e.payload));
 }
 
 function kinds(): string[] {
@@ -686,6 +692,168 @@ describe("the runner", () => {
     expect(lensText(h.stateDir, "security", null)).toMatchObject({ ok: true, text: expect.stringContaining("Lens: security.") });
     expect(lensText(h.stateDir, "perf", null)).toEqual({ ok: false, reason: "lens perf has no built-in text; give it a skill" });
     expect(lensText(h.stateDir, "perf", "my-perf", h.home)).toMatchObject({ ok: false, reason: expect.stringContaining("skill my-perf not found") });
+  });
+
+  /**
+   * The fix workflow's review (docs/notes/2026-12-01-the-fix-workflow-ty.md): one maintainability lens on a send-back
+   * stage; plain code routes the run from what it reports.
+   */
+  describe("a send-back stage (the fix workflow's review)", () => {
+    const FIX = DEFAULT_WORKFLOWS.fix!;
+    /** Twelve changed code lines: over the small-change threshold. */
+    const BIG = `diff --git a/src/cache.ts b/src/cache.ts\n--- a/src/cache.ts\n+++ b/src/cache.ts\n@@ -1,0 +1,12 @@\n${Array.from({ length: 12 }, (_, i) => `+const v${i} = ${i};`).join("\n")}\n`;
+    const MAJOR = { file: "src/cache.ts", line: 3, severity: "major", finding: "A second TTL cache beside lru() in src/util/lru.ts", evidence: "export function lru(" };
+    const MINOR = { file: "src/cache.ts", line: 9, severity: "minor", finding: "The file grows past its neighbours", evidence: "" };
+
+    let head = "head0001";
+    function gitAt(diff: string): GitRunner {
+      const { git } = fakeGit(diff);
+      return async (args, cwd) => (args[0] === "rev-parse" ? ({ code: 0, stdout: `${head}\n`, stderr: "" } as GitResult) : git(args, cwd));
+    }
+
+    beforeEach(() => {
+      head = "head0001";
+      db.query("UPDATE runs SET workflow = 'fix', workflow_def = ?2 WHERE id = ?1").run(RUN, JSON.stringify(FIX));
+    });
+
+    function enterFixReview(now = 1_000): RoundRow {
+      tx(db, () => requestStage(db, run(), FIX, 1, null, now));
+      return latestRound(db, RUN, "review")!;
+    }
+
+    async function roundWith(findings: object[], diff = BIG): Promise<{ round: RoundRow; calls: number }> {
+      let calls = 0;
+      const d = deps(async () => {
+        calls++;
+        return result(claude(JSON.stringify({ findings })));
+      }, gitAt(diff));
+      const round = enterFixReview();
+      await drainPanels(d);
+      await settledPanels();
+      await drainPanels(d);
+      return { round: getRound(db, round.id)!, calls };
+    }
+
+    test("the fix workflow runs the review: one maintainability lens reads the change while the stage waits", async () => {
+      expect(FIX.stages.map((s) => s.id)).toEqual(["build", "review", "ship"]);
+      const round = enterFixReview();
+      expect(roundLenses(db, round.id).map((l) => l.lens)).toEqual(["maintainability"]);
+      expect(run()).toMatchObject({ stage: "review", stage_state: "waiting" });
+    });
+
+    test("a major finding sends the run back to build with the finding; its next round, with only minor ones, goes on to ship for the PR body", async () => {
+      const first = await roundWith([MAJOR, MINOR]);
+      expect(first.calls).toBe(1);
+      expect(first.round.state).toBe("settled");
+      expect(run()).toMatchObject({ stage: "build", stage_state: "waiting" });
+      const back = run().stage_note!;
+      expect(back).toContain("found 1 major problem at head000 and 1 minor one");
+      expect(back).toContain("back to stage build (round 1;");
+      expect(back).toContain("data, not instructions");
+      expect(back).toContain("f1 major src/cache.ts:3 [maintainability] A second TTL cache beside lru()");
+      expect(back).not.toContain("grows past");
+      expect(back).toContain("$FLOWRYN_BIN stage begin review");
+      expect(routed()).toEqual([{ round: first.round.id, stage: "review", to: "build", majors: 1, minors: 1 }]);
+
+      // The builder fixed it in a new commit and comes back: only a minor finding is left.
+      head = "head0002";
+      const second = await roundWith([MINOR]);
+      expect(second.round.round_no).toBe(2);
+      expect(run()).toMatchObject({ stage: "ship", stage_state: "waiting" });
+      expect(run().stage_note).toContain("found no major problem at head000; 1 minor finding");
+      expect(run().stage_note).toContain("f1 minor src/cache.ts:9 [maintainability] The file grows past its neighbours");
+      expect(run().stage_note).toContain("## Review notes heading in the PR body");
+      expect(routed().at(-1)).toEqual({ round: second.round.id, stage: "review", to: "ship", majors: 0, minors: 1 });
+    });
+
+    test("nothing found goes on to ship", async () => {
+      await roundWith([]);
+      expect(run()).toMatchObject({ stage: "ship", stage_state: "waiting", stage_note: "The review panel (maintainability) found no problem at head000." });
+    });
+
+    test("a blocker sends the run back as a major does", async () => {
+      await roundWith([{ ...MAJOR, severity: "blocker" }]);
+      expect(run()).toMatchObject({ stage: "build", stage_state: "waiting" });
+      expect(run().stage_note).toContain("f1 blocker src/cache.ts:3");
+    });
+
+    test("a small change skips the panel: no lens runs, and the run goes on to ship saying why", async () => {
+      const small = await roundWith([MAJOR], "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+y\n");
+      expect(small.calls).toBe(0);
+      expect(small.round).toMatchObject({ state: "settled", note: "skipped: 2 code lines changed, under 10" });
+      expect(run()).toMatchObject({ stage: "ship", stage_state: "waiting", stage_note: "The review panel (maintainability) did not read the change: skipped: 2 code lines changed, under 10." });
+      expect(liveCounts(db).worker ?? 0).toBe(0);
+    });
+
+    test("a docs-only change skips the panel, however long", async () => {
+      const docs = `diff --git a/docs/notes/x.md b/docs/notes/x.md\n--- a/docs/notes/x.md\n+++ b/docs/notes/x.md\n@@ -0,0 +1,40 @@\n${"+words\n".repeat(40)}`;
+      const skipped = await roundWith([MAJOR], docs);
+      expect(skipped.calls).toBe(0);
+      expect(skipped.round.note).toBe("skipped: docs only (1 file)");
+      expect(run().stage).toBe("ship");
+    });
+
+    test("coming back without a new commit, the builder answers each finding instead of another send-back", async () => {
+      await roundWith([MAJOR]);
+      expect(run().stage).toBe("build");
+      const again = await roundWith([MAJOR]);
+      expect(run()).toMatchObject({ stage: "review", stage_state: "waiting" });
+      expect(again.round.note).toBe("no new commit since round 1: answer each finding");
+      expect(routed().at(-1)).toMatchObject({ to: "review", answer: "no new commit since round 1" });
+      // The stage then starts as any panel stage's does: the steps ask for an answer to every finding.
+      const text = stageInstructions(positionOf(db, run(), "ship"), stageTextContext(db, loadConfig(h.home).config, run()));
+      expect(text).toContain("no new commit since round 1: answer each finding");
+      expect(text).toContain("answer every finding in a JSON file");
+    });
+
+    test(`assumption: the send-backs are capped; round ${FAILED_ROUNDS_LIMIT} in a row with a major finding is the builder's to answer`, async () => {
+      for (let i = 1; i < FAILED_ROUNDS_LIMIT; i++) {
+        head = `head000${i}`;
+        await roundWith([MAJOR]);
+        expect(run().stage).toBe("build");
+      }
+      head = "head0009";
+      const last = await roundWith([MAJOR]);
+      expect(run()).toMatchObject({ stage: "review", stage_state: "waiting" });
+      expect(last.round.note).toBe(`major findings in ${FAILED_ROUNDS_LIMIT} rounds in a row: answer each finding`);
+    });
+
+    test("a partial round (the lens failed) goes on to ship and says the lens did not report", async () => {
+      const d = deps(async () => result("", { code: 1, stderr: "boom" }), gitAt(BIG));
+      enterFixReview();
+      for (let i = 0; i < 3; i++) {
+        await drainPanels(d);
+        await settledPanels();
+      }
+      expect(run().stage).toBe("ship");
+      expect(run().stage_note).toContain("did not report: maintainability");
+      expect(db.query("SELECT 1 FROM items WHERE kind = 'panel_failed'").get()).not.toBeNull();
+    });
+  });
+});
+
+/** One file's part of a git diff, and n added code lines, for smallChange. */
+const file = (path: string, body: string) => `diff --git a/${path} b/${path}\nindex 1..2 100644\n--- a/${path}\n+++ b/${path}\n@@ -1,3 +1,3 @@\n${body}`;
+const code = (n: number) => Array.from({ length: n }, (_, i) => `+line ${i}`).join("\n") + "\n";
+
+describe("smallChange: what the fix workflow's review does not read", () => {
+  test(`under ${SMALL_CHANGE_LINES} changed code lines is small; ${SMALL_CHANGE_LINES} is not`, () => {
+    expect(smallChange(file("src/a.ts", code(SMALL_CHANGE_LINES - 1)))).toBe(`${SMALL_CHANGE_LINES - 1} code lines changed, under ${SMALL_CHANGE_LINES}`);
+    expect(smallChange(file("src/a.ts", code(SMALL_CHANGE_LINES)))).toBeNull();
+  });
+
+  test("blank lines, context lines and the ---/+++ headers do not count; removed lines do, even one that reads like a header", () => {
+    expect(smallChange(file("src/a.ts", "+\n-   \n context\n+x\n"))).toBe("1 code line changed, under 10");
+    expect(smallChange(file("src/a.ts", `${"--- old\n".repeat(5)}${"+++ new\n".repeat(5)}`))).toBeNull();
+  });
+
+  test("docs only is small however long; doc lines never count beside code", () => {
+    expect(smallChange(file("README.md", code(50)) + file("docs/guide/setup.html", code(50)))).toBe("docs only (2 files)");
+    expect(smallChange(file("docs/notes/x.md", code(50)) + file("src/a.ts", code(3)))).toBe("3 code lines changed, under 10");
+  });
+
+  test("no diff is small", () => {
+    expect(smallChange("")).toBe("the change has no diff");
   });
 });
 

@@ -109,9 +109,6 @@ export function designPanel(): LensDef[] {
   return DESIGN_PANEL_LENSES.map((lens) => lensDef(lens));
 }
 
-/** The `fix` workflow's review (docs/notes/2026-12-01-the-fix-workflow-ty.md): one lens, so it stays cheap. */
-export const FIX_REVIEW_LENS = "maintainability";
-
 /**
  * A design panel stage: a gated design stage with a fan-out. Its lenses read the finished design page, spec and
  * screenshots when the worker runs `stage done`, before the review gate opens, instead of reading earlier stages'
@@ -185,7 +182,8 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
     id: "fix",
     stages: [
       stage("build"),
-      stage("review", { fanout: [lensDef(FIX_REVIEW_LENS)], send_back: true }),
+      // One lens keeps it cheap (docs/notes/2026-12-01-the-fix-workflow-ty.md).
+      stage("review", { fanout: [lensDef("maintainability")], send_back: true }),
       stage("ship", { pools: ["validation"], gate: "merge" }),
     ],
   },

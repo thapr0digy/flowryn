@@ -62,7 +62,7 @@ const BUILT_IN: Record<string, string> = {
     "- a needless file: a new module whose content belongs in an existing one;",
     "- growth: a file or function the change pushes well past the size of its neighbours in the repo, where a split or an existing home exists;",
     "- a rule in the wrong place (the project's rules say where it belongs), and errors swallowed silently.",
-    "Severity: major for duplication, a parallel path, a missed helper, dead code left behind and a needless option; minor for a needless file, growth and naming. Each finding's evidence quotes the existing code it duplicates or should use.",
+    "Severity: major for duplication, a parallel path, a missed helper, near-duplicates, dead code left behind and a needless option; minor for a needless file, growth and naming. Each finding's evidence quotes the existing code it duplicates or should use.",
   ].join("\n"),
 };
 
