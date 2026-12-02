@@ -229,3 +229,18 @@ export function modelView(db: Db, run: Pick<RunRow, "id" | "model" | "effort">):
     .get(run.id) as { model_source: string; effort_source: string } | null;
   return { model: choiceLine(run.model, row?.model_source ?? "recorded"), effort: choiceLine(run.effort, row?.effort_source ?? "recorded") };
 }
+
+/**
+ * The model the worker's last launch gave its subagents ([workers.claude] subagent_model,
+ * docs/notes/2026-12-02-cheaper-models-where-5y.md), from its run.launched event; null before a
+ * Claude launch recorded one (a Pi run, a run not launched yet, or one launched before the key).
+ */
+export function subagentModelOf(db: Db, runId: string): string | null {
+  const row = db
+    .query(
+      `SELECT json_extract(payload, '$.subagent_model') AS model FROM events
+       WHERE run_id = ?1 AND kind = 'run.launched' ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(runId) as { model: string | null } | null;
+  return row?.model ?? null;
+}

@@ -25,6 +25,9 @@ export const WAITER_TIMEOUT_S = 28_800;
  */
 export const NO_ATTRIBUTION = { commit: "", pr: "" } as const;
 
+/** Claude's default model for a subagent whose definition names none (Claude Code 2.1.334; `inherit` keeps the session's). */
+export const SUBAGENT_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL";
+
 function shellQuote(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
@@ -46,16 +49,21 @@ function hookCommand(bin: string, hook: string): string {
  * git hooks and config stay denied); they change nothing when the sandbox is
  * off. `deny` is the toolkit's static layer (src/policy/static.ts): Claude
  * permission rules that hold in bypassPermissions, and hide a denied MCP
- * server's tools from the model.
+ * server's tools from the model. `subagentModel` is the model the worker's
+ * subagents run on when their definition names none ([workers.claude]
+ * subagent_model, docs/notes/2026-12-02-cheaper-models-where-5y.md): Claude's
+ * CLAUDE_CODE_SUBAGENT_MODEL, set without its _FORCE so an agent that pins its
+ * own model (Explore on Haiku) keeps it.
  */
 export function workerSettings(
   bin: string,
-  access: { socket: string; writable: string[]; readOnly?: string[]; deny?: string[] } = { socket: "", writable: [] },
+  access: { socket: string; writable: string[]; readOnly?: string[]; deny?: string[]; subagentModel?: string } = { socket: "", writable: [] },
 ): Record<string, unknown> {
   const command = (hook: string) => ({ type: "command", command: hookCommand(bin, hook) });
   const waiter = { ...command("wait-steer"), asyncRewake: true, timeout: WAITER_TIMEOUT_S };
   return {
     attribution: { ...NO_ATTRIBUTION },
+    ...(access.subagentModel ? { env: { [SUBAGENT_MODEL_ENV]: access.subagentModel } } : {}),
     ...(access.deny && access.deny.length > 0 ? { permissions: { deny: access.deny } } : {}),
     hooks: {
       SessionStart: [{ hooks: [command("worker-start")] }],
@@ -115,7 +123,7 @@ function plan(run: RunContext, config: WorkersConfig, sessionArgs: string[], pro
     kind: "claude",
     args: [...sessionArgs, ...sharedArgs(run, config, settingsPath), prompt],
     env,
-    files: [{ path: settingsPath, content: JSON.stringify(workerSettings(run.flowrynBin, { socket: run.daemonSocket, writable: run.writable, readOnly: run.readOnly, deny: run.permissionsDeny }), null, 2) + "\n", mode: 0o600 }],
+    files: [{ path: settingsPath, content: JSON.stringify(workerSettings(run.flowrynBin, { socket: run.daemonSocket, writable: run.writable, readOnly: run.readOnly, deny: run.permissionsDeny, subagentModel: config.claude.subagent_model }), null, 2) + "\n", mode: 0o600 }],
   };
 }
 

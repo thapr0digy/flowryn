@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { FlowrynError } from "../api/errors.ts";
 import type { FlowrynConfig } from "./config.ts";
+import { checkModelName } from "./model-choice.ts";
 import { toAbsolute } from "./paths.ts";
 import { defaultTmpRoot } from "../lifecycle/run-tmp.ts";
 
@@ -33,9 +34,17 @@ export type ClaudePermissionMode = (typeof CLAUDE_PERMISSION_MODES)[number];
 export const PRETRUST_MODES = ["register", "check"] as const;
 export type PretrustMode = (typeof PRETRUST_MODES)[number];
 
+/**
+ * `[workers.claude] subagent_model` (docs/notes/2026-12-02-cheaper-models-where-5y.md): the model a worker's subagents
+ * run on when their own definition names none. An alias keeps it on the newest model of its family.
+ */
+export const DEFAULT_SUBAGENT_MODEL = "sonnet";
+
 export interface ClaudeWorkerConfig {
   model: string | null;
   effort: string | null;
+  /** The worker's subagents' model, as CLAUDE_CODE_SUBAGENT_MODEL in its settings file; `inherit` keeps the worker's own. */
+  subagent_model: string;
   permission_mode: ClaudePermissionMode;
   pretrust: PretrustMode;
   /** Absolute path of Claude's config directory holding .claude.json (default: CLAUDE_CONFIG_DIR, else HOME). */
@@ -181,6 +190,11 @@ export function plannedWorktree(workers: Pick<WorkersConfig, "worktree_root">, p
   return join(workers.worktree_root, projectId, taskId);
 }
 
+function subagentModel(value: unknown): string {
+  const model = optString(value, "[workers.claude] subagent_model");
+  return model === null ? DEFAULT_SUBAGENT_MODEL : checkModelName(model, "[workers.claude] subagent_model", "config_invalid");
+}
+
 export function workersConfig(config: FlowrynConfig): WorkersConfig {
   const raw = table(config.extra.workers, "[workers]");
   const claude = table(raw.claude, "[workers.claude]");
@@ -197,6 +211,7 @@ export function workersConfig(config: FlowrynConfig): WorkersConfig {
     claude: {
       model: optString(claude.model, "[workers.claude] model"),
       effort: optString(claude.effort, "[workers.claude] effort"),
+      subagent_model: subagentModel(claude.subagent_model),
       permission_mode: oneOf(claude.permission_mode, CLAUDE_PERMISSION_MODES, "[workers.claude] permission_mode", "bypassPermissions"),
       pretrust: oneOf(claude.pretrust, PRETRUST_MODES, "[workers.claude] pretrust", "register"),
       config_dir: configDir,
