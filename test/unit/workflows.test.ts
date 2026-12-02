@@ -31,7 +31,7 @@ afterEach(() => {
 describe("workflows (design section 11)", () => {
   test("the built-in workflows; only feature-ui carries visual QA, and a ship's ends in the merge gate", () => {
     const wf = workflowsConfig(cfg(""));
-    expect(Object.keys(wf).toSorted()).toEqual(["auto", "corrections", "draft", "feature", "feature-ui", "fix", "scout"]);
+    expect(Object.keys(wf).toSorted()).toEqual(["auto", "corrections", "deep-scout", "draft", "feature", "feature-ui", "fix", "scout"]);
     // The weekly corrections scout: a scout whose one stage carries the correct skill.
     expect(flowLine(wf.corrections!)).toBe("investigate");
     expect(wf.corrections!.stages[0]).toMatchObject({ skill: "correct" });
