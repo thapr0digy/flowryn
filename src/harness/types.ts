@@ -56,6 +56,8 @@ export interface LaunchPlan {
   args: string[];
   env: Record<string, string>;
   files: PlanFile[];
+  /** The model the plan gives the worker's subagents (Claude's settings file); absent where the harness has none. */
+  subagentModel?: string;
 }
 
 export interface Trust {

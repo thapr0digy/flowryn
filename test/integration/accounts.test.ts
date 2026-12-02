@@ -88,7 +88,8 @@ function runCount(env: FleetEnv): number {
 describe("accounts", () => {
   test("a work project runs on the work account's login, with the credentials that outrank it unset", async () => {
     const env = await accountsFleet();
-    const sent = await env.json(["dispatch", "web", "--kind", "scout", "--body-file", "-"], { stdin: "look around\nFAKE: sleep 60000" });
+    // The corrections workflow sets no model of its own (a plain scout's is Sonnet), so the account's shows through.
+    const sent = await env.json(["dispatch", "web", "--kind", "scout", "--workflow", "corrections", "--body-file", "-"], { stdin: "look around\nFAKE: sleep 60000" });
     expect(sent.code).toBe(0);
     const { run: runId } = sent.reply.data as { run: string };
     expect(sent.reply.data).toMatchObject({ account: "claude-work" });
