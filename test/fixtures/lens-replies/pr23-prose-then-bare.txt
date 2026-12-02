@@ -1,0 +1,3 @@
+I found one minor problem: the change renamed the "Widgets" section of `docs/notes/teams.md` but left two pointers to the old name. The rest looked clean through this lens. The row actions reuse the existing `Button` and `.row-actions`, and no second wording table was added.
+
+{"findings": [{"file": "cmd/app/widgets.go", "line": 13, "severity": "minor", "finding": "The change renamed the docs/notes/teams.md section \"Widgets\" to \"Gadgets\", but two pointers still name the old section, so they now lead nowhere: this comment and docs/notes/impact.md line 98.", "evidence": "widgets.go:13 `// Widgets (docs/notes/teams.md, \"Widgets\")` vs docs/notes/teams.md:84 `## Gadgets`"}]}

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../util/fsx.ts";
-import { readOnlyCall } from "../ask/read-only.ts";
+import { readOnlyCall, type ReadOnlyResult } from "../ask/read-only.ts";
 import { runAccount, workersFor } from "../config/accounts.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
 import { workersConfig } from "../config/workers.ts";
@@ -20,7 +20,7 @@ import type { BoundedOptions, BoundedResult } from "../runtime/bounded.ts";
 import type { HostVerdict } from "../sched/host.ts";
 import { fullPools, holdsLease, OverCapacity } from "../sched/pools.ts";
 import { usageGate } from "../sched/usage.ts";
-import { DESIGN_LENS_CONTRACT, LEAD_CONTRACT, LENS_CONTRACT, lensText } from "../skills/lenses.ts";
+import { DESIGN_LENS_CONTRACT, DESIGN_LENS_REPLY, LEAD_CONTRACT, LENS_CONTRACT, LENS_REPLY, lensText } from "../skills/lenses.ts";
 import { block, cut, MAX_DIFF_BYTES, prDiff, smallChange } from "../verify/review.ts";
 import { WORKER_POOL } from "../config/workflows.ts";
 import { applyLeadGroups, findingsMarkdown, parseLensReply, uncheckedNote, type MergedFinding } from "./merge.ts";
@@ -347,6 +347,7 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
   const design = designOf(round);
   let contract: string;
   let prompt: string;
+  let replyRule = LENS_REPLY;
   if (row.is_lead === 1) {
     contract = LEAD_CONTRACT;
     prompt = leadPrompt(mergedSoFar(deps.db, round.id));
@@ -357,6 +358,7 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
     if (read === null || round.base_sha === null) return { state: "failed", reason: "the design panel's copy of the design is gone", costUsd: null };
     const rules = await rulesAtBase(deps.git, run.worktree_path, round.base_sha);
     contract = `${DESIGN_LENS_CONTRACT}\n\n${cut(text.text, MAX_RULE_BYTES)}`;
+    replyRule = DESIGN_LENS_REPLY;
     prompt = designLensPrompt({ lens: def.lens, brief: dispatchedBody(deps.db, run.id), page: read.page, spec: read.spec, folder: dirname(design.page), rules, base: round.base_sha, checkout: run.worktree_path });
   } else {
     const text = lensText(config.state_dir, def.lens, def.skill);
@@ -367,32 +369,63 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
     contract = `${LENS_CONTRACT}\n\n${cut(text.text, MAX_RULE_BYTES)}`;
     prompt = lensPrompt({ lens: def.lens, brief: dispatchedBody(deps.db, run.id), spec: approvedSpec(deps.db, run.task_id)?.text ?? null, rules, diff, base: round.base_sha, stat: round.diff_stat ?? "", checkout: run.worktree_path });
   }
-  const result = await readOnlyCall({
-    label: `panel ${round.id} ${def.lens}`,
-    harness: run.harness,
-    binary,
-    workers,
-    contract,
-    dir: join(own, `${def.lens}-call`),
-    worktree: run.worktree_path,
-    ...(design !== null ? { alsoReads: [dirname(design.page)] } : {}),
-    prompt,
-    maxUsd: def.max_usd,
-    timeoutMs: def.timeout_ms,
-    signal: controller.signal,
-    ...(deps.env ? { env: deps.env } : {}),
-    ...(deps.call ? { call: deps.call } : {}),
-  });
-  if (!result.ok) {
-    if (result.aborted) return null;
-    return { state: result.spawnFailed ? "retry" : "failed", reason: result.reason, costUsd: result.costUsd };
+  const ask = (text: string) =>
+    readOnlyCall({
+      label: `panel ${round.id} ${def.lens}`,
+      harness: run.harness,
+      binary,
+      workers,
+      contract,
+      dir: join(own, `${def.lens}-call`),
+      worktree: run.worktree_path,
+      ...(design !== null ? { alsoReads: [dirname(design.page)] } : {}),
+      prompt: text,
+      maxUsd: def.max_usd,
+      timeoutMs: def.timeout_ms,
+      signal: controller.signal,
+      ...(deps.env ? { env: deps.env } : {}),
+      ...(deps.call ? { call: deps.call } : {}),
+    });
+  const first = await ask(prompt);
+  if (!first.ok) return callFailed(first, first.costUsd);
+  writeQuietly(join(own, `${def.lens}.raw.txt`), first.text);
+  if (row.is_lead === 1) return { state: "done", findings: [], notes: [], costUsd: first.costUsd, stored: first.text };
+  let reply = parseLensReply(def.lens, first.text);
+  let costUsd = first.costUsd;
+  if (!reply.ok) {
+    // One retry in the same slot, the reply rule restated; a second unreadable reply fails the lens.
+    const again = await ask(retryPrompt(prompt, reply.reason, first.text, replyRule));
+    costUsd = again.costUsd === null ? costUsd : (costUsd ?? 0) + again.costUsd;
+    if (!again.ok) return callFailed(again, costUsd);
+    writeQuietly(join(own, `${def.lens}.retry.raw.txt`), again.text);
+    reply = parseLensReply(def.lens, again.text);
+    if (!reply.ok) return { state: "failed", reason: `${reply.reason}, again after a retry that restated it`, costUsd };
   }
-  writeQuietly(join(own, `${def.lens}.raw.txt`), result.text);
-  if (row.is_lead === 1) return { state: "done", findings: [], notes: [], costUsd: result.costUsd, stored: result.text };
-  const reply = parseLensReply(def.lens, result.text);
-  if (!reply.ok) return { state: "retry", reason: reply.reason, costUsd: result.costUsd };
   if (round.dir !== null) writeQuietly(join(round.dir, `${def.lens}.json`), `${JSON.stringify({ findings: reply.findings, notes: reply.notes }, null, 2)}\n`);
-  return { state: "done", findings: reply.findings, notes: reply.notes, costUsd: result.costUsd };
+  return { state: "done", findings: reply.findings, notes: reply.notes, costUsd };
+}
+
+/** A lens call that gave no reply: stopped (null), a spawn failure to queue again, or a failure. */
+function callFailed(result: Extract<ReadOnlyResult, { ok: false }>, costUsd: number | null): LensEnd | null {
+  if (result.aborted) return null;
+  return { state: result.spawnFailed ? "retry" : "failed", reason: result.reason, costUsd };
+}
+
+/** The most of an unreadable reply a retry's prompt carries back to the lens. */
+const MAX_PREVIOUS_REPLY_BYTES = 32 * 1024;
+
+/**
+ * A lens's second try after a reply plain code could not read: the same prompt, the previous reply fenced as data
+ * (so the lens can restate its findings rather than review again), and the contract's reply rule word for word.
+ */
+export function retryPrompt(prompt: string, reason: string, previous: string, replyRule: string): string {
+  return [
+    prompt,
+    block("Your previous reply, which could not be read", cut(previous, MAX_PREVIOUS_REPLY_BYTES)),
+    `Your previous reply could not be read: ${reason}. Your instructions' reply rule, restated:`,
+    replyRule,
+    "Reply again with that JSON object alone: no words before or after it, no code fence.",
+  ].join("\n\n");
 }
 
 /** The design round's copy of the page and spec, as text; null when either is gone (the lens fails, saying so). */
