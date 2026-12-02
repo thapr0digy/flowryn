@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { FleetEnv } from "../helpers/fleet-env.ts";
@@ -133,16 +133,20 @@ describe("policy follow-through", () => {
       ship = await makeShipEnv({ mode: "no-mistakes", extraConfig: CONFIG });
       const e = ship;
       const f = e.fleet;
-      const steps = ["Deliver then follow", "FAKE: commit b.txt b", "FAKE: verb stage begin ship", "FAKE: push", `FAKE: pr ${e.github.apiUrl} acme/web`, "FAKE: deliver-pr", "FAKE: sleep 600000"].join("\n");
-      const { run } = await f.dispatch(steps, { kind: "ship" });
+      // The build session delivers; the send-back's fresh session (at stage ship) only waits.
+      const build = ["commit b.txt b", "verb stage begin ship", "push", `pr ${e.github.apiUrl} acme/web`, "deliver-pr"].map((s) => `FAKE: in build ${s}`);
+      const { run } = await f.dispatch(["Deliver then follow", ...build, "FAKE: sleep 600000"].join("\n"), { kind: "ship" });
       await f.waitRun(run, (r) => r.state === "ready", "delivered");
 
       mergeOnOrigin(f.origin!, ".github/workflows/ci.yml", "on: push\n");
       await waitUntil(() => openItems(f, "policy_sent_back").length === 1, 30_000, "the send-back");
       expect(openItems(f, "policy_sent_back")[0]).toContain("Deliver then follow (web) was delivered without it; sent back to merge origin/main and deliver again");
       expect(followEvents(f, run)).toMatchObject([{ via: "send_back", files: [".github/workflows/ci.yml"] }]);
-      await waitUntil(() => policySteers(f, run).length === 1, 30_000, "the stage start's steer");
-      expect(policySteers(f, run)[0]).toContain("Your delivered PR is behind");
+      // The delivery freed the worker slot: the send-back reaches a fresh session as its task file's note.
+      const taskFile = join(f.h.stateDir, "runs", run, "task.md");
+      const read = () => (existsSync(taskFile) ? readFileSync(taskFile, "utf8") : "");
+      await waitUntil(() => read().includes("changed its validation policy"), 30_000, "the send-back in the fresh session's task file");
+      expect(read()).toContain("Your delivered PR is behind");
       expect(["running", "validating"]).toContain(f.run(run).state);
     },
     { timeout: T },

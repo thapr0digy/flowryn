@@ -206,17 +206,20 @@ describe("M5 exit: 20 workers under the caps, the host check and the queue", () 
       }
       await waitUntil(() => (counts(e).docker_env ?? 0) === 0, 90_000, "QA done");
 
-      // 6 · The 5 validating ship: their slots pass to the next 5 waiting to ship, oldest first.
+      // 6 · Two of the validating ship. A delivery waits on a merge, so it frees its worker slot as well as its validation slot
+      // (docs/notes/2026-11-22-phase-free-the-rn.md): two of the four waiting for a worker start, the oldest first.
       const shipping = query<{ task_id: string }>(e, "SELECT r.task_id FROM runs r JOIN pool_leases l ON l.run_id = r.id WHERE l.pool = 'validation' AND l.released_at IS NULL").map((r) => r.task_id);
-      for (const task of shipping) release(e, task, "go-ship");
-      await waitUntil(() => query(e, "SELECT 1 FROM runs WHERE state = 'ready'").length === 5, 60_000, "5 delivered");
-      await waitUntil(() => (counts(e).validation ?? 0) === 5, 30_000, "the next 5 validating");
-
-      // 7 · Two runs end: two of the four waiting for a worker start, the oldest first.
+      for (const task of shipping.slice(0, 2)) release(e, task, "go-ship");
+      await waitUntil(() => query(e, "SELECT 1 FROM runs WHERE state = 'ready'").length === 2, 60_000, "2 delivered");
       const firstWaiting = tasks.slice(20, 22).map((t) => t.task);
-      for (const t of started.slice(0, 2)) expect((await e.json(["cancel", t.task])).code).toBe(0);
       await waitUntil(() => firstWaiting.every((task) => query(e, "SELECT 1 FROM runs WHERE task_id = ?1 AND proc_pid IS NOT NULL", task).length === 1), 30_000, "the two oldest waiting to start");
       expect(waiting().filter((task) => tasks.slice(20).some((t) => t.task === task))).toEqual(tasks.slice(22).map((t) => t.task));
+
+      // 7 · The other three ship: their validation slots pass to the next waiting to ship, and the last two waiting for a worker start.
+      for (const task of shipping.slice(2)) release(e, task, "go-ship");
+      await waitUntil(() => query(e, "SELECT 1 FROM runs WHERE state = 'ready'").length === 5, 60_000, "5 delivered");
+      await waitUntil(() => (counts(e).validation ?? 0) === 5, 30_000, "the next 5 validating");
+      await waitUntil(() => tasks.slice(22).every((t) => query(e, "SELECT 1 FROM runs WHERE task_id = ?1 AND proc_pid IS NOT NULL", t.task).length === 1), 30_000, "the last two waiting to start");
 
       const seen = await watch.stop();
       expect(seen.over).toEqual([]);

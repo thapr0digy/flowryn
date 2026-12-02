@@ -35,7 +35,7 @@ import { openActionable } from "../attention/router.ts";
 import { leaderTiming } from "../config/leader.ts";
 import { approvalRef, deliveredOf, prEvidence } from "./delivery.ts";
 import { capacityConfig, WORKER_POOL } from "../config/workflows.ts";
-import { holdsLease, liveCounts, runLeases } from "../sched/pools.ts";
+import { holdsLease, liveCounts, runLeases, workerFreedAtDelivery } from "../sched/pools.ts";
 import { phaseOfTask, shownPhase } from "./plans.ts";
 import { dropRecord, isDropped } from "./drop.ts";
 import { watchById, watchLabel, watchOfTask, type WatchRow } from "./watches.ts";
@@ -92,6 +92,10 @@ const steer: VerbSpec = {
     const run = activeRunFor(ctx.db, stringArg(args, "target")!);
     const body = sanitizeBlock(stringArg(args, "body") ?? "").trim();
     if (body.length === 0) throw new FlowrynError("bad_args", "the steer goes in --body-file -");
+    // A delivered run's worker retired on its freed slot (src/sched/pools.ts): a steer would reach no one; a send-back starts a fresh worker.
+    if (run.state === "ready" && run.liveness === "dead" && workerFreedAtDelivery(ctx.db, run.id)) {
+      throw new FlowrynError("run_not_active", `${run.task_id} was delivered and its worker retired; a steer reaches no one`, `flowryn decline ${run.task_id} --body-file - (a fresh worker gets your words)`);
+    }
     const urgent = boolArg(args, "urgent");
     const endTurn = boolArg(args, "end-turn");
     const relay = boolArg(args, "relay");

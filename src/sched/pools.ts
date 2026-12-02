@@ -114,32 +114,73 @@ export function releaseLeases(db: Db, runId: string, taskId: string | null, opts
 }
 
 /**
- * The release reason of a worker slot freed at a local delivery on a batch-landing project
- * (docs/notes/2026-11-22-phase-free-the-rn.md): the worker is retired once idle, and a send-back starts a fresh one.
+ * Release reasons of a worker slot freed while its worker still lives, because it only waits on a human or
+ * another system (docs/notes/2026-11-22-phase-free-the-rn.md): the scheduler retires that worker once idle.
+ * - At a ship's delivery, on any landing mode: a send-back starts a fresh worker through a grant.
+ * - At landing (a merge, or a scout's report), even when cleanup is refused later.
+ * - While the leader holds the run: `flowryn release` resumes it through a grant.
  */
 export const FREED_AT_DELIVERY = "delivered to the landing line";
+export const FREED_AT_LANDING = "run.landed";
+export const FREED_WHILE_HELD = "held by the leader";
+const FREED_WHILE_WAITING = [FREED_AT_DELIVERY, FREED_AT_LANDING, FREED_WHILE_HELD] as const;
+
+/** Why the run's latest worker slot was released, or null while it is live (or the run never had one). */
+function latestWorkerRelease(db: Db, runId: string): string | null {
+  const row = db.query("SELECT released_by FROM pool_leases WHERE run_id = ?1 AND pool = ?2 ORDER BY id DESC LIMIT 1").get(runId, WORKER_POOL) as { released_by: string | null } | null;
+  return row?.released_by ?? null;
+}
 
 /** Whether the run's latest worker slot was freed at its delivery (a live slot, or one released otherwise, is not). */
 export function workerFreedAtDelivery(db: Db, runId: string): boolean {
-  const row = db.query("SELECT released_by FROM pool_leases WHERE run_id = ?1 AND pool = ?2 ORDER BY id DESC LIMIT 1").get(runId, WORKER_POOL) as { released_by: string | null } | null;
-  return row?.released_by === FREED_AT_DELIVERY;
+  return latestWorkerRelease(db, runId) === FREED_AT_DELIVERY;
+}
+
+/** Whether the run's latest worker slot was freed while the leader held it: its worker is retired, not dead of a fault. */
+export function workerFreedWhileHeld(db: Db, runId: string): boolean {
+  return latestWorkerRelease(db, runId) === FREED_WHILE_HELD;
+}
+
+/** No launch pending, no operation open or escalated, and no steer the worker has not acknowledged. */
+const SETTLED_WORKER = `r.pending_launch IS NULL
+  AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.run_id = r.id AND o.phase IN ('requested','effect_issued','escalated'))
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = r.id AND m.acked_at IS NULL)`;
+
+/**
+ * Held runs whose worker the reconciler judges idle and that still hold a worker slot: the slot goes back,
+ * with the stage's pools, as a dead worker's do, and the stage waits for `flowryn release` and a grant.
+ * Call inside a transaction. Returns the freed runs.
+ */
+export function freeHeldWorkers(db: Db, now: number): string[] {
+  const rows = db
+    .query(
+      `SELECT r.id, r.task_id FROM runs r
+       WHERE r.held_at IS NOT NULL AND r.state NOT IN ('cleaned','failed','cancelled') AND r.proc_pid IS NOT NULL AND r.liveness = 'idle' AND ${SETTLED_WORKER}
+         AND EXISTS (SELECT 1 FROM pool_leases l WHERE l.run_id = r.id AND l.pool = ?1 AND l.released_at IS NULL)
+       ORDER BY r.id`,
+    )
+    .all(WORKER_POOL) as { id: string; task_id: string }[];
+  for (const run of rows) {
+    releaseLeases(db, run.id, run.task_id, { keepWorker: false }, FREED_WHILE_HELD, now);
+    db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = NULL, stage_note = NULL WHERE id = ?1 AND stage_state = 'active'").run(run.id);
+  }
+  return rows.map((r) => r.id);
 }
 
 /**
- * Delivered runs whose worker runs on no slot: still ready, their slot freed at delivery, the worker
- * judged idle by the reconciler, no launch pending, no operation open or escalated, and no steer it has not acknowledged.
+ * Live, idle workers that run on no slot: the run's latest worker slot was freed while it waits (FREED_WHILE_WAITING),
+ * and the worker is settled (SETTLED_WORKER).
  */
-export function workersToRetire(db: Db, runId: string | null = null): { id: string; task_id: string; proc_pid: number }[] {
+export function workersToRetire(db: Db, runId: string | null = null): { id: string; task_id: string; proc_pid: number; reason: string }[] {
+  const reasons = FREED_WHILE_WAITING.map((_, i) => `?${i + 3}`).join(", ");
   return db
     .query(
-      `SELECT r.id, r.task_id, r.proc_pid FROM runs r
-       WHERE (?3 IS NULL OR r.id = ?3) AND r.state = 'ready' AND r.proc_pid IS NOT NULL AND r.liveness = 'idle' AND r.pending_launch IS NULL
-         AND (SELECT l.released_by FROM pool_leases l WHERE l.run_id = r.id AND l.pool = ?1 ORDER BY l.id DESC LIMIT 1) = ?2
-         AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.run_id = r.id AND o.phase IN ('requested','effect_issued','escalated'))
-         AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = r.id AND m.acked_at IS NULL)
-       ORDER BY r.id`,
+      `SELECT id, task_id, proc_pid, reason FROM (
+         SELECT r.id, r.task_id, r.proc_pid, (SELECT l.released_by FROM pool_leases l WHERE l.run_id = r.id AND l.pool = ?1 ORDER BY l.id DESC LIMIT 1) AS reason FROM runs r
+         WHERE (?2 IS NULL OR r.id = ?2) AND r.state NOT IN ('cleaned','failed','cancelled') AND r.proc_pid IS NOT NULL AND r.liveness = 'idle' AND ${SETTLED_WORKER})
+       WHERE reason IN (${reasons}) ORDER BY id`,
     )
-    .all(WORKER_POOL, FREED_AT_DELIVERY, runId) as { id: string; task_id: string; proc_pid: number }[];
+    .all(WORKER_POOL, runId, ...FREED_WHILE_WAITING) as { id: string; task_id: string; proc_pid: number; reason: string }[];
 }
 
 /**

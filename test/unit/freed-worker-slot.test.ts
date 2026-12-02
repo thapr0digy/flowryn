@@ -2,15 +2,22 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { FlowrynError } from "../../src/api/errors.ts";
+import type { HandlerCtx } from "../../src/api/verbs.ts";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { contractRevision } from "../../src/contracts/revision.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
-import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { holdRun, releaseRun } from "../../src/lifecycle/hold.ts";
+import { landRun } from "../../src/lifecycle/landing.ts";
+import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
+import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { sendBack } from "../../src/lifecycle/send-back.ts";
 import { createSteer } from "../../src/lifecycle/steers.ts";
+import { SEES_ALL as ALL } from "../../src/leader/scope.ts";
 import type { HostVerdict } from "../../src/sched/host.ts";
-import { FREED_AT_DELIVERY, holdsLease, workerFreedAtDelivery, workersToRetire } from "../../src/sched/pools.ts";
+import { FREED_AT_DELIVERY, FREED_AT_LANDING, freeHeldWorkers, holdsLease, liveCounts, workerFreedAtDelivery, workerFreedWhileHeld, workersToRetire } from "../../src/sched/pools.ts";
 import { Scheduler } from "../../src/sched/scheduler.ts";
+import { capacityView } from "../../src/sched/verbs.ts";
 
 /**
  * A batch project's delivery frees its worker slot (docs/notes/2026-11-22-phase-free-the-rn.md):
@@ -148,8 +155,91 @@ describe("retiring the delivered worker", () => {
     const recorded = fresh();
     await pass(recorded, () => ({ ok: false, detail: "ps cannot read the process table" }));
     expect(recorded.exits).toEqual(["r1"]);
-    expect(recorded.logs.join("\n")).toContain("the delivered worker of r1 did not exit (ps cannot read the process table; attempt 1)");
+    expect(recorded.logs.join("\n")).toContain(`the idle worker of r1, its slot freed (${FREED_AT_DELIVERY}), did not exit (ps cannot read the process table; attempt 1)`);
     expect(kinds("r1")).not.toContain("run.worker_retired");
+  });
+});
+
+describe("a landed run", () => {
+  test("keeps no worker slot, even when its cleanup is refused: its idle worker is retired", async () => {
+    delivered("r1", "live");
+    tx(db, () => {
+      landRun(db, getRunWithPolicy(db, "r1")!, { mergeSha: "f00dfeed", how: "merge", by: "auto" }, now());
+      db.query("UPDATE runs SET cleanup = 'refused' WHERE id = 'r1'").run();
+    });
+    expect(holdsLease(db, "r1", "worker")).toBe(false);
+    expect(liveCounts(db).worker ?? 0).toBe(0);
+    const recorded = fresh();
+    await pass(recorded);
+    expect(recorded.exits).toEqual(["r1"]);
+    const payload = JSON.parse((db.query("SELECT payload FROM events WHERE kind = 'run.worker_retired'").get() as { payload: string }).payload);
+    expect(payload.reason).toBe(FREED_AT_LANDING);
+  });
+});
+
+describe("a held run", () => {
+  /** A running build with a live, idle worker on its slot, held by the leader, its hold steer acknowledged. */
+  function heldRun(): void {
+    delivered("r1", "live");
+    tx(db, () => {
+      db.query("UPDATE runs SET state = 'running', stage = 'build', stage_state = 'active' WHERE id = 'r1'").run();
+      holdRun(db, getRun(db, "r1")!, "wait for the API decision", "leader", now());
+      db.query("UPDATE messages SET acked_at = ?1 WHERE run_id = 'r1'").run(now());
+    });
+  }
+
+  test("frees its slot once its worker is idle, and the worker is retired; capacity counts only live slots", async () => {
+    heldRun();
+    expect(liveCounts(db).worker).toBe(1);
+    const recorded = fresh();
+    await pass(recorded);
+    expect(holdsLease(db, "r1", "worker")).toBe(false);
+    expect(liveCounts(db).worker ?? 0).toBe(0);
+    expect(workerFreedWhileHeld(db, "r1")).toBe(true);
+    expect(getRun(db, "r1")).toMatchObject({ stage_state: "waiting", pending_launch: null });
+    expect(recorded.exits).toEqual(["r1"]);
+    expect(recorded.launches).toEqual([]);
+    const capacity = capacityView({ db, config: parseConfig(CONFIG, HOME), now: now() }, ALL);
+    expect(capacity.data.pools).toEqual(expect.arrayContaining([expect.objectContaining({ pool: "worker", used: 0 })]));
+    // Not while it owes an acknowledgement: the hold steer must reach it first.
+    expect(freeHeldWorkers(db, now())).toEqual([]);
+  });
+
+  test("a worker that is busy, or has not acknowledged its hold, keeps its slot", () => {
+    delivered("r1", "live", "busy");
+    tx(db, () => {
+      db.query("UPDATE runs SET state = 'running', stage = 'build', stage_state = 'active' WHERE id = 'r1'").run();
+      holdRun(db, getRun(db, "r1")!, "wait", "leader", now());
+      db.query("UPDATE runs SET liveness = 'idle' WHERE id = 'r1'").run();
+    });
+    expect(tx(db, () => freeHeldWorkers(db, now()))).toEqual([]);
+    expect(holdsLease(db, "r1", "worker")).toBe(true);
+  });
+
+  test("a held delivered ship whose worker was retired is released with no steer and no relaunch", () => {
+    delivered("r1", "freed", "dead");
+    tx(db, () => holdRun(db, getRun(db, "r1")!, "hold it before it lands", "leader", now()));
+    const released = tx(db, () => releaseRun(db, getRun(db, "r1")!, "land it", "leader", now()));
+    expect(released.steer).toBeNull();
+    expect(getRun(db, "r1")).toMatchObject({ held_at: null, pending_launch: null });
+    // Only the hold's end-turn steer was recorded; the release steer would reach the retired worker, so none is.
+    expect(db.query("SELECT COUNT(*) AS n FROM messages WHERE run_id = 'r1'").get()).toEqual({ n: 1 });
+  });
+
+  test("flowryn release gets a slot again through the scheduler's grant, which relaunches the worker's session", async () => {
+    heldRun();
+    await pass(fresh());
+    tx(db, () => db.query("UPDATE runs SET liveness = 'dead' WHERE id = 'r1'").run());
+    tx(db, () => releaseRun(db, getRun(db, "r1")!, "go on with option b", "leader", now()));
+    expect(getRun(db, "r1")).toMatchObject({ held_at: null, pending_launch: "relaunch" });
+    // Nothing launches at the release: only the grant does.
+    expect(holdsLease(db, "r1", "worker")).toBe(false);
+    const recorded = fresh();
+    await pass(recorded);
+    expect(holdsLease(db, "r1", "worker")).toBe(true);
+    expect(recorded.launches).toEqual(["r1:relaunch"]);
+    expect(getRun(db, "r1")!.agent_session).toBe("old-session");
+    expect(kinds("r1")).toEqual(expect.arrayContaining(["run.released", "pool.granted", "run.relaunch"]));
   });
 });
 
@@ -172,6 +262,22 @@ describe("a send-back after the slot was freed", () => {
     expect(getRunWithPolicy(db, "r1")!.agent_session).not.toBe("old-session");
     expect(kinds("r1")).toEqual(expect.arrayContaining(["pool.granted", "stage.started", "run.fresh_worker"]));
     expect(kinds("r1")).not.toContain("run.worker_retired");
+  });
+
+  test("a leader's steer to the retired worker is refused and points at decline; a live one still takes it", () => {
+    delivered("r1", "freed", "dead");
+    delivered("r2", "freed");
+    const steer = LEADER_RUN_VERBS.find((v) => v.name === "steer")!;
+    const send = (target: string) => tx(db, () => steer.apply!({ db, now, caller: { role: "leader" } } as unknown as HandlerCtx, { target, body: "fix the lint" }, undefined));
+    let refused: FlowrynError | null = null;
+    try {
+      send("t1");
+    } catch (error) {
+      refused = error as FlowrynError;
+    }
+    expect(refused).toMatchObject({ code: "run_not_active" });
+    expect(refused!.help).toContain("flowryn decline t1");
+    expect(send("t2").data).toMatchObject({ run: "r2" });
   });
 
   test("a worker that still holds its slot carries on with a steer; one gone for another reason resumes its session", () => {
