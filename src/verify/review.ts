@@ -125,6 +125,42 @@ export async function prDiff(git: GitRunner, worktree: string, branch: string): 
   return { base, diff, stat };
 }
 
+/**
+ * A change with fewer changed code lines than this skips a send-back review panel (the fix workflow's
+ * maintainability review, docs/notes/2026-12-01-the-fix-workflow-ty.md).
+ */
+export const SMALL_CHANGE_LINES = 10;
+/** Documentation: its lines never count towards a review of the code. */
+const DOC_PATH = /(^|\/)docs?\/|\.(md|mdx|markdown|txt|rst|adoc)$/i;
+
+/**
+ * Why a change is too small for a send-back review panel to read, or null when the panel reads it: no diff, docs
+ * only, or fewer than SMALL_CHANGE_LINES added or removed non-blank lines outside documentation. Reads prDiff's diff.
+ */
+export function smallChange(diff: string): string | null {
+  let files = 0;
+  let docFiles = 0;
+  let lines = 0;
+  let doc = false;
+  let inHunk = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      doc = DOC_PATH.test(line.slice(line.lastIndexOf(" b/") + 3));
+      files++;
+      if (doc) docFiles++;
+      inHunk = false;
+    } else if (line.startsWith("@@")) {
+      inHunk = true;
+    } else if (inHunk && !doc && (line.startsWith("+") || line.startsWith("-")) && line.slice(1).trim() !== "") {
+      lines++;
+    }
+  }
+  if (files === 0) return "the change has no diff";
+  if (docFiles === files) return `docs only (${files} file${files === 1 ? "" : "s"})`;
+  if (lines < SMALL_CHANGE_LINES) return `${lines} code line${lines === 1 ? "" : "s"} changed, under ${SMALL_CHANGE_LINES}`;
+  return null;
+}
+
 /** The task's brief: the dispatched text of its newest run. */
 function briefOf(db: Db, taskId: string | null): string {
   if (!taskId) return "";

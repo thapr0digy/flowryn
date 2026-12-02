@@ -17,6 +17,7 @@ import { classifyAsk, type AskVerdict } from "../policy/nomistakes-classes.ts";
 import { nmRecordJson } from "../attention/real-actions.ts";
 import { parseOpenDecisions } from "./report-decisions.ts";
 import { correctionsPlanOf, fileChecks, filedNote } from "../leader/corrections.ts";
+import { fileFixes, isMaintainabilityScout } from "../leader/maintainability.ts";
 import { CORRECT_SKILL_NAME } from "../skills/correct.ts";
 import { skillPath } from "../skills/stages.ts";
 import { reportProblems } from "./brief.ts";
@@ -31,7 +32,7 @@ import { landingBatched, verifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { getRunWithPolicy, holdReason, isTerminal, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
 import { ackSteer, getMessage, unackedSteers } from "./steers.ts";
-import { deliveryHandoff, deliveryStages, pipelineNeedsLastStage, recordStageDelivered, requireLastStageStarted, startPooledStages } from "./stages.ts";
+import { deliveryHandoff, deliveryStages, pipelineNeedsLastStage, recordStageDelivered, requireLastStageStarted, smallChangeSkips, startPooledStages, type SmallChangeSkips } from "./stages.ts";
 import { landScout } from "./landing.ts";
 import { requireApprovedDraft } from "./draft.ts";
 import { startAutoMerge, startAutoVerify } from "../verify/auto-merge.ts";
@@ -518,33 +519,35 @@ const deliver: VerbSpec = {
     const before = activeRun(ctx);
     const handoffText = stringArg(args, "handoff");
     let handoffKept = false;
+    // A send-back review (the fix workflow's) that the change is too small for is passed (src/panel/route.ts).
+    const small = await smallChangeSkips(ctx, before.id);
     if (before.state !== "ready") {
       if (pipelineNeedsLastStage(ctx.db, before)) requireLastStageStarted(ctx.db, before);
       else {
         // Refused before anything moves or GitHub and git are asked; kept where the stage ends.
         if (before.kind === "ship") deliveryHandoff(ctx, before, handoffText);
-        ({ handoffKept } = await startPooledStages(ctx, before.id, handoffText));
+        ({ handoffKept } = await startPooledStages(ctx, before.id, handoffText, small));
       }
     }
     const run = activeRun(ctx);
-    if (run.state !== "ready") deliveryStages(ctx.db, run);
-    if (asked.kind === "report") return { report: collectReport(ctx, run, asked.path) };
+    if (run.state !== "ready") deliveryStages(ctx.db, run, small);
+    if (asked.kind === "report") return { report: collectReport(ctx, run, asked.path), small };
     const project = getProject(ctx.db, run.project_id)!;
     const deps = { db: ctx.db, git: ctx.delivery.git, forge: ctx.delivery.forge(), webUrl: ctx.delivery.github().web_url, now: ctx.now };
     const seen = deliveryBasis(ctx.db, run.id);
     // A run that passed a draft review lands that file as approved (src/lifecycle/draft.ts).
     await requireApprovedDraft(ctx.db, deps.git, run, project.default_branch);
-    if (asked.kind === "local") return { ship: await verifyLocalDelivery(deps, run, project), seen, handoffKept };
+    if (asked.kind === "local") return { ship: await verifyLocalDelivery(deps, run, project), seen, handoffKept, small };
     const ship = await verifyPrDelivery(deps, run, project, asked.url);
-    return { ship, seen, handoffKept, carry: await carryOf(ctx, deps.git, run, runBase(run, project), ship) };
+    return { ship, seen, handoffKept, small, carry: await carryOf(ctx, deps.git, run, runBase(run, project), ship) };
   },
   apply(ctx, args, prepared) {
     const run = activeRun(ctx);
     const now = ctx.now();
-    const outcome = prepared as { report?: DeliveredReport; ship?: VerifiedPr | VerifiedLocal; seen?: DeliveryBasis; carry?: Carry | null; handoffKept?: boolean };
+    const outcome = prepared as { report?: DeliveredReport; ship?: VerifiedPr | VerifiedLocal; seen?: DeliveryBasis; carry?: Carry | null; handoffKept?: boolean; small: SmallChangeSkips };
     if (outcome.seen) requireDeliveryBasis(ctx.db, outcome.seen, DELIVER_PARTS, "deliver", "cli", now, "read your steers, then deliver again");
     if (run.state !== "ready" && pipelineNeedsLastStage(ctx.db, run)) requireLastStageStarted(ctx.db, run);
-    const finished = run.state === "ready" ? [] : deliveryStages(ctx.db, run);
+    const finished = run.state === "ready" ? [] : deliveryStages(ctx.db, run, outcome.small);
     if (outcome.ship) {
       const handoff = deliveryHandoff(ctx, run, outcome.handoffKept ? undefined : stringArg(args, "handoff"));
       const previous = deliveredOf(ctx.db, run.task_id);
@@ -552,7 +555,7 @@ const deliver: VerbSpec = {
       // Runs stacked on this task are told to take its new head (src/lifecycle/stacks.ts).
       const steered = outcome.ship.kind === "pr" ? steerStackedOnRedelivery(ctx.db, run.task_id, previous?.head ?? null, outcome.ship.pr.headSha, run.branch, now) : [];
       if (steered.length > 0) data.stacked_steered = steered.join(" ");
-      if (run.stage_state !== "done") recordStageDelivered(ctx.db, run, finished, now, handoff);
+      if (run.stage_state !== "done") recordStageDelivered(ctx.db, run, finished, now, handoff, outcome.small);
       // The worker waits on a merge from here, on any landing mode: its slot is free, the scheduler retires the idle
       // worker, and a send-back starts a fresh one (docs/notes/2026-11-22-phase-free-the-rn.md).
       releaseLeases(ctx.db, run.id, run.task_id, { keepWorker: false }, FREED_AT_DELIVERY, now);
@@ -618,12 +621,16 @@ const deliver: VerbSpec = {
         warnings.push(`entry ${entry.key}: ${error.message}`);
       }
     }
-    // A corrections scout's or learnings sweep's `## Checks to ship` become ships of its project (src/leader/corrections.ts).
+    // A corrections scout's or learnings sweep's `## Checks to ship` become ships of its project (src/leader/corrections.ts),
+    // and so do a maintainability scout's `## Fixes to ship` (src/leader/maintainability.ts).
     const corrections = correctionsPlanOf(ctx.db, run.task_id);
+    const maintainability = !corrections && isMaintainabilityScout(ctx.db, run.task_id);
     const checks = corrections
       ? fileChecks(ctx.db, { project: getProject(ctx.db, run.project_id)!, scoutTask: run.task_id, runId: run.id, plan: corrections, report: delivered.text, skillPath: skillPath(ctx.config().state_dir, CORRECT_SKILL_NAME), now })
-      : null;
-    const checksNote = filedNote(checks);
+      : maintainability
+        ? fileFixes(ctx.db, { project: getProject(ctx.db, run.project_id)!, scoutTask: run.task_id, runId: run.id, report: delivered.text, now })
+        : null;
+    const checksNote = filedNote(checks, maintainability ? "fix" : "check");
     openItem(ctx.db, {
       kind: "report_ready",
       eventSeq: event.seq,

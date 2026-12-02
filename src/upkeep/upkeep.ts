@@ -3,6 +3,7 @@ import { pruneExplanations, type PruneReport } from "../attention/explanations.t
 import { closeSeenInfoItems, INFO_KEEP_MS } from "../attention/items.ts";
 import { tx, type Db } from "../db/db.ts";
 import { classPass, correctionsDueAt, correctionsPass, CORRECTIONS_WINDOW_MS, type ClassPass, type CorrectionsPass } from "../leader/corrections.ts";
+import { maintainabilityPass, type MaintainabilityPass } from "../leader/maintainability.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { lastReproved, recordReproof, reproveDue, reproveDueAt, type ProjectReproof } from "../verify/reprove.ts";
@@ -19,7 +20,8 @@ import { recordSync, syncPrimary } from "./sync.ts";
  * waits, it prunes closed wait explanations past their retention
  * (`explanations_keep_days`, `explanations_keep_per_run`) and closes
  * informational items presented over a day ago (closeSeenInfoItems), once a
- * week files the corrections scouts and learnings sweeps, and at most hourly
+ * week files the corrections scouts, learnings sweeps and, on the same timer,
+ * the maintainability scouts (src/leader/maintainability.ts), and at most hourly
  * between weeks a scout for a repeated class (src/leader/corrections.ts): each
  * one SQLite transaction, no checkout. Last, once a week and not while busy, it
  * starts the re-prove of every project's laws in a throwaway checkout
@@ -63,6 +65,8 @@ export interface PassReport {
   infoClosed: string[];
   /** The weekly corrections pass (src/leader/corrections.ts), or null when it was not due. */
   corrections: CorrectionsPass | null;
+  /** The weekly maintainability scouts, filed whenever the corrections pass ran; else null or absent. */
+  maintainability?: MaintainabilityPass | null;
   /** Scouts filed between weeks for a repeated class, or null when not looked for this pass. */
   repeats?: ClassPass | null;
   synced: string[];
@@ -182,6 +186,20 @@ export class Upkeep {
     }
   }
 
+  /** The weekly maintainability scouts (src/leader/maintainability.ts): on the corrections pass's timer, whenever it ran. */
+  private maintainability(weekly: CorrectionsPass | null): MaintainabilityPass | null {
+    if (!weekly) return null;
+    try {
+      const pass = maintainabilityPass(this.deps.db, this.deps.projects(), weekly.until);
+      if (pass.filed.length > 0) this.deps.log(`upkeep: filed ${pass.filed.length} maintainability scouts (${pass.filed.map((f) => `${f.project} ${f.task}`).join(", ")})`);
+      return pass;
+    } catch (error) {
+      // The corrections pass is recorded, so this week's scouts are lost; next week's pass files them.
+      this.deps.log(`upkeep: the weekly maintainability pass failed: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
   /** Between weekly passes, at most hourly: a scout for a project whose corrections repeat. */
   private repeats(weekly: CorrectionsPass | null): ClassPass | null {
     const now = this.deps.now();
@@ -254,7 +272,7 @@ export class Upkeep {
   private async passOnce(): Promise<PassReport> {
     const config = this.deps.config();
     const corrections = this.corrections();
-    const report: PassReport = { pruned: this.prune(config), infoClosed: this.closeInfo(), corrections, repeats: this.repeats(corrections), synced: [], build: null, swept: [] };
+    const report: PassReport = { pruned: this.prune(config), infoClosed: this.closeInfo(), corrections, maintainability: this.maintainability(corrections), repeats: this.repeats(corrections), synced: [], build: null, swept: [] };
     const waiting = this.deps.busy();
     if (waiting) {
       report.waited = waiting;

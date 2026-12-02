@@ -51,9 +51,18 @@ const BUILT_IN: Record<string, string> = {
     "Lean testing: a missing test for an important behaviour is a finding; a missing test for a trivial getter is not.",
   ].join("\n"),
   maintainability: [
-    "Lens: maintainability.",
-    "Look for: a parallel version of something the codebase already does (name the existing one), near-duplicate functions that should be one with a parameter, dead code or exports the change leaves unused, a config option the code could decide itself, a rule placed where the project's rules say it does not belong, and errors swallowed silently.",
-    "Cite the existing code you compared against.",
+    "Lens: maintainability. The bar is a principal engineer's: extend the place that already does it, one function with a parameter over near-duplicates, remove what the change makes unused, no option the code can decide, the simplest design that cannot be misused.",
+    "Search the checkout before you judge: a finding about existing code names that code. Look for:",
+    "- duplication: new code that repeats an existing function or block (name it, file:line);",
+    "- a parallel path: a second way to do what the codebase already does, instead of extending the existing one;",
+    "- a missed helper: logic written inline that a helper in the repo already provides (name the helper);",
+    "- near-duplicates: two new or changed functions that differ only in a value and should be one with a parameter;",
+    "- dead code: a function, export, branch, flag or file the change leaves unused, or code it replaced but kept;",
+    "- a needless option: a new config key, flag or parameter the code could decide itself;",
+    "- a needless file: a new module whose content belongs in an existing one;",
+    "- growth: a file or function the change pushes well past the size of its neighbours in the repo, where a split or an existing home exists;",
+    "- a rule in the wrong place (the project's rules say where it belongs), and errors swallowed silently.",
+    "Severity: major for duplication, a parallel path, a missed helper, near-duplicates, dead code left behind and a needless option; minor for a needless file, growth and naming. Each finding's evidence quotes the existing code it duplicates or should use.",
   ].join("\n"),
 };
 

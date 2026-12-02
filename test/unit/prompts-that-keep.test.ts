@@ -82,7 +82,7 @@ describe("build goes straight on", () => {
     expect(build).not.toContain("a steer starts the next stage");
     expect(text(featureUi, 1, local)).toContain("$FLOWRYN_BIN stage begin review --handoff-file <your handoff>");
     expect(text(featureUi, 2, local)).toContain("$FLOWRYN_BIN stage begin qa and go on");
-    expect(text(DEFAULT_WORKFLOWS.fix!, 0, local)).toContain("$FLOWRYN_BIN stage begin ship and go on");
+    expect(text(DEFAULT_WORKFLOWS.fix!, 0, local)).toContain("$FLOWRYN_BIN stage begin review and go on");
   });
 
   test("an ungated design stage drops the gated finish: no review, no plan, straight on to build", () => {
