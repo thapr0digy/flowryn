@@ -38,7 +38,8 @@ describe("workflows (design section 11)", () => {
     expect(workflowFor(cfg(""), "corrections", "scout").id).toBe("corrections");
     expect(flowLine(wf.feature!)).toBe("design (review) → build → ship (merge)");
     expect(flowLine(wf["feature-ui"]!)).toBe("design (review) → build → review → qa (review) → ship (merge)");
-    expect(flowLine(wf.fix!)).toBe("build → ship (merge)");
+    expect(flowLine(wf.fix!)).toBe("build → review → ship (merge)");
+    expect(wf.fix!.stages[1]).toMatchObject({ send_back: true, fanout: [{ lens: "maintainability", model: null, lead: false }] });
     expect(flowLine(wf.scout!)).toBe("investigate");
     // A notes project's: no validation slot, since a draft has nothing to test.
     expect(flowLine(wf.draft!)).toBe("draft (review) → final (merge)");
@@ -51,6 +52,18 @@ describe("workflows (design section 11)", () => {
     expect(() => workflowFor(cfg(""), "scout", "ship")).toThrow("cannot ship");
     expect(() => workflowFor(cfg(""), "fix", "scout")).toThrow("delivers a report");
     expect(() => workflowFor(cfg(""), "nope", "ship")).toThrow("no workflow nope");
+  });
+
+  test("send_back: a custom workflow adds the fix workflow's review with one line; each misuse is refused", () => {
+    const wf = (review: string) => workflowsConfig(cfg(`[workflows.mine]\nstages = [\n  { id = "build" },\n  ${review},\n  { id = "ship", pools = ["validation"], gate = "merge" },\n]\n`)).mine!;
+    expect(wf('{ id = "review", fanout = [{ lens = "maintainability" }], send_back = true }').stages[1]).toMatchObject({ send_back: true, fanout: [{ lens: "maintainability" }] });
+    expect(wf('{ id = "review", fanout = "review-panel" }').stages[1]!.send_back).toBeUndefined();
+    expect(() => wf('{ id = "review", send_back = true }')).toThrow("send_back routes a review panel's findings, so it needs a fanout that reads the change");
+    expect(() => wf('{ id = "review", fanout = "review-panel", send_back = "yes" }')).toThrow("send_back must be true or false");
+    expect(() => wf('{ id = "review", fanout = "review-panel", send_back = true, gate = "review" }')).toThrow("a send_back panel routes the run itself; drop its gate");
+    expect(() => workflowsConfig(cfg('[workflows.mine]\nstages = [\n  { id = "qa", pools = ["browser"] },\n  { id = "review", fanout = "review-panel", send_back = true },\n  { id = "ship", gate = "merge" },\n]\n'))).toThrow(
+      "send_back sends a major finding back to a build stage before it",
+    );
   });
 
   test("a fresh config gets feature-ui's fresh review stage before QA, on the project's review_model", () => {

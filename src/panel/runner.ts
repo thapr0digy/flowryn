@@ -5,7 +5,7 @@ import { readOnlyCall } from "../ask/read-only.ts";
 import { runAccount, workersFor } from "../config/accounts.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
 import { workersConfig } from "../config/workers.ts";
-import { capacityConfig, projectReviewModel, type LensDef } from "../config/workflows.ts";
+import { capacityConfig, projectReviewModel, sendsBack, type LensDef } from "../config/workflows.ts";
 import { tx, type Db } from "../db/db.ts";
 import type { HarnessId } from "../harness/types.ts";
 import { approvedSpec } from "../lifecycle/design-spec.ts";
@@ -14,15 +14,17 @@ import { gateHarness } from "../lifecycle/harness-gate.ts";
 import { dispatchedBody, reportDirFor } from "../lifecycle/launcher.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { positionOf } from "../lifecycle/stages.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import type { BoundedOptions, BoundedResult } from "../runtime/bounded.ts";
 import type { HostVerdict } from "../sched/host.ts";
 import { fullPools, holdsLease, OverCapacity } from "../sched/pools.ts";
 import { usageGate } from "../sched/usage.ts";
 import { DESIGN_LENS_CONTRACT, LEAD_CONTRACT, LENS_CONTRACT, lensText } from "../skills/lenses.ts";
-import { block, cut, MAX_DIFF_BYTES, prDiff } from "../verify/review.ts";
+import { block, cut, MAX_DIFF_BYTES, prDiff, smallChange } from "../verify/review.ts";
 import { WORKER_POOL } from "../config/workflows.ts";
 import { applyLeadGroups, findingsMarkdown, parseLensReply, uncheckedNote, type MergedFinding } from "./merge.ts";
+import { routeSendBack } from "./route.ts";
 import {
   cancelRound,
   designOf,
@@ -219,7 +221,10 @@ async function prepare(deps: PanelDeps, run: RunWithPolicy, round: RoundRow): Pr
   const { db } = deps;
   const project = getProject(db, run.project_id);
   const settle = (note: string, warn: boolean): false => {
-    tx(db, () => settleRound(db, round, [], note, deps.now(), warn));
+    tx(db, () => {
+      settleRound(db, round, [], note, deps.now(), warn);
+      routeSendBack(db, round, deps.now(), note);
+    });
     deps.kick();
     return false;
   };
@@ -238,6 +243,9 @@ async function prepare(deps: PanelDeps, run: RunWithPolicy, round: RoundRow): Pr
   }
   if ("error" in diff) return settle(`the panel could not read the change: ${diff.error}`, true);
   if (diff.diff.trim() === "") return settle(`the change has no diff over ${run.base_branch ?? project.default_branch}: nothing to review`, false);
+  // A send-back panel (the fix workflow's review) does not read a small change: plain code decides, then routes the run on.
+  const small = sendsBack(positionOf(db, run, run.kind).stage) ? smallChange(diff.diff) : null;
+  if (small !== null) return settle(`skipped: ${small}`, false);
   try {
     const own = panelDir(deps.config(), round);
     mkdirSync(own, { recursive: true, mode: 0o700 });
@@ -434,6 +442,9 @@ function finish(deps: PanelDeps, round: RoundRow): void {
   const missing = notReported(db, round.id);
   const markdown = findingsMarkdown({ stage: round.stage, head: round.head_sha, findings: merged, notReported: missing, notes, design: round.design !== null });
   const wrote = round.dir !== null && writeQuietly(join(round.dir, "findings.md"), markdown) && writeQuietly(join(round.dir, "merged.json"), `${JSON.stringify(merged, null, 2)}\n`);
-  tx(db, () => settleRound(db, round, merged, wrote ? null : (round.note ?? `the findings file could not be written to ${round.dir}; $FLOWRYN_BIN stage show and flowryn show ${round.task_id} list them`), deps.now(), missing.length > 0 || !wrote));
+  tx(db, () => {
+    settleRound(db, round, merged, wrote ? null : (round.note ?? `the findings file could not be written to ${round.dir}; $FLOWRYN_BIN stage show and flowryn show ${round.task_id} list them`), deps.now(), missing.length > 0 || !wrote);
+    routeSendBack(db, round, deps.now());
+  });
   deps.kick();
 }

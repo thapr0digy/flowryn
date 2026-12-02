@@ -9,7 +9,7 @@ import { migrate, openDb, type Db } from "../../src/db/db.ts";
 import { handoffsOf } from "../../src/lifecycle/handoffs.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import type { WorkflowDef } from "../../src/config/workflows.ts";
-import { beginLastStage, deliveryHandoff, recordStageDelivered, startPooledStages } from "../../src/lifecycle/stages.ts";
+import { beginLastStage, deliveryHandoff, recordStageDelivered, smallChangeSkips, startPooledStages } from "../../src/lifecycle/stages.ts";
 
 /**
  * `stage begin <last stage>`, and a direct-PR or local-only `deliver`, from a build stage owe
@@ -56,13 +56,17 @@ function seed(workflow: "feature" | "fix" | "pooled", opts: { startedAt?: number
   ).run(RUN, TASK, workflow, opts.stage ?? "build", opts.stageState ?? "active", opts.startedAt ?? now + 1000, now, opts.workflowDef ? JSON.stringify(opts.workflowDef) : null);
 }
 
+/** The run's change as git shows it: a one-line fix, too small for the fix workflow's review panel (src/panel/route.ts). */
+const ONE_LINE_DIFF = "diff --git a/src/cache.ts b/src/cache.ts\n--- a/src/cache.ts\n+++ b/src/cache.ts\n@@ -1 +1 @@\n-const ttl = 1;\n+const ttl = 60;\n";
+const git = async (args: string[]) => ({ code: 0, stdout: args[0] === "merge-base" ? "abc123\n" : args.includes("--shortstat") ? " 1 file changed\n" : ONE_LINE_DIFF, stderr: "" });
+
 function ctxFor(config: FlowrynConfig): HandlerCtx {
   const grantNow = async (runId: string) => {
     db.query("UPDATE runs SET stage_state = 'active', waiting_since = NULL, stage_started_at = ?2 WHERE id = ?1 AND stage_state = 'waiting'").run(runId, Date.now());
     return true;
   };
   const sched = { grantNow, kick: () => {} };
-  return { db, config: () => config, now: () => Date.now(), via: "socket", caller: { role: "worker", runId: RUN, taskId: TASK }, sched } as unknown as HandlerCtx;
+  return { db, config: () => config, now: () => Date.now(), via: "socket", caller: { role: "worker", runId: RUN, taskId: TASK }, sched, delivery: { git } } as unknown as HandlerCtx;
 }
 
 async function refusal(promise: Promise<unknown>): Promise<FlowrynError> {
@@ -127,11 +131,12 @@ describe("stage begin from a build stage", () => {
     expect(handoffsOf(db, TASK).map((h) => h.stage)).toEqual(["build"]);
   });
 
-  test("a build stage without the build skill (the fix workflow's) owes none", async () => {
+  test("a build stage without the build skill (the fix workflow's) owes none; a one-line fix passes its review", async () => {
     seed("fix");
     await beginLastStage(ctxFor(ENFORCED), RUN, "ship");
     expect(stageOf().stage).toBe("ship");
     expect(doneEvents()).toEqual([expect.not.objectContaining({ handoff: expect.anything() })]);
+    expect(db.query("SELECT payload FROM events WHERE kind = 'panel.skipped'").all().map((r) => JSON.parse((r as { payload: string }).payload))).toEqual([{ stage: "review", why: "2 code lines changed, under 10" }]);
   });
 
   test("a repeat call once the last stage has started keeps nothing new, and says so", async () => {
@@ -205,9 +210,18 @@ describe("a delivery straight from a build stage", () => {
     expect(doneEvents()[1]).toMatchObject({ stage: "a", next: "ship" });
   });
 
-  test("the fix workflow's build (no build skill) owes none", async () => {
+  test("the fix workflow's build (no build skill) owes none; a one-line fix passes its review", async () => {
     seed("fix", { mode: "direct-PR" });
-    await startPooledStages(ctxFor(ENFORCED), RUN);
+    const small = await smallChangeSkips(ctxFor(ENFORCED), RUN);
+    expect([...small]).toEqual([["review", "2 code lines changed, under 10"]]);
+    await startPooledStages(ctxFor(ENFORCED), RUN, undefined, small);
     expect(stageOf().stage).toBe("ship");
+  });
+
+  test("the fix workflow's review is passed only with the small-change verdict", async () => {
+    seed("fix", { mode: "direct-PR" });
+    const error = await refusal(startPooledStages(ctxFor(ENFORCED), RUN));
+    expect(error.code).toBe("wrong_stage");
+    expect(stageOf()).toEqual({ stage: "build", stage_state: "active" });
   });
 });

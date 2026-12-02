@@ -7,7 +7,8 @@ import { openItem, resolveRunItems, settleAutonomyParked } from "../attention/it
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
 import { stageEffort, stageModel } from "../config/model-choice.ts";
 import { reviewConfig } from "../config/leader.ts";
-import { buildStageBefore, capacityConfig, DEFAULT_WORKFLOWS, DESIGN_SKILL, isVerifier, projectMaxWorkers, readsDesign, WORKER_POOL, type StageDef, type WorkflowDef } from "../config/workflows.ts";
+import { buildStageBefore, capacityConfig, DEFAULT_WORKFLOWS, DESIGN_SKILL, isVerifier, projectMaxWorkers, readsDesign, sendsBack, WORKER_POOL, type StageDef, type WorkflowDef } from "../config/workflows.ts";
+import { prDiff, smallChange } from "../verify/review.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta, tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
@@ -147,9 +148,40 @@ function hasPanel(stage: StageDef): boolean {
   return (stage.fanout?.length ?? 0) > 0;
 }
 
-/** A stage no delivery or `stage begin` may skip: a review panel's (its findings need answers) or a verifier's (its verdict routes the run). */
-function unskippable(stage: StageDef): boolean {
-  return hasPanel(stage) || isVerifier(stage);
+/**
+ * A stage no delivery or `stage begin` may skip: a review panel's (its findings need answers) or a verifier's (its
+ * verdict routes the run). A send-back panel the change is too small for (`small`, smallChangeSkips) is passed.
+ */
+function unskippable(stage: StageDef, small: SmallChangeSkips = NO_SKIPS): boolean {
+  return (hasPanel(stage) && !(sendsBack(stage) && small.has(stage.id))) || isVerifier(stage);
+}
+
+/** Send-back panel stages ahead that the change is too small for: stage id → why (src/panel/route.ts). */
+export type SmallChangeSkips = ReadonlyMap<string, string>;
+const NO_SKIPS: SmallChangeSkips = new Map();
+
+/**
+ * The send-back panel stages after the run's current one (the fix workflow's review) that its change is too small
+ * for, by plain code (smallChange): `stage begin` and a delivery pass them, and no panel reads it. Empty when there
+ * are none, or the diff cannot be read (then the panel stage stands).
+ */
+export async function smallChangeSkips(ctx: HandlerCtx, runId: string): Promise<SmallChangeSkips> {
+  const run = getRunWithPolicy(ctx.db, runId);
+  if (!run || isTerminal(run.state) || run.state === "ready" || run.stage_state === "done") return NO_SKIPS;
+  const pos = positionOf(ctx.db, run, run.kind);
+  const ahead = pos.def.stages.slice(pos.index + 1).filter(sendsBack);
+  const project = getProject(ctx.db, run.project_id);
+  if (ahead.length === 0 || !project) return NO_SKIPS;
+  const diff = await prDiff(ctx.delivery.git, run.worktree_path, run.base_branch ?? project.default_branch);
+  const why = "error" in diff ? null : smallChange(diff.diff);
+  return why === null ? NO_SKIPS : new Map(ahead.map((s) => [s.id, why]));
+}
+
+/** Record each send-back panel stage a call passed for a small change (`panel.skipped`); returns the note's words. */
+function recordSmallChangeSkips(db: Db, run: RunWithPolicy, passed: readonly string[], small: SmallChangeSkips, now: number): string {
+  const skipped = passed.filter((id) => small.has(id));
+  for (const stage of skipped) appendEvent(db, { source: "cli", kind: "panel.skipped", runId: run.id, taskId: run.task_id, payload: { stage, why: small.get(stage) }, ts: now });
+  return skipped.map((id) => ` Stage ${id}'s review panel did not read the change: ${small.get(id)}.`).join("");
 }
 
 /** The verifier paragraph of a run's stage, when that stage is a verifier (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md). */
@@ -614,14 +646,14 @@ export function sendBack(db: Db, run: RunWithPolicy, gate: GateRow, words: strin
  * the delivery waits for its grant. The rest the delivery finishes at once.
  * Returns the stages it finishes that way; refuses while a pooled one remains.
  */
-export function deliveryStages(db: Db, run: RunWithPolicy): string[] {
+export function deliveryStages(db: Db, run: RunWithPolicy, small: SmallChangeSkips = NO_SKIPS): string[] {
   const pos = positionOf(db, run, run.kind);
   if (run.stage_state === "waiting") throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} has not started; it waits for capacity`, "end your turn; a steer says when it starts");
   if (run.stage_state === "review") throw new FlowrynError("wrong_stage", `the ${pos.stage.id} review gate is open`, "end your turn; a steer brings the verdict");
   if (pos.last) return [];
   if (isVerifier(pos.stage)) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} is a verifier: it ends with your verdict, not a delivery`, "$FLOWRYN_BIN stage done --claims-file <file>");
   const later = pos.def.stages.slice(pos.index + 1);
-  const gated = [pos.stage, ...later.slice(0, -1)].find((s) => s.gate === "review") ?? later.slice(0, -1).find(unskippable);
+  const gated = [pos.stage, ...later.slice(0, -1)].find((s) => s.gate === "review") ?? later.slice(0, -1).find((s) => unskippable(s, small));
   if (gated) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} comes before the ${gated.id} review; you cannot deliver yet`, stageDoneHelp(pos));
   const round = hasPanel(pos.stage) ? latestRound(db, run.id, pos.stage.id) : null;
   if (round?.state === "settled") requireAnswered(db, round, `answer each in a JSON file ${ANSWERS_SHAPE} and leave the stage with it first: $FLOWRYN_BIN stage begin ${later[0]!.id} --answers-file <your answers>`);
@@ -683,14 +715,18 @@ interface Requested {
   fresh: boolean;
 }
 
-/** End the current stage and request a later one, skipping the ungated stages between. Call inside a transaction. */
-function requestLater(ctx: HandlerCtx, run: RunWithPolicy, pos: StagePos, index: number, note: string, reason: "deliver" | "begin", handoff: { stage: string; text: string } | null = null): Requested {
+/**
+ * End the current stage and request a later one, skipping the ungated stages between (and the send-back panels in
+ * `small`, recorded). Call inside a transaction.
+ */
+function requestLater(ctx: HandlerCtx, run: RunWithPolicy, pos: StagePos, index: number, note: string, reason: "deliver" | "begin", handoff: { stage: string; text: string } | null = null, small: SmallChangeSkips = NO_SKIPS): Requested {
   const stage = pos.def.stages[index]!;
   const now = ctx.now();
+  const skips = recordSmallChangeSkips(ctx.db, run, pos.def.stages.slice(pos.index + 1, index).map((s) => s.id), small, now);
   releaseLeases(ctx.db, run.id, run.task_id, { keepWorker: true }, `stage ${pos.stage.id} done`, now);
   const handoffId = handoff !== null ? recordHandoff(ctx.db, run, handoff.stage, handoff.text, now) : null;
   appendEvent(ctx.db, { source: "cli", kind: "stage.done", runId: run.id, taskId: run.task_id, payload: { stage: pos.stage.id, via: ctx.via, for: reason, next: stage.id, ...(handoffId !== null ? { handoff: handoffId } : {}) }, ts: now });
-  requestStage(ctx.db, run, pos.def, index, note, now);
+  requestStage(ctx.db, run, pos.def, index, `${note}${skips}`, now);
   // A relaunch, like a fresh stage worker, is never granted under the call in flight: the worker ends its turn first.
   return { stage, fresh: run.pending_launch === "stage" || run.pending_launch === "relaunch" };
 }
@@ -715,7 +751,7 @@ async function grantRequested(ctx: HandlerCtx, runId: string, requested: Request
  * and the run waits: the steer that starts the stage tells the worker to
  * deliver again.
  */
-export async function startPooledStages(ctx: HandlerCtx, runId: string, handoffText?: string): Promise<{ handoffKept: boolean }> {
+export async function startPooledStages(ctx: HandlerCtx, runId: string, handoffText?: string, small: SmallChangeSkips = NO_SKIPS): Promise<{ handoffKept: boolean }> {
   let handoff = handoffText;
   let handoffKept = false;
   for (;;) {
@@ -726,12 +762,12 @@ export async function startPooledStages(ctx: HandlerCtx, runId: string, handoffT
       const index = pooledStageAhead(pos);
       if (index === null) return null;
       try {
-        deliveryStages(ctx.db, run);
+        deliveryStages(ctx.db, run, small);
       } catch (error) {
         if (!(error instanceof FlowrynError && error.code === "stage_waiting")) throw error;
       }
       const stage = pos.def.stages[index]!;
-      return requestLater(ctx, run, pos, index, `Your delivery waited for stage ${stage.id}, which holds a slot of ${stage.pools.join(" and ")}; it has started now: deliver again.`, "deliver", deliveryHandoff(ctx, run, handoff));
+      return requestLater(ctx, run, pos, index, `Your delivery waited for stage ${stage.id}, which holds a slot of ${stage.pools.join(" and ")}; it has started now: deliver again.`, "deliver", deliveryHandoff(ctx, run, handoff), small);
     });
     if (!requested) return { handoffKept };
     handoffKept ||= handoff !== undefined;
@@ -764,12 +800,15 @@ function beginTarget(pos: StagePos, target: string): number {
  */
 export async function beginLastStage(ctx: HandlerCtx, runId: string, target: string, handoffText?: string, answersText?: string): Promise<{ handoffIgnored: boolean }> {
   const head = await panelHead(ctx, runId);
+  const small = await smallChangeSkips(ctx, runId);
   const requested = tx(ctx.db, () => {
     const run = getRunWithPolicy(ctx.db, runId);
     if (!run || isTerminal(run.state)) throw new FlowrynError("run_not_active", `run ${runId} is ${run?.state ?? "gone"}`);
     if (run.state === "ready" || run.stage_state === "done") throw new FlowrynError("wrong_stage", "you delivered already");
     const pos = positionOf(ctx.db, run, run.kind);
-    const targetIndex = beginTarget(pos, target);
+    const asked = beginTarget(pos, target);
+    // A send-back panel the change is too small for is passed: the stage after it begins instead.
+    const targetIndex = asked > pos.index && small.has(pos.def.stages[asked]!.id) ? asked + 1 : asked;
     const begun = pos.def.stages[targetIndex]!;
     if (targetIndex === pos.index && run.stage_state !== "review") {
       if (run.stage_state === "waiting") throw beginWaiting(begun);
@@ -781,7 +820,7 @@ export async function beginLastStage(ctx: HandlerCtx, runId: string, target: str
     if (run.stage_state === "review") throw new FlowrynError("wrong_stage", `the ${pos.stage.id} review gate is open`, "end your turn; a steer brings the verdict");
     if (isVerifier(pos.stage)) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} is a verifier: Flowryn picks the next stage from your verdict`, "$FLOWRYN_BIN stage done --claims-file <file>");
     const before = pos.def.stages.slice(pos.index, targetIndex);
-    const gated = before.find((s) => s.gate === "review") ?? before.slice(1).find(unskippable);
+    const gated = before.find((s) => s.gate === "review") ?? before.slice(1).find((s) => unskippable(s, small));
     if (gated) throw new FlowrynError("wrong_stage", `stage ${pos.stage.id} comes before the ${gated.id} review; you cannot begin ${begun.id} yet`, stageDoneHelp(pos));
     const pooled = before.slice(1).find((s) => s.pools.length > 0);
     if (pooled) throw new FlowrynError("wrong_stage", `stage ${pooled.id} comes first and holds a slot of ${pooled.pools.join(" and ")}`, stageDoneHelp(pos));
@@ -789,7 +828,7 @@ export async function beginLastStage(ctx: HandlerCtx, runId: string, target: str
     const handoff = takeHandoff(handoffText, owed, `$FLOWRYN_BIN stage begin ${begun.id} --handoff-file "$TMPDIR/handoff.md"`);
     answerPanel(ctx.db, run, pos.stage, answersText, head, ctx.now());
     const handoffStage = owed?.id ?? pos.stage.id;
-    return requestLater(ctx, run, pos, targetIndex, `Stage ${begun.id} has started; go on from where you stopped.`, "begin", handoff !== null ? { stage: handoffStage, text: handoff } : null);
+    return requestLater(ctx, run, pos, targetIndex, `Stage ${begun.id} has started; go on from where you stopped.`, "begin", handoff !== null ? { stage: handoffStage, text: handoff } : null, small);
   });
   if (!requested) return { handoffIgnored: handoffText !== undefined };
   await grantRequested(ctx, runId, requested, () => beginWaiting(requested.stage));
@@ -848,7 +887,8 @@ function stageDoneHelp(pos: StagePos): string {
 }
 
 /** The delivery ended the last stage: its pools go back and a ship's merge gate opens. Call inside a transaction. */
-export function recordStageDelivered(db: Db, run: RunWithPolicy, skipped: string[], now: number, handoff: { stage: string; text: string } | null = null): void {
+export function recordStageDelivered(db: Db, run: RunWithPolicy, skipped: string[], now: number, handoff: { stage: string; text: string } | null = null, small: SmallChangeSkips = NO_SKIPS): void {
+  recordSmallChangeSkips(db, run, skipped, small, now);
   const def = runWorkflow(db, run, run.kind);
   const last = def.stages[def.stages.length - 1]!;
   releaseLeases(db, run.id, run.task_id, { keepWorker: true }, `stage ${last.id} delivered`, now);
