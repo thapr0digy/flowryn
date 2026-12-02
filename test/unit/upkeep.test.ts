@@ -10,7 +10,7 @@ import type { BuildPass } from "../../src/upkeep/build.ts";
 import { sweepCandidates } from "../../src/upkeep/sweep.ts";
 import { Upkeep, type UpkeepDeps } from "../../src/upkeep/upkeep.ts";
 import { lastReproved, recordReproof, reproveDue, reproveDueAt, REPROVE_WINDOW_MS } from "../../src/verify/reprove.ts";
-import { insertProject } from "../../src/lifecycle/projects.ts";
+import { getProject, insertProject } from "../../src/lifecycle/projects.ts";
 import { projectAt } from "../helpers/scratch-git.ts";
 
 /**
@@ -110,7 +110,8 @@ function loop(over: Partial<UpkeepConfig> = {}, build: BuildPass = { outcome: "s
       l.calls.push(`git ${args[0]}`);
       return { code: 1, stdout: "", stderr: "" };
     },
-    projects: () => l.projects.map((id) => ({ id, path: join(dir, "missing"), default_branch: "main" }) as never),
+    // A seeded project's own row; any other id a stand-in with no checkout.
+    projects: () => l.projects.map((id) => getProject(db, id) ?? ({ id, path: join(dir, "missing"), default_branch: "main" } as never)),
     builder: {
       pass: async () => {
         l.calls.push("build");
@@ -138,6 +139,22 @@ describe("the upkeep pass", () => {
     expect(first.corrections).toEqual({ since: 100 * HOUR - 7 * 24 * HOUR, until: 100 * HOUR, filed: [], skipped: [], swept: [] });
     expect((await l.upkeep.pass()).corrections).toBeNull();
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'corrections.pass'").get()).toEqual({ n: 1 });
+  });
+
+  test("on the same weekly timer, a maintainability scout is filed per code project that landed a ship, never twice in the week (src/leader/maintainability.ts)", async () => {
+    const l = loop();
+    l.projects = ["p", "web"];
+    seedRun("landed-ship", "cleaned", 99 * HOUR);
+    tx(db, () => {
+      // Last week's pass, so this one is due now and has a week behind it.
+      appendEvent(db, { source: "daemon", kind: "corrections.pass", payload: {}, ts: 100 * HOUR - 7 * 24 * HOUR });
+      appendEvent(db, { source: "daemon", kind: "run.landed", runId: "landed-ship", taskId: "t-landed-ship", payload: {}, ts: 99 * HOUR });
+    });
+    const first = await l.upkeep.pass();
+    expect(first.maintainability?.filed.map((f) => [f.project, f.landed])).toEqual([["p", 1]]);
+    expect((await l.upkeep.pass()).maintainability).toBeNull();
+    expect(db.query("SELECT COUNT(*) AS n FROM plans WHERE filed_by = 'daemon (weekly maintainability scout)'").get()).toEqual({ n: 1 });
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'maintainability.pass'").get()).toEqual({ n: 1 });
   });
 
   test("the weekly pass and the class check never run in one pass; the class check then runs at most hourly", async () => {

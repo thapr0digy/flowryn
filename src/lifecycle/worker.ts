@@ -17,6 +17,7 @@ import { classifyAsk, type AskVerdict } from "../policy/nomistakes-classes.ts";
 import { nmRecordJson } from "../attention/real-actions.ts";
 import { parseOpenDecisions } from "./report-decisions.ts";
 import { correctionsPlanOf, fileChecks, filedNote } from "../leader/corrections.ts";
+import { fileFixes, isMaintainabilityScout } from "../leader/maintainability.ts";
 import { CORRECT_SKILL_NAME } from "../skills/correct.ts";
 import { skillPath } from "../skills/stages.ts";
 import { reportProblems } from "./brief.ts";
@@ -617,12 +618,16 @@ const deliver: VerbSpec = {
         warnings.push(`entry ${entry.key}: ${error.message}`);
       }
     }
-    // A corrections scout's or learnings sweep's `## Checks to ship` become ships of its project (src/leader/corrections.ts).
+    // A corrections scout's or learnings sweep's `## Checks to ship` become ships of its project (src/leader/corrections.ts),
+    // and so do a maintainability scout's `## Fixes to ship` (src/leader/maintainability.ts).
     const corrections = correctionsPlanOf(ctx.db, run.task_id);
+    const maintainability = !corrections && isMaintainabilityScout(ctx.db, run.task_id);
     const checks = corrections
       ? fileChecks(ctx.db, { project: getProject(ctx.db, run.project_id)!, scoutTask: run.task_id, runId: run.id, plan: corrections, report: delivered.text, skillPath: skillPath(ctx.config().state_dir, CORRECT_SKILL_NAME), now })
-      : null;
-    const checksNote = filedNote(checks);
+      : maintainability
+        ? fileFixes(ctx.db, { project: getProject(ctx.db, run.project_id)!, scoutTask: run.task_id, runId: run.id, report: delivered.text, now })
+        : null;
+    const checksNote = filedNote(checks, maintainability ? "fix" : "check");
     openItem(ctx.db, {
       kind: "report_ready",
       eventSeq: event.seq,
