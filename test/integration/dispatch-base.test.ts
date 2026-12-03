@@ -84,8 +84,10 @@ describe("dispatch --base", () => {
       const contract = readFileSync(join(e.fleet.h.stateDir, "runs", run, "contract.md"), "utf8");
       expect(contract).toContain("take release/2 by git merge origin/release/2, plain push.");
       expect(contract).not.toContain("take main");
-      // The PR target is the last stage's: the task file was rewritten when it started.
-      expect(readFileSync(join(e.fleet.h.stateDir, "runs", run, "task.md"), "utf8")).toContain("open a PR into release/2 (gh-axi pr create)");
+      // A direct-PR ship stage holds no slot (docs/notes/2026-12-02-ship-stages-take-rg.md): the delivery from build ends
+      // it at once, and the PR into release/2 is what the fake forge took. The last stage's text naming the target is
+      // test/unit/harness.test.ts's.
+      expect(e.fleet.events(run)).toContain("stage.delivered");
       const shown = await e.fleet.json(["show", task]);
       expect(shown.reply.data).toMatchObject({ base: "release/2" });
 

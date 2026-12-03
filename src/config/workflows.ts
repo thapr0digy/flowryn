@@ -57,6 +57,12 @@ export interface StageDef {
    * its verdict (all hold: on; one failed: back to build). Implies fresh; absent on an ordinary stage.
    */
   verifier?: boolean;
+  /**
+   * A built-in ship stage's (never a config key, so a [workflows] table's own pools always hold): its pools are
+   * for the no-mistakes pipeline, which validates, so a direct-PR or local-only run holds none
+   * (docs/notes/2026-12-02-ship-stages-take-rg.md). Resolved per run by forDelivery.
+   */
+  no_mistakes_pools?: boolean;
 }
 
 /** One reviewer of a fan-out stage: a read-only print-mode call with its own skill text, model, cap and deadline. */
@@ -135,6 +141,21 @@ function stage(id: string, extra: Partial<StageDef> = {}): StageDef {
   return { id, skill: null, gate: "none", pools: [], fresh: false, ...extra };
 }
 
+/** The built-in ship stage: a validation slot for a no-mistakes pipeline only (forDelivery). */
+function shipStage(): StageDef {
+  return stage("ship", { pools: ["validation"], gate: "merge", no_mistakes_pools: true });
+}
+
+/**
+ * The workflow as a run delivering by `mode` holds it: a built-in ship stage's pools only when no-mistakes
+ * validates in it. A direct-PR ship needs its slot for under a minute yet waited 25-61 minutes for one while
+ * holding a worker slot (docs/notes/2026-12-02-ship-stages-take-rg.md). An unknown mode (null) keeps them.
+ */
+export function forDelivery(wf: WorkflowDef, mode: string | null): WorkflowDef {
+  if (mode === null || mode === "no-mistakes" || !wf.stages.some((s) => s.no_mistakes_pools === true)) return wf;
+  return { ...wf, stages: wf.stages.map((s) => (s.no_mistakes_pools === true ? { ...s, pools: [] } : s)) };
+}
+
 /**
  * The built-in workflows; a [workflows.<id>] table replaces one of them or
  * adds another. Visual QA reviews only work with screens to look at:
@@ -157,7 +178,7 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
     stages: [
       stage("design", { skill: "flowryn-design", gate: "review" }),
       stage("build", { skill: "flowryn-build-test" }),
-      stage("ship", { pools: ["validation"], gate: "merge" }),
+      shipStage(),
     ],
   },
   "feature-ui": {
@@ -167,7 +188,7 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
       stage("build", { skill: "flowryn-build-test" }),
       stage("review", { fresh: true, review: true }),
       stage("qa", { skill: "flowryn-visual-qa", pools: ["docker_env", "browser"], gate: "review" }),
-      stage("ship", { pools: ["validation"], gate: "merge" }),
+      shipStage(),
     ],
   },
   auto: {
@@ -175,7 +196,7 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
     stages: [
       stage("design", { skill: "flowryn-design" }),
       stage("build", { skill: "flowryn-build-test" }),
-      stage("ship", { pools: ["validation"], gate: "merge" }),
+      shipStage(),
     ],
   },
   fix: {
@@ -184,7 +205,7 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
       stage("build"),
       // One lens keeps it cheap (docs/notes/2026-12-01-the-fix-workflow-ty.md).
       stage("review", { fanout: [lensDef("maintainability")], send_back: true }),
-      stage("ship", { pools: ["validation"], gate: "merge" }),
+      shipStage(),
     ],
   },
   // Scouts by workflow (docs/notes/2026-12-02-cheaper-models-where-5y.md): `scout` (visual reviews, gap scouts,

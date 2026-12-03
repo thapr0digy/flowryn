@@ -441,15 +441,17 @@ describe("capacity is the contract for a delivery", () => {
   );
 
   test(
-    "with the pools free, a delivery from build takes its ship stage's slot at once and delivers",
+    "a local-only delivery from build needs no validation slot: it ends build and delivers at once",
     async () => {
+      // docs/notes/2026-12-02-ship-stages-take-rg.md: only a no-mistakes pipeline validates in the ship stage; a full
+      // pool holding it back is test/unit/ship-stage-pools.test.ts's.
       fleet = await makeFleetEnv();
       const f = fleet;
       const { run } = await f.dispatch(["Direct", "FAKE: commit c.txt c", "FAKE: deliver-local", "FAKE: sleep 600000"].join("\n"), { kind: "ship" });
       await f.waitRun(run, (r) => r.state === "ready", "the delivery");
       const started = rows<{ payload: string }>(f, "SELECT payload FROM events WHERE run_id = ?1 AND kind = 'stage.started' ORDER BY seq", run).map((r) => JSON.parse(r.payload) as { stage: string; steer: string | null });
-      expect(started.map((s) => [s.stage, s.steer])).toEqual([["build", null], ["ship", null]]);
-      expect(one<{ released_by: string }>(f, "SELECT released_by FROM pool_leases WHERE run_id = ?1 AND pool = 'validation'", run)!.released_by).toBe("stage ship delivered");
+      expect(started.map((s) => [s.stage, s.steer])).toEqual([["build", null]]);
+      expect(rows(f, "SELECT 1 FROM pool_leases WHERE run_id = ?1 AND pool = 'validation'", run)).toEqual([]);
     },
     { timeout: 60_000 },
   );
