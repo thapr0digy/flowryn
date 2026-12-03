@@ -218,11 +218,13 @@ export function markSeen(db: Db, run: RunRow, ids: string[] | null, via: string,
 
 /**
  * Carried steers that never reached a model request are lost (an interrupt
- * dropped them, or the turn failed first): each rings again at once. Call
+ * dropped them, or the turn failed first): each rings again at once. With
+ * `seenToo`, so are the ones the model saw but never acknowledged: a
+ * compaction replaced the conversation they were in with a summary. Call
  * inside a transaction; returns the ids marked.
  */
-export function markLost(db: Db, run: RunRow, reason: string, now: number): string[] {
-  const lost = carriedUnseen(db, run.id);
+export function markLost(db: Db, run: RunRow, reason: string, now: number, seenToo = false): string[] {
+  const lost = seenToo ? unackedSteers(db, run.id).filter((m) => m.ring_state === "carried" || m.ring_state === "seen") : carriedUnseen(db, run.id);
   for (const m of lost) {
     db.query("UPDATE messages SET ring_state = 'lost' WHERE id = ?1").run(m.id);
     appendEvent(db, { source: "daemon", kind: "steer.lost", runId: run.id, taskId: run.task_id, payload: { steer: m.id, ring: m.rings, reason }, ts: now });

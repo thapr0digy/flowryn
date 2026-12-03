@@ -254,8 +254,8 @@ export function closeSession(db: Db, sessionId: string, reason: string, now: num
   if (!session || session.ended_at !== null) return { released: false };
   const released = release(db, sessionId, reason, now);
   db.query("UPDATE leader_sessions SET ended_at = ?2, busy = 0, busy_until = NULL WHERE session_id = ?1").run(sessionId, now);
-  // Its rewake state (src/leader/wake-state.ts) dies with it.
-  db.query("DELETE FROM meta WHERE key = ?1").run(`leader_rewake:${sessionId}`);
+  // Its rewake and fresh-conversation state (src/leader/wake-state.ts, src/leader/fresh.ts) die with it.
+  db.query("DELETE FROM meta WHERE key IN (?1, ?2)").run(`leader_rewake:${sessionId}`, `leader_fresh:${sessionId}`);
   loseCarried(db, sessionId, null, now);
   appendEvent(db, { source: "daemon", kind: "leader.session_closed", payload: { session: sessionId, reason, released }, ts: now });
   return { released };

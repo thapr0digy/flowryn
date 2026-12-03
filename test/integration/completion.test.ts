@@ -219,7 +219,7 @@ describe.skipIf(!Bun.which("zsh"))("Tab in a real zsh", () => {
   });
 
   test("assumption: the same script works autoloaded from $fpath", () => {
-    expect(words(complete(fpathDir, "flowryn leader ").offered)).toEqual(["status", "claim", "repin"]);
+    expect(words(complete(fpathDir, "flowryn leader ").offered)).toEqual(["status", "claim", "fresh", "repin"]);
     expect(words(complete(fpathDir, "flowryn dispatch web --harness ").offered)).toEqual(["claude", "pi"]);
   });
 });
