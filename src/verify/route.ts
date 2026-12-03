@@ -132,10 +132,12 @@ export function cleanTail(path: string, lines = SEND_BACK_TAIL_LINES): string {
   return block.trimEnd().split("\n").slice(-lines).join("\n");
 }
 
-/** The steer a failed verify sends its worker: the step, its exit, its log, and its last lines. */
-export function sendBackText(v: Verification, step: VerifyStep, label = "Auto-merge"): string {
+/**
+ * The steer a failed verify sends its worker: the step, its exit, its log, and its last lines.
+ * `after`: what follows a second failure (the light check before `deliver` sends nothing to the leader).
+ */
+export function sendBackText(v: Verification, step: VerifyStep, label = "Auto-merge", after = "A second failure at the same head, or this step failing again, goes to your leader instead."): string {
   const log = join(v.dir, step.log);
-  const after = "A second failure at the same head, or this step failing again, goes to your leader instead.";
   if (step.name === REVIEW_STEP) {
     const findings = redactSecrets(sanitizeBlock(readTail(log, SEND_BACK_TAIL_BYTES))).trimEnd();
     return [

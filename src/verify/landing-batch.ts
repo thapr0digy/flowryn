@@ -26,7 +26,7 @@ import { batchFlake, FLAKE_FAILED_KIND, FLAKE_PASSES, FLAKE_REFUSED_KIND, FLAKE_
 import type { LandingRow, LandingState } from "./landing-queue.ts";
 import { mergeInStore } from "./object-merge.ts";
 import { verifyPolicyId } from "./policy.ts";
-import { autoVerifyPath, cancelRequest, findQueued, getRequest, insertRequest } from "./queue.ts";
+import { autoVerifyPath, cancelRequest, checkAtHead, findQueued, getRequest, insertRequest } from "./queue.ts";
 import { cleanTail, queueAutoRerun, recordEscalation, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload, verifyVerdict } from "./route.ts";
 import { finishedAtHead, getVerification, interruptedByStop, runningVerifications, type Verification, type VerifyStep } from "./store.ts";
 
@@ -119,12 +119,10 @@ export function lightCheckState(db: Db, row: LandingRow): string | null {
     .query("SELECT json_extract(payload, '$.policy') AS policy FROM events WHERE run_id = ?1 AND kind = 'landing.light_queued' AND json_extract(payload, '$.landing') = ?2 AND json_extract(payload, '$.head') = ?3 ORDER BY seq DESC LIMIT 1")
     .get(row.run_id, row.id, row.head_sha) as { policy: string } | null;
   if (!queued) return null;
-  if (findQueued(db, row.ref, row.head_sha, queued.policy)) return "light check queued";
-  const running = runningVerifications(db).find((v) => v.pr_url === row.ref && v.head_sha === row.head_sha && v.policy_id === queued.policy);
-  if (running) return `light check running (${running.id})`;
-  const done = finishedAtHead(db, row.ref, row.head_sha, queued.policy);
-  if (!done || interruptedByStop(done)) return "light check queued";
-  return done.state === "passed" ? "light check passed" : `light check ${done.state} (${done.id})`;
+  const at = checkAtHead(db, row.ref, row.head_sha, queued.policy);
+  if (!at || "queued" in at) return "light check queued";
+  if ("running" in at) return `light check running (${at.running.id})`;
+  return at.ended.state === "passed" ? "light check passed" : `light check ${at.ended.state} (${at.ended.id})`;
 }
 
 /** Where a live batch stands, for a member's line: "verifying v41", "verify v41 failed (load); retry 1 of 2 in 5 min", "held: ...", "landing". */
@@ -751,12 +749,11 @@ export class LandingBatches {
     const eligible: LandingRow[] = [];
     let queued = false;
     for (const row of waiting) {
-      if (findQueued(db, row.ref, row.head_sha, light)) continue;
-      if (runningVerifications(db).some((v) => v.pr_url === row.ref && v.head_sha === row.head_sha && v.policy_id === light)) continue;
-      const done = finishedAtHead(db, row.ref, row.head_sha, light);
-      if (done && !interruptedByStop(done)) {
-        if (done.state === "passed") eligible.push(row);
-        else tx(db, () => this.judgeLight(row, done, light));
+      const at = checkAtHead(db, row.ref, row.head_sha, light);
+      if (at && !("ended" in at)) continue;
+      if (at) {
+        if (at.ended.state === "passed") eligible.push(row);
+        else tx(db, () => this.judgeLight(row, at.ended, light));
         continue;
       }
       tx(db, () => {

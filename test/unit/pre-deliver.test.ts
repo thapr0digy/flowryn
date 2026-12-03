@@ -9,15 +9,15 @@ import type { ProjectRow } from "../../src/lifecycle/projects.ts";
 import type { RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { lightVerifyConfig, verifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
-import { lightRef, MAX_LIGHT_ATTEMPTS, requireLightCheck, type PreDeliverDeps } from "../../src/verify/pre-deliver.ts";
+import { requireLightCheck, type PreDeliverDeps } from "../../src/verify/pre-deliver.ts";
 import { cancelRequest, getRequest, queuedRequests } from "../../src/verify/queue.ts";
 import type { VerifyDeps } from "../../src/verify/runner.ts";
 import { finishVerification, insertVerification, type VerifyStep } from "../../src/verify/store.ts";
 
 /**
  * The light check before `deliver` (src/verify/pre-deliver.ts), its decisions alone: a pass at the head
- * delivers, a failing step is refused with its last lines, an environmental ending is tried once more,
- * a cancelled check and a pending one are refused with why. The worker holds no validation slot here,
+ * delivers, a failing step is refused with its last lines, a timeout is run once more and an error is
+ * the leader's (the landing line's rules, route.ts), a cancelled check and a pending one are refused with why. The worker holds no validation slot here,
  * so a check waits its turn in the queue (the in-slot start is driven end to end in
  * test/integration/pre-deliver.test.ts and test/integration/landing-batch.test.ts).
  */
@@ -66,7 +66,7 @@ const policy = () => verifyPolicyId(lightVerifyConfig(verifyConfig(config, "web"
 function ended(state: "passed" | "failed" | "error", opts: { timedOut?: boolean; log?: string } = {}): string {
   return tx(db, () => {
     const step: VerifyStep = { name: LIGHT, state: state === "passed" ? "passed" : "failed", exit: state === "passed" ? 0 : 2, ms: 5, log: "1-lint.log", tests: null, detail: opts.timedOut ? "killed at its deadline" : null, group: 0, ...(opts.timedOut ? { hangs: 1, attempts: 1 } : {}) };
-    const v = insertVerification(db, { project_id: "web", pr_url: lightRef(run), task_id: "t1", head_sha: HEAD, steps: [step], resumed_from: null, policy_id: policy(), dir: (id) => join(dir, id), worktree: (id) => join(dir, `${id}-wt`), project_path: project.path, source: "daemon", now: now() });
+    const v = insertVerification(db, { project_id: "web", pr_url: `local:${run.branch}`, task_id: "t1", head_sha: HEAD, steps: [step], resumed_from: null, policy_id: policy(), dir: (id) => join(dir, id), worktree: (id) => join(dir, `${id}-wt`), project_path: project.path, source: "daemon", now: now() });
     if (opts.log !== undefined) {
       mkdirSync(v.dir, { recursive: true });
       writeFileSync(join(v.dir, step.log), opts.log);
@@ -121,16 +121,26 @@ describe("the light check before deliver", () => {
     expect(queuedRequests(db)).toHaveLength(0);
   });
 
-  test("an ending that looks environmental is tried again, up to MAX_LIGHT_ATTEMPTS, then the worker is told to report", async () => {
-    ended("error");
+  test("a timeout runs once more, as the landing line's light check does, then the worker is told to report", async () => {
+    const first = ended("failed", { timedOut: true });
     expect((await refusal()).code).toBe("checks_pending");
     expect(queuedRequests(db)).toHaveLength(1);
+    expect(db.query("SELECT json_extract(payload, '$.of') AS of FROM events WHERE kind = 'verify.auto_rerun'").get()).toEqual({ of: first });
     tx(db, () => cancelRequest(db, queuedRequests(db)[0]!, "test: taken", now()));
-    for (let i = 1; i < MAX_LIGHT_ATTEMPTS; i++) ended("failed", { timedOut: true });
+    ended("failed", { timedOut: true });
     const error = await refusal();
     expect(error.code).toBe("verify_failed");
-    expect(error.message).toContain(`did not finish ${MAX_LIGHT_ATTEMPTS} times`);
+    expect(error.message).toContain("again after one automatic re-run");
     expect(error.help).toContain("report blocked");
+  });
+
+  test("a check that ended in an error is the leader's: the worker is told to report, and nothing is queued", async () => {
+    ended("error");
+    const error = await refusal();
+    expect(error.code).toBe("verify_failed");
+    expect(error.message).toContain("ended in an error");
+    expect(error.help).toContain("report blocked");
+    expect(queuedRequests(db)).toHaveLength(0);
   });
 
   test("a check the queue cancelled is refused with its reason", async () => {

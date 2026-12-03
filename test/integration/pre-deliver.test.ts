@@ -46,7 +46,7 @@ describe("the light check before deliver", () => {
     expect(refused!.code).not.toBe(0);
     const error = refused!.reply.error as { code: string; message: string; help?: string };
     expect(error.code).toBe("verify_failed");
-    expect(error.message).toContain("the light check");
+    expect(error.message).toContain("Light check:");
     expect(error.message).toContain(LIGHT);
     expect(error.message).toContain("lint: missing fixed.txt");
     expect(delivered!.code).toBe(0);

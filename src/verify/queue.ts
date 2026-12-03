@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
+import { finishedAtHead, interruptedByStop, runningVerifications, type Verification } from "./store.ts";
 
 /**
  * The verify queue (migration 29, docs/notes/2026-10-22-daemon-run-verify-y3.md).
@@ -101,6 +102,22 @@ export function queuedRequests(db: Db): VerifyRequest[] {
 /** A queued request for exactly this PR, head and policy, which a new one joins instead of queueing twice. */
 export function findQueued(db: Db, prUrl: string, head: string, policy: string): VerifyRequest | null {
   return db.query(`SELECT * FROM verify_queue WHERE state = 'queued' AND pr_url = ?1 AND head_sha = ?2 AND policy_id = ?3 ORDER BY ${ORDER} LIMIT 1`).get(prUrl, head, policy) as VerifyRequest | null;
+}
+
+/** Where a check of exactly this ref, head and policy stands. */
+export type CheckAtHead = { queued: VerifyRequest } | { running: Verification } | { ended: Verification };
+
+/**
+ * The check of this ref, head and policy: queued, running, or the newest that ended. A verification
+ * the daemon was stopped in the middle of is no ending (it is requeued). Null when there is none.
+ */
+export function checkAtHead(db: Db, ref: string, head: string, policy: string): CheckAtHead | null {
+  const queued = findQueued(db, ref, head, policy);
+  if (queued) return { queued };
+  const running = runningVerifications(db).find((v) => v.pr_url === ref && v.head_sha === head && v.policy_id === policy);
+  if (running) return { running };
+  const ended = finishedAtHead(db, ref, head, policy);
+  return ended && !interruptedByStop(ended) ? { ended } : null;
 }
 
 /** The request a verification was started from, not one that followed it later, if any (verifications from before migration 29 have none). */
