@@ -143,6 +143,28 @@ describe("the named-head gate at deliver", () => {
   );
 
   test(
+    "a ticketed task's PR title must start with its key: refused with the exact edit, accepted once fixed",
+    async () => {
+      env = await makeShipEnv({ mode: "direct-PR" });
+      const e = env;
+      const { task, run } = await e.fleet.dispatch(`[SEC-227] Fix the login loop\n${PR_STEPS(e.github.apiUrl)}FAKE: deliver-pr\nFAKE: wait-file go\nFAKE: deliver-pr\nFAKE: sleep 120000`, { kind: "ship" });
+      const [refused] = await e.replies(task, 1);
+      expect(errorCode(refused!.reply)).toBe("delivery_refused");
+      const error = refused!.reply.error as { message: string; help?: string };
+      expect(error.message).toContain('does not start with "[SEC-227] "');
+      expect(error.help).toContain(`gh-axi pr edit 1 --title "[SEC-227] fake PR for ${e.fleet.run(run).branch}"`);
+      expect(openItems(e, "divergence")).toHaveLength(0);
+
+      e.github.pr("acme/web", 1).title = `[SEC-227] Fix the login loop`;
+      writeFileSync(join(e.fleet.h.dataDir, task, "go"), "");
+      const [, accepted] = await e.replies(task, 2);
+      expect(accepted!.code).toBe(0);
+      await delivered(e, run);
+    },
+    { timeout: 60_000 },
+  );
+
+  test(
     "a draft PR is refused and recorded as a divergence; a head that is not on the remote too",
     async () => {
       env = await makeShipEnv({ mode: "direct-PR" });

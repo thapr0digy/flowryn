@@ -19,6 +19,7 @@ import { dispatchedTask, reportDirFor } from "./launcher.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
 import { findRun, getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "./runs.ts";
 import { dismissGateQuestions } from "./gate-questions.ts";
+import { runTicket } from "./ticket.ts";
 import { discardPlansOfGate } from "./plans.ts";
 import { summarizeReview } from "./review-chat.ts";
 import { flowLine, openGate, REVIEW_ITEMS, requestStage } from "./stages.ts";
@@ -68,9 +69,10 @@ function projectOf(db: Db, run: RunWithPolicy): ProjectRow {
 }
 
 /** What the promoted worker is told: the task is a ship now, what that asks of its branch, and how it delivers. */
-function promotionNote(project: ProjectRow, run: RunWithPolicy, workflow: WorkflowDef, words: string, reportPath: string | null): string {
+function promotionNote(db: Db, project: ProjectRow, run: RunWithPolicy, workflow: WorkflowDef, words: string, reportPath: string | null): string {
   const last = forDelivery(workflow, project.delivery_mode).stages.at(-1)!;
-  const delivery = deliveryLines({ kind: "ship", mode: project.delivery_mode, defaultBranch: project.default_branch, lastStage: { id: last.id, pools: last.pools }, harness: run.harness })
+  const ticket = runTicket(db, run.id);
+  const delivery = deliveryLines({ kind: "ship", mode: project.delivery_mode, defaultBranch: project.default_branch, lastStage: { id: last.id, pools: last.pools }, harness: run.harness, ticket })
     .map((l) => l.replace(/^-\s*/, "").trim())
     .join(" ");
   return [
@@ -122,7 +124,7 @@ function promoteLive(ctx: HandlerCtx, args: Record<string, unknown>, runId: stri
   // A worker that runs is stopped and its session resumed under the ship contract; one not launched yet starts as a ship.
   if (run.pending_launch !== "fresh" && run.pending_launch !== "resume") run.pending_launch = "relaunch";
   run.kind = "ship";
-  requestStage(db, run, workflow, 0, promotionNote(project, run, workflow, words, null), now);
+  requestStage(db, run, workflow, 0, promotionNote(db, project, run, workflow, words, null), now);
   resolveRunItems(db, run.id, ["worker_idle"], "run.promoted", now);
   appendEvent(db, { source: "cli", kind: "run.promoted", runId: run.id, taskId: run.task_id, payload: { from: "scout", workflow: workflow.id, mode: project.delivery_mode, in_place: "run", closed_gate: open?.id ?? null, by: ctx.caller.role }, ts: now });
   return {
@@ -148,7 +150,7 @@ function promoteTask(ctx: HandlerCtx, args: Record<string, unknown>, p: Extract<
   // A parked scout (cancelled, failed) is held in the backlog; the hold goes with the promotion.
   if (readSnapshot(db, "backlog")?.tasks.find((t) => t.id === p.taskId)?.hold) recordIntent(db, { file: "backlog", verb: "unhold", taskId: p.taskId, positional: [p.taskId], now });
   const body = [
-    promotionNote(project, { ...last, kind: "ship" }, workflow, words, reportPath),
+    promotionNote(db, project, { ...last, kind: "ship" }, workflow, words, reportPath),
     "",
     "The scout's task, as it was dispatched:",
     "",

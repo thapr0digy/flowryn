@@ -30,7 +30,7 @@ import { PROTO } from "../version.ts";
 import { writeStageSkills } from "../skills/stages.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
 import { failRun, getRunWithPolicy, isTerminal, type RunWithPolicy } from "./runs.ts";
-import { lastStageOf, panelText, positionOf, stageInstructions, verifierText, type StagePos } from "./stages.ts";
+import { panelText, positionOf, runDelivery, stageInstructions, verifierText, type StagePos } from "./stages.ts";
 import { stampClaimHead, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { carriedClaims, carriedSection, claimsCheckedBy } from "../claims/carried.ts";
 import { contextBlock } from "./context-block.ts";
@@ -317,8 +317,7 @@ export class Launcher {
     const tmp = ensureRunTmp({ root: workers.tmp_root, runId: run.id, stateDir: config.state_dir, harness: run.harness });
     const instructionsFile = join(runDir, "task.md");
     const contractFile = join(runDir, "contract.md");
-    const deliveryMode = run.delivery_mode as "no-mistakes" | "direct-PR" | "local-only";
-    const delivery = { kind: run.kind, mode: deliveryMode, defaultBranch: project.default_branch, base: run.base_branch, lastStage: lastStageOf(this.deps.db, run), harness: run.harness };
+    const delivery = runDelivery(this.deps.db, run, project.default_branch);
     writeFileAtomic(instructionsFile, taskFileText(this.deps.db, run, config, delivery, mode !== "resume"), 0o600);
     writeFileAtomic(contractFile, workerContract(run.harness, styleBlock(config), delivery), 0o600);
     const skills = writeStageSkills(config.state_dir);

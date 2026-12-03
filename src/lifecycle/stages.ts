@@ -31,6 +31,7 @@ import { getProject } from "./projects.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type PendingLaunch, type RunRow, type RunWithPolicy } from "./runs.ts";
 import { summarizeReview } from "./review-chat.ts";
 import { createSteer } from "./steers.ts";
+import { runTicket } from "./ticket.ts";
 import { checkDraftPage, DRAFT_SKILL, draftPageDigest, type DraftFile } from "./draft.ts";
 import { briefsConfig } from "../config/briefs.ts";
 import { pinDesign, readDesignSpec, requireSpecLinked, specAsShown, type DesignSpec } from "./design-spec.ts";
@@ -352,6 +353,19 @@ export function lastStageOf(db: Db, run: Pick<RunRow, "id" | "workflow"> & { kin
   return { id: last.id, pools: last.pools };
 }
 
+/** How a run delivers, for its contract, task file and stage steers: the task kind, the run's mode and base, and a ship's Jira ticket. */
+export function runDelivery(db: Db, run: RunWithPolicy, defaultBranch: string): ContractDelivery {
+  return {
+    kind: run.kind,
+    mode: run.delivery_mode as ContractDelivery["mode"],
+    defaultBranch,
+    base: run.base_branch,
+    lastStage: lastStageOf(db, run),
+    harness: run.harness,
+    ticket: run.kind === "ship" ? runTicket(db, run.id) : null,
+  };
+}
+
 /** The text context for a run's stages: its delivery lines follow the task kind and the project's mode. */
 export function stageTextContext(db: Db, config: FlowrynConfig, run: RunWithPolicy): StageTextContext {
   const project = getProject(db, run.project_id);
@@ -359,7 +373,7 @@ export function stageTextContext(db: Db, config: FlowrynConfig, run: RunWithPoli
   const round = readsDesign(stage) ? stagePanelRound(db, run, stage) : null;
   return {
     stateDir: config.state_dir,
-    delivery: { kind: run.kind, mode: run.delivery_mode as ContractDelivery["mode"], defaultBranch: project?.default_branch ?? "main", base: run.base_branch, lastStage: lastStageOf(db, run), harness: run.harness },
+    delivery: runDelivery(db, run, project?.default_branch ?? "main"),
     panel: panelText(db, run, stage),
     ...(round !== null && isReading(round) ? { panelReading: true } : {}),
     verifier: verifierText(db, run, stage),
