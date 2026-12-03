@@ -167,6 +167,8 @@ describe("parseValidatorReply", () => {
     expect(parseValidatorReply(JSON.stringify(CHANGES), open)?.findings).toEqual([{ requirement: "Requirement 2", file: null, problem: "The cap is not enforced.", fix: "Abort past the cap." }]);
     const fenced = `Here it is:\n\`\`\`json\n${JSON.stringify({ ...PASS, questions: [{ id: "q1", choice: "db", consistent_with_spec: true, why: "spec says db" }] })}\n\`\`\``;
     expect(parseValidatorReply(fenced, open)?.questions).toEqual([{ id: "q1", choice: "db", consistent_with_spec: true, why: "spec says db" }]);
+    // Prose before a bare object and text after it, as the review panel's lenses reply (src/util/reply-json.ts).
+    expect(parseValidatorReply(`I checked {each} requirement.\n\n${JSON.stringify(CHANGES)}\nThat is all.`, open)?.verdict).toBe("changes");
   });
 
   test("a pass that lists findings is read as changes", () => {

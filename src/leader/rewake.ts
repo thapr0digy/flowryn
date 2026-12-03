@@ -107,15 +107,94 @@ export interface RewakeFacts {
   now: number;
 }
 
+/**
+ * Why Flowryn can never type into this session's pane, from the database
+ * alone, or null: only a Claude leader in Flowryn's Herdr, whose process is
+ * known, takes keys (the rewake line, and a fresh conversation's /clear). Pure.
+ */
+export function paneKeysBlocker(s: Pick<LeaderSessionRow, "harness" | "pane_id" | "proc_pid">): string | null {
+  if (s.harness !== "claude") return "the Pi leader's extension is not polling; type to the leader";
+  if (!s.pane_id) return "the leader runs outside Herdr; type to it";
+  if (s.proc_pid === null) return "the leader's process is not known; type to it";
+  return null;
+}
+
 /** Why no rewake may be typed into this lease holder, read from the database alone, or null. Pure. */
 export function rewakeBlocker(f: RewakeFacts): string | null {
   const s = f.session;
-  if (s.harness !== "claude") return "the Pi leader's extension is not polling; type to the leader";
-  if (!s.pane_id) return "the leader runs outside Herdr; type to it";
+  const never = paneKeysBlocker(s);
+  if (never) return never;
   if (!f.herdr) return "Herdr is not reachable; type to the leader";
-  if (s.proc_pid === null) return "the leader's process is not known; type to it";
   if (f.lastTyped !== null && f.lastTyped >= (s.last_event_at ?? 0)) return `the wake typed at ${clockLabel(f.lastTyped, f.now)} got no answer; type to the leader`;
   return null;
+}
+
+function unreadable(error: unknown): string {
+  return `cannot read the leader's pane from Herdr (${(error as Error).message})`;
+}
+
+/** What typeWhenSafe did: typed the line, refused (and why), or found the caller's line no longer wanted. */
+export type TypeOutcome = { typed: string } | { refused: string } | { skipped: true };
+
+/**
+ * Type one line into the leader's pane, only when every pane check passes:
+ * its own process, Herdr settled, no dialog and an empty composer
+ * (paneBlocker); then the caller's own re-check (`line`, null when the line is
+ * no longer wanted), and Herdr's status and the screen read again right before
+ * the keys, so a turn or a draft that started meanwhile always wins. The one
+ * place both the rewake and a fresh conversation (src/leader/fresh.ts) type.
+ */
+export async function typeWhenSafe(runtime: RewakeRuntime, s: LeaderSessionRow, line: () => string | null): Promise<TypeOutcome> {
+  const first = await paneBlocker(runtime, s).catch(unreadable);
+  if (first) return { refused: first };
+  const text = line();
+  if (text === null) return { skipped: true };
+  const status = await runtime.agentStatus(s.pane_id!).catch(() => null);
+  if (!settledStatus(status)) return { refused: `Herdr reads the leader ${status ?? "unknown"}` };
+  const late = await screenBlocker(runtime, s.pane_id!).catch(unreadable);
+  if (late) return { refused: late };
+  await runtime.typeLine(s.pane_id!, text);
+  return { typed: text };
+}
+
+/** The sessions holding a lease, one per scope. */
+export function leaseHolders(db: Db): string[] {
+  return allLeases(db)
+    .map((l) => l.session_id)
+    .filter((id): id is string => id !== null);
+}
+
+/**
+ * An attention-tick job over the lease holders (the rewake, a fresh
+ * conversation): one pass at a time, each holder in turn, and a failure
+ * logged under the job's name rather than thrown into the tick.
+ */
+export abstract class HolderTick {
+  private running = false;
+
+  constructor(
+    protected readonly deps: RewakeDeps,
+    private readonly name: string,
+  ) {}
+
+  async tick(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      const holders = leaseHolders(this.deps.db);
+      this.forget(holders);
+      for (const holder of holders) await this.checkHolder(holder);
+    } catch (error) {
+      this.deps.log(`${this.name}: ${(error as Error).message}`);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** Drop what is kept for sessions that no longer hold a lease. */
+  protected forget(_holders: readonly string[]): void {}
+
+  protected abstract checkHolder(holder: string): Promise<void>;
 }
 
 /** Why the pane must not get keys now, from Herdr's reads, or null. */
@@ -140,38 +219,20 @@ export async function screenBlocker(runtime: RewakeRuntime, pane: string): Promi
   return null;
 }
 
-export class LeaderRewake {
+/** One attention tick: type the rewake line when every check passes, else keep why not. */
+export class LeaderRewake extends HolderTick {
   /** Per lease holder (one per scope): how many ticks in a row a wake was due. */
   private readonly dueTicks = new Map<string, number>();
-  private running = false;
 
-  constructor(private readonly deps: RewakeDeps) {}
-
-  /** One attention tick: type the rewake line when every check passes, else keep why not. */
-  async tick(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
-    try {
-      await this.check();
-    } catch (error) {
-      this.deps.log(`rewake: ${(error as Error).message}`);
-    } finally {
-      this.running = false;
-    }
-  }
-
-  /** The lease holders, one per scope. */
-  private holders(): string[] {
-    return allLeases(this.deps.db)
-      .map((l) => l.session_id)
-      .filter((id): id is string => id !== null);
+  constructor(deps: RewakeDeps) {
+    super(deps, "rewake");
   }
 
   /** The holder's session and the wake due for it now, or null when it has a waiter or none is due. */
   private due(holder: string): { s: LeaderSessionRow; ids: string[]; budget: WakeBudget } | null {
     const { db, attention, now } = this.deps;
     const t = now();
-    if (!this.holders().includes(holder)) return null;
+    if (!leaseHolders(db).includes(holder)) return null;
     const s = getSession(db, holder);
     if (!s || s.ended_at !== null) return null;
     if (attention.bus.hasWaiter(s.session_id)) return null;
@@ -183,13 +244,11 @@ export class LeaderRewake {
     return { s, ids: push.items.map((i) => i.id), budget: push.kind === "questions" ? "questions" : "p0" };
   }
 
-  private async check(): Promise<void> {
-    const holders = this.holders();
+  protected override forget(holders: readonly string[]): void {
     for (const gone of this.dueTicks.keys()) if (!holders.includes(gone)) this.dueTicks.delete(gone);
-    for (const holder of holders) await this.checkHolder(holder);
   }
 
-  private async checkHolder(holder: string): Promise<void> {
+  protected async checkHolder(holder: string): Promise<void> {
     const { db, now } = this.deps;
     const due = this.due(holder);
     if (!due) {
@@ -212,40 +271,27 @@ export class LeaderRewake {
     const ticks = (this.dueTicks.get(holder) ?? 0) + 1;
     this.dueTicks.set(holder, ticks);
     if (ticks < 2) return;
-    let refused: string | null;
-    try {
-      refused = await paneBlocker(runtime!, s);
-    } catch (error) {
-      refused = `cannot read the leader's pane from Herdr (${(error as Error).message})`;
-    }
-    if (refused) {
-      this.settle(s.session_id, refused);
+    // Re-checked right before the keys: a waiter may have come back, or the wake been taken.
+    const picked: { still: ReturnType<LeaderRewake["due"]> } = { still: null };
+    const outcome = await typeWhenSafe(runtime!, s, () => {
+      const again = this.due(holder);
+      picked.still = again && again.s.session_id === s.session_id ? again : null;
+      return picked.still ? rewakeLine(picked.still.ids) : null;
+    });
+    if ("refused" in outcome) {
+      this.settle(s.session_id, outcome.refused);
       return;
     }
-    // Re-check right before the keys: a waiter may have come back, the wake been taken, or Herdr turned busy.
-    const still = this.due(holder);
-    if (!still || still.s.session_id !== s.session_id) return;
-    const status = await runtime!.agentStatus(s.pane_id!).catch(() => null);
-    if (!settledStatus(status)) {
-      this.settle(s.session_id, `Herdr reads the leader ${status ?? "unknown"}`);
-      return;
-    }
-    // And the screen again: a draft typed since the first read must never get the line appended to it.
-    const late = await screenBlocker(runtime!, s.pane_id!).catch((error: unknown) => `cannot read the leader's pane from Herdr (${(error as Error).message})`);
-    if (late) {
-      this.settle(s.session_id, late);
-      return;
-    }
-    const line = rewakeLine(still.ids);
-    await runtime!.typeLine(s.pane_id!, line);
+    if (!("typed" in outcome) || !picked.still) return;
+    const { ids, budget } = picked.still;
     this.dueTicks.set(holder, 0);
     const t = now();
     tx(db, () => {
       const current = rewakeState(db, s.session_id);
-      saveRewakeState(db, { ...current, typed: [...current.typed, { at: t, budget: still.budget }], reason: null, since: null }, t);
-      appendEvent(db, { source: "daemon", kind: "leader.rewake_typed", payload: { session: s.session_id, pane: s.pane_id, items: still.ids, budget: still.budget }, ts: t });
+      saveRewakeState(db, { ...current, typed: [...current.typed, { at: t, budget }], reason: null, since: null }, t);
+      appendEvent(db, { source: "daemon", kind: "leader.rewake_typed", payload: { session: s.session_id, pane: s.pane_id, items: ids, budget }, ts: t });
     });
-    this.deps.log(`rewake: no waiter for leader ${s.session_id}; typed the wake line for ${still.ids.join(",")} into pane ${s.pane_id}`);
+    this.deps.log(`rewake: no waiter for leader ${s.session_id}; typed the wake line for ${ids.join(",")} into pane ${s.pane_id}`);
   }
 
   /** Keep why no wake can reach the holder (null: nothing stops one), with an event only when it changes. */

@@ -1,3 +1,4 @@
+import { replyObject } from "../util/reply-json.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 
 /**
@@ -64,11 +65,9 @@ export function cutChars(text: string, max: number): string {
   return points.length <= max ? text : `${points.slice(0, max - 1).join("")}…`;
 }
 
-/** The JSON object in a reply: the whole text, or the one fenced json block it holds. */
-function jsonOf(text: string): unknown {
-  const trimmed = text.trim();
-  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(trimmed);
-  return JSON.parse(fenced ? fenced[1]! : trimmed);
+/** The first object in a reply with `key` as a list (src/util/reply-json.ts). */
+function listObject(text: string, key: string): Record<string, unknown> | null {
+  return replyObject(text, (value) => Array.isArray(value[key]));
 }
 
 /** A path inside the checkout: relative, no `..` segment, no drive or scheme. */
@@ -82,16 +81,14 @@ function safeFile(value: unknown): string | null {
   return file;
 }
 
-/** Read one lens's reply: `{"findings": [{file, line, severity, finding, evidence}]}`. Never throws. */
+/**
+ * Read one lens's reply: the first `{"findings": [{file, line, severity, finding, evidence}]}` in it, prose or a
+ * fence around it ignored. Each finding is checked strictly; a malformed one is dropped with a note. Never throws.
+ */
 export function parseLensReply(lens: string, text: string): LensReply {
-  let raw: unknown;
-  try {
-    raw = jsonOf(text);
-  } catch {
-    return { ok: false, reason: "the reply was not the JSON object the lens contract asks for" };
-  }
-  if (typeof raw !== "object" || raw === null || !Array.isArray((raw as { findings?: unknown }).findings)) return { ok: false, reason: 'the reply has no "findings" list' };
-  const items = (raw as { findings: unknown[] }).findings;
+  const raw = listObject(text, "findings");
+  if (raw === null) return { ok: false, reason: "the reply was not the JSON object the lens contract asks for" };
+  const items = raw.findings as unknown[];
   const notes: string[] = [];
   const findings: LensFinding[] = [];
   let dropped = 0;
@@ -199,14 +196,8 @@ export function mergeFindings(all: readonly LensFinding[], lensOrder: readonly s
  * renumbered list and how many groups were applied; an unreadable reply leaves the list as it was.
  */
 export function applyLeadGroups(merged: readonly MergedFinding[], text: string): { findings: MergedFinding[]; applied: number; note: string | null } {
-  let raw: unknown;
-  try {
-    raw = jsonOf(text);
-  } catch {
-    return { findings: [...merged], applied: 0, note: "the lead's reply was not JSON; the merge stands" };
-  }
-  const groups = typeof raw === "object" && raw !== null && Array.isArray((raw as { same?: unknown }).same) ? ((raw as { same: unknown[] }).same) : null;
-  if (!groups) return { findings: [...merged], applied: 0, note: 'the lead\'s reply has no "same" list; the merge stands' };
+  const groups = listObject(text, "same")?.same as unknown[] | undefined;
+  if (!groups) return { findings: [...merged], applied: 0, note: 'the lead\'s reply held no {"same": [...]} object; the merge stands' };
   const byId = new Map(merged.map((f) => [f.id, f]));
   const taken = new Set<string>();
   const joined: MergedFinding[][] = [];
