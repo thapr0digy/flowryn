@@ -67,7 +67,11 @@ export type ItemClass = "actionable" | "info";
  * conflicts sent its ship back to merge its base (informational); and
  * pr_conflict, one that still conflicts after its nudges; laws_unproven, the
  * weekly re-prove found laws no longer proven (src/verify/reprove.ts);
- * landing_push_held, main not pushed after a landing (src/verify/landing-push.ts).
+ * landing_push_held, main not pushed after a landing (src/verify/landing-push.ts);
+ * main_ci, a settled CI result (green or red, push or scheduled runs) on the
+ * remote default branch of a project that pushes after landing
+ * (src/watch/main-ci.ts).
+ * phase_started: a plan phase the scheduler started by itself.
  * Review feedback (src/reconcile/reviews.ts): review_steered, a delivered PR's
  * new reviews or comments sent its ship back to address them (informational);
  * review_unanswered, a review thread still unanswered after its sends, or more
@@ -171,6 +175,8 @@ export const LANE_TABLE = {
   auto_merge_held: { lane: "P1", class: "actionable" },
   landing_batch_held: { lane: "P1", class: "actionable" },
   landing_push_held: { lane: "P1", class: "actionable" },
+  main_ci: { lane: "P1", class: "actionable" },
+  phase_started: { lane: "P1", class: "actionable" },
   wait_expired: { lane: "P1", class: "actionable" },
   autonomy_parked: { lane: "P1", class: "actionable" },
   validator_failed: { lane: "P1", class: "actionable" },
@@ -189,7 +195,6 @@ export const LANE_TABLE = {
   policy_sent_back: { lane: "P1", class: "info" },
   safeguard_moved: { lane: "P1", class: "info" },
   policy_behind: { lane: "P1", class: "info" },
-  phase_started: { lane: "P1", class: "info" },
   auto_resumed: { lane: "P1", class: "info" },
   steer_acked: { lane: "P1", class: "info" },
   review_recap: { lane: "P1", class: "info" },
@@ -206,13 +211,18 @@ export type ItemKind = keyof typeof LANE_TABLE;
  */
 export const QUESTION_KINDS: readonly ItemKind[] = ["worker_question", "worker_question_blocking", "review_feedback", "review_summary"];
 
+/** A question for the user (QUESTION_KINDS), not an action item: how one coalesced wake splits what it carries. */
+export function isQuestionItem(item: { kind: string }): boolean {
+  return QUESTION_KINDS.includes(item.kind as ItemKind);
+}
+
 /**
  * Items the leader handles by relaying them to you or dismissing them: a
  * Claude leader's turn end carries each once (relayBatch in router.ts), so a
  * worker's report, a dropped restart or a stuck validation is not left for
  * your next message.
  */
-export const RELAY_KINDS: readonly ItemKind[] = ["worker_report", "restart_dropped", "restart_failed", "validation_stuck", "user_acted", "landed", "pass_requested"];
+export const RELAY_KINDS: readonly ItemKind[] = ["worker_report", "restart_dropped", "restart_failed", "validation_stuck", "user_acted", "landed", "pass_requested", "phase_started"];
 
 /**
  * Whose move an item is (task no-idle-workers-23, steer m569): `act`, the
@@ -295,6 +305,9 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   landing_batch_held: "act",
   // Main not pushed after a landing (src/verify/landing-push.ts): the remote moved, a .remember/ path, or a push error.
   landing_push_held: "act",
+  // The routine wakes (docs/notes/2026-12-02-the-leader-wakes-xn.md): what the leader's loop used to poll for on a timer.
+  main_ci: "act",
+  phase_started: "act",
   wait_expired: "act",
   autonomy_parked: "user",
   // The review-gate validator (src/attention/gate-validator.ts): a failure or a held pass waits for the user's morning
@@ -315,7 +328,6 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   policy_sent_back: "info",
   safeguard_moved: "info",
   policy_behind: "info",
-  phase_started: "info",
   auto_resumed: "info",
   steer_acked: "info",
   review_recap: "info",

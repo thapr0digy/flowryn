@@ -155,7 +155,8 @@ describe("GitHub unavailable or rate-limited: a P1 only if a merge is waiting", 
   test(
     "a delivered PR waits for its merge: one P1, the merge refuses; GitHub back, it resolves and the merge goes through",
     async () => {
-      const e = await makeShipEnv({ mode: "direct-PR", yolo: true });
+      // A merge the leader asks for: opted out of the daemon's auto-merge on green checks (docs/notes/2026-12-02-a-yolo-pr-kc.md).
+      const e = await makeShipEnv({ mode: "direct-PR", yolo: true, extraConfig: "[projects.web]\nauto_merge = false\n" });
       ships.push(e);
       const { task, run } = await e.fleet.dispatch(`Fix the login loop\n${PR_STEPS(e.github.apiUrl)}FAKE: sleep 120000`, { kind: "ship" });
       await e.fleet.waitRun(run, (r) => r.state === "ready", "the PR delivered");

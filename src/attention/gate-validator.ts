@@ -22,6 +22,7 @@ import { designGateIsUsers, recordGatePass } from "../policy/gates.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { runBounded, type BoundedOptions, type BoundedResult } from "../runtime/bounded.ts";
 import { scrubbedEnv } from "../runtime/child-env.ts";
+import { replyObject } from "../util/reply-json.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { block, CLAUDE_REVIEW_TOOLS, cut, MAX_DIFF_BYTES, prDiff } from "../verify/review.ts";
 import { userStartedAway, type AwayPosture } from "./away.ts";
@@ -146,19 +147,6 @@ function text(value: unknown, max = MAX_FIELD_CHARS): string | null {
   return t.length > 0 && t.length <= max ? t : null;
 }
 
-/** The JSON object of a reply: the whole reply, or the last ```json fence in it. */
-function jsonOf(reply: string): unknown {
-  const fenced = [...reply.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n\s*```/g)].map((m) => m[1]!);
-  for (const candidate of [reply.trim(), ...fenced.toReversed()]) {
-    try {
-      return JSON.parse(candidate);
-    } catch {
-      // the next candidate
-    }
-  }
-  return undefined;
-}
-
 /**
  * The reply, read against the fixed schema; null for anything else (no verdict): not one JSON
  * object, an unknown or missing key, a wrong type, an oversized field, a question that is not one
@@ -166,9 +154,9 @@ function jsonOf(reply: string): unknown {
  * read as "changes": findings are never dropped. Pure.
  */
 export function parseValidatorReply(reply: string, openIds: readonly string[]): ValidatorVerdict | null {
-  const raw = jsonOf(reply);
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
+  // The first object with a verdict, prose or a fence around it ignored; its shape is then checked strictly.
+  const obj = replyObject(reply, (value) => "verdict" in value);
+  if (obj === null) return null;
   if (Object.keys(obj).some((k) => !["verdict", "findings", "questions"].includes(k))) return null;
   if (obj.verdict !== "pass" && obj.verdict !== "changes") return null;
   if (!Array.isArray(obj.findings) || !Array.isArray(obj.questions)) return null;

@@ -757,9 +757,10 @@ export async function proveOnBase(git: GitRunner, fetchGit: GitRunner, project: 
  * divergence (noteMergedAfterEnd). Unproven: the run stays merging, the
  * task is not landed, and a P1 says so. Refused: the run is ready again.
  * A merge the auto-merge asked for under yolo lands `by: auto` whoever proves
- * it (its own settle, or the watcher after a restart); its yolo_merged item
- * reports it. One that used a standing human approval lands `by: other`, so a
- * landed item reports it instead. Call inside a transaction.
+ * it (its own settle, or the watcher after a restart); one that used a
+ * standing human approval lands `by: other`. Either opens a landed item, which
+ * wakes the leader to report it; a yolo merge also keeps its yolo_merged
+ * record (informational). Call inside a transaction.
  */
 export function recordMergeResult(db: Db, run: RunWithPolicy, mergeId: string, result: MergeResultState, now: number, by: LandedBy = "other"): void {
   const merge = db.query("SELECT * FROM merges WHERE id = ?1").get(mergeId) as MergeRow | null;

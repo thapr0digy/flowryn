@@ -119,7 +119,7 @@ describe("action items wake an idle leader", () => {
 
   test("an info item never wakes the leader", () => {
     const s = holder();
-    open("phase_started", "phase 2 started");
+    open("auto_resumed", "t1 resumed");
     open("steer_acked", "m1 acked");
     expect(leaderPush(ctx(), s, clock).push).toBeNull();
     expect(followUpBatch(db, s.session_id, 0)).toBeNull();

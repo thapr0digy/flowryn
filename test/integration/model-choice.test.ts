@@ -83,6 +83,18 @@ describe("model and effort", () => {
     expect(shown.reply.data).toMatchObject({ model: "sonnet (dispatch)", effort: "high (workflow scout)" });
   }, 30_000);
 
+  test("a launched Claude worker's settings carry its subagents' model, and show names it (docs/notes/2026-12-02-cheaper-models-where-5y.md)", async () => {
+    const env = await fleet(`${DEFAULTS}\n[workers.claude]\nsubagent_model = "haiku"`);
+    const sent = await dispatch(env, []);
+    const { run: runId, task } = sent.reply.data as { run: string; task: string };
+    await env.waitRun(runId, (r) => r.proc_pid !== null, "the worker launched");
+    const settings = JSON.parse(readFileSync(join(env.h.stateDir, "runs", runId, "claude-settings.json"), "utf8")) as { env?: Record<string, string> };
+    expect(settings.env).toEqual({ CLAUDE_CODE_SUBAGENT_MODEL: "haiku" });
+    expect(payload(env, runId, "run.launched")).toMatchObject({ subagent_model: "haiku" });
+    const shown = await env.json(["show", task]);
+    expect(shown.reply.data).toMatchObject({ subagents: "haiku ([workers.claude] subagent_model)" });
+  }, 30_000);
+
   test("a resume keeps the task's own choice and follows a workflow edit made since", async () => {
     const env = await fleet();
     const sent = await dispatch(env, ["--model", "sonnet"], "look around\nFAKE: sleep 3000\nFAKE: sleep 60000");
@@ -113,14 +125,23 @@ describe("model and effort", () => {
     db.close();
   }, 30_000);
 
-  test("a home that sets none of this launches with no model or effort flag, as before", async () => {
+  test("a home that sets none of this launches a scout on the scout workflow's Sonnet, with no effort flag", async () => {
     const env = await fleet("");
     const sent = await dispatch(env, []);
     const runId = (sent.reply.data as { run: string }).run;
-    expect(sent.reply.data).toMatchObject({ model: "default (harness default)", effort: "default (harness default)" });
+    expect(sent.reply.data).toMatchObject({ model: "sonnet (workflow scout)", effort: "default (harness default)" });
     await env.waitRun(runId, (r) => r.proc_pid !== null, "the worker launched");
-    expect(lastStart(env)).not.toContain("--model");
+    expect(flag(lastStart(env), "--model")).toBe("sonnet");
     expect(lastStart(env)).not.toContain("--effort");
+  }, 30_000);
+
+  test("a home that sets none of this launches a deep-scout on Opus", async () => {
+    const env = await fleet("");
+    const sent = await dispatch(env, ["--workflow", "deep-scout"]);
+    const runId = (sent.reply.data as { run: string }).run;
+    expect(sent.reply.data).toMatchObject({ model: "opus (workflow deep-scout)" });
+    await env.waitRun(runId, (r) => r.proc_pid !== null, "the worker launched");
+    expect(flag(lastStart(env), "--model")).toBe("opus");
   }, 30_000);
 
   test("a live scout promoted with --model relaunches as a ship on that model; the workflow's effort follows the new workflow", async () => {

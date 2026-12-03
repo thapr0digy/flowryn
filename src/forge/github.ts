@@ -101,6 +101,39 @@ function checkRunState(run: { status?: unknown; conclusion?: unknown }): Check["
   return run.conclusion === "success" || run.conclusion === "neutral" || run.conclusion === "skipped" ? "green" : "red";
 }
 
+type CheckRunJson = {
+  id?: unknown;
+  name?: unknown;
+  status?: unknown;
+  conclusion?: unknown;
+  head_sha?: unknown;
+  started_at?: unknown;
+  app?: { slug?: unknown } | null;
+  output?: { annotations_count?: unknown } | null;
+};
+
+/**
+ * One check run per app and name: the latest. A head gets several runs of the
+ * same check (a pull_request_target workflow on opened, edited and synchronize;
+ * a re-run), and the older ones may have failed or been cancelled; GitHub's PR
+ * page judges by the newest, and so does this. Newest is the later started_at,
+ * then the higher id (GitHub's ids only grow).
+ */
+class LatestRuns {
+  private readonly runs = new Map<string, { check: Check; startedAt: number }>();
+
+  add(check: Check, startedAt: number): void {
+    const key = `${check.app ?? ""}\u0000${check.name}`;
+    const held = this.runs.get(key);
+    if (held && (held.startedAt > startedAt || (held.startedAt === startedAt && (held.check.id ?? 0) > (check.id ?? 0)))) return;
+    this.runs.set(key, { check, startedAt });
+  }
+
+  checks(): Check[] {
+    return [...this.runs.values()].map((run) => run.check);
+  }
+}
+
 /**
  * GitHub's GraphQL endpoint beside a REST base: Enterprise serves REST at
  * <host>/api/v3 and GraphQL at <host>/api/graphql; api.github.com (and the
@@ -277,22 +310,27 @@ export class GitHubForge implements Forge {
   }
 
   async checks(repo: RepoRef, sha: string): Promise<ChecksSummary> {
-    const checks: Check[] = [];
+    const latest = new LatestRuns();
+    let seen = 0;
+    let headSha = "";
     const base = `/repos/${enc(repo.owner)}/${enc(repo.repo)}/commits/${enc(sha)}`;
     for (let page = 1; page <= MAX_PAGES; page++) {
       const { body } = await this.request("GET", `${base}/check-runs?per_page=${PER_PAGE}&page=${page}`);
       const runs = (body as { check_runs?: unknown; total_count?: unknown } | null)?.check_runs;
       if (!Array.isArray(runs)) throw new ForgeError("protocol", "check runs answer has no check_runs list");
-      for (const run of runs as { id?: unknown; name?: unknown; status?: unknown; conclusion?: unknown; app?: { slug?: unknown } | null; output?: { annotations_count?: unknown } | null }[]) {
+      for (const run of runs as CheckRunJson[]) {
+        headSha ||= str(run.head_sha);
         const check: Check = { name: str(run.name) || "check", state: checkRunState(run), detail: str(run.conclusion) || str(run.status) };
         if (typeof run.id === "number") check.id = run.id;
         if (typeof run.app?.slug === "string") check.app = run.app.slug;
         if (typeof run.output?.annotations_count === "number") check.annotations = run.output.annotations_count;
-        checks.push(check);
+        latest.add(check, Date.parse(str(run.started_at)) || 0);
+        seen++;
       }
       const total = Number((body as { total_count?: unknown }).total_count ?? runs.length);
-      if (runs.length < PER_PAGE || checks.length >= total) break;
+      if (runs.length < PER_PAGE || seen >= total) break;
     }
+    const checks = latest.checks();
     const { body } = await this.request("GET", `${base}/status`);
     const statuses = (body as { statuses?: unknown } | null)?.statuses;
     if (Array.isArray(statuses)) {
@@ -300,7 +338,8 @@ export class GitHubForge implements Forge {
         checks.push({ name: str(status.context) || "status", state: statusState(status.state), detail: str(status.state) });
       }
     }
-    return summarize(checks);
+    headSha ||= str((body as { sha?: unknown } | null)?.sha);
+    return headSha ? { ...summarize(checks), headSha } : summarize(checks);
   }
 
   async annotations(repo: RepoRef, checkRunId: number): Promise<Annotation[]> {

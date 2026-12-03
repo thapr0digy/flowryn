@@ -118,7 +118,8 @@ describe("M4 exit: dispatch to merged and cleaned, on each leader, approval from
   test(
     "Claude leader on a yolo project: a routine merge runs unprompted and records yolo; a sensitive merge still needs your word",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR", yolo: true });
+      // The leader's merge under yolo: opted out of the daemon's auto-merge on green checks (docs/notes/2026-12-02-a-yolo-pr-kc.md).
+      env = await makeShipEnv({ mode: "direct-PR", yolo: true, extraConfig: "[projects.web]\nauto_merge = false\n" });
       const e = env;
       const leader = await e.claude();
       await leader.start();

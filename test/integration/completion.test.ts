@@ -86,7 +86,7 @@ describe("completion values", () => {
     expect((await values("decision")).lines).toEqual(["q1:which db?", "q3:which colour?"]);
     expect((await values("todo")).lines).toEqual(["bank-a1:call the bank"]);
     // corrections: the weekly corrections scout's workflow (docs/notes/2026-11-22-phase-corrections-become-7t.md).
-    expect(ids((await values("workflow")).lines)).toEqual(["feature", "feature-ui", "auto", "fix", "scout", "corrections", "draft"]);
+    expect(ids((await values("workflow")).lines)).toEqual(["feature", "feature-ui", "auto", "fix", "scout", "deep-scout", "corrections", "draft"]);
     expect(ids((await values("stage")).lines)).toEqual(["design", "build", "ship", "review", "qa", "investigate", "draft", "final"]);
     expect(ids((await values("account")).lines)).toEqual(expect.arrayContaining(["claude-work", "claude-personal"]));
   });
@@ -219,7 +219,7 @@ describe.skipIf(!Bun.which("zsh"))("Tab in a real zsh", () => {
   });
 
   test("assumption: the same script works autoloaded from $fpath", () => {
-    expect(words(complete(fpathDir, "flowryn leader ").offered)).toEqual(["status", "claim", "repin"]);
+    expect(words(complete(fpathDir, "flowryn leader ").offered)).toEqual(["status", "claim", "fresh", "repin"]);
     expect(words(complete(fpathDir, "flowryn dispatch web --harness ").offered)).toEqual(["claude", "pi"]);
   });
 });

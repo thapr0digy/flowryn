@@ -31,7 +31,7 @@ Phase of "Flowryn keeps what we learned" (plan p170): ten general leader rules t
 | 6 | Visual UI changes: show the design, wait for the user's go, even under autonomy | The user approves every visual change; `design_gate = "user"` does the same in code |
 | 7 | Simplest option that is still security conscious; ask for the simplest secure alternative before adding keys, services or credentials | Added infrastructure is added attack surface and upkeep |
 | 8 | Gap-check every design before presenting it (design-gap-check, when installed) | Gaps found by the user cost a full review round |
-| 9 | A project with a push remote: see main pushed after landings (`push_after_landing`), check its latest CI run each tick, file a fix for a red run | Otherwise landings wait on local main for a manual push, and a red CI run on main goes unseen; nothing pushes unless a project names a remote |
+| 9 | A project with a push remote: see main pushed after landings (`push_after_landing`); each CI result on its main wakes you as a `main_ci` item (docs/notes/2026-12-02-the-leader-wakes-xn.md), file a fix for a red one | Otherwise landings wait on local main for a manual push, and a red CI run on main goes unseen; nothing pushes unless a project names a remote |
 | 10 | Edit files with Edit or Write, never sed, perl or script heredocs; brief workers the same | Those raise permission dialogs that block runs (a hook refuses them for Claude workers, `hook: script-edit`) |
 
 ## Tests
