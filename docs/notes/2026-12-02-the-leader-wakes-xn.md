@@ -1,7 +1,7 @@
 # The leader wakes on events; its timer is a heartbeat
 
 - Status: done
-- Open: not run live yet: the leader's own `~/.flowryn/leader/loop.md` step 10 (the user's file) moves to a 2-3 hour heartbeat outside this PR; compare leader cost per landed task with November once a week of data is in
+- Open: not run live yet: compare leader cost per landed task with November once a week of data is in
 
 Plan "Cost: the same work for 15-20% less", phase 1. In November the leader's loop woke on its own timer every 20-60 minutes. That is past its 5-minute prompt cache, so each wake re-read the whole 400k+ context: 1,262 such wakes cost $2,193, 68% of the leader's spend. 594 of the 1,409 wakes had 3 or fewer responses: the loop looked, found nothing, and slept. This change makes the daemon wake the leader for each event the loop polled for. The loop's own timer becomes a 2-3 hour safety heartbeat. Everything here is plain code: item kinds, a SQL batch, a forge read. No model is used.
 
