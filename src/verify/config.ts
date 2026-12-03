@@ -329,7 +329,7 @@ export function autoMergeSetting(config: FlowrynConfig, projectId: string): bool
  * (docs/notes/2026-12-02-a-yolo-pr-kc.md): `deliveryMode` is the run's. Throws
  * config_invalid like verifyConfig.
  */
-export function autoMergeEnabled(config: FlowrynConfig, projectId: string, projectYolo = false, deliveryMode: string | null = null): boolean {
+export function autoMergeEnabled(config: FlowrynConfig, projectId: string, projectYolo: boolean, deliveryMode: string | null): boolean {
   if (!verifyConfig(config, projectId) && deliveryMode !== "direct-PR") return false;
   return autoMergeSetting(config, projectId) ?? projectYolo;
 }

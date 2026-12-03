@@ -262,10 +262,11 @@ export function autoMergeOn(db: Db, config: FlowrynConfig, projectId: string, de
 /**
  * A row with no local verify behind it (docs/notes/2026-12-02-a-yolo-pr-kc.md): a
  * direct-PR delivery on a project with no verify steps, merged on GitHub's checks
- * alone. Every other row that merges reached waiting_checks through a passed verify.
+ * alone. Only such a row is ever without both a verify request and a verification,
+ * in any state: a verify-backed one always names one of them.
  */
-export function ciOnly(row: Pick<AutoMergeRow, "merge" | "verification_id">): boolean {
-  return row.merge !== 0 && row.verification_id === null;
+export function ciOnly(row: Pick<AutoMergeRow, "merge" | "request_id" | "verification_id">): boolean {
+  return row.merge !== 0 && row.request_id === null && row.verification_id === null;
 }
 
 function optedIn(db: Db, config: FlowrynConfig, run: RunWithPolicy): boolean {

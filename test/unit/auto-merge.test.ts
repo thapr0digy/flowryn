@@ -131,10 +131,10 @@ function merger(f: Fixture, cfg: FlowrynConfig, now = 10_000): { auto: AutoMerge
 
 describe("[projects.<id>] auto_merge", () => {
   test("unset it follows the project's yolo posture (off here), on with verify steps, and refused without them or as a non-boolean", () => {
-    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\n`), "web")).toBe(false);
-    expect(autoMergeEnabled(config(OPTED_IN), "web")).toBe(true);
-    expect(autoMergeEnabled(config(""), "web")).toBe(false);
-    expect(() => autoMergeEnabled(config(`[projects.web]\nauto_merge = true\n`), "web")).toThrow("auto_merge needs verify steps");
+    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\n`), "web", false, "direct-PR")).toBe(false);
+    expect(autoMergeEnabled(config(OPTED_IN), "web", false, "direct-PR")).toBe(true);
+    expect(autoMergeEnabled(config(""), "web", false, "direct-PR")).toBe(false);
+    expect(() => autoMergeEnabled(config(`[projects.web]\nauto_merge = true\n`), "web", false, "direct-PR")).toThrow("auto_merge needs verify steps");
     expect(() => verifyConfig(config(`[projects.web]\nauto_merge = true\n`), "web")).toThrow("auto_merge needs verify steps");
     expect(() => verifyConfig(config(`[projects.web]\nverify = ["true"]\nauto_merge = "yes"\n`), "web")).toThrow("auto_merge must be true or false");
     // Opting out without steps is fine.
@@ -198,9 +198,9 @@ describe("the deliver-time trigger", () => {
     const careful = fixture();
     careful.db.query("UPDATE projects SET yolo = 0 WHERE id = 'web'").run();
     expect(tx(careful.db, () => startAutoMerge(careful.db, config(`[projects.web]\nverify = ["true"]\n`), careful.run(), careful.delivery, 5_000))).toMatchObject({ merge: 0 });
-    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\n`), "web", true)).toBe(true);
-    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\nauto_merge = false\n`), "web", true)).toBe(false);
-    expect(autoMergeEnabled(config(`[projects.web]\nauto_merge = false\n`), "web", true)).toBe(false);
+    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\n`), "web", true, "direct-PR")).toBe(true);
+    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\nauto_merge = false\n`), "web", true, "direct-PR")).toBe(false);
+    expect(autoMergeEnabled(config(`[projects.web]\nauto_merge = false\n`), "web", true, "direct-PR")).toBe(false);
   });
 
   test("it follows a passed, running or queued verify of the head rather than queueing another", () => {
