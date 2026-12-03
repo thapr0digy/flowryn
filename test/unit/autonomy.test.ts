@@ -34,8 +34,10 @@ import {
   mintAutonomyApproval,
   parseAutonomyRef,
   parseAutonomyRenewRef,
+  projectRefusal,
   renewableAutonomy,
   spanLabel,
+  splitProjects,
   startAutonomy,
   startedUnderAutonomy,
 } from "../../src/policy/autonomy.ts";
@@ -106,6 +108,23 @@ describe("the standing approval's record", () => {
     expect(refusal(() => checkTerms(db, CONFIG, canonicalTerms(["bare"], NOW + HOUR), NOW))).toBe("bad_args");
     expect(refusal(() => checkTerms(db, CONFIG, canonicalTerms(["nope"], NOW + HOUR), NOW))).toBe("bad_args");
     expect(refusal(() => checkTerms(db, CONFIG, canonicalTerms([], NOW + HOUR), NOW))).toBe("bad_args");
+  });
+
+  test("assumption: splitProjects offers only what checkTerms accepts, and names the rest with the reason", () => {
+    db.query("UPDATE projects SET removed_at = ?1 WHERE id = 'api'").run(NOW);
+    const split = splitProjects(db, CONFIG, ["web", "api", "bare", "nope"]);
+    expect(split).toEqual({
+      accepted: ["web"],
+      refused: [
+        { id: "api", reason: "no such project" },
+        { id: "bare", reason: "no verify steps" },
+        { id: "nope", reason: "no such project" },
+      ],
+    });
+    for (const id of ["web", "api", "bare", "nope"]) {
+      const accepted = projectRefusal(db, CONFIG, id) === null;
+      expect(refusal(() => checkTerms(db, CONFIG, canonicalTerms([id], NOW + HOUR), NOW))).toBe(accepted ? "ok" : "bad_args");
+    }
   });
 
   test("one row, its words sanitised and kept out of the event", () => {

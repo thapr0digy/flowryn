@@ -1,7 +1,7 @@
 # The leader wakes on events; its timer is a heartbeat
 
 - Status: done
-- Open: not run live yet: the leader's own `~/.flowryn/leader/loop.md` step 10 (the user's file) moves to a 2-3 hour heartbeat outside this PR; compare leader cost per landed task with November once a week of data is in
+- Open: not run live yet: compare leader cost per landed task with November once a week of data is in
 
 Plan "Cost: the same work for 15-20% less", phase 1. In November the leader's loop woke on its own timer every 20-60 minutes. That is past its 5-minute prompt cache, so each wake re-read the whole 400k+ context: 1,262 such wakes cost $2,193, 68% of the leader's spend. 594 of the 1,409 wakes had 3 or fewer responses: the loop looked, found nothing, and slept. This change makes the daemon wake the leader for each event the loop polled for. The loop's own timer becomes a 2-3 hour safety heartbeat. Everything here is plain code: item kinds, a SQL batch, a forge read. No model is used.
 
@@ -46,6 +46,8 @@ Action items already waited `[leader] action_batch_ms` (60 s) from the oldest be
 ## The heartbeat
 
 The new shipped leader rule 11 (src/bridges/files.ts, in `system-prompt.md`) says that Flowryn wakes the leader within about a minute of each event. The leader schedules its own wake-up only as a 2-3 hour safety heartbeat, never every 20-60 minutes. The rule went into the system prompt, not the skill: the skill is at its 6,000-character budget, and the rules there are always loaded. The user's `~/.flowryn/leader/loop.md` step 10 must say the same. That file belongs to the user and lies outside the repository.
+
+Superseded 2026-12-03 (docs/notes/2026-12-03-the-leader-s-yg.md): at the user's word, rule 11 now says to schedule every loop wake-up at exactly `[leader] wake_seconds` (default 270 s), and the leader's pre-tool hook denies any other ScheduleWakeup delay.
 
 The leader's settings file asks Claude for the 1-hour prompt cache on its own conversation, so a wake within the hour reads its context back from the cache. Workers ask for 5 minutes. See docs/notes/2026-12-02-the-right-cache-wy.md.
 

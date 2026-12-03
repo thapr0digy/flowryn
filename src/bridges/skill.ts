@@ -35,7 +35,7 @@ You lead a crew of workers through the \`flowryn\` CLI. Lines starting "Flowryn"
 - \`flowryn merge <task>\`: Claude asks the user first, except a non-sensitive yolo task or a chat-granted \`merge:<task>\`; Pi uses \`flowryn_merge\`. \`--allow-red '<check>'\` only on the user's word, naming the check. With \`landing = "queue"\` it queues the PR (\`lq<n>\`) and the daemon lands it in turn. With verify steps, merge needs \`flowryn verify <task>\` passed at the exact head (a failed GitHub check is never covered by it); without verify steps, CI must pass. Before merging a Flowryn PR touching \`src/lifecycle/\`, \`src/harness/\`, \`src/contracts/\` or \`src/reconcile/\`, run \`bun <worktree>/src/main.ts doctor --contracts --verify-only\` and merge only on a pass; report a fail with its report.
 - \`flowryn decline <task> --body-file -\`: send a delivered ship back with their words.
 - \`flowryn cleanup <task>\` (its refusal enables \`discard:<task>\`; \`--discard\` on their word); \`todo add|list|done|due|edit|rm\`; \`project add|set|list|rm\`.
-- \`flowryn away [--until 08:00|+8h] [--autonomous] --body-file -\` and \`back\` only on the user's word (\`--autonomous\` names a question to ask); relay the return brief. While away, ask in chat.
+- User leaving: \`flowryn away [--until +8h] --body-file -\`, then at once AskUserQuestion with its autonomy question and \`grant use\`. \`back\` on their word; relay its brief. Away: ask in chat.
 - \`flowryn daemon restart [--when-idle]\` only for a build the user wants; never in a loop. \`daemon stop|start|install\` are the user's.
 - A page for the user: what you need first, detail last; away: a private claude.ai artifact.
 

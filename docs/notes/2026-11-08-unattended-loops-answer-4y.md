@@ -40,7 +40,7 @@ Automatic away (`auto`), a leader's own `away` (`leader`) and every leader sessi
 
 The chat form works like unattended mode's grant:
 
-1. A leader's plain `away --until <time>` still starts away (`by: leader`). It still delivers items, and its reply's hint names `flowryn chat-question away:<YYYY-MM-DDTHH:MM>`.
+1. A leader's plain `away --until <time>` still starts away (`by: leader`). It still delivers items. Since 2026-12-03 its reply asks for unattended mode instead (docs/notes/2026-11-05-unattended-mode-one-9e.md); only when no project qualifies (`autonomy: none`) does its hint name `flowryn chat-question away:<YYYY-MM-DDTHH:MM>`.
 2. That prints one binding AskUserQuestion question. It states what Flowryn will decide and what it never does, with the options "Decide while I'm away" and "No".
 3. Your answer becomes a grant (action `away`), minted only by the leader's own hooks and checked against Claude's transcript. The leader then runs `flowryn grant use <grant>`, which starts away until exactly that minute with `by: captain-chat`. Your notes become the away's words.
 

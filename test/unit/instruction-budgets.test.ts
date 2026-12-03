@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { LEADER_RULES } from "../../src/bridges/files.ts";
+import { leaderRules } from "../../src/bridges/files.ts";
+import { DEFAULT_LEADER_TIMING } from "../../src/config/leader.ts";
 import { SKILL_BODY, SKILL_DESCRIPTION } from "../../src/bridges/skill.ts";
 import { DEFAULT_WORKFLOWS } from "../../src/config/workflows.ts";
 import { VERIFY_CLI_VERBS } from "../../src/cli/commands/verify.ts";
@@ -15,6 +16,8 @@ import { WORKER_VERBS } from "../../src/lifecycle/worker.ts";
  * token, and the new home of every rule the trim moved out of the leader skill
  * and the worker contract: a moved rule that vanishes from its home fails here.
  */
+
+const LEADER_RULES = leaderRules(DEFAULT_LEADER_TIMING.wake_seconds);
 
 const nm: ContractDelivery = { kind: "ship", mode: "no-mistakes", defaultBranch: "main", lastStage: { id: "ship", pools: ["validation"] }, harness: "claude" };
 const feature = DEFAULT_WORKFLOWS.feature!;
@@ -34,6 +37,8 @@ describe("instruction budgets", () => {
 
   test("assumption: the shipped leader rules in system-prompt.md stay within 500 tokens", () => {
     expect(LEADER_RULES.length).toBeLessThanOrEqual(2_000);
+    // The widest cadence the config allows (3600) still fits.
+    expect(leaderRules(3600).length).toBeLessThanOrEqual(2_000);
   });
 
   // 425 -> 435 tokens (docs/notes/2026-11-15-worker-questions-carry-gn.md): the ask line names each option's consequence.
@@ -58,6 +63,7 @@ describe("every rule the worker contract no longer carries has a home", () => {
     ["a blocked call is redone after an urgent steer", urgentBlockLine("m1", "x"), "redo it if it still applies"],
     ["a call cut short for a Pi urgent steer is redone", urgentCutLine("m1", "x"), "A tool call cut short for this: redo it if it still applies."],
     ["review pages while away are private claude.ai artifacts (moved from the leader skill)", LEADER_RULES, "private claude.ai artifacts while away"],
+    ["rule 11 states the one loop wake-up delay the hook allows", LEADER_RULES, "schedule every wake-up at exactly 270 s"],
     ["report progress is only recorded", help(WORKER_VERBS, "report"), "progress is only recorded"],
     ["a finding that needs a decision is a question", help(WORKER_VERBS, "report"), "A finding that needs a decision is a question: ask it instead"],
     ["ask returns at once; the answer is a steer", help(WORKER_VERBS, "ask"), "returns at once, the answer arrives as a steer"],
