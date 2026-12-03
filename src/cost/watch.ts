@@ -4,7 +4,8 @@ import { upkeepConfig } from "../config/upkeep.ts";
 import { tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { SEES_ALL } from "../leader/scope.ts";
-import { localDate } from "../lifecycle/dates.ts";
+import { localDayStart, localYesterday } from "../lifecycle/dates.ts";
+import { sanitizeLine } from "../util/sanitize.ts";
 import { buildReport, readSessions, type TaskCost } from "./report.ts";
 import { costSources } from "./sources.ts";
 import { TranscriptReader } from "./transcript.ts";
@@ -47,9 +48,9 @@ export interface CostWatchDeps {
   log(message: string): void;
 }
 
-function startOfDay(ms: number, back = 0): number {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
+/** How a cost line names a task: its title and id, or the bare id when it has no title. */
+export function costTaskLabel(t: { task: string; title: string }): string {
+  return t.title === t.task ? t.task : `${sanitizeLine(t.title, 40)} (${t.task})`;
 }
 
 /** The newest recorded day, or null when none is. */
@@ -74,9 +75,9 @@ export class CostWatch {
   /** Record yesterday's cost once; null when it is already recorded. */
   private async day(): Promise<CostDay | null> {
     const now = this.deps.now();
-    const until = startOfDay(now);
-    const since = startOfDay(now, 1);
-    const date = localDate(new Date(since));
+    const until = localDayStart(now);
+    const since = localDayStart(now, 1);
+    const date = localYesterday(now);
     if (lastCostDay(this.deps.db)?.date === date) return null;
     const sources = costSources(this.deps.db, this.deps.config(), { since, until, lens: SEES_ALL });
     // A fresh reader: a day's transcripts are read once, not kept.
@@ -119,7 +120,7 @@ export class CostWatch {
     return tx(this.deps.db, () => {
       const event = appendEvent(this.deps.db, { source: "daemon", kind: TASK_COST_KIND, taskId: t.task, payload: { usd: t.usd, threshold, driver: t.driver, driver_usd: t.driver_usd, stage: t.stage }, ts: now });
       const driver = t.driver === "-" ? "" : `; main driver: ${t.driver} ($${t.driver_usd.toFixed(2)})`;
-      const line = `${t.title === t.task ? t.task : `${t.title} (${t.task})`} has cost $${t.usd.toFixed(2)} at API list prices, over [upkeep] task_cost_alert_usd $${threshold}${driver}. flowryn cost --project ${t.project}`;
+      const line = `${costTaskLabel(t)} has cost $${t.usd.toFixed(2)} at API list prices, over [upkeep] task_cost_alert_usd $${threshold}${driver}. flowryn cost --project ${t.project}`;
       return openItem(this.deps.db, { kind: "task_cost_high", eventSeq: event.seq, taskId: t.task, line, now });
     });
   }

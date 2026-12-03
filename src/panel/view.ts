@@ -124,11 +124,15 @@ export function panelsField(db: Db, taskId: string, line: (text: string, max: nu
   return rounds.length > 0 ? { panels: rounds } : {};
 }
 
+/** Each lens call that ended in [since, until), with its task and spend: the one read of panel spend (the brief's line, `flowryn cost`). */
+export function panelLensCosts(db: Db, since: number, until: number): { task_id: string; cost_usd: number | null; ended_at: number }[] {
+  return db
+    .query("SELECT r.task_id, l.cost_usd, l.ended_at FROM panel_lenses l JOIN panel_rounds r ON r.id = l.round_id WHERE l.ended_at >= ?1 AND l.ended_at < ?2 AND l.state IN ('done','failed')")
+    .all(since, until) as { task_id: string; cost_usd: number | null; ended_at: number }[];
+}
+
 /** Lens calls that ended in the window, and their spend (the brief's spend line). */
 export function panelSpend(db: Db, since: number, until: number, visible: (taskId: string) => boolean): { calls: number; usd: number } {
-  const rows = db
-    .query("SELECT r.task_id, l.cost_usd FROM panel_lenses l JOIN panel_rounds r ON r.id = l.round_id WHERE l.ended_at >= ?1 AND l.ended_at < ?2 AND l.state IN ('done','failed')")
-    .all(since, until) as { task_id: string; cost_usd: number | null }[];
-  const shown = rows.filter((r) => visible(r.task_id));
+  const shown = panelLensCosts(db, since, until).filter((r) => visible(r.task_id));
   return { calls: shown.length, usd: shown.reduce((sum, r) => sum + (r.cost_usd ?? 0), 0) };
 }

@@ -1,3 +1,4 @@
+import { percentile } from "../attention/stats.ts";
 import { priceOf, sumTokens, TOKEN_KINDS, usdByKind, zeroTokens, type TokenKind, type Tokens } from "./prices.ts";
 import type { CostSources, ReportedKind, SessionRef } from "./sources.ts";
 import { contextOf, mtimeOf, type ModelResponse, type TranscriptReader } from "./transcript.ts";
@@ -134,11 +135,6 @@ export function mainDriver(drivers: Record<Driver, number>): { driver: Driver | 
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
-function percentile(sorted: readonly number[], p: number): number {
-  if (sorted.length === 0) return 0;
-  return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]!;
-}
-
 /** Split a leader's responses into wakes at gaps over WAKE_GAP_MS. */
 export function wakesOf(responses: readonly ModelResponse[]): ModelResponse[][] {
   const sorted = responses.toSorted((a, b) => a.ts - b.ts);
@@ -151,22 +147,33 @@ export function wakesOf(responses: readonly ModelResponse[]): ModelResponse[][] 
   return wakes;
 }
 
-/** Price one response; null for a model the price table does not know. */
-function priced(r: ModelResponse, unpriced: Map<string, number>): { byKind: Tokens } | null {
-  const price = priceOf(r.model);
-  if (!price) {
-    unpriced.set(r.model, (unpriced.get(r.model) ?? 0) + 1);
-    return null;
+/** Every priced response goes through one ledger: the report's total and per-model tallies, and the models it could not price. */
+class Ledger {
+  readonly total = tally();
+  readonly models = new Map<string, Tally>();
+  readonly unpriced = new Map<string, number>();
+
+  /** The response's dollars by token kind, added to the total and its model; null for a model the price table does not know. */
+  add(r: ModelResponse): Tokens | null {
+    const price = priceOf(r.model);
+    if (!price) {
+      this.unpriced.set(r.model, (this.unpriced.get(r.model) ?? 0) + 1);
+      return null;
+    }
+    const byKind = usdByKind(price, r.tokens);
+    addUsd(this.total, byKind);
+    const model = this.models.get(r.model) ?? tally();
+    addUsd(model, byKind);
+    this.models.set(r.model, model);
+    return byKind;
   }
-  return { byKind: usdByKind(price, r.tokens) };
 }
 
 export function buildReport(sources: CostSources, usage: SessionUsage, top: number): CostReport {
   const inWindow = (r: ModelResponse) => r.ts >= sources.since && r.ts < sources.until;
-  const unpriced = new Map<string, number>();
+  const ledger = new Ledger();
+  const { total, models, unpriced } = ledger;
   const missing = new Set<string>();
-  const total = tally();
-  const models = new Map<string, Tally>();
   const stages = new Map<string, number>();
   const tasks = new Map<string, TaskTally>();
   const taskOf = (task: string, project: string): TaskTally => {
@@ -193,20 +200,16 @@ export function buildReport(sources: CostSources, usage: SessionUsage, top: numb
       const task = taskOf(run.task, run.project);
       for (const r of responses) {
         if (!inWindow(r)) continue;
-        const p = priced(r, unpriced);
-        if (!p) continue;
-        const usd = sumTokens(p.byKind);
+        const byKind = ledger.add(r);
+        if (!byKind) continue;
+        const usd = sumTokens(byKind);
         task.sessions.add(key);
-        addUsd(task, p.byKind);
-        addUsd(total, p.byKind);
-        const model = models.get(r.model) ?? tally();
-        addUsd(model, p.byKind);
-        models.set(r.model, model);
+        addUsd(task, byKind);
         const stage = stageAt(run.stages, r.ts);
         task.stages.set(stage, (task.stages.get(stage) ?? 0) + usd);
         stages.set(stage, (stages.get(stage) ?? 0) + usd);
-        task.drivers["long context"] += longContextUsd(r, p.byKind);
-        task.drivers["cache churn"] += p.byKind.cache_write_5m + p.byKind.cache_write_1h;
+        task.drivers["long context"] += longContextUsd(r, byKind);
+        task.drivers["cache churn"] += byKind.cache_write_5m + byKind.cache_write_1h;
         if (r.sub) task.drivers["fan-out"] += usd;
         if (!run.first) task.drivers.retries += usd;
         workers += usd;
@@ -223,7 +226,7 @@ export function buildReport(sources: CostSources, usage: SessionUsage, top: numb
     task.stages.set(c.kind, (task.stages.get(c.kind) ?? 0) + c.usd);
     stages.set(c.kind, (stages.get(c.kind) ?? 0) + c.usd);
   }
-  const leader = leaderCost(sources, usage, inWindow, unpriced, missing, total, models);
+  const leader = leaderCost(sources, usage, inWindow, ledger, missing);
   const gaps = [...sources.gaps];
   if (missing.size > 0) gaps.push(`${missing.size} session transcript${missing.size === 1 ? "" : "s"} not found (removed, or on another account's login)`);
   for (const [model, n] of unpriced) gaps.push(`${n} response${n === 1 ? "" : "s"} on ${model} not priced (not in the price table)`);
@@ -256,10 +259,8 @@ function leaderCost(
   sources: CostSources,
   usage: SessionUsage,
   inWindow: (r: ModelResponse) => boolean,
-  unpriced: Map<string, number>,
+  ledger: Ledger,
   missing: Set<string>,
-  total: Tally,
-  models: Map<string, Tally>,
 ): LeaderCost | null {
   if (sources.leaders.length === 0) return null;
   const perWake: number[] = [];
@@ -277,14 +278,10 @@ function leaderCost(
     const shown = responses.filter(inWindow);
     if (shown.length > 0) sessions++;
     const count = (r: ModelResponse): number => {
-      const p = priced(r, unpriced);
-      if (!p) return 0;
-      cacheWrite += p.byKind.cache_write_5m + p.byKind.cache_write_1h;
-      addUsd(total, p.byKind);
-      const model = models.get(r.model) ?? tally();
-      addUsd(model, p.byKind);
-      models.set(r.model, model);
-      return sumTokens(p.byKind);
+      const byKind = ledger.add(r);
+      if (!byKind) return 0;
+      cacheWrite += byKind.cache_write_5m + byKind.cache_write_1h;
+      return sumTokens(byKind);
     };
     // Wakes are the main thread's, as in the analysis; a subagent's dollars count to the leader, not to a wake.
     for (const r of shown.filter((x) => x.sub)) usd += count(r);
@@ -303,8 +300,8 @@ function leaderCost(
     sessions,
     wakes: perWake.length,
     usd: round2(usd),
-    per_wake_median: round2(percentile(sorted, 0.5)),
-    per_wake_p90: round2(percentile(sorted, 0.9)),
+    per_wake_median: round2(percentile(sorted, 0.5) ?? 0),
+    per_wake_p90: round2(percentile(sorted, 0.9) ?? 0),
     quiet_wakes: quiet,
     quiet_usd: round2(quietUsd),
     cache_write_usd: round2(cacheWrite),

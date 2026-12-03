@@ -5,6 +5,7 @@ import type { Db } from "../db/db.ts";
 import { normalizedTitle } from "../journal/diff.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import { sessionProjectsDir } from "../leader/login.ts";
+import { panelLensCosts } from "../panel/view.ts";
 import type { ScopeLens } from "../leader/scope.ts";
 import { claudeProjectSlug } from "../policy/grants.ts";
 
@@ -147,13 +148,14 @@ function leadersOf(db: Db, config: FlowrynConfig, q: SourceQuery): LeaderSource[
 }
 
 function reportedOf(db: Db, q: SourceQuery): ReportedCost[] {
-  const rows = db
+  const projectOf = db.query("SELECT project_id AS project FROM task_policy WHERE task_id = ?1");
+  const panel = panelLensCosts(db, q.since, q.until).flatMap((l): ReportedCost[] => {
+    const row = projectOf.get(l.task_id) as { project: string } | null;
+    return l.cost_usd === null || !row ? [] : [{ kind: "panel", task: l.task_id, project: row.project, usd: l.cost_usd, at: l.ended_at }];
+  });
+  const others = db
     .query(
-      `SELECT 'panel' AS kind, r.task_id AS task, tp.project_id AS project, l.cost_usd AS usd, l.ended_at AS at
-         FROM panel_lenses l JOIN panel_rounds r ON r.id = l.round_id JOIN task_policy tp ON tp.task_id = r.task_id
-         WHERE l.cost_usd IS NOT NULL AND l.ended_at >= $since AND l.ended_at < $until
-       UNION ALL
-       SELECT 'validator', v.task_id, tp.project_id, v.cost_usd, v.ended_at
+      `SELECT 'validator' AS kind, v.task_id AS task, tp.project_id AS project, v.cost_usd AS usd, v.ended_at AS at
          FROM gate_validations v JOIN task_policy tp ON tp.task_id = v.task_id
          WHERE v.cost_usd IS NOT NULL AND v.ended_at >= $since AND v.ended_at < $until
        UNION ALL
@@ -161,6 +163,7 @@ function reportedOf(db: Db, q: SourceQuery): ReportedCost[] {
          FROM asks a WHERE a.cost_usd IS NOT NULL AND a.ended_at >= $since AND a.ended_at < $until`,
     )
     .all({ since: q.since, until: q.until }) as ReportedCost[];
+  const rows = [...panel, ...others];
   const only = q.tasks ? new Set(q.tasks) : null;
   return rows.filter((r) => (q.project == null || r.project === q.project) && (only === null || only.has(r.task)) && q.lens.task(r.task));
 }

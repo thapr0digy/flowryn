@@ -3,7 +3,7 @@ import { RENEW_NOTICE_MS } from "../policy/autonomy.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
-import { localDate } from "../lifecycle/dates.ts";
+import { localDate, localYesterday as yesterday } from "../lifecycle/dates.ts";
 import { openDecisions } from "../lifecycle/decision-verbs.ts";
 import { DEADLINE_VIA, LEADER_AWAY_VIA, VALIDATOR_VIA } from "../lifecycle/decisions.ts";
 import { awayMergeLines, evidenceGateLines, validatorRoundLines } from "./validator-report.ts";
@@ -26,7 +26,7 @@ import { RUN_HOLD_KINDS, waitingPointer, waitingRuns } from "./explanations.ts";
 import { FLAKE_FAILED_KIND, FLAKE_KIND } from "../verify/flake.ts";
 import { FACTS_NOTE, openActionable, type RankedItem } from "./router.ts";
 import { panelSpend } from "../panel/view.ts";
-import { lastCostDay } from "../cost/watch.ts";
+import { costTaskLabel, lastCostDay } from "../cost/watch.ts";
 
 /**
  * The SessionStart briefing (design section 9): facts, not instructions,
@@ -77,25 +77,20 @@ export function dueLabel(iso: string): string {
   return shortDate(iso);
 }
 
-function yesterday(now: number): string {
-  const d = new Date(now);
-  return localDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1));
-}
+const usd = (n: number): string => `$${n.toFixed(2)}`;
 
 /**
  * Yesterday's cost at API list prices, as the daemon's cost pass recorded it
  * (src/cost/watch.ts), and its top 3 tasks the reader may see. A scoped
  * reader gets only its tasks; the fleet's totals name every scope's work.
  */
-const usd = (n: number): string => `$${n.toFixed(2)}`;
-
 function costYesterdayLine(db: Db, day: string, lens: ScopeLens): string | null {
   const recorded = lastCostDay(db);
   if (recorded?.date !== day) return null;
   const top = recorded.top
     .filter((t) => lens.task(t.task))
     .slice(0, 3)
-    .map((t) => `${t.task === t.title ? t.task : `${sanitizeLine(t.title, 40)} (${t.task})`} ${usd(t.usd)}`);
+    .map((t) => `${costTaskLabel(t)} ${usd(t.usd)}`);
   const topPart = top.length > 0 ? `top: ${top.join(" · ")}` : "no task of yours";
   if (lens.restricted) return `Cost yesterday (your scope's top tasks, API list prices): ${topPart}. flowryn cost`;
   return `Cost yesterday: ${usd(recorded.usd)} at API list prices (workers ${usd(recorded.workers_usd)}, leader ${usd(recorded.leader_usd)}); ${topPart}. flowryn cost`;

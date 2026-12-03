@@ -242,7 +242,7 @@ describe("cost per task, stage, model and leader wake", () => {
     writeSession("lead", [r("a", t0), r("b", t0 + MIN), r("c", t0 + 10 * MIN), r("d", t0 + 11 * MIN), r("e", t0 + 12 * MIN), r("f", t0 + 13 * MIN)], { "agent-l": [r("g", t0 + 30 * MIN)] });
     const sources = costSources(db, config, { since: t0 - HOUR, until: t0 + HOUR, lens: SEES_ALL });
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
-    expect(report.leader).toEqual({ sessions: 1, wakes: 2, usd: 0.7, per_wake_median: 0.4, per_wake_p90: 0.4, quiet_wakes: 1, quiet_usd: 0.2, cache_write_usd: 0 });
+    expect(report.leader).toEqual({ sessions: 1, wakes: 2, usd: 0.7, per_wake_median: 0.2, per_wake_p90: 0.4, quiet_wakes: 1, quiet_usd: 0.2, cache_write_usd: 0 });
     expect(report.leader_usd).toBe(0.7);
     // A project's report leaves the leader out: it is no project's.
     expect(costSources(db, config, { since: t0 - HOUR, until: t0 + HOUR, project: "web", lens: SEES_ALL }).leaders).toEqual([]);

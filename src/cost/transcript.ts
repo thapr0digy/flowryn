@@ -78,7 +78,6 @@ export function mergeResponse(into: Map<string, ModelResponse>, r: ModelResponse
 interface FileState {
   /** Bytes read so far: always just past a newline, so a line being written is read whole next time. */
   offset: number;
-  mtimeMs: number;
   byId: Map<string, ModelResponse>;
 }
 
@@ -118,21 +117,20 @@ export class TranscriptReader {
   }
 
   private async read(path: string, sub: boolean): Promise<FileState> {
-    let stat: { size: number; mtimeMs: number };
+    let size: number;
     try {
-      stat = statSync(path);
+      size = statSync(path).size;
     } catch {
-      return this.files.get(path) ?? { offset: 0, mtimeMs: 0, byId: new Map() };
+      return this.files.get(path) ?? { offset: 0, byId: new Map() };
     }
     const known = this.files.get(path);
-    const state: FileState = known && stat.size >= known.offset ? known : { offset: 0, mtimeMs: 0, byId: new Map() };
-    if (stat.size > state.offset) {
+    const state: FileState = known && size >= known.offset ? known : { offset: 0, byId: new Map() };
+    if (size > state.offset) {
       state.offset += await readLines(path, state.offset, (line) => {
         const r = parseResponseLine(line, sub);
         if (r) mergeResponse(state.byId, r);
       });
     }
-    state.mtimeMs = stat.mtimeMs;
     this.files.set(path, state);
     return state;
   }
