@@ -66,12 +66,13 @@ function landedShips(db: Db, since: number, until: number): Map<string, string[]
 }
 
 /** The tool runs the brief names: git always, a linter for each language whose manifest the primary checkout has. */
-export function toolRuns(project: Pick<ProjectRow, "path">, since: number): string[] {
+export function toolRuns(project: Pick<ProjectRow, "id" | "path">, since: number): string[] {
   const base = `BASE=$(git rev-list -1 --before=${new Date(since).toISOString()} HEAD)`;
   const runs = [
     `\`${base}\`: the head a week ago.`,
     "`git diff --numstat $BASE HEAD`: each file's growth this week.",
     "`git ls-files -z | xargs -0 wc -l | sort -rn | head -40`: the largest files (leave out generated, vendored and fixture files).",
+    `\`$FLOWRYN_BIN cost --project ${project.id} --since ${day(since)} --top 10\`: the 10 costliest tasks this week at API list prices and each one's main driver (long context, cache churn, fan-out, retries).`,
   ];
   if (existsSync(join(project.path, "go.mod"))) runs.push("`golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ./...` (with the repo's own config, when it has one): duplication, cognitive complexity and unused code in this week's changes.");
   if (existsSync(join(project.path, "package.json"))) runs.push("`npx oxlint`: unused code and suspicious patterns.");
@@ -96,7 +97,7 @@ export function scoutBrief(project: Pick<ProjectRow, "id" | "path">, since: numb
     "- repeated bug patterns: the same mistake in several places (one handler fixed, its siblings not);",
     "- needless options or config: a setting the code could decide itself.",
     "",
-    "Report with ## Short answer (at most 15 lines), then ## Measures (the largest and most complex functions and files with their growth, and each linter's counts by rule), then",
+    "Report with ## Short answer (at most 15 lines), then ## Measures (the largest and most complex functions and files with their growth, each linter's counts by rule, and the 10 costliest tasks with each one's cost and main driver), then",
     `## ${FIXES_HEADING} (at most 10 entries, the most valuable first), each one:`,
     "",
     "    ### <the fix, one line>",

@@ -5,6 +5,7 @@ import { validationConfig } from "../config/validation.ts";
 import { upkeepConfig } from "../config/upkeep.ts";
 import { MergeBuilder } from "../upkeep/build.ts";
 import { Upkeep } from "../upkeep/upkeep.ts";
+import { CostWatch } from "../cost/watch.ts";
 import { PolicyFollower } from "../upkeep/policy-follow.ts";
 import { deliveryModes, getProject, listProjects } from "../lifecycle/projects.ts";
 import { pinCallerBinary, unpinForScript } from "./caller-binary.ts";
@@ -743,6 +744,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     });
     const restartBusy = () => restart.inProgress || readPending(database) !== null || handoffPending(database);
     restartBusyNow = restartBusy;
+    const costWatch = new CostWatch({ db: database, config: () => config, now: Date.now, log });
     upkeep = new Upkeep({
       db: database,
       config: () => upkeepConfig(config),
@@ -757,6 +759,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         return { outcome: report.outcome, reason: report.reason, task: report.task };
       },
       reprove: projectReprover({ config, db: database, git: deliveryGit, log }),
+      cost: () => costWatch.pass(),
     });
     // Policy follow-through: a policy change on a default branch steers that project's in-flight ships to merge it.
     policyFollow = new PolicyFollower({

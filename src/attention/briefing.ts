@@ -3,10 +3,10 @@ import { RENEW_NOTICE_MS } from "../policy/autonomy.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
-import { localDate } from "../lifecycle/dates.ts";
+import { localDate, localYesterday as yesterday } from "../lifecycle/dates.ts";
 import { openDecisions } from "../lifecycle/decision-verbs.ts";
 import { DEADLINE_VIA, LEADER_AWAY_VIA, VALIDATOR_VIA } from "../lifecycle/decisions.ts";
-import { awayMergeLines, evidenceGateLines, validatorRoundLines } from "./validator-report.ts";
+import { awayMergeLines, evidenceGateLines, taskLabel, validatorRoundLines } from "./validator-report.ts";
 import { todoViews } from "../lifecycle/todos.ts";
 import { queuedSummary, queuedWork } from "../lifecycle/queue-view.ts";
 import { isTerminal, taskTitle, type RunState } from "../lifecycle/runs.ts";
@@ -26,6 +26,8 @@ import { RUN_HOLD_KINDS, waitingPointer, waitingRuns } from "./explanations.ts";
 import { FLAKE_FAILED_KIND, FLAKE_KIND } from "../verify/flake.ts";
 import { FACTS_NOTE, openActionable, type RankedItem } from "./router.ts";
 import { panelSpend } from "../panel/view.ts";
+import { lastCostDay } from "../cost/watch.ts";
+import { askCosts } from "../ask/store.ts";
 
 /**
  * The SessionStart briefing (design section 9): facts, not instructions,
@@ -76,9 +78,23 @@ export function dueLabel(iso: string): string {
   return shortDate(iso);
 }
 
-function yesterday(now: number): string {
-  const d = new Date(now);
-  return localDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1));
+const usd = (n: number): string => `$${n.toFixed(2)}`;
+
+/**
+ * Yesterday's cost at API list prices, as the daemon's cost pass recorded it
+ * (src/cost/watch.ts), and its top 3 tasks the reader may see. A scoped
+ * reader gets only its tasks; the fleet's totals name every scope's work.
+ */
+function costYesterdayLine(db: Db, day: string, lens: ScopeLens): string | null {
+  const recorded = lastCostDay(db);
+  if (recorded?.date !== day) return null;
+  const top = recorded.top
+    .filter((t) => lens.task(t.task))
+    .slice(0, 3)
+    .map((t) => `${taskLabel(t.title, t.task)} ${usd(t.usd)}`);
+  const topPart = top.length > 0 ? `top: ${top.join(" · ")}` : "no task of yours";
+  if (lens.restricted) return `Cost yesterday (your scope's top tasks, API list prices): ${topPart}. flowryn cost`;
+  return `Cost yesterday: ${usd(recorded.usd)} at API list prices (workers ${usd(recorded.workers_usd)}, leader ${usd(recorded.leader_usd)}); ${topPart}. flowryn cost`;
 }
 
 function leaderLine(db: Db, session: string | null): string | null {
@@ -378,6 +394,8 @@ export function composeBriefing(db: Db, input: BriefingInput): Briefing {
   const morning = morningDue(db, input.now, input.morningHour, lens);
   if (morning) {
     lines.push(`Morning: ${plural(todos.dueToday.length, "to-do")} due today · ${todos.overdue} overdue · ${plural(doneSince(db, yesterday(input.now), lens), "task")} done since yesterday.`);
+    const cost = costYesterdayLine(db, yesterday(input.now), lens);
+    if (cost) lines.push(cost);
     if (input.markMorning) setMeta(db, morningKey(lens), today);
   }
   lines.push(COMMANDS_LINE);
@@ -437,7 +455,7 @@ function taskNames(db: Db, events: WindowEvent[], suffix: (e: WindowEvent) => st
     .map((e) => {
       if (!e.task_id) return `?${suffix(e)}`;
       const title = taskTitle(db, e.task_id);
-      return `${sanitizeLine(title, 60)}${title === e.task_id ? "" : ` (${e.task_id})`}${suffix(e)}`;
+      return `${taskLabel(title, e.task_id)}${suffix(e)}`;
     })
     .join(" · ")
     .concat(events.length > MAX_DECISION_LINES ? ` · +${events.length - MAX_DECISION_LINES} more` : "");
@@ -474,7 +492,7 @@ export function composeReturnBrief(db: Db, input: ReturnBriefInput): string {
     countEvents(db, "leader.questions_pushed", since, until, "AND json_extract(payload, '$.path') IN ('waiter','trigger')") +
     countEvents(db, "leader.follow_ups_pushed", since, until, "AND json_extract(payload, '$.path') IN ('waiter','trigger')");
   // Asks (src/ask/) ended in the window, and what their model calls cost.
-  const asks = (db.query("SELECT id, cost_usd FROM asks WHERE ended_at >= ?1 AND ended_at < ?2 AND state != 'cancelled'").all(since, until) as { id: string; cost_usd: number | null }[]).filter((a) => lens.task(a.id));
+  const asks = askCosts(db, since, until).filter((a) => lens.task(a.id));
   const askUsd = asks.reduce((sum, a) => sum + (a.cost_usd ?? 0), 0);
   const askSpend = asks.length > 0 ? `, ${plural(asks.length, "ask")} ($${askUsd.toFixed(2)})` : "";
   // Review panel lenses (src/panel/) that ended in the window, and their calls' cost.

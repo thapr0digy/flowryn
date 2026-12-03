@@ -27,6 +27,7 @@ import { GRANT_VERBS } from "../policy/grant-verbs.ts";
 import { DIAG_VERBS } from "../lifecycle/diag.ts";
 import { STATS_VERBS } from "../attention/stats.ts";
 import { TIMINGS_VERBS } from "../attention/timings.ts";
+import { COST_SERVER_VERBS } from "../cost/verbs.ts";
 import { ACCOUNT_VERBS } from "../lifecycle/account-verbs.ts";
 import { HOME_VERBS } from "../lifecycle/home-adopt.ts";
 import { LEARNING_VERBS } from "../leader/learning-verbs.ts";
@@ -63,6 +64,7 @@ export const SERVER_VERBS: readonly VerbSpec[] = [
   ...DIAG_VERBS,
   ...STATS_VERBS,
   ...TIMINGS_VERBS,
+  ...COST_SERVER_VERBS,
   ...ACCOUNT_VERBS,
   ...HOME_VERBS,
   ...LEARNING_VERBS,

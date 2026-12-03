@@ -11,6 +11,11 @@ import { waitedLabel } from "./deadline-defaults.ts";
  * report (`flowryn show j<N>`) and, for a pass, the undo while the run is live and undelivered.
  */
 
+/** How a line names a task: its title, then its id when the two differ (validator, briefing and cost lines). */
+export function taskLabel(title: string, taskId: string): string {
+  return `${sanitizeLine(title, 60)}${title === taskId ? "" : ` (${taskId})`}`;
+}
+
 export interface ValidatorFinding {
   requirement: string | null;
   file: string | null;
@@ -150,7 +155,7 @@ export function validatorRoundLines(db: Db, since: number, until: number, lens: 
   ).filter((r) => lens.task(r.task_id));
   return rows.map((r) => {
     const title = taskTitle(db, r.task_id);
-    const name = `${sanitizeLine(title, 60)}${title === r.task_id ? "" : ` (${r.task_id})`}`;
+    const name = taskLabel(title, r.task_id);
     if (r.stage === MERGE_STAGE) return `- [${r.id}] pre-merge check of sensitive ${name} → ${mergeOutcome(r)} (report: flowryn show ${r.id}${r.state === "passed" ? mergeFate(db, r.id) : ""})`;
     return `- [${r.id}] ${r.stage} ${r.basis === "evidence" ? "evidence review" : "review"} of ${name} → ${outcome(r)} (after ${waitedLabel(r.waited_ms)}; report: flowryn show ${r.id}${undo(db, r)})`;
   });
@@ -187,7 +192,7 @@ export function evidenceGateLines(db: Db, since: number, until: number, lens: Sc
   return rows.map((r) => {
     const p = JSON.parse(r.payload) as Record<string, unknown>;
     const title = taskTitle(db, r.task_id);
-    const name = `${sanitizeLine(title, 60)}${title === r.task_id ? "" : ` (${r.task_id})`}`;
+    const name = taskLabel(title, r.task_id);
     const stage = String(p.stage ?? "");
     const page = typeof p.review_url === "string" ? `page: ${p.review_url}` : "no page";
     if (r.kind === "gate.evidence_held") return `- [${String(p.gate)}] ${stage} review of ${name} → waits for you: ${sanitizeLine(String(p.why ?? ""), 120)} (${page})`;
@@ -232,7 +237,7 @@ export function awayMergeLines(db: Db, since: number, until: number, lens: Scope
   ).filter((r) => lens.task(r.task_id));
   return rows.map((r) => {
     const title = taskTitle(db, r.task_id);
-    const name = `${sanitizeLine(title, 60)}${title === r.task_id ? "" : ` (${r.task_id})`}`;
+    const name = taskLabel(title, r.task_id);
     const validation = validationIdOfActor(r.actor) ?? "-";
     const report = `report: flowryn show ${validation}`;
     if (r.state === "merged") return `- [${r.id}] merged sensitive PR ${r.pr_url} of ${name} after the validator passed it (${report}; undo: ${revertCommand(r.method, r.merge_sha)} in a new fix ship)`;

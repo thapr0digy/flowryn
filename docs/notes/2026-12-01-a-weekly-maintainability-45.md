@@ -24,7 +24,7 @@ The scout is a one-phase approved plan filed by `daemon (weekly maintainability 
 The phase body is a template, filled in for the project and the week:
 
 - the ships that landed this week (at most 30 named), to read first;
-- the exact tool runs: `git rev-list -1 --before=<week start> HEAD` as the base, `git diff --numstat $BASE HEAD` for growth, the largest tracked files by `wc -l`; `golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ./...` when the primary checkout has `go.mod`, and `npx oxlint` when it has `package.json`. A tool that is not installed becomes a line in the report;
+- the exact tool runs: `git rev-list -1 --before=<week start> HEAD` as the base, `git diff --numstat $BASE HEAD` for growth, the largest tracked files by `wc -l`; `golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ./...` when the primary checkout has `go.mod`, `npx oxlint` when it has `package.json`, and `$FLOWRYN_BIN cost --project <id> --since <week start> --top 10` for the 10 costliest tasks and each one's driver ([cost](2026-12-02-flowryn-cost-53.md)). A tool that is not installed becomes a line in the report;
 - what to find, each with file:line and the smallest refactor: duplication (and the existing function to fold into), the 10 largest or most complex functions and files with their weekly growth, dead or unused code, repeated bug patterns, needless options or config;
 - the report: `## Short answer`, `## Measures`, `## Fixes to ship` (at most 10, most valuable first), `## Not filed`. Change no code.
 

@@ -62,6 +62,13 @@ export function runningAsks(db: Db): AskRow[] {
   return db.query("SELECT * FROM asks WHERE state = 'running' ORDER BY started_at, id").all() as AskRow[];
 }
 
+/** Each ask that ended in [since, until) and was not cancelled, with its spend: the one read of ask spend (the brief's line, `flowryn cost`). */
+export function askCosts(db: Db, since: number, until: number): { id: string; project_id: string; cost_usd: number | null; ended_at: number }[] {
+  return db
+    .query("SELECT id, project_id, cost_usd, ended_at FROM asks WHERE ended_at >= ?1 AND ended_at < ?2 AND state != 'cancelled' ORDER BY ended_at, id")
+    .all(since, until) as { id: string; project_id: string; cost_usd: number | null; ended_at: number }[];
+}
+
 function nextAskId(db: Db): string {
   const row = db.query("SELECT MAX(CAST(substr(id, 2) AS INTEGER)) AS n FROM asks").get() as { n: number | null };
   return `a${(row.n ?? 0) + 1}`;

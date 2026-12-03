@@ -8,6 +8,17 @@ export function localDate(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Local midnight `back` days before the day `ms` falls in. */
+export function localDayStart(ms: number, back = 0): number {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
+}
+
+/** The local date of the day before `now`'s. */
+export function localYesterday(now: number): string {
+  return localDate(new Date(localDayStart(now, 1)));
+}
+
 export function isValidIsoDate(value: string): boolean {
   const match = ISO_DATE.exec(value);
   if (!match) return false;

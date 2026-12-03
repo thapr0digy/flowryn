@@ -70,7 +70,9 @@ export type ItemClass = "actionable" | "info";
  * landing_push_held, main not pushed after a landing (src/verify/landing-push.ts);
  * main_ci, a settled CI result (green or red, push or scheduled runs) on the
  * remote default branch of a project that pushes after landing
- * (src/watch/main-ci.ts).
+ * (src/watch/main-ci.ts); task_cost_high, a task whose runs passed
+ * [upkeep] task_cost_alert_usd at API list prices (src/cost/watch.ts;
+ * informational, it never wakes the leader).
  * phase_started: a plan phase the scheduler started by itself.
  * Review feedback (src/reconcile/reviews.ts): review_steered, a delivered PR's
  * new reviews or comments sent its ship back to address them (informational);
@@ -198,6 +200,7 @@ export const LANE_TABLE = {
   auto_resumed: { lane: "P1", class: "info" },
   steer_acked: { lane: "P1", class: "info" },
   review_recap: { lane: "P1", class: "info" },
+  task_cost_high: { lane: "P1", class: "info" },
   progress: { lane: "P2", class: "info" },
 } as const satisfies Record<string, { lane: Lane; class: ItemClass }>;
 
@@ -331,6 +334,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   auto_resumed: "info",
   steer_acked: "info",
   review_recap: "info",
+  task_cost_high: "info",
   progress: "info",
 };
 
