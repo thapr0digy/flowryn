@@ -65,6 +65,12 @@ export interface Trust {
   /** Whether anything was written to the harness's own config. */
   wrote: boolean;
   detail: string;
+  /**
+   * Check, and write again if it is gone, the same trust for the same paths: called before the launch keys and
+   * while the harness boots, since another session may rewrite the store meanwhile. Absent when nothing was
+   * registered (check mode, or a harness with no store).
+   */
+  reassert?: () => Trust;
 }
 
 /** What a harness lifecycle event means (design section 5, translate). */

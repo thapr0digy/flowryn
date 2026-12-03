@@ -16,7 +16,7 @@ import { promptLine, workerContract, type ContractDelivery } from "../harness/co
 import { shipGitAccess } from "../harness/git-access.ts";
 import { loadExtensionSource } from "../harness/pi/adapter.ts";
 import { adapterFor } from "../harness/registry.ts";
-import type { RunContext } from "../harness/types.ts";
+import type { RunContext, Trust } from "../harness/types.ts";
 import { HerdrError } from "../runtime/herdr/client.ts";
 import type { HarnessProcess, HerdrRuntime } from "../runtime/herdr/runtime.ts";
 import { terminate } from "../runtime/proc.ts";
@@ -86,6 +86,9 @@ export const BLANKED_ENV = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE
  * finding 11, reproduced live in M2); leave room for the shell's own quoting.
  */
 export const MAX_TYPED_COMMAND = 960;
+
+/** How often a booting worker's trust is checked: well under Claude's start-up, a cheap read of one file. */
+const TRUST_GUARD_TICK_MS = 100;
 
 function shellQuoted(arg: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
@@ -387,9 +390,13 @@ export class Launcher {
 
     const paneId = await this.ensurePane(runtime, run, worktree, env);
     tx(db, () => noteHerdrUp(db, "daemon", now()));
+    const beforeKeys = trust.reassert?.();
+    if (beforeKeys && !beforeKeys.ok) throw new Error(`workspace trust: ${beforeKeys.detail}`);
+    const trustDetail = beforeKeys?.wrote ? `${trust.detail}; written again before launch, after another write dropped it` : trust.detail;
     const agentName = `flowryn-${run.id.slice(-8).toLowerCase()}-${now().toString(36)}`;
     // The candidate is committed before agent.start, in the compare-and-set that issues it: a daemon that
     // dies after the call leaves an issued operation recovery checks against this pane, never a second start.
+    let launchedAt = 0;
     const claimed = tx(db, () => {
       const current = getRunWithPolicy(db, run.id);
       if (!current || isTerminal(current.state)) return null;
@@ -398,17 +405,53 @@ export class Launcher {
       if (!launchable(open, operation, mode)) return null;
       const op = claimOperation(db, open!.id, { paneId, agentName }, "daemon", now());
       if (!op) return null;
-      db.query("UPDATE runs SET launched_at = ?2, liveness = 'starting', busy_until = NULL, idle_since = NULL, updated_at = ?2 WHERE id = ?1").run(run.id, now());
-      appendEvent(db, { source: "daemon", kind: "run.launching", runId: run.id, taskId: run.task_id, payload: { mode, pane: paneId, trust: trust.detail, args: plan.args.length, operation: op.id } });
+      launchedAt = now();
+      db.query("UPDATE runs SET launched_at = ?2, liveness = 'starting', busy_until = NULL, idle_since = NULL, updated_at = ?2 WHERE id = ?1").run(run.id, launchedAt);
+      appendEvent(db, { source: "daemon", kind: "run.launching", runId: run.id, taskId: run.task_id, payload: { mode, pane: paneId, trust: trustDetail, args: plan.args.length, operation: op.id } });
       // A steer carried to the old process (its waiter outlives it) and never seen went with it: ring it to the new one.
       markLost(db, run, "worker relaunched", now());
       return op;
     });
     if (!claimed) return false;
+    if (trust.reassert) this.guardTrust(run, launchedAt, trust.reassert, timing.trust_wedge_ms);
     await runtime.startAgent(paneId, { kind: plan.kind, name: agentName, args: plan.args });
     const harness = await runtime.harnessProcess(paneId, (p) => adapter.matchesProcess(p, binary), timing.launch_timeout_ms);
     if (!harness) throw new Error(`the ${run.harness} process did not appear in pane ${paneId} within ${timing.launch_timeout_ms} ms${paneEvidence(await this.paneScreen(runtime, paneId))}`);
     return this.recordWorker(run, mode, claimed, paneId, harness, choice, plan.subagentModel);
+  }
+
+  /**
+   * Keeps the worker's registered trust in the harness's store while it boots: every TRUST_GUARD_TICK_MS
+   * it checks, and writes again only what preTrust wrote, until any worker hook since this launch (Claude
+   * runs none before its trust dialog is answered), a newer launch, the run's end, or the trust wedge's
+   * wait. A rewrite it repairs, or a check it cannot make (which stops it), is an event on the run.
+   */
+  private guardTrust(run: RunWithPolicy, launchedAt: number, reassert: () => Trust, wedgeMs: number): void {
+    const { db } = this.deps;
+    let ticksLeft = Math.ceil(wedgeMs / TRUST_GUARD_TICK_MS);
+    const booting = (): boolean => {
+      const row = db.query("SELECT state, launched_at, worker_started_at, last_hook_at FROM runs WHERE id = ?1").get(run.id) as
+        | { state: string; launched_at: number | null; worker_started_at: number | null; last_hook_at: number | null }
+        | null;
+      if (!row || isTerminal(row.state as RunWithPolicy["state"]) || row.launched_at !== launchedAt) return false;
+      return Math.max(row.worker_started_at ?? 0, row.last_hook_at ?? 0) < launchedAt;
+    };
+    const tick = (): void => {
+      try {
+        if (ticksLeft-- <= 0 || !booting()) return;
+        const again = reassert();
+        if (again.wrote || !again.ok) {
+          tx(db, () => appendEvent(db, { source: "daemon", kind: again.ok ? "run.trust_restored" : "run.trust_guard_failed", runId: run.id, taskId: run.task_id, payload: { detail: again.detail, launched_at: launchedAt } }));
+        }
+        if (!again.ok) return;
+      } catch (error) {
+        // A database error, such as the daemon closing it on shutdown: nothing left to guard or record on.
+        this.deps.log(`launch ${run.id}: trust guard stopped: ${(error as Error).message}`);
+        return;
+      }
+      setTimeout(tick, TRUST_GUARD_TICK_MS).unref();
+    };
+    setTimeout(tick, TRUST_GUARD_TICK_MS).unref();
   }
 
   /**

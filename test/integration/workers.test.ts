@@ -324,6 +324,25 @@ describe("safeguards at start", () => {
   );
 
   test(
+    "another session's rewrite of .claude.json as Claude boots drops the trust; the launch writes it back before Claude reads, with no keystroke",
+    async () => {
+      const env = await fleet();
+      // The fake Claude drops every project entry, then reads trust once 500 ms later, as a stale write by another session would.
+      const { run } = await env.dispatch("Build\nFAKE: trust-race 500\nFAKE: sleep 30000");
+      const started = await env.waitRun(run, (r) => r.worker_started_at !== null, "worker-start after the restored trust", 10_000);
+      expect(env.events(run)).toContain("run.trust_restored");
+      const store = JSON.parse(readFileSync(join(env.h.home, "claude-config", ".claude.json"), "utf8"));
+      expect(store.projects[realpathSync(started.worktree_path!)]).toEqual({ hasTrustDialogAccepted: true });
+      expect(env.herdr.calls.some((c) => c.method === "pane.send_keys")).toBe(false);
+      // Once the worker has started, the guard stops: a later rewrite is the store's own business.
+      writeFileSync(join(env.h.home, "claude-config", ".claude.json"), "{}");
+      await Bun.sleep(500);
+      expect(env.events(run).filter((e) => e === "run.trust_restored")).toHaveLength(1);
+    },
+    { timeout: 30_000 },
+  );
+
+  test(
     "any worker hook after the launch, though no worker-start came, ends the trust wait, and a steer queued meanwhile is carried",
     async () => {
       const env = await fleet();

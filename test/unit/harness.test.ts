@@ -345,6 +345,45 @@ describe("claude trust", () => {
     expect(after.projects[project]).toEqual({ hasTrustDialogAccepted: true });
   });
 
+  test("a rewrite between the trust write and the launch drops the entries; reassert writes the same two back and keeps the rewriter's keys", async () => {
+    const { project, worktree, base } = repoWithWorktree();
+    const store = join(base, "store");
+    mkdirSync(store);
+    const file = join(store, ".claude.json");
+    writeFileSync(file, JSON.stringify({ projects: { "/other": { x: 1 } } }, null, 2));
+    const trust = await checkOrRegisterTrust({ worktree, project, storeDir: store, mode: "register" });
+    expect(trust).toMatchObject({ ok: true, wrote: true });
+    expect(trust.reassert!()).toMatchObject({ ok: true, wrote: false });
+    // Another Claude session writes back the copy it read before Flowryn's write.
+    writeFileSync(file, JSON.stringify({ numStartups: 7, projects: { "/other": { x: 1 } } }, null, 2));
+    expect(trust.reassert!()).toMatchObject({ ok: true, wrote: true });
+    const after = JSON.parse(readFileSync(file, "utf8"));
+    expect(after.numStartups).toBe(7);
+    expect(Object.keys(after.projects).toSorted()).toEqual(["/other", project, worktree].toSorted());
+    expect(after.projects[worktree]).toEqual({ hasTrustDialogAccepted: true });
+    expect(after.projects[project]).toEqual({ hasTrustDialogAccepted: true });
+  });
+
+  test("check mode, which never writes, has nothing to reassert", async () => {
+    const { project, worktree, base } = repoWithWorktree();
+    const store = join(base, "store");
+    mkdirSync(store);
+    writeFileSync(join(store, ".claude.json"), JSON.stringify({ projects: { [project]: { hasTrustDialogAccepted: true } } }));
+    expect((await checkOrRegisterTrust({ worktree, project, storeDir: store, mode: "check" })).reassert).toBeUndefined();
+  });
+
+  test("reassert refuses, and writes nothing, once the project declined external CLAUDE.md imports", async () => {
+    const { project, worktree, base } = repoWithWorktree();
+    const store = join(base, "store");
+    mkdirSync(store);
+    const file = join(store, ".claude.json");
+    const trust = await checkOrRegisterTrust({ worktree, project, storeDir: store, mode: "register" });
+    const declined = JSON.stringify({ projects: { [project]: { hasClaudeMdExternalIncludesApproved: false, hasClaudeMdExternalIncludesWarningShown: true } } });
+    writeFileSync(file, declined);
+    expect(trust.reassert!()).toMatchObject({ ok: false, wrote: false });
+    expect(readFileSync(file, "utf8")).toBe(declined);
+  });
+
   test("a project that declined external CLAUDE.md imports is refused, not overridden", async () => {
     const { project, worktree, base } = repoWithWorktree();
     const store = join(base, "store");
