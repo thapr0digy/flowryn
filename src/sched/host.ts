@@ -305,15 +305,16 @@ export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: Ho
     const limit = pastLimit(some, held.has("vm_cpu"), "over", VM_CPU_HOLD_PCT, VM_CPU_RELEASE_PCT);
     if (limit.holds) hold("vm_cpu", `Docker VM CPU pressure ${some.toFixed(1)}% (some avg60), ${limit.tail}`);
   }
-  return { ok: holds.length === 0, sample, reason: reasonOf(holds, problems), holds, problems };
+  return { ok: holds.length === 0, sample, reason: holds.length === 0 ? "ok" : holds.map((what) => problems[what]).join("; "), holds, problems };
 }
 
-function reasonOf(holds: readonly HostHold[], problems: Held["problems"]): string {
-  return holds.length === 0 ? "ok" : holds.map((what) => problems?.[what] ?? what).join("; ");
+/** One hold's own problem: judgeHost's wording, or its id in a state recorded before problems were kept. */
+export function problemOf(held: Held, what: HostHold): string {
+  return held.problems?.[what] ?? what;
 }
 
 /** The holds a grant of `weight` waits on: a light grant does not wait on swap-out. */
-function holdsFor(held: Held, weight: GrantWeight): HostHold[] {
+export function holdsFor(held: Held, weight: GrantWeight): HostHold[] {
   const all = held.holds ?? [];
   return weight === "light" ? all.filter((what) => what !== "swap_out") : [...all];
 }
@@ -321,7 +322,8 @@ function holdsFor(held: Held, weight: GrantWeight): HostHold[] {
 /** Why a grant of `weight` waits on `held`: its whole reason, or for a light grant the problems of the holds it waits on. */
 export function reasonFor(held: Held, weight: GrantWeight): string {
   const holds = holdsFor(held, weight);
-  return holds.length === (held.holds ?? []).length ? held.reason : reasonOf(holds, held.problems);
+  if (holds.length === (held.holds ?? []).length) return held.reason;
+  return holds.length === 0 ? "ok" : holds.map((what) => problemOf(held, what)).join("; ");
 }
 
 /** The verdict as a grant of `weight` sees it: a light grant does not wait on swap-out. */

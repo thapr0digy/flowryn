@@ -522,8 +522,7 @@ export class Scheduler {
     if (c.needs.length > 0) {
       pass.host ??= await this.hostVerdict(capacity.host);
       const weight = grantWeight(c.run, c.pos);
-      const seen = verdictFor(pass.host, weight);
-      if (!seen.ok) return this.refuse(c, hostRefusal(hostState(db), capacity.host, seen.reason, now(), weight));
+      if (!verdictFor(pass.host, weight).ok) return this.refuse(c, hostRefusal(hostState(db), capacity.host, pass.host, now(), weight));
       const full = fullPools(db, capacity.pools, c.needs);
       if (full.length > 0) return this.refuse(c, poolsRefusal(db, capacity.pools, full, now()));
       // A worker slot also counts against the project's own limit; a live worker's next stage keeps its slot, so it is never held here.
