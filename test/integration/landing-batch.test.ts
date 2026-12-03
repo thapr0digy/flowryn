@@ -148,28 +148,26 @@ describe("landing batches", () => {
   );
 
   test(
-    "a batch whose head has the tree a full verify already passed (same steps, base and build) reuses that pass and lands",
+    "a batch whose head has the tree its light check before delivery passed (same steps, base and build) reuses that pass and lands",
     async () => {
-      // The light check waits on the gate while the branch's own full verify runs and passes.
-      const gate = gated();
+      // The light check has the full verify's steps, so they share a policy: the check `deliver` waits on runs them once.
       const runs = mkdtempSync(join(tmpdir(), "fw-batch-runs-"));
       dirs.push(runs);
       const counter = join(runs, "full");
-      env = await makeShipEnv({ mode: "local-only", yolo: true, extraConfig: `[projects.web]\nverify = ${JSON.stringify([`echo full >> ${counter}; ${PASS}`])}\nlanding = "batch"\nlight_verify = ${JSON.stringify([gate.step])}\n` });
+      const steps = JSON.stringify([`echo full >> ${counter}; ${PASS}`]);
+      env = await makeShipEnv({ mode: "local-only", yolo: true, extraConfig: `[projects.web]\nverify = ${steps}\nlanding = "batch"\nlight_verify = ${steps}\n` });
       const e = env;
       const first = await ship(e, "one.txt", "one");
-      const verified = await e.fleet.cli(["verify", first.task]);
-      expect(verified.code).toBe(0);
       const [own] = query<{ id: string; head_sha: string; tree_sha: string | null }>(e, "SELECT id, head_sha, tree_sha FROM verifications WHERE pr_url LIKE 'local:%' AND state = 'passed' AND reused_from IS NULL ORDER BY started_at");
       expect(own!.tree_sha).toBe(sh(e.fleet.repo, ["rev-parse", `${own!.head_sha}^{tree}`]));
+      expect(e.fleet.events(first.run)).toContain("deliver.light_queued");
 
-      gate.open();
       await waitUntil(() => query(e, "SELECT 1 FROM landing_queue WHERE task_id = ?1 AND state = 'landed'", first.task).length > 0, 120_000, "the branch to land");
       const batch = query<{ id: string; reused_from: string | null; tree_sha: string | null; detail: string | null }>(e, "SELECT id, reused_from, tree_sha, detail FROM verifications WHERE pr_url LIKE 'batch:%'");
       expect(batch).toHaveLength(1);
       expect(batch[0]).toMatchObject({ reused_from: own!.id, tree_sha: own!.tree_sha });
       expect(batch[0]!.detail).toContain(`reused ${own!.id}`);
-      // The full steps ran once: for the branch's own verify, never for the batch.
+      // The full steps ran once: for the light check before delivery, never for the line's light check or the batch.
       expect(readFileSync(counter, "utf8").trim().split("\n")).toHaveLength(1);
       const shown = await e.fleet.json(["verify", "show", batch[0]!.id]);
       expect(shown.reply.data).toMatchObject({ reused: own!.id });
@@ -181,31 +179,35 @@ describe("landing batches", () => {
   );
 
   test(
-    "a delivery frees its worker slot and the idle worker is retired; a send-back starts a fresh session that delivers again and lands",
+    "a delivery frees its worker slot and the idle worker is retired; a send-back resumes its session, which delivers again and lands",
     async () => {
-      // The light check fails until fixed.txt exists. Its output rides in the send-back, which the fresh session's task file
-      // carries as its note, ahead of the dispatch body: the new worker commits fixed.txt and delivers again.
-      const light = `if [ -f fixed.txt ]; then ${PASS}; else printf 'missing fixed.txt\\nFAKE: commit fixed.txt fixed\\nFAKE: deliver-local\\nFAKE: sleep 120000\\n'; exit 1; fi`;
+      // The batch's verify waits on the gate. The leader's decline rides in the send-back, which the relaunched session's
+      // task file carries as its note, ahead of the dispatch body: the resumed worker commits fixed.txt and delivers again.
       const gate = gated();
-      env = await makeShipEnv({ mode: "local-only", yolo: true, extraConfig: `[projects.web]\nverify = ${JSON.stringify([PASS])}\nlanding = "batch"\nlight_verify = ${JSON.stringify([`${gate.step.replace(PASS, "true")}; ${light}`])}\n` });
+      env = await makeShipEnv({ mode: "local-only", yolo: true, extraConfig: `[projects.web]\nverify = ${JSON.stringify([gate.step])}\nlanding = "batch"\nlight_verify = ${JSON.stringify([PASS])}\n` });
       const e = env;
       const first = await ship(e, "one.txt", "one");
       const [session] = query<{ agent_session: string }>(e, "SELECT agent_session FROM runs WHERE id = ?1", first.run);
       // Delivered: the run holds no live lease, and its worker slot was freed at delivery.
       expect(query(e, "SELECT 1 FROM pool_leases WHERE run_id = ?1 AND released_at IS NULL", first.run)).toHaveLength(0);
       expect(query<{ released_by: string }>(e, "SELECT released_by FROM pool_leases WHERE run_id = ?1 AND pool = 'worker' ORDER BY id DESC LIMIT 1", first.run)[0]!.released_by).toBe("delivered to the landing line");
-      // The light check waits on the gate while the idle worker is retired and read dead.
+      // The batch's verify waits on the gate while the idle worker is retired and read dead.
       await waitUntil(() => e.fleet.events(first.run).includes("run.worker_retired"), 60_000, "the delivered worker retired");
       await e.fleet.waitRun(first.run, (r) => r.liveness === "dead", "the retired worker read dead");
 
+      const declined = await e.fleet.json(["decline", first.task, "--body-file", "-"], { stdin: "Add fixed.txt.\nFAKE: commit fixed.txt fixed\nFAKE: deliver-local\nFAKE: sleep 120000\n" });
+      expect(declined.code).toBe(0);
+      // The batch's verify holds the project's validation slots meanwhile: the new head's light check runs in the stage's own slot.
+      await waitUntil(() => e.fleet.events(first.run).filter((k) => k === "run.delivered").length === 2, 120_000, "the resumed worker to deliver again");
       gate.open();
       await waitUntil(() => query(e, "SELECT 1 FROM landing_queue WHERE task_id = ?1 AND state = 'landed'", first.task).length > 0, 180_000, "the redelivered branch to land");
       const kinds = e.fleet.events(first.run);
-      expect(kinds.filter((k) => k === "verify.sent_back")).toHaveLength(1);
-      expect(kinds.filter((k) => k === "run.fresh_worker")).toHaveLength(1);
+      expect(kinds.filter((k) => k === "run.sent_back")).toHaveLength(1);
+      expect(kinds.filter((k) => k === "run.relaunch")).toHaveLength(1);
+      expect(kinds).not.toContain("run.fresh_worker");
       expect(kinds).not.toContain("run.auto_resumed");
       const [after] = query<{ agent_session: string }>(e, "SELECT agent_session FROM runs WHERE id = ?1", first.run);
-      expect(after!.agent_session).not.toBe(session!.agent_session);
+      expect(after!.agent_session).toBe(session!.agent_session);
       expect(sh(e.fleet.repo, ["ls-tree", "--name-only", "main"]).split("\n")).toEqual(expect.arrayContaining(["one.txt", "fixed.txt"]));
       await e.fleet.waitRun(first.run, (r) => r.state === "cleaned", "cleanup");
     },

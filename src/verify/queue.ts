@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
+import { finishedAtHead, interruptedByStop, runningVerifications, type Verification } from "./store.ts";
 
 /**
  * The verify queue (migration 29, docs/notes/2026-10-22-daemon-run-verify-y3.md).
@@ -101,6 +102,45 @@ export function queuedRequests(db: Db): VerifyRequest[] {
 /** A queued request for exactly this PR, head and policy, which a new one joins instead of queueing twice. */
 export function findQueued(db: Db, prUrl: string, head: string, policy: string): VerifyRequest | null {
   return db.query(`SELECT * FROM verify_queue WHERE state = 'queued' AND pr_url = ?1 AND head_sha = ?2 AND policy_id = ?3 ORDER BY ${ORDER} LIMIT 1`).get(prUrl, head, policy) as VerifyRequest | null;
+}
+
+/** What a light check is of, and the event that says why it was queued. */
+export interface LightCheckAsk {
+  project_id: string;
+  ref: string;
+  task_id: string;
+  run_id: string;
+  head: string;
+  policy: string;
+  /** The worker's worktree (a ship's head before `deliver`), or null (a batch entry's delivered head, in the object store). */
+  worktree: string | null;
+  event: { source: EventSource; kind: string; payload: Record<string, unknown> };
+}
+
+/**
+ * Queue a light check (light_verify) of `ref` at `head`, for the landing batch's line or `deliver`
+ * (src/verify/pre-deliver.ts), with its event: the payload gets the request, head and policy. Call inside a transaction.
+ */
+export function queueLightCheck(db: Db, ask: LightCheckAsk, now: number): VerifyRequest {
+  const request = insertRequest(db, { project_id: ask.project_id, pr_url: ask.ref, task_id: ask.task_id, head_sha: ask.head, policy_id: ask.policy, pr_number: null, head_ref: null, worktree: ask.worktree, source: "auto", path: autoVerifyPath(db, ask.project_id), now });
+  appendEvent(db, { source: ask.event.source, kind: ask.event.kind, runId: ask.run_id, taskId: ask.task_id, payload: { ...ask.event.payload, request: request.id, head: ask.head, policy: ask.policy }, ts: now });
+  return request;
+}
+
+/** Where a check of exactly this ref, head and policy stands. */
+export type CheckAtHead = { queued: VerifyRequest } | { running: Verification } | { ended: Verification };
+
+/**
+ * The check of this ref, head and policy: queued, running, or the newest that ended. A verification
+ * the daemon was stopped in the middle of is no ending (it is requeued). Null when there is none.
+ */
+export function checkAtHead(db: Db, ref: string, head: string, policy: string): CheckAtHead | null {
+  const queued = findQueued(db, ref, head, policy);
+  if (queued) return { queued };
+  const running = runningVerifications(db).find((v) => v.pr_url === ref && v.head_sha === head && v.policy_id === policy);
+  if (running) return { running };
+  const ended = finishedAtHead(db, ref, head, policy);
+  return ended && !interruptedByStop(ended) ? { ended } : null;
 }
 
 /** The request a verification was started from, not one that followed it later, if any (verifications from before migration 29 have none). */

@@ -116,7 +116,7 @@ export function releaseLeases(db: Db, runId: string, taskId: string | null, opts
 /**
  * Release reasons of a worker slot freed while its worker still lives, because it only waits on a human or
  * another system (docs/notes/2026-11-22-phase-free-the-rn.md): the scheduler retires that worker once idle.
- * - At a ship's delivery, on any landing mode: a send-back starts a fresh worker through a grant.
+ * - At a ship's delivery, on any landing mode: a send-back relaunches the worker's stored session, or starts a fresh one, through a grant (src/lifecycle/send-back.ts).
  * - At landing (a merge, or a scout's report), even when cleanup is refused later.
  * - While the leader holds the run: `flowryn release` resumes it through a grant.
  */

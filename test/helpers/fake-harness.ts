@@ -88,7 +88,9 @@
  * as Pi drops it, and comes again after the stop).
  *
  * Steps run once per session: a resumed session continues after the last step
- * it finished (state kept next to the task file).
+ * it finished (state kept next to the task file). A resumed session whose task file
+ * brings a stage note with steps it has not taken in (a send-back that relaunched it)
+ * runs those first, as a worker rereading its task file would.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -141,12 +143,49 @@ const session = flag("--session-id") ?? flag("--resume") ?? "no-session";
 const prompt = args[args.length - 1] ?? "";
 const taskFile = env.FLOWRYN_TASK_FILE ?? /task is in (\S+);/.exec(prompt)?.[1] ?? "";
 const taskText = taskFile && existsSync(taskFile) ? readFileSync(taskFile, "utf8") : prompt;
-const steps = taskText
-  .split("\n")
-  .map((l) => l.trim())
-  .filter((l) => l.startsWith("FAKE:"))
-  .map((l) => l.slice(5).trim());
+const fakeSteps = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith("FAKE:"))
+    .map((l) => l.slice(5).trim());
 const stateFile = join(dirname(taskFile || "."), `fake-state-${session}.json`);
+
+interface FakeState {
+  done: number;
+  /** The steps this session runs; absent in a state an older fake wrote (then: its task file's steps). */
+  steps?: string[];
+  /** The stage note's steps it has taken in, so a relaunch that brings the same note does not run them again. */
+  note?: string;
+}
+
+function savedState(): FakeState | null {
+  try {
+    return JSON.parse(readFileSync(stateFile, "utf8")) as FakeState;
+  } catch {
+    return null;
+  }
+}
+
+// The stage note and carried context sit before the `---` that opens the dispatch body (src/lifecycle/launcher.ts taskFileText).
+const [headText = "", ...bodyParts] = taskText.split("\n---\n");
+const noteSteps = bodyParts.length > 0 ? fakeSteps(headText) : [];
+const saved = savedState();
+const noteKey = noteSteps.length > 0 ? noteSteps.join("\n") : (saved?.note ?? "");
+
+/**
+ * A fresh session runs every step of its task file. A resumed one goes on where it stopped; when its task file
+ * brings a stage note with steps it has not taken in (a send-back that relaunched its stored session), those run first.
+ */
+function startPlan(): { steps: string[]; done: number } {
+  const all = fakeSteps(taskText);
+  if (!saved) return { steps: all, done: 0 };
+  const ran = saved.steps ?? all;
+  if (noteSteps.length > 0 && saved.note !== noteKey) return { steps: [...noteSteps, ...ran.slice(saved.done)], done: 0 };
+  return { steps: ran, done: saved.done };
+}
+const plan = startPlan();
+const steps = plan.steps;
 const transcript = join(dirname(taskFile || "."), `fake-transcript-${session}.jsonl`);
 /** The stage this session was launched at, from its task file's first line ("Flowryn stage <id> (..."). */
 const launchStage = /^Flowryn stage (\S+) \(/.exec(taskText)?.[1] ?? null;
@@ -158,16 +197,8 @@ function log(message: string): void {
   process.stdout.write(`${new Date().toISOString()} fake-${harness}: ${message}\n`);
 }
 
-function done(): number {
-  try {
-    return (JSON.parse(readFileSync(stateFile, "utf8")) as { done: number }).done;
-  } catch {
-    return 0;
-  }
-}
-
 function markDone(n: number): void {
-  writeFileSync(stateFile, JSON.stringify({ done: n }));
+  writeFileSync(stateFile, JSON.stringify({ done: n, steps, note: noteKey } satisfies FakeState));
 }
 
 async function flowryn(argv: string[], stdin = ""): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -748,10 +779,12 @@ async function main(): Promise<void> {
     log("no-start: waiting forever");
     for (;;) await Bun.sleep(60_000);
   }
+  // The session's transcript exists from its start, as Claude's does: a send-back resumes only a session whose transcript is there.
+  appendFileSync(transcript, "");
   await hook("worker-start", { session_id: session, cwd: cwdOverride ?? process.cwd(), transcript_path: transcript, source: flag("--resume") ? "resume" : "startup" });
   if (harness === "pi") void piLoop();
   await hook("prompt");
-  let from: number | null = done();
+  let from: number | null = plan.done;
   while (from !== null) {
     const paused = await runSteps(from);
     if (paused === null) break;

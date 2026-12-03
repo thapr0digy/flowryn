@@ -30,6 +30,7 @@ import { cleanMainMerge } from "../policy/clean-merge.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { landingBatched, verifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
+import { requireLightCheck, type PreDeliverDeps } from "../verify/pre-deliver.ts";
 import { getRunWithPolicy, holdReason, isTerminal, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
 import { ackSteer, getMessage, unackedSteers } from "./steers.ts";
 import { deliveryHandoff, deliveryStages, pipelineNeedsLastStage, recordStageDelivered, requireLastStageStarted, smallChangeSkips, startPooledStages, type SmallChangeSkips } from "./stages.ts";
@@ -490,6 +491,16 @@ async function carryOf(ctx: HandlerCtx, git: GitRunner, run: RunWithPolicy, base
   return { from: previous.head, steps: proof.steps, verifyPolicy: steps ? verifyPolicyId(steps) : null };
 }
 
+function preDeliverDeps(ctx: HandlerCtx): PreDeliverDeps {
+  return { db: ctx.db, config: ctx.config, git: ctx.delivery.git, now: ctx.now, kick: () => ctx.sched.kick() };
+}
+
+/** The head being delivered is the one whose light check passed: a PR pushed from elsewhere, or a commit made meanwhile, is refused. */
+function requireCheckedHead(light: { head: string; verification: string } | null, delivered: string): void {
+  if (!light || light.head === delivered) return;
+  throw new FlowrynError("head_mismatch", `your light check ${light.verification} passed at ${light.head.slice(0, 8)}, but this delivery is at ${delivered.slice(0, 8)}`, "push your worktree's head (or commit what you deliver), then deliver again");
+}
+
 /**
  * `flowryn deliver`: the worker's outcome, verified before the run is ready.
  * The task kind decides it: a scout delivers `--report <path>`; a ship
@@ -511,10 +522,13 @@ const deliver: VerbSpec = {
   roles: ["worker"],
   spool: true,
   endsTurn: true,
-  // The named-head gate asks GitHub and the remote; a slow answer must not turn a refusal into a spool.
-  replyMs: 60_000,
+  // The light check (up to PRE_DELIVER_WAIT_MS) and the named-head gate, which asks GitHub and the remote:
+  // a slow answer must not turn a refusal into a spool. Under the 2-minute default of a worker's Bash call.
+  replyMs: 110_000,
   async prepare(ctx, args) {
     const asked = deliveryAsked(ctx, activeRun(ctx), args);
+    // A ship's head passes its project's light check before anything moves (src/verify/pre-deliver.ts).
+    const light = asked.kind === "report" ? null : await requireLightCheck(preDeliverDeps(ctx), activeRun(ctx), getProject(ctx.db, activeRun(ctx).project_id)!);
     // A delivery ends the last stage (design section 11); from an earlier one only past stages without a review gate.
     const before = activeRun(ctx);
     const handoffText = stringArg(args, "handoff");
@@ -537,8 +551,13 @@ const deliver: VerbSpec = {
     const seen = deliveryBasis(ctx.db, run.id);
     // A run that passed a draft review lands that file as approved (src/lifecycle/draft.ts).
     await requireApprovedDraft(ctx.db, deps.git, run, project.default_branch);
-    if (asked.kind === "local") return { ship: await verifyLocalDelivery(deps, run, project), seen, handoffKept, small };
+    if (asked.kind === "local") {
+      const ship = await verifyLocalDelivery(deps, run, project);
+      requireCheckedHead(light, ship.head);
+      return { ship, seen, handoffKept, small };
+    }
     const ship = await verifyPrDelivery(deps, run, project, asked.url);
+    requireCheckedHead(light, ship.pr.headSha);
     return { ship, seen, handoffKept, small, carry: await carryOf(ctx, deps.git, run, runBase(run, project), ship) };
   },
   apply(ctx, args, prepared) {
@@ -557,7 +576,7 @@ const deliver: VerbSpec = {
       if (steered.length > 0) data.stacked_steered = steered.join(" ");
       if (run.stage_state !== "done") recordStageDelivered(ctx.db, run, finished, now, handoff, outcome.small);
       // The worker waits on a merge from here, on any landing mode: its slot is free, the scheduler retires the idle
-      // worker, and a send-back starts a fresh one (docs/notes/2026-11-22-phase-free-the-rn.md).
+      // worker, and a send-back resumes its stored session (src/lifecycle/send-back.ts workerReturnLaunch).
       releaseLeases(ctx.db, run.id, run.task_id, { keepWorker: false }, FREED_AT_DELIVERY, now);
       const ship = outcome.ship;
       // A queue project's delivery waits its turn in the landing queue (src/verify/landing-queue.ts), which merges it.

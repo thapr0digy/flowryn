@@ -5,6 +5,7 @@ import { normalizedTitle } from "../journal/diff.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { designPanelReport, type DesignPanelReport } from "../panel/report.ts";
+import { RUN_SENT_BACK_KIND } from "../lifecycle/send-back.ts";
 import { SENT_BACK_KIND } from "../verify/route.ts";
 import { reuseTally } from "../verify/store.ts";
 import { firstSeqAtOrAfter, formatDuration, parseSince, percentile } from "./stats.ts";
@@ -13,7 +14,8 @@ import { firstSeqAtOrAfter, formatDuration, parseSince, percentile } from "./sta
  * `flowryn timings <project>` (docs/notes/2026-11-28-a-flowryn-verb-at.md):
  * how long each run in the window took, stage by stage, to ready, to landed
  * and to pushed, with medians and p90s. Read only, from the event log: only
- * event kinds, timestamps and the stage name are read, never other payload.
+ * event kinds, timestamps, the stage name, a send-back's cause and launch, and
+ * a conflict send-back's file paths are read, never other payload.
  * The `design_panel` section (src/panel/report.ts) counts from the panel and gate tables,
  * and `verify_reuse` (src/verify/store.ts reuseTally) from the verifications table.
  */
@@ -54,6 +56,10 @@ export interface RunTiming extends RunIdentity {
   toLanded: number | null;
   toPushed: number | null;
   sendBacks: number;
+  /** Each send-back's cause (the kind of the event that sent it back), in order. */
+  sendBackCauses: string[];
+  /** Send-backs whose worker came back in its own stored session (a relaunch, or a steer to a live one). */
+  resumed: number;
   total: number | null;
   /** Review panel lens time, summed over every lens call (they run in parallel, so this is worker time, not wall time); null with none. */
   panel: number | null;
@@ -63,12 +69,18 @@ interface EventRow {
   kind: string;
   ts: number;
   stage: string | null;
+  /** A run.sent_back's cause and launch (src/lifecycle/send-back.ts); null on other kinds. */
+  cause?: string | null;
+  launch?: string | null;
 }
 
 /** A review panel lens's call (src/panel/store.ts): each start has one end, a retry's included. */
 export const LENS_STARTED_KIND = "panel.lens_started";
 export const LENS_ENDED_KIND = "panel.lens_ended";
-const READ_KINDS = ["run.launched", "run.delivered", "run.landed", "stage.started", "stage.done", "stage.delivered", SENT_BACK_KIND, LENS_STARTED_KIND, LENS_ENDED_KIND];
+const READ_KINDS = ["run.launched", "run.delivered", "run.landed", "stage.started", "stage.done", "stage.delivered", SENT_BACK_KIND, RUN_SENT_BACK_KIND, LENS_STARTED_KIND, LENS_ENDED_KIND];
+/** A path in this many conflict send-backs in the window is a merge hotspot. */
+export const HOTSPOT_MIN = 2;
+const MAX_HOTSPOTS = 10;
 
 function runsInWindow(db: Db, project: string, kind: string | null, since: number, gaps: string[]): RunFacts[] {
   const rows = db
@@ -97,7 +109,9 @@ function pushTimes(db: Db, project: string, firstSeq: number, gaps: string[]): n
 function runEvents(db: Db, run: string): EventRow[] {
   return db
     .query(
-      `SELECT kind, ts, CASE WHEN kind LIKE 'stage.%' THEN json_extract(payload, '$.stage') END AS stage
+      `SELECT kind, ts, CASE WHEN kind LIKE 'stage.%' THEN json_extract(payload, '$.stage') END AS stage,
+         CASE WHEN kind = '${RUN_SENT_BACK_KIND}' THEN json_extract(payload, '$.cause') END AS cause,
+         CASE WHEN kind = '${RUN_SENT_BACK_KIND}' THEN json_extract(payload, '$.launch') END AS launch
        FROM events WHERE run_id = ?1 AND kind IN (${READ_KINDS.map(() => "?").join(",")}) ORDER BY seq`,
     )
     .all(run, ...READ_KINDS) as EventRow[];
@@ -117,7 +131,11 @@ export function timeRun(facts: RunFacts, events: readonly EventRow[], pushes: re
   let launched: number | null = null;
   let delivered: number | null = null;
   let landed: number | null = null;
-  let sendBacks = 0;
+  const causes: string[] = [];
+  let resumed = 0;
+  // A send-back appends run.sent_back beside its cause's event at the same instant; a verify.sent_back with none
+  // (older history, or a failure steered to a worker still at work) counts as one sent back by verify.
+  const marked = new Set(events.filter((e) => e.kind === RUN_SENT_BACK_KIND).map((e) => e.ts));
   // Lens calls overlap, so their total is the sum of the ends less the sum of the starts; one still open counts to the run's end or now.
   let lensOpen = 0;
   let lensMs: number | null = null;
@@ -141,7 +159,10 @@ export function timeRun(facts: RunFacts, events: readonly EventRow[], pushes: re
     } else if (e.kind === "run.launched") launched ??= e.ts;
     else if (e.kind === "run.delivered") delivered ??= e.ts;
     else if (e.kind === "run.landed") landed ??= e.ts;
-    else if (e.kind === SENT_BACK_KIND) sendBacks++;
+    else if (e.kind === RUN_SENT_BACK_KIND) {
+      causes.push(e.cause ?? "unknown");
+      if (e.launch === "relaunch" || e.launch === "steer") resumed++;
+    } else if (e.kind === SENT_BACK_KIND && !marked.has(e.ts)) causes.push(SENT_BACK_KIND);
   }
   if (open) {
     if (facts.endedAt === null && landed === null) openStages.add(open.stage);
@@ -160,7 +181,9 @@ export function timeRun(facts: RunFacts, events: readonly EventRow[], pushes: re
     toReady: launched !== null && delivered !== null ? delivered - launched : null,
     toLanded: delivered !== null && landed !== null ? landed - delivered : null,
     toPushed: landed !== null && pushed !== undefined ? pushed - landed : null,
-    sendBacks,
+    sendBacks: causes.length,
+    sendBackCauses: causes,
+    resumed,
     total: landed !== null ? landed - facts.startedAt : null,
     panel: lensMs,
   };
@@ -212,7 +235,37 @@ export function summarize(timings: readonly RunTiming[]): { summary: SummaryRow[
   const sentBack = delivered.filter((t) => t.sendBacks > 0);
   const total = delivered.reduce((sum, t) => sum + t.sendBacks, 0);
   const rate = delivered.length > 0 ? `${Math.round((100 * sentBack.length) / delivered.length)}%` : "-";
-  return { summary, send_backs: `${sentBack.length} of ${delivered.length} delivered ship runs sent back (${rate}); ${total} send-backs` };
+  const resumed = delivered.reduce((sum, t) => sum + t.resumed, 0);
+  const how = total > 0 ? `: ${causeCounts(delivered.flatMap((t) => t.sendBackCauses))}; ${resumed} came back in the worker's own session` : "";
+  return { summary, send_backs: `${sentBack.length} of ${delivered.length} delivered ship runs sent back (${rate}); ${total} send-backs${how}` };
+}
+
+/** "verify.sent_back 3, run.conflict_nudged 2": each cause with its count, most first, then by name. */
+function causeCounts(causes: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const cause of causes) counts.set(cause, (counts.get(cause) ?? 0) + 1);
+  return [...counts.entries()]
+    .toSorted(([a, x], [b, y]) => y - x || a.localeCompare(b))
+    .map(([cause, n]) => `${cause} ${n}`)
+    .join(", ");
+}
+
+/**
+ * Paths in HOTSPOT_MIN or more conflict send-backs of the project's runs in the window (`run.conflict_nudged`'s
+ * files), most first: each wants a merge rule (a `.gitattributes` union, or a file regenerated after the merge),
+ * as Signal's ui/budgets/*.kb has. Null when none.
+ */
+function conflictHotspots(db: Db, runs: readonly string[], since: number): string | null {
+  if (runs.length === 0) return null;
+  const rows = db
+    .query(
+      `SELECT f.value AS path, COUNT(*) AS n FROM events e, json_each(json_extract(e.payload, '$.files')) f
+       WHERE e.kind = 'run.conflict_nudged' AND e.ts >= ?1 AND e.run_id IN (SELECT value FROM json_each(?2))
+       GROUP BY f.value HAVING n >= ?3 ORDER BY n DESC, path LIMIT ?4`,
+    )
+    .all(since, JSON.stringify(runs), HOTSPOT_MIN, MAX_HOTSPOTS) as { path: string; n: number }[];
+  if (rows.length === 0) return null;
+  return `${rows.map((r) => `${r.path} ${r.n}`).join(", ")}: each conflicted in ${HOTSPOT_MIN} or more send-backs; give it a merge rule (.gitattributes merge=union, or regenerate it after the merge)`;
 }
 
 function titles(db: Db): Map<string, string> {
@@ -249,6 +302,8 @@ export interface TimingsReport {
   design_panel?: DesignPanelReport;
   /** How often a verify reused a pass at the same tree (docs/notes/2026-11-25-skip-a-batch-z7.md); only when a verify finished in the window. */
   verify_reuse?: string;
+  /** Paths that keep conflicting (docs/notes/2026-12-02-fewer-send-backs-uv.md); only when some did. */
+  conflict_hotspots?: string;
   gaps: string[];
 }
 
@@ -276,6 +331,7 @@ export function timingsReport(ctx: ReadCtx, project: string, sinceText: string, 
   // Design panels read only ship tasks' designs; a scout-only report has none to count.
   const designPanel = kind === "scout" ? null : designPanelReport(ctx.db, project, since);
   const verifyReuse = verifyReuseLine(ctx.db, project, since);
+  const hotspots = kind === "scout" ? null : conflictHotspots(ctx.db, runs.map((r) => r.run), since);
   return {
     window: { project, since: sinceText, kind: kind ?? "all" },
     tasks: timings.map((t) => taskRow(t, stageColumns, withPush, named.get(t.task) ?? t.task, timings.some((r) => r.panel !== null))),
@@ -283,6 +339,7 @@ export function timingsReport(ctx: ReadCtx, project: string, sinceText: string, 
     send_backs,
     ...(designPanel ? { design_panel: designPanel } : {}),
     ...(verifyReuse ? { verify_reuse: verifyReuse } : {}),
+    ...(hotspots ? { conflict_hotspots: hotspots } : {}),
     gaps,
   };
 }

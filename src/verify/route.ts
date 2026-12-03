@@ -104,10 +104,11 @@ function legacySentBackAt(db: Db, runId: string, head: string): boolean {
 }
 
 /**
- * The route for a finished verify `v` of `run`'s work (null: no live run).
- * Reads only; the caller acts on it in the same transaction.
+ * The route for a finished verify `v` by the verification alone, before any count of its run's send-backs: a timeout
+ * runs once more per ref and head, then is the leader's. The light check before `deliver` routes by this alone
+ * (src/verify/pre-deliver.ts): its refusal is no send-back. Reads only.
  */
-export function routeVerifyOutcome(db: Db, v: Verification, run: Pick<RunRow, "id" | "state"> | null): VerifyRoute {
+export function routeByVerdict(db: Db, v: Verification): VerifyRoute {
   if (v.state === "passed" || v.state === "running") return { route: "none", why: `verify ${v.id} is ${v.state}` };
   const verdict = verifyVerdict(v);
   if ("hold" in verdict) return { route: "escalate", code: verdict.hold, detail: verdict.detail, step: null };
@@ -115,7 +116,17 @@ export function routeVerifyOutcome(db: Db, v: Verification, run: Pick<RunRow, "i
     if (autoRerunAt(db, v.pr_url, v.head_sha)) return { route: "escalate", code: "verify_timeout", detail: `verify ${v.id} timed out in \`${verdict.rerun.name}\` again after one automatic re-run at ${v.head_sha.slice(0, 8)}`, step: verdict.rerun };
     return { route: "rerun", step: verdict.rerun };
   }
-  const step = verdict.sendBack;
+  return { route: "send_back", step: verdict.sendBack };
+}
+
+/**
+ * The route for a finished verify `v` of `run`'s work (null: no live run).
+ * Reads only; the caller acts on it in the same transaction.
+ */
+export function routeVerifyOutcome(db: Db, v: Verification, run: Pick<RunRow, "id" | "state"> | null): VerifyRoute {
+  const route = routeByVerdict(db, v);
+  if (route.route !== "send_back") return route;
+  const step = route.step;
   const failed = `verify ${v.id} failed at ${v.head_sha.slice(0, 8)} (\`${step.name}\` exited ${step.exit})`;
   if (!run || isTerminal(run.state as RunRow["state"])) return { route: "escalate", code: "verify_failed", detail: `${failed}, and its run is ${run ? run.state : "gone"}`, step };
   const prior = verifySendBacks(db, run.id);
@@ -132,10 +143,12 @@ export function cleanTail(path: string, lines = SEND_BACK_TAIL_LINES): string {
   return block.trimEnd().split("\n").slice(-lines).join("\n");
 }
 
-/** The steer a failed verify sends its worker: the step, its exit, its log, and its last lines. */
-export function sendBackText(v: Verification, step: VerifyStep, label = "Auto-merge"): string {
+/**
+ * The steer a failed verify sends its worker: the step, its exit, its log, and its last lines.
+ * `after`: what follows a second failure (the light check before `deliver` sends nothing to the leader).
+ */
+export function sendBackText(v: Verification, step: VerifyStep, label = "Auto-merge", after = "A second failure at the same head, or this step failing again, goes to your leader instead."): string {
   const log = join(v.dir, step.log);
-  const after = "A second failure at the same head, or this step failing again, goes to your leader instead.";
   if (step.name === REVIEW_STEP) {
     const findings = redactSecrets(sanitizeBlock(readTail(log, SEND_BACK_TAIL_BYTES))).trimEnd();
     return [

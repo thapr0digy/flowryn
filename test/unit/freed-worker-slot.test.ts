@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FlowrynError } from "../../src/api/errors.ts";
@@ -11,7 +11,8 @@ import { holdRun, releaseRun } from "../../src/lifecycle/hold.ts";
 import { landRun } from "../../src/lifecycle/landing.ts";
 import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
 import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
-import { sendBack } from "../../src/lifecycle/send-back.ts";
+import { resumableSession, sendBack } from "../../src/lifecycle/send-back.ts";
+import type { StageDef } from "../../src/config/workflows.ts";
 import { createSteer } from "../../src/lifecycle/steers.ts";
 import { SEES_ALL as ALL } from "../../src/leader/scope.ts";
 import type { HostVerdict } from "../../src/sched/host.ts";
@@ -21,8 +22,9 @@ import { capacityView } from "../../src/sched/verbs.ts";
 
 /**
  * A batch project's delivery frees its worker slot (docs/notes/2026-11-22-phase-free-the-rn.md):
- * the scheduler retires the idle worker, and a send-back starts a fresh session through a grant,
- * never a resume. Driven through the real scheduler and send-back, with the account, harness and
+ * the scheduler retires the idle worker, and a send-back relaunches its stored session through a grant
+ * (a fresh session only when that cannot be resumed: docs/notes/2026-12-02-fewer-send-backs-uv.md).
+ * Driven through the real scheduler and send-back, with the account, harness and
  * host checks stood in and the worker's exit and launch recorded.
  */
 
@@ -244,24 +246,66 @@ describe("a held run", () => {
 });
 
 describe("a send-back after the slot was freed", () => {
-  test("starts a fresh session through the grant: the worker slot is taken again and the failure rides in the task file's note", async () => {
+  test("resumes the worker's stored session through the grant: the worker slot is taken again and the failure rides in the task file's note", async () => {
     delivered("r1", "freed");
     sendBackRun("r1");
     const run = getRunWithPolicy(db, "r1")!;
-    expect(run).toMatchObject({ state: "running", stage: "ship", stage_state: "waiting", pending_launch: "stage" });
+    expect(run).toMatchObject({ state: "running", stage: "ship", stage_state: "waiting", pending_launch: "relaunch" });
     expect(run.stage_note).toContain("vet: one.go:1: bad");
     const requested = JSON.parse((db.query("SELECT payload FROM events WHERE run_id = 'r1' AND kind = 'stage.requested'").get() as { payload: string }).payload);
-    expect(requested).toMatchObject({ stage: "ship", fresh: true });
+    expect(requested).toMatchObject({ stage: "ship", fresh: false, relaunch: true });
+    const marker = JSON.parse((db.query("SELECT payload FROM events WHERE run_id = 'r1' AND kind = 'run.sent_back'").get() as { payload: string }).payload);
+    expect(marker).toEqual({ cause: "verify.sent_back", launch: "relaunch" });
 
     const recorded = fresh();
     await pass(recorded);
-    // The old worker exits before the new session starts; it is the grant's replacement, not a retirement.
+    // The old worker exits before its own session resumes; it is the grant's relaunch, not a retirement.
     expect(recorded.exits).toEqual(["r1"]);
-    expect(recorded.launches).toEqual(["r1:stage"]);
+    expect(recorded.launches).toEqual(["r1:relaunch"]);
     expect(holdsLease(db, "r1", "worker")).toBe(true);
-    expect(getRunWithPolicy(db, "r1")!.agent_session).not.toBe("old-session");
-    expect(kinds("r1")).toEqual(expect.arrayContaining(["pool.granted", "stage.started", "run.fresh_worker"]));
+    expect(getRunWithPolicy(db, "r1")!.agent_session).toBe("old-session");
+    expect(kinds("r1")).toEqual(expect.arrayContaining(["pool.granted", "stage.started", "run.relaunch"]));
+    expect(kinds("r1")).not.toContain("run.fresh_worker");
     expect(kinds("r1")).not.toContain("run.worker_retired");
+  });
+
+  test("starts a fresh session when the stored session's transcript is gone", async () => {
+    delivered("r1", "freed");
+    tx(db, () => db.query("UPDATE runs SET transcript_path = ?2 WHERE id = ?1").run("r1", join(dir, "gone.jsonl")));
+    sendBackRun("r1");
+    expect(getRunWithPolicy(db, "r1")).toMatchObject({ pending_launch: "stage" });
+    expect(JSON.parse((db.query("SELECT payload FROM events WHERE run_id = 'r1' AND kind = 'run.sent_back'").get() as { payload: string }).payload)).toMatchObject({ launch: "stage" });
+    const recorded = fresh();
+    await pass(recorded);
+    expect(recorded.launches).toEqual(["r1:stage"]);
+    expect(getRunWithPolicy(db, "r1")!.agent_session).not.toBe("old-session");
+    expect(kinds("r1")).toContain("run.fresh_worker");
+  });
+
+  test("resumes when the stored session's transcript is still there", () => {
+    delivered("r1", "freed");
+    const transcript = join(dir, "kept.jsonl");
+    writeFileSync(transcript, "{}\n");
+    tx(db, () => db.query("UPDATE runs SET transcript_path = ?2 WHERE id = ?1").run("r1", transcript));
+    sendBackRun("r1");
+    expect(getRunWithPolicy(db, "r1")).toMatchObject({ pending_launch: "relaunch" });
+  });
+
+  test("the stored session takes its own stage again, never another stage that starts fresh", () => {
+    const stage = (id: string, isFresh: boolean) => ({ id, fresh: isFresh }) as StageDef;
+    const run = { agent_session: "s", transcript_path: null, stage: "ship" };
+    expect(resumableSession(run, stage("ship", false))).toBe(true);
+    expect(resumableSession(run, stage("ship", true))).toBe(true);
+    expect(resumableSession(run, stage("build", false))).toBe(true);
+    expect(resumableSession(run, stage("review", true))).toBe(false);
+    expect(resumableSession({ ...run, agent_session: null }, stage("ship", false))).toBe(false);
+  });
+
+  test("a worker that holds its slot is steered, and the marker says so", () => {
+    delivered("r1", "live");
+    sendBackRun("r1");
+    expect(getRunWithPolicy(db, "r1")).toMatchObject({ pending_launch: null });
+    expect(JSON.parse((db.query("SELECT payload FROM events WHERE run_id = 'r1' AND kind = 'run.sent_back'").get() as { payload: string }).payload)).toEqual({ cause: "verify.sent_back", launch: "steer" });
   });
 
   test("a leader's steer to the retired worker is refused and points at decline; a live one still takes it", () => {

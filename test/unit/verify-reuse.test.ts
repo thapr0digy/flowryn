@@ -202,7 +202,7 @@ describe("reusing a pass at the same tree", () => {
     expect(f.runs()).toBe(6);
   });
 
-  test("a light check with the full verify's steps shares its policy but ran no laws: the full verify runs", async () => {
+  test("a light check with the full verify's steps shares its policy, but one that ran no laws (from before light checks ran them) is not reused: the full verify runs", async () => {
     const f = fixture();
     const counter = join(f.repo, "..", "runs");
     const full = verifyConfig(parseConfig(`[projects.web]\nverify = ["echo s >> ${counter}"]\nlanding = "batch"\nlight_verify = ["echo s >> ${counter}"]\n`, "/h"), "web")!;

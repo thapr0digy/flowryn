@@ -63,8 +63,8 @@ export interface VerifyConfig {
    */
   rerun_failed?: (string | null)[];
   /**
-   * Whether the laws step (LAWS_STEP) ends this verify: true for every project's verify, absent on
-   * the light check. Not part of the verify policy: the step is the same built-in on every project.
+   * Whether the laws step (LAWS_STEP) ends this verify: true for every project's verify and its light
+   * check. Not part of the verify policy: the step is the same built-in on every project.
    */
   laws?: boolean;
   /** A file the steps build, relative to the worktree, copied out before the worktree goes. */
@@ -74,8 +74,9 @@ export interface VerifyConfig {
   /** Every step's own deadline, from verify_step_timeout_min; null: each step's deadline comes from its history. */
   step_timeout_ms: number | null;
   /**
-   * A batch project's light check (`light_verify`, docs/notes/2026-11-21-landing-batches-one-27.md):
-   * the short steps each delivered branch runs alone before it may join a batch; null when unset.
+   * The project's light check (`light_verify`): the short steps a ship's head passes before `deliver`
+   * records it (docs/notes/2026-12-02-fewer-send-backs-uv.md) and, on a batch project, before it may
+   * join a batch (docs/notes/2026-11-21-landing-batches-one-27.md); null when unset.
    * Not part of the verify policy: the light check has its own (lightVerifyConfig).
    */
   light?: { steps: VerifyItem[]; when_changed?: (readonly string[] | null)[] } | null;
@@ -215,7 +216,6 @@ export function verifyConfig(config: FlowrynConfig, projectId: string): VerifyCo
     throw new FlowrynError("config_invalid", `${where} design_gate must be "${DESIGN_GATE_USER}" or "${DESIGN_GATE_REVIEW}" (or unset: "${DESIGN_GATE_USER}" in a workflow with a visual QA stage, else "${DESIGN_GATE_REVIEW}")`);
   }
   if (raw.landing !== undefined && !LANDING_MODES.includes(raw.landing as LandingMode)) throw new FlowrynError("config_invalid", `${where} landing must be "queue", "batch" or "manual"`);
-  if (raw.light_verify !== undefined && raw.landing !== "batch") throw new FlowrynError("config_invalid", `${where} light_verify is the light check of landing = "batch"; set landing = "batch" or remove it`);
   if (raw.landing_train_depth !== undefined) checkTrainDepth(raw.landing_train_depth, where);
   if (raw.batch_max !== undefined) {
     if (raw.landing !== "batch") throw new FlowrynError("config_invalid", `${where} batch_max is the batch size of landing = "batch"; set landing = "batch" or remove it`);
@@ -262,13 +262,13 @@ function readLight(raw: unknown, where: string): VerifyConfig["light"] {
 }
 
 /**
- * The light check as a verify config of its own: its steps, the full verify's deadlines, no
- * review and no kept binary. Its policy id (verifyPolicyId) is what tells a light request from
- * a full one in the verify queue. Null when the project has no light check.
+ * The light check as a verify config of its own: its steps then the laws step, the full verify's
+ * deadlines, no review and no kept binary. Its policy id (verifyPolicyId) is what tells a light
+ * request from a full one in the verify queue. Null when the project has no light check.
  */
 export function lightVerifyConfig(config: VerifyConfig): VerifyConfig | null {
   if (!config.light) return null;
-  return { steps: config.light.steps, ...(config.light.when_changed ? { when_changed: config.light.when_changed } : {}), review: null, binary: null, timeout_ms: config.timeout_ms, step_timeout_ms: config.step_timeout_ms };
+  return { laws: true, steps: config.light.steps, ...(config.light.when_changed ? { when_changed: config.light.when_changed } : {}), review: null, binary: null, timeout_ms: config.timeout_ms, step_timeout_ms: config.step_timeout_ms };
 }
 
 /**

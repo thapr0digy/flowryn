@@ -92,7 +92,7 @@ const steer: VerbSpec = {
     const run = activeRunFor(ctx.db, stringArg(args, "target")!);
     const body = sanitizeBlock(stringArg(args, "body") ?? "").trim();
     if (body.length === 0) throw new FlowrynError("bad_args", "the steer goes in --body-file -");
-    // A delivered run's worker retired on its freed slot (src/sched/pools.ts): a steer would reach no one; a send-back starts a fresh worker.
+    // A delivered run's worker retired on its freed slot (src/sched/pools.ts): a steer would reach no one; a send-back brings a worker back through a grant.
     if (run.state === "ready" && run.liveness === "dead" && workerFreedAtDelivery(ctx.db, run.id)) {
       throw new FlowrynError("run_not_active", `${run.task_id} was delivered and its worker retired; a steer reaches no one`, `flowryn decline ${run.task_id} --body-file - (a fresh worker gets your words)`);
     }
