@@ -8,7 +8,7 @@ import { parsePrUrl } from "../forge/github.ts";
 import { deliveredOf, prEvidence } from "../lifecycle/delivery.ts";
 import { ForgeError, type Forge } from "../forge/types.ts";
 import { isForgeOutage } from "../reconcile/forge-health.ts";
-import type { HostVerdict } from "../sched/host.ts";
+import { admitsDocker, dockerWorkWait, type HostVerdict } from "../sched/host.ts";
 import { fullPools, grantJobLease, liveCounts, OverCapacity, poolHolders } from "../sched/pools.ts";
 import { hostState } from "../sched/scheduler.ts";
 import { BASE_REF_PREFIX, BATCH_REF_PREFIX, liveBaselineAt, liveBatchAt } from "./batch-store.ts";
@@ -172,9 +172,7 @@ export function waitingOn(db: Db, request: VerifyRequest, caps: Record<string, n
   if (ahead.length > 0) return `behind ${ahead.join(", ")}`;
   const hold = queueHold(db, caps, now);
   if (hold) return hold;
-  const host = hostState(db);
-  if (host && !host.ok) return `the host check fails (${host.reason})`;
-  return "starting";
+  return dockerWorkWait(hostState(db)) ?? "starting";
 }
 
 export interface QueueDeps extends VerifyDeps {
@@ -387,7 +385,7 @@ function followRunning(db: Db, requestId: string, policy: string | null, now: nu
  * steps aside for the ones behind it this pass; that wait, its reason and when
  * it began are recorded on the request (markWaiting), so the wait registry
  * gives it its own deadline, and cleared once the request may start. A full pool, a pending
- * restart or the host check still hold the whole queue (FIFO). Returns how
+ * restart, the host check or its Docker disk hold still hold the whole queue (FIFO). Returns how
  * many started.
  */
 export async function drainVerifyQueue(deps: QueueDeps): Promise<number> {
@@ -406,7 +404,7 @@ export async function drainVerifyQueue(deps: QueueDeps): Promise<number> {
     if (tx(db, () => followRunning(db, first.id, todaysPolicy(deps.config(), first.project_id), deps.now()))) continue;
     const caps = capacityConfig(deps.config()).pools;
     if (queueHold(db, caps, deps.now(), overCap)) return started;
-    if (!(await deps.host()).ok) return started;
+    if (!admitsDocker(await deps.host())) return started;
     const wanted = await stillWanted(deps, first);
     if ("wait" in wanted) {
       deps.log(`verify ${first.id}: waits: ${wanted.wait}`);
