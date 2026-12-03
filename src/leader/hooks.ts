@@ -23,7 +23,7 @@ import {
   type RankedItem,
 } from "../attention/router.ts";
 import { tx, type Db } from "../db/db.ts";
-import { awayConfig } from "../config/leader.ts";
+import { awayConfig, leaderTiming } from "../config/leader.ts";
 import { mergeConfig } from "../config/merge.ts";
 import { acceptedWithoutCi } from "../lifecycle/ci-wait.ts";
 import { localDate } from "../lifecycle/dates.ts";
@@ -90,7 +90,7 @@ export interface LeaderHookInput {
   ok?: boolean;
   /** Claude PreToolUse: the tool, its input, its call id and the session's permission mode (M0 c09). */
   tool_name?: string;
-  tool_input?: { command?: unknown } | null;
+  tool_input?: { command?: unknown; delaySeconds?: unknown; stop?: unknown } | null;
   /** Claude PostToolUse: what the tool returned (AskUserQuestion: the questions, your answers and notes). */
   tool_response?: unknown;
   tool_use_id?: string;
@@ -879,6 +879,17 @@ function routineMerge(ctx: HandlerCtx, ref: string): boolean {
 }
 
 /**
+ * Why a leader's ScheduleWakeup is denied, or null: every loop wake-up is
+ * exactly [leader] wake_seconds; ending the loop (`stop: true`) always passes.
+ */
+export function wakeDeny(input: LeaderHookInput["tool_input"], wakeSeconds: number): string | null {
+  if (input?.stop === true) return null;
+  const asked = input?.delaySeconds;
+  if (asked === wakeSeconds) return null;
+  return `Flowryn: schedule loop wake-ups at exactly ${wakeSeconds} s ([leader] wake_seconds); you asked for ${asked === undefined ? "no delay" : JSON.stringify(asked)}. Flowryn's event wakes still come in between.`;
+}
+
+/**
  * Claude PreToolUse (design section 7): a Bash call that runs `flowryn
  * merge` (or a cleanup --discard) is recorded as an attempt (session, tool
  * use id, arguments, permission mode, and the PR and head the prompt names)
@@ -899,6 +910,9 @@ function routineMerge(ctx: HandlerCtx, ref: string): boolean {
  * that recorded it to the very next tool call; `stop` and `prompt` void the
  * same way, so a decline that ends the turn or your next message also
  * kills it.
+ *
+ * A ScheduleWakeup is denied unless its delay is exactly [leader]
+ * wake_seconds or it stops the loop (wakeDeny).
  */
 export function preToolUse(ctx: HandlerCtx, input: LeaderHookInput, denied: ToolkitDenial | null = null, askFacts: AskFacts | null = null): HandlerResult {
   const result = toolActivity(ctx);
@@ -916,6 +930,10 @@ export function preToolUse(ctx: HandlerCtx, input: LeaderHookInput, denied: Tool
     const unreadable = refreshDiscardFacts(ctx, askFacts, now).find((d) => d.unreadable);
     if (unreadable) return { data: { permission: "deny", reason: `Flowryn: ${unreadable.ref} cannot be asked: ${unreadable.why}` } };
     const deny = preAsk(ctx.db, { session: s.session_id, toolUseId: String(input.tool_use_id ?? ""), input: input.tool_input, merge: mergeConfig(ctx.config()), now });
+    return deny ? { data: { permission: "deny", reason: deny } } : result;
+  }
+  if (input.tool_name === "ScheduleWakeup") {
+    const deny = wakeDeny(input.tool_input, leaderTiming(ctx.config()).wake_seconds);
     return deny ? { data: { permission: "deny", reason: deny } } : result;
   }
   if (input.tool_name !== "Bash") return result;

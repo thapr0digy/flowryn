@@ -42,7 +42,16 @@ export interface LeaderTiming {
    * Leader wakes have no other hourly cap.
    */
   wake_ceiling_per_hour: number;
+  /**
+   * Seconds: the one delay a Claude leader's ScheduleWakeup may ask for; its
+   * pre-tool hook denies any other (src/leader/hooks.ts wakeDeny). Within
+   * WAKE_SECONDS_RANGE, the range ScheduleWakeup clamps to.
+   */
+  wake_seconds: number;
 }
+
+/** The delays Claude's ScheduleWakeup accepts: a wake_seconds outside them could never be met. */
+export const WAKE_SECONDS_RANGE = { min: 60, max: 3600 } as const;
 
 export const DEFAULT_LEADER_TIMING: LeaderTiming = {
   busy_lease_ms: 10 * 60_000,
@@ -54,6 +63,7 @@ export const DEFAULT_LEADER_TIMING: LeaderTiming = {
   waiter_grace_ms: 30_000,
   action_batch_ms: 60_000,
   wake_ceiling_per_hour: 60,
+  wake_seconds: 270,
 };
 
 export interface NotifyConfig {
@@ -118,7 +128,10 @@ function leaderTable(config: FlowrynConfig): Record<string, unknown> {
 }
 
 export function leaderTiming(config: FlowrynConfig): LeaderTiming {
-  return positiveInts(leaderTable(config), DEFAULT_LEADER_TIMING, "[leader]", Object.keys(DEFAULT_LEADER_TIMING) as (keyof LeaderTiming)[]);
+  const timing = positiveInts(leaderTable(config), DEFAULT_LEADER_TIMING, "[leader]", Object.keys(DEFAULT_LEADER_TIMING) as (keyof LeaderTiming)[]);
+  const { min, max } = WAKE_SECONDS_RANGE;
+  if (timing.wake_seconds < min || timing.wake_seconds > max) throw new FlowrynError("config_invalid", `[leader] wake_seconds must be between ${min} and ${max}, the delays ScheduleWakeup accepts`);
+  return timing;
 }
 
 /**

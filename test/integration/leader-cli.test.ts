@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LEADER_PERMISSIONS } from "../../src/bridges/claude/settings.ts";
-import { LEADER_RULES, writeLeaderFiles } from "../../src/bridges/files.ts";
+import { leaderRules, writeLeaderFiles } from "../../src/bridges/files.ts";
+import { DEFAULT_LEADER_TIMING } from "../../src/config/leader.ts";
 import { SKILL_DESCRIPTION } from "../../src/bridges/skill.ts";
 import { claudeLeaderArgs, leaderEnv, piLeaderArgs } from "../../src/cli/commands/lead.ts";
 import { STYLE_BLOCK } from "../../src/harness/contract-text.ts";
@@ -16,6 +17,9 @@ import { configStaticLayers } from "../../src/policy/static.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
+
+const WAKE = DEFAULT_LEADER_TIMING.wake_seconds;
+const RULES = leaderRules(WAKE);
 
 let env: LeaderEnv | null = null;
 
@@ -51,7 +55,7 @@ describe("flowryn lead", () => {
     // The skill description is always loaded: about 60 tokens at most (design section 12).
     expect(SKILL_DESCRIPTION.split(/\s+/).length).toBeLessThanOrEqual(45);
     expect(readFileSync(files.piExtension, "utf8")).toContain("export default function flowrynLeader");
-    expect(readFileSync(files.appendPrompt, "utf8")).toBe(`${STYLE_BLOCK}\n\n${LEADER_RULES}\n\n${TOOL_MAP}\n`);
+    expect(readFileSync(files.appendPrompt, "utf8")).toBe(`${STYLE_BLOCK}\n\n${RULES}\n\n${TOOL_MAP}\n`);
     expect(statSync(files.bin).mode & 0o777).toBe(0o700);
   });
 
@@ -60,10 +64,10 @@ describe("flowryn lead", () => {
     mkdirSync(join(home, "leader"), { recursive: true });
     const preferences = "# Your preferences\n- Decide autonomously.\n";
     writeFileSync(join(home, "leader", "preferences.md"), preferences);
-    const on = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: "Be terse.", toolkit: configStaticLayers(defaultConfig(home)) });
-    expect(readFileSync(on.appendPrompt, "utf8")).toBe(`Be terse.\n\n${LEADER_RULES}\n\n# Your preferences\n- Decide autonomously.\n\n${TOOL_MAP}\n`);
-    const off = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: null, toolkit: configStaticLayers(defaultConfig(home)) });
-    expect(readFileSync(off.appendPrompt, "utf8")).toBe(`${LEADER_RULES}\n\n# Your preferences\n- Decide autonomously.\n\n${TOOL_MAP}\n`);
+    const on = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: "Be terse.", toolkit: configStaticLayers(defaultConfig(home)), wakeSeconds: WAKE });
+    expect(readFileSync(on.appendPrompt, "utf8")).toBe(`Be terse.\n\n${RULES}\n\n# Your preferences\n- Decide autonomously.\n\n${TOOL_MAP}\n`);
+    const off = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: null, toolkit: configStaticLayers(defaultConfig(home)), wakeSeconds: WAKE });
+    expect(readFileSync(off.appendPrompt, "utf8")).toBe(`${RULES}\n\n# Your preferences\n- Decide autonomously.\n\n${TOOL_MAP}\n`);
     // The rules are shipped text only: preferences.md stays the user's, byte for byte.
     expect(readFileSync(join(home, "leader", "preferences.md"), "utf8")).toBe(preferences);
     expect(claudeLeaderArgs(off, [])).toContain(off.appendPrompt);
@@ -85,8 +89,8 @@ describe("flowryn lead", () => {
     ];
     const preferences = [kept[0], `- Answer reserved questions while away (until ${yesterday})`, ...kept.slice(1)].join("\n") + "\n";
     writeFileSync(join(home, "leader", "preferences.md"), preferences);
-    const files = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: null, toolkit: configStaticLayers(defaultConfig(home)) });
-    expect(readFileSync(files.appendPrompt, "utf8")).toBe(`${LEADER_RULES}\n\n${kept.join("\n")}\n\n${TOOL_MAP}\n`);
+    const files = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: null, toolkit: configStaticLayers(defaultConfig(home)), wakeSeconds: WAKE });
+    expect(readFileSync(files.appendPrompt, "utf8")).toBe(`${RULES}\n\n${kept.join("\n")}\n\n${TOOL_MAP}\n`);
     expect(readFileSync(join(home, "leader", "preferences.md"), "utf8")).toBe(preferences);
   });
 

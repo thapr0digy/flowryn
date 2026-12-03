@@ -9,6 +9,7 @@ import type { DaemonServices } from "../../src/api/verbs.ts";
 import { inertAttention } from "../../src/attention/services.ts";
 import { composeBriefing } from "../../src/attention/briefing.ts";
 import { defaultConfig, parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
+import { DEFAULT_LEADER_TIMING } from "../../src/config/leader.ts";
 import { DEFAULT_POLICY_MODE, policyMode } from "../../src/config/policy.ts";
 import { configSectionProblems } from "../../src/config/effective.ts";
 import { checkLeaderReport, recordGrant, type GrantInput } from "../../src/contracts/grant.ts";
@@ -417,7 +418,7 @@ describe("contract reports", () => {
 
 describe("the leader skill", () => {
   test("the SKILL.md written for both harnesses runs a worker-path PR's build verify-only itself; the recording check after a harness update is the item line's, and its refusals ask the user (test/unit/instruction-budgets.test.ts)", async () => {
-    const files = await writeLeaderFiles({ home: dir, command: ["flowryn"], socket: join(dir, "s"), style: null, toolkit: configStaticLayers(defaultConfig(dir)) });
+    const files = await writeLeaderFiles({ home: dir, command: ["flowryn"], socket: join(dir, "s"), style: null, toolkit: configStaticLayers(defaultConfig(dir)), wakeSeconds: DEFAULT_LEADER_TIMING.wake_seconds });
     for (const path of [join(files.skillDir, "SKILL.md"), join(files.claudePlugin, "skills", basename(files.skillDir), "SKILL.md")]) {
       const skill = readFileSync(path, "utf8");
       expect(skill).toContain("bun <worktree>/src/main.ts doctor --contracts --verify-only");

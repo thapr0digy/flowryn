@@ -154,9 +154,10 @@ const lead: VerbSpec = {
     // A compiled leader's hooks run the build the daemon runs (src/daemon/caller-binary.ts), so a rebuild never strands them on a newer protocol.
     const self = selfCommand();
     const command = self.length === 1 ? [pinnedLink(config.state_dir) ?? self[0]!] : self;
-    const files = await writeLeaderFiles({ home, socket: socketPath(home, io.env), command, style: styleBlock(config), toolkit: leaderToolkit(config, io.env), disabledPlugins });
+    const timing = leaderTiming(config);
+    const files = await writeLeaderFiles({ home, socket: socketPath(home, io.env), command, style: styleBlock(config), toolkit: leaderToolkit(config, io.env), disabledPlugins, wakeSeconds: timing.wake_seconds });
     const launchArgs = harness === "claude" ? claudeLeaderArgs(files, passthrough) : piLeaderArgs(files, [...loginArgs(account), ...passthrough]);
-    const env = leaderEnv(io.env, { token, session, files, inactiveMs: leaderTiming(config).inactive_ms, account });
+    const env = leaderEnv(io.env, { token, session, files, inactiveMs: timing.inactive_ms, account });
     io.stderr(`flowryn: leader session ${session} (${harness}, account ${account.id}, scope ${account.scope}); ${basename(binary)} starting\n`);
 
     const child = Bun.spawn([binary, ...launchArgs], { stdio: ["inherit", "inherit", "inherit"], env });

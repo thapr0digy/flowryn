@@ -47,6 +47,8 @@ Action items already waited `[leader] action_batch_ms` (60 s) from the oldest be
 
 The new shipped leader rule 11 (src/bridges/files.ts, in `system-prompt.md`) says that Flowryn wakes the leader within about a minute of each event. The leader schedules its own wake-up only as a 2-3 hour safety heartbeat, never every 20-60 minutes. The rule went into the system prompt, not the skill: the skill is at its 6,000-character budget, and the rules there are always loaded. The user's `~/.flowryn/leader/loop.md` step 10 must say the same. That file belongs to the user and lies outside the repository.
 
+Superseded 2026-12-03 (docs/notes/2026-12-03-the-leader-s-yg.md): at the user's word, rule 11 now says to schedule every loop wake-up at exactly `[leader] wake_seconds` (default 270 s), and the leader's pre-tool hook denies any other ScheduleWakeup delay.
+
 The leader's settings file asks Claude for the 1-hour prompt cache on its own conversation, so a wake within the hour reads its context back from the cache. Workers ask for 5 minutes. See docs/notes/2026-12-02-the-right-cache-wy.md.
 
 ## Tests

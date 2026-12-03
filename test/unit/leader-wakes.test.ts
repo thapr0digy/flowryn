@@ -476,7 +476,7 @@ describe("rewake: a leader whose waiter is gone", () => {
  * The routine wakes (docs/notes/2026-12-02-the-leader-wakes-xn.md): every
  * event the leader's loop polled for opens an item that wakes it, events
  * within about a minute share one wake, and a quiet fleet never wakes it, so
- * the loop's own timer is only a 2-3 hour heartbeat.
+ * the loop's own timer ([leader] wake_seconds) need not poll for them.
  */
 describe("routine wakes: what the loop polled for wakes the leader instead", () => {
   const EVENTS = [
