@@ -22,7 +22,7 @@ import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../
 import { activateStage, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
-import { checkHost, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
+import { checkHost, dockerHoldFor, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
 import { freeHeldWorkers, fullPools, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
@@ -31,7 +31,7 @@ import { forgetSignedOut, noteSignedIn, noteSignedOut, signedOutAccounts } from 
 import { loginCommand } from "../harness/sign-in.ts";
 import { closeExplanations, explain, sweepExplanations } from "../attention/explanations.ts";
 import { ensureLaunchOperation, getOperation, heldByEscalation, openOperation } from "../lifecycle/operations.ts";
-import { harnessRefusalOf, hostRefusal, operationModeRefusal, panelRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, type Refusal } from "./wait-reasons.ts";
+import { dockerDiskRefusal, harnessRefusalOf, hostRefusal,operationModeRefusal, panelRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, type Refusal } from "./wait-reasons.ts";
 import { createRound, isReading, latestRound, roundLenses } from "../panel/store.ts";
 
 /**
@@ -96,6 +96,8 @@ export interface HostState {
   holds?: HostHold[];
   /** Each hold's problem, so a light grant's wait names only the holds it waits on; absent in a state recorded before light grants. */
   problems?: Partial<Record<HostHold, string>>;
+  /** Why Docker work waits on the Docker VM's disk (src/sched/host.ts docker_hold); absent or null when it may start. */
+  docker_hold?: string | null;
 }
 
 const HOST_KEY = "sched_host";
@@ -304,19 +306,27 @@ export class Scheduler {
     this.deps.log(notes ? `sched: host check reads unknown, not holding: ${notes}` : "sched: host check reads every value again");
   }
 
-  /** Record the host check when it flips or what holds it changes, with an event (it decides whether anything new starts). */
+  /**
+   * Record the host check when it flips or what holds it changes, and the Docker disk hold when it
+   * starts or ends, each with its event (they decide whether anything new starts).
+   */
   private recordHost(verdict: HostVerdict, now: number): void {
     const { db } = this.deps;
     const previous = hostState(db);
     const holds = [...(verdict.holds ?? [])].toSorted();
-    if (previous && previous.ok === verdict.ok && (verdict.ok || (previous.holds ?? []).join() === holds.join())) return;
+    const docker_hold = verdict.docker_hold ?? null;
+    const hostSame = previous !== null && previous.ok === verdict.ok && (verdict.ok || (previous.holds ?? []).join() === holds.join());
+    const dockerSame = !previous?.docker_hold === !docker_hold;
+    if (hostSame && dockerSame) return;
     const since = previous && previous.ok === verdict.ok ? previous.since : now;
-    const state: HostState = { ok: verdict.ok, reason: verdict.reason, since, free_mem_gb: verdict.sample?.free_mem_gb ?? null, load_per_core: verdict.sample?.load_per_core ?? null, holds, problems: verdict.problems };
+    const state: HostState = { ok: verdict.ok, reason: verdict.reason, since, free_mem_gb: verdict.sample?.free_mem_gb ?? null, load_per_core: verdict.sample?.load_per_core ?? null, holds, problems: verdict.problems, docker_hold };
     tx(db, () => {
       setMeta(db, HOST_KEY, JSON.stringify(state));
-      appendEvent(db, { source: "daemon", kind: verdict.ok ? "sched.host_ok" : "sched.host_blocked", payload: state, ts: now });
+      if (!hostSame) appendEvent(db, { source: "daemon", kind: verdict.ok ? "sched.host_ok" : "sched.host_blocked", payload: state, ts: now });
+      if (!dockerSame) appendEvent(db, { source: "daemon", kind: docker_hold ? "sched.docker_disk_held" : "sched.docker_disk_ok", payload: state, ts: now });
     });
-    this.deps.log(`sched: host check ${verdict.ok ? "passes" : `fails: ${verdict.reason}`}`);
+    if (!hostSame) this.deps.log(`sched: host check ${verdict.ok ? "passes" : `fails: ${verdict.reason}`}`);
+    if (!dockerSame) this.deps.log(docker_hold ? `sched: Docker work waits: ${docker_hold}` : "sched: the Docker VM disk has room again");
   }
 
   private async readQuota(account: Account): Promise<QuotaReading> {
@@ -523,6 +533,8 @@ export class Scheduler {
       pass.host ??= await this.hostVerdict(capacity.host);
       const weight = grantWeight(c.run, c.pos);
       if (!verdictFor(pass.host, weight).ok) return this.refuse(c, hostRefusal(hostState(db), capacity.host, pass.host, now(), weight));
+      const dockerHold = dockerHoldFor(pass.host, c.needs);
+      if (dockerHold) return this.refuse(c, dockerDiskRefusal(hostState(db), dockerHold, now()));
       const full = fullPools(db, capacity.pools, c.needs);
       if (full.length > 0) return this.refuse(c, poolsRefusal(db, capacity.pools, full, now()));
       // A worker slot also counts against the project's own limit; a live worker's next stage keeps its slot, so it is never held here.

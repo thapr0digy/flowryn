@@ -1,5 +1,6 @@
 import { availableParallelism, freemem, loadavg } from "node:os";
 import type { HostCheckConfig } from "../config/workflows.ts";
+import { DOCKER_POOL } from "../reconcile/docker.ts";
 import { runBounded } from "../runtime/bounded.ts";
 
 /**
@@ -26,6 +27,12 @@ import { runBounded } from "../runtime/bounded.ts";
  * fixed and releases only once the reading is back past a second level, so a reading at the
  * line keeps the last state instead of flipping. A reading that fails or is
  * absent holds nothing: it is named in the verdict's notes.
+ *
+ * Docker work alone (a verify, a stage that takes a docker_env slot) also
+ * waits while the Docker VM's data disk has under DOCKER_DISK_HOLD_GB free
+ * (`colima ssh -- df -Pk /var/lib/docker`, read with `pressure` on, like the
+ * VM's CPU): that hold is the verdict's `docker_hold`, not a failed check, so
+ * other work still starts (docs/notes/2026-12-02-verify-and-qa-ve.md).
  */
 
 export type HostHold = "memory" | "load" | "mem_free" | "swap_out" | "vm_cpu" | "probe";
@@ -52,6 +59,13 @@ export interface VmCpuReading {
   note: string | null;
 }
 
+/** The Docker VM's data disk: GB free, when it was read and, with no value, why. */
+export interface VmDiskReading {
+  free_gb: number | null;
+  at: number;
+  note: string | null;
+}
+
 export interface HostSample {
   free_mem_gb: number;
   load_per_core: number;
@@ -62,6 +76,8 @@ export interface HostSample {
   swap: SwapReading | null;
   /** Null when not read (pressure off, a probe without it). */
   vm_cpu: VmCpuReading | null;
+  /** Null when not read (pressure off, a probe without it). */
+  vm_disk: VmDiskReading | null;
   /** Readings that failed, and why: each holds nothing. */
   notes: string[];
 }
@@ -81,6 +97,24 @@ export interface HostVerdict {
   holds: HostHold[];
   /** Each hold's own problem, the parts of `reason` (judgeHost's); absent on a verdict not judged from a sample (a failed probe, a stand-in). */
   problems?: Partial<Record<HostHold, string>>;
+  /** Why Docker work (a verify, a docker_env grant) waits while other work may start; null or absent when it may start. */
+  docker_hold?: string | null;
+}
+
+/** Whether a verdict admits Docker work: the host check passes and the Docker VM disk holds nothing. */
+export function admitsDocker(verdict: HostVerdict): boolean {
+  return verdict.ok && !verdict.docker_hold;
+}
+
+/** Why Docker work (a verify) waits on a host verdict or recorded host state, in plain words, or null when it may start. */
+export function dockerWorkWait(host: Pick<HostVerdict, "ok" | "reason" | "docker_hold"> | null): string | null {
+  if (host && !host.ok) return `the host check fails (${host.reason})`;
+  return host?.docker_hold ? `Docker work waits: ${host.docker_hold}` : null;
+}
+
+/** Why a grant of `needs` waits on the Docker VM's disk, or null: only a grant that takes a docker_env slot does. */
+export function dockerHoldFor(host: Pick<HostVerdict, "docker_hold"> | null, needs: readonly string[]): string | null {
+  return host?.docker_hold && needs.includes(DOCKER_POOL) ? host.docker_hold : null;
 }
 
 /** What a grant waits on: a verdict, or the host state the scheduler recorded from one. */
@@ -94,7 +128,13 @@ export const MEM_FREE_RELEASE_PCT = 25;
 export const VM_CPU_HOLD_PCT = 30;
 /** ...until it is back under this one. */
 export const VM_CPU_RELEASE_PCT = 20;
-/** avg60 moves slowly: one VM read serves the checks for this long. */
+/** The Docker VM's data disk with under this many GB free holds Docker work (a full disk failed verifies with "No space left on device")... */
+export const DOCKER_DISK_HOLD_GB = 5;
+/** ...until it is back over this many. */
+export const DOCKER_DISK_RELEASE_GB = 6;
+/** What frees the Docker VM's disk, named in the wait: the build cache and the volumes QA runs left behind. */
+const DOCKER_DISK_FREE_HINT = "run `docker builder prune` and remove leftover flowryn-* volumes";
+/** avg60 and the disk move slowly: one VM read serves the checks for this long. */
 export const VM_READ_MS = 30_000;
 /** Swapping out faster than this (MB/s) holds new starts (a busy healthy fleet reads 0 with 9 GB of swap in use)... */
 export const SWAP_OUT_HOLD_MB_S = 5;
@@ -172,6 +212,13 @@ export function parsePressureSome(text: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/** `df -Pk <path>`: the Available column of its one filesystem line, in GB. */
+export function parseDfAvailable(text: string): number | null {
+  const cols = text.trim().split("\n")[1]?.trim().split(/\s+/);
+  const kb = cols?.length && cols.length >= 6 ? Number(cols[3]) : NaN;
+  return Number.isFinite(kb) && kb >= 0 ? (kb * 1024) / GB : null;
+}
+
 interface Read {
   out: string | null;
   failure: string | null;
@@ -192,14 +239,27 @@ async function readMemFree(): Promise<{ mem_free_pct: number | null; note: strin
   return { mem_free_pct, note: mem_free_pct === null ? "memory free level not read (sysctl kern.memorystatus_level printed no percentage)" : null };
 }
 
+/** One figure read inside the Docker VM with `colima ssh -- <command>`; with no value, a note naming `what` and why. */
+async function readVm(colima: string | null, command: string[], what: string, parse: (out: string) => number | null, unparsed: string): Promise<{ value: number | null; note: string | null }> {
+  if (!colima) return { value: null, note: `${what} not read (no colima on PATH)` };
+  const { out, failure } = await read([colima, "ssh", "--", ...command], "colima ssh");
+  if (out === null) return { value: null, note: `${what} not read (${failure})` };
+  const value = parse(out);
+  return { value, note: value === null ? `${what} not read (${unparsed})` : null };
+}
+
 /** The Docker VM's CPU pressure: `previous` while it is younger than VM_READ_MS, else one `colima ssh` read (none without colima). */
 export async function vmCpuReading(colima: string | null, previous: VmCpuReading | null, now: number): Promise<VmCpuReading> {
   if (previous && now - previous.at < VM_READ_MS) return previous;
-  if (!colima) return { some_avg60: null, at: now, note: "Docker VM CPU pressure not read (no colima on PATH)" };
-  const { out, failure } = await read([colima, "ssh", "--", "cat", "/proc/pressure/cpu"], "colima ssh");
-  if (out === null) return { some_avg60: null, at: now, note: `Docker VM CPU pressure not read (${failure})` };
-  const some = parsePressureSome(out);
-  return { some_avg60: some, at: now, note: some === null ? "Docker VM CPU pressure not read (no \"some\" line in /proc/pressure/cpu)" : null };
+  const { value, note } = await readVm(colima, ["cat", "/proc/pressure/cpu"], "Docker VM CPU pressure", parsePressureSome, 'no "some" line in /proc/pressure/cpu');
+  return { some_avg60: value, at: now, note };
+}
+
+/** The Docker VM's free data disk: `previous` while it is younger than VM_READ_MS, else one `colima ssh` read (none without colima). */
+export async function vmDiskReading(colima: string | null, previous: VmDiskReading | null, now: number): Promise<VmDiskReading> {
+  if (previous && now - previous.at < VM_READ_MS) return previous;
+  const { value, note } = await readVm(colima, ["df", "-Pk", "/var/lib/docker"], "Docker VM disk", parseDfAvailable, "df printed no Available figure for /var/lib/docker");
+  return { free_gb: value, at: now, note };
 }
 
 export interface SampleOptions {
@@ -229,6 +289,7 @@ async function sampleProbe(probe: string, pressure: boolean, now: number, previo
   const some = optionalNumber(parsed.vm_cpu_some_avg60);
   const swapOut = optionalNumber(parsed.swap_out_mb_s);
   const swapUsed = optionalNumber(parsed.swap_used_gb);
+  const diskFree = optionalNumber(parsed.vm_disk_free_gb);
   return {
     free_mem_gb: parsed.free_mem_gb,
     load_per_core: parsed.load_per_core,
@@ -236,6 +297,7 @@ async function sampleProbe(probe: string, pressure: boolean, now: number, previo
     mem_free_pct: pressure ? memFree : null,
     swap: pressure && (swapOut !== null || swapUsed !== null) ? { out_bytes: null, at: now, out_mb_s: swapOut, used_gb: swapUsed, over_windows: windowsOver(swapOut, previousSwap) } : null,
     vm_cpu: pressure && some !== null ? { some_avg60: some, at: now, note: null } : null,
+    vm_disk: pressure && diskFree !== null ? { free_gb: diskFree, at: now, note: null } : null,
     notes: [],
   };
 }
@@ -245,7 +307,7 @@ async function readSwapUsed(): Promise<number | null> {
   return out === null ? null : parseSwapUsed(out);
 }
 
-/** One sample of the host: the configured probe command, else vm_stat, the load average and (with pressure on) the memory free level, swap and the Docker VM. */
+/** One sample of the host: the configured probe command, else vm_stat, the load average and (with pressure on) the memory free level, swap and the Docker VM's CPU and disk. */
 export async function sampleHost(cfg: Pick<HostCheckConfig, "probe" | "pressure">, options: SampleOptions = {}): Promise<HostSample> {
   const now = options.now ?? Date.now();
   if (cfg.probe) return sampleProbe(cfg.probe, cfg.pressure, now, options.previous?.swap ?? null);
@@ -255,18 +317,19 @@ export async function sampleHost(cfg: Pick<HostCheckConfig, "probe" | "pressure"
   const darwin = process.platform === "darwin";
   const previousSwap = options.previous?.swap ?? null;
   const swapFresh = previousSwap !== null && now - previousSwap.at < SWAP_WINDOW_MS;
-  const [vmStat, memFree, vm_cpu, swapUsed] = await Promise.all([
+  const [vmStat, memFree, vm_cpu, vm_disk, swapUsed] = await Promise.all([
     darwin ? read(["/usr/bin/vm_stat"], "vm_stat") : Promise.resolve({ out: null, failure: null }),
     cfg.pressure ? readMemFree() : Promise.resolve({ mem_free_pct: null, note: null }),
     cfg.pressure ? vmCpuReading(colima, options.previous?.vm_cpu ?? null, now) : Promise.resolve(null),
+    cfg.pressure ? vmDiskReading(colima, options.previous?.vm_disk ?? null, now) : Promise.resolve(null),
     cfg.pressure && darwin && !swapFresh ? readSwapUsed() : Promise.resolve(null),
   ]);
   const fromVm = vmStat.out ? parseVmStat(vmStat.out) : null;
   const swapOut = vmStat.out ? parseSwapouts(vmStat.out) : null;
   const swap = cfg.pressure && darwin ? swapReading(swapOut, swapUsed, previousSwap, now) : null;
   const swapNote = swap && swap.out_bytes === null ? `swap-out rate not read (${vmStat.failure ?? "vm_stat printed no Swapouts line"})` : null;
-  const notes = [memFree.note, swapNote, vm_cpu?.note ?? null].filter((note): note is string => note !== null);
-  const pressure = { mem_free_pct: memFree.mem_free_pct, swap, vm_cpu, notes };
+  const notes = [memFree.note, swapNote, vm_cpu?.note ?? null, vm_disk?.note ?? null].filter((note): note is string => note !== null);
+  const pressure = { mem_free_pct: memFree.mem_free_pct, swap, vm_cpu, vm_disk, notes };
   if (fromVm !== null) return { free_mem_gb: fromVm, load_per_core: load, source: "vm_stat", ...pressure };
   return { free_mem_gb: freemem() / GB, load_per_core: load, source: "freemem", ...pressure };
 }
@@ -305,7 +368,16 @@ export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: Ho
     const limit = pastLimit(some, held.has("vm_cpu"), "over", VM_CPU_HOLD_PCT, VM_CPU_RELEASE_PCT);
     if (limit.holds) hold("vm_cpu", `Docker VM CPU pressure ${some.toFixed(1)}% (some avg60), ${limit.tail}`);
   }
-  return { ok: holds.length === 0, sample, reason: holds.length === 0 ? "ok" : holds.map((what) => problems[what]).join("; "), holds, problems };
+  const docker_hold = cfg.pressure ? dockerDiskHold(sample, !!previous?.docker_hold) : null;
+  return { ok: holds.length === 0, sample, reason: holds.length === 0 ? "ok" : holds.map((what) => problems[what]).join("; "), holds, problems, docker_hold };
+}
+
+/** Why Docker work waits on the VM's disk, or null: under DOCKER_DISK_HOLD_GB free, and while `held`, not yet over DOCKER_DISK_RELEASE_GB. */
+function dockerDiskHold(sample: HostSample, held: boolean): string | null {
+  const free = sample.vm_disk?.free_gb;
+  if (free == null) return null;
+  const limit = pastLimit(free, held, "under", DOCKER_DISK_HOLD_GB, DOCKER_DISK_RELEASE_GB, " GB");
+  return limit.holds ? `Docker VM disk ${free.toFixed(1)} GB free, ${limit.tail}; ${DOCKER_DISK_FREE_HINT}` : null;
 }
 
 /** One hold's own problem: judgeHost's wording, or its id in a state recorded before problems were kept. */
@@ -349,6 +421,7 @@ export function hostReadings(sample: HostSample): string {
     parts.push(swap.out_mb_s !== null ? `swap-out ${swap.out_mb_s.toFixed(1)} MB/s${used}` : `swap-out not measured yet${used}`);
   }
   if (sample.vm_cpu?.some_avg60 != null) parts.push(`Docker VM CPU pressure ${sample.vm_cpu.some_avg60.toFixed(1)}%`);
+  if (sample.vm_disk?.free_gb != null) parts.push(`Docker VM disk ${sample.vm_disk.free_gb.toFixed(1)} GB free`);
   return parts.join(", ");
 }
 
@@ -357,6 +430,6 @@ export async function checkHost(cfg: HostCheckConfig, previous: HostVerdict | nu
   try {
     return judgeHost(await sampleHost(cfg, { ...options, previous: previous?.sample ?? null }), cfg, previous);
   } catch (error) {
-    return { ok: false, sample: null, reason: (error as Error).message, holds: ["probe"] };
+    return { ok: false, sample: null, reason: (error as Error).message, holds: ["probe"], docker_hold: null };
   }
 }

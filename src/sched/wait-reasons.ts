@@ -1,6 +1,6 @@
 import type { Fact, Unblock } from "../attention/explanations.ts";
 import type { HostCheckConfig } from "../config/workflows.ts";
-import { hostNeeds, reasonFor, type GrantWeight, type HostVerdict } from "./host.ts";
+import { DOCKER_DISK_RELEASE_GB, hostNeeds, reasonFor, type GrantWeight, type HostVerdict } from "./host.ts";
 import type { Db } from "../db/db.ts";
 import { harnessFacts, harnessUnblock, harnessWaitReason, type AutoAttempt, type HarnessCheck } from "../lifecycle/harness-gate.ts";
 import type { OperationRow } from "../lifecycle/operations.ts";
@@ -107,6 +107,23 @@ export function hostRefusal(host: HostState | null, cfg: HostCheckConfig, verdic
       ...(host?.load_per_core != null ? [{ name: "load per core", value: `${host.load_per_core} (under ${cfg.max_load_per_core})`, at: since }] : []),
     ],
     unblock: [{ by: "flowryn", action: `grants once the host check passes (${hostNeeds(cfg)})` }],
+  };
+}
+
+/**
+ * A docker_env grant held while the Docker VM's disk is nearly full: other work still starts. The
+ * recorded hold (written when it starts) is named, so a figure that moves each read is one wait.
+ */
+export function dockerDiskRefusal(host: HostState | null, hold: string, now: number): Refusal {
+  const recorded = host?.docker_hold ?? hold;
+  return {
+    rule: "capacity.docker_disk",
+    reason: `Docker work waits: ${recorded}`,
+    facts: [{ name: "Docker VM disk", value: recorded, at: now }],
+    unblock: [
+      { by: "flowryn", action: `grants once the Docker VM's disk has over ${DOCKER_DISK_RELEASE_GB} GB free` },
+      { by: "captain", action: "docker builder prune; docker volume ls --filter name=flowryn- lists the leftover volumes to remove (docker volume rm)" },
+    ],
   };
 }
 
