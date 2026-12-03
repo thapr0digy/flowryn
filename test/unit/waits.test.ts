@@ -88,7 +88,7 @@ function hostHeld(db: Db, since: number): void {
   seedRun(db, { id: "r1", task: "t1", waitingSince: since });
   tx(db, () => {
     setMeta(db, "sched_host", JSON.stringify({ ok: false, reason: "free memory 7.8 GB < 8 GB", since, free_mem_gb: 7.8, load_per_core: 0.4 }));
-    const why = hostRefusal({ ok: false, reason: "free memory 7.8 GB < 8 GB", since, free_mem_gb: 7.8, load_per_core: 0.4 }, { ...DEFAULT_HOST, min_free_mem_gb: 8 }, "free memory 7.8 GB < 8 GB", since);
+    const why = hostRefusal({ ok: false, reason: "free memory 7.8 GB < 8 GB", since, free_mem_gb: 7.8, load_per_core: 0.4 }, { ...DEFAULT_HOST, min_free_mem_gb: 8 }, "free memory 7.8 GB < 8 GB", since, "heavy");
     explain(db, { run: { id: "r1", task_id: "t1", stage: "build" }, kind: "capacity", ...why, source: "daemon", now: since });
   });
 }
@@ -525,8 +525,13 @@ test("hostCause names every hold: memory with the floor's key, and memory free l
   const db = database();
   const memFree = "system-wide memory free 12%, under 20%";
   const vm = "Docker VM CPU pressure 41.0% (some avg60), over 30%";
-  setMeta(db, "sched_host", JSON.stringify({ ok: false, reason: `3.0 GB available, under 8 GB; ${memFree}; ${vm}`, since: 1, free_mem_gb: 3, load_per_core: 0.4, holds: ["memory", "mem_free", "vm_cpu"] }));
+  const memory = "3.0 GB available, under 8 GB";
+  // holds are recorded sorted; the cause keeps the order the check judges them, each by its own problem (one may hold "; ").
+  const state = { ok: false, reason: `${memory}; ${memFree}; ${vm}`, since: 1, free_mem_gb: 3, load_per_core: 0.4, holds: ["mem_free", "memory", "vm_cpu"] };
+  setMeta(db, "sched_host", JSON.stringify({ ...state, problems: { memory, mem_free: memFree, vm_cpu: `${vm}; rising` } }));
   const { cause, fix } = hostCause(db, config(FLOOR_8));
-  expect(cause).toBe(`the host check fails: 3 GB free memory, under the 8 GB floor ([capacity.host] min_free_mem_gb); ${memFree}; ${vm}`);
+  expect(cause).toBe(`the host check fails: 3 GB free memory, under the 8 GB floor ([capacity.host] min_free_mem_gb); ${memFree}; ${vm}; rising`);
   expect(fix).toContain("[capacity.host] min_free_mem_gb in config.toml");
+  setMeta(db, "sched_host", JSON.stringify(state));
+  expect(hostCause(db, config(FLOOR_8)).cause).toBe("the host check fails: 3 GB free memory, under the 8 GB floor ([capacity.host] min_free_mem_gb); mem_free; vm_cpu");
 });

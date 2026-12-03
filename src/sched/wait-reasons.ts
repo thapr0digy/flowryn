@@ -95,7 +95,7 @@ export function harnessRefusalOf(check: Exclude<HarnessCheck, { state: "verified
  * The host check's refusal. It names the reason recorded when the holds began (stable while they last, so the
  * explanation is not rewritten each check), without swap-out for a light grant, which does not wait on it.
  */
-export function hostRefusal(host: HostState | null, cfg: HostCheckConfig, reason: string, now: number, weight: GrantWeight = "heavy"): Refusal {
+export function hostRefusal(host: HostState | null, cfg: HostCheckConfig, reason: string, now: number, weight: GrantWeight): Refusal {
   const since = host?.since ?? now;
   const held = host ? reasonFor(host, weight) : reason;
   return {

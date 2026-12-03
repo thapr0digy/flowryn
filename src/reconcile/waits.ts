@@ -9,6 +9,7 @@ import { deliveredOf, prEvidence } from "../lifecycle/delivery.ts";
 import { activeAutoAttempt } from "../lifecycle/harness-gate.ts";
 import { taskTitle } from "../lifecycle/runs.ts";
 import { phaseReadiness } from "../lifecycle/stacks.ts";
+import { PRESSURE_HOLDS } from "../sched/host.ts";
 import { hostState } from "../sched/scheduler.ts";
 import type { HarnessId } from "../harness/types.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
@@ -243,13 +244,9 @@ export function hostCause(db: Db, config: FlowrynConfig): { cause: string; fix: 
     parts.push(`load ${host.load_per_core} per core, over the ${floors.max_load_per_core} limit ([capacity.host] max_load_per_core)`);
     keys.push("max_load_per_core");
   }
-  const holds = host?.holds ?? [];
-  const problems = host?.reason.split("; ") ?? [];
-  if (holds.length === problems.length) {
-    problems.forEach((problem, i) => {
-      if (holds[i] === "mem_free" || holds[i] === "swap_out" || holds[i] === "vm_cpu") parts.push(problem);
-    });
-  }
+  // The pressure holds have no config key: each is named by its own recorded problem (by its id in a state recorded before problems were kept).
+  const holds = new Set(host?.holds ?? []);
+  for (const pressure of PRESSURE_HOLDS) if (holds.has(pressure)) parts.push(host?.problems?.[pressure] ?? pressure);
   const cause = `the host check fails: ${parts.length > 0 ? parts.join("; ") : (host?.reason ?? "no reading yet")}`;
   const fix = keys.length > 0 ? `free the host, or change [capacity.host] ${keys.join(" / ")} in config.toml, then reload it (SIGHUP to the daemon, or flowryn daemon restart); flowryn capacity` : "flowryn capacity";
   return { cause, fix };

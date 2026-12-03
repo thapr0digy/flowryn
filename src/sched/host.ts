@@ -29,6 +29,8 @@ import { runBounded } from "../runtime/bounded.ts";
  */
 
 export type HostHold = "memory" | "load" | "mem_free" | "swap_out" | "vm_cpu" | "probe";
+/** The holds `pressure` adds, in the order judgeHost checks them; fixed limits, so no config key names them. */
+export const PRESSURE_HOLDS = ["mem_free", "swap_out", "vm_cpu"] as const satisfies readonly HostHold[];
 
 /** Host swap: the swap-out rate macOS writes now (held on) and the swap in use (shown only). */
 export interface SwapReading {
