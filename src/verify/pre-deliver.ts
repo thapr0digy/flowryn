@@ -50,9 +50,8 @@ function rerunOrRefuse(deps: PreDeliverDeps, run: RunWithPolicy, v: Verification
   throw new FlowrynError("verify_failed", `the light check of your head ${v.head_sha.slice(0, 8)} cannot finish: ${why}`, "$FLOWRYN_BIN report blocked --body-file - (say the light check cannot run)");
 }
 
-function cancelled(db: Db, request: VerifyRequest, head: string): FlowrynError {
-  const row = db.query("SELECT detail FROM verify_queue WHERE id = ?1").get(request.id) as { detail: string | null } | null;
-  return new FlowrynError("verify_cancelled", `the light check ${request.id} of your head ${head.slice(0, 8)} was cancelled: ${row?.detail ?? "no reason recorded"}`, "commit what you mean to deliver, then deliver again");
+function cancelled(request: VerifyRequest, head: string): FlowrynError {
+  return new FlowrynError("verify_cancelled", `the light check ${request.id} of your head ${head.slice(0, 8)} was cancelled: ${request.detail ?? "no reason recorded"}`, "commit what you mean to deliver, then deliver again");
 }
 
 /** Where a light check stands, for the refusal that asks the worker to deliver again. */
@@ -83,7 +82,8 @@ export async function requireLightCheck(deps: PreDeliverDeps, run: RunWithPolicy
   // The request this call queued (a new check or a re-run): the queue cancelling it is the worker's to hear.
   let asked: VerifyRequest | null = null;
   for (;;) {
-    if (asked && getRequest(db, asked.id)?.state === "cancelled") throw cancelled(db, asked, head);
+    const mine = asked ? getRequest(db, asked.id) : null;
+    if (mine?.state === "cancelled") throw cancelled(mine, head);
     let at = checkAtHead(db, ref, head, policy);
     if (at && "ended" in at && at.ended.state === "passed") return { head, verification: at.ended.id };
     if (!at || "ended" in at) {

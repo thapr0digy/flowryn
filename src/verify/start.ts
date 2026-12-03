@@ -266,8 +266,7 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
   }
   if (!config) return { cancel: `project ${request.project_id} has no verify steps now` };
   // A light check (light_verify): a batch entry's delivered head alone, or a ship's head before `deliver`.
-  const lightConfig = lightVerifyConfig(config);
-  const light = lightConfig && request.policy_id === verifyPolicyId(lightConfig) ? lightConfig : null;
+  const light = lightCheckOf(config, request);
   if (request.pr_number === null && request.worktree === null) {
     // A landing batch's head (src/verify/landing-batch.ts): in the object store, wanted while its batch is live at that head.
     if (request.pr_url.startsWith(BATCH_REF_PREFIX)) {
@@ -332,15 +331,20 @@ export function launchVerification(deps: VerifyDeps, v: Verification, plan: Veri
   void runVerification(deps, v, plan, env).catch((error: unknown) => deps.log(`verify ${v.id}: ${(error as Error).message}`));
 }
 
-/** Today's verify (or light check) policy for a project, or null when it has none or its config is invalid (the start's re-check reports which). */
-function todaysPolicy(config: FlowrynConfig, projectId: string, which: "verify" | "light" = "verify"): string | null {
+/** Today's verify policy for a project, or null when it has none or its config is invalid (the start's re-check reports which). */
+function todaysPolicy(config: FlowrynConfig, projectId: string): string | null {
   try {
     const verify = verifyConfig(config, projectId);
-    const steps = verify && which === "light" ? lightVerifyConfig(verify) : verify;
-    return steps ? verifyPolicyId(steps) : null;
+    return verify ? verifyPolicyId(verify) : null;
   } catch {
     return null;
   }
+}
+
+/** The project's light check config when the request is one (its policy is the light check's), else null. */
+function lightCheckOf(config: VerifyConfig, request: Pick<VerifyRequest, "policy_id">): VerifyConfig | null {
+  const light = lightVerifyConfig(config);
+  return light && request.policy_id === verifyPolicyId(light) ? light : null;
 }
 
 /**
@@ -350,7 +354,14 @@ function todaysPolicy(config: FlowrynConfig, projectId: string, which: "verify" 
  */
 function inOwnSlot(db: Db, config: FlowrynConfig, request: VerifyRequest): boolean {
   if (request.pr_number !== null || request.worktree === null || request.task_id === null) return false;
-  if (request.policy_id !== todaysPolicy(config, request.project_id, "light")) return false;
+  let verify: VerifyConfig | null;
+  try {
+    verify = verifyConfig(config, request.project_id);
+  } catch {
+    // An invalid config: the drain's start check (stillWanted) makes the request wait with the reason.
+    return false;
+  }
+  if (!verify || !lightCheckOf(verify, request)) return false;
   return (
     db
       .query("SELECT 1 FROM pool_leases l JOIN runs r ON r.id = l.run_id WHERE r.task_id = ?1 AND r.worktree_path = ?2 AND l.pool = ?3 AND l.released_at IS NULL LIMIT 1")
