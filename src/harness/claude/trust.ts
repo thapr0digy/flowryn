@@ -22,6 +22,12 @@ import type { Trust } from "../types.ts";
  * is written, keyed by paths git just proved, fingerprint-and-refuse against a
  * concurrent write by Claude itself, never granting import consent the human
  * did not already give.
+ *
+ * Another Claude session may rewrite the store from a stale copy between this
+ * write and the worker's own read of it (contract verify v1940, 2026-12-03).
+ * So a registered Trust carries `reassert`, which the launcher calls before the
+ * launch keys and while the worker boots (src/lifecycle/launcher.ts). It never
+ * answers the dialog: it only writes again what was written here.
  */
 
 const TRUST_FLAG = "hasTrustDialogAccepted";
@@ -154,11 +160,15 @@ function declinedImports(store: Store, canonical: string): boolean {
 }
 
 export function checkOrRegisterTrust(request: TrustRequest): Promise<Trust> {
+  return Promise.resolve(trustOrRefusal(() => trustSync(request)));
+}
+
+/** A refusal keeps its own message; any other error says the check could not be made. */
+function trustOrRefusal(check: () => Trust): Trust {
   try {
-    return Promise.resolve(trustSync(request));
+    return check();
   } catch (error) {
-    if (error instanceof Refusal) return Promise.resolve({ ok: false, wrote: false, detail: error.message });
-    return Promise.resolve({ ok: false, wrote: false, detail: `cannot check Claude trust: ${(error as Error).message}` });
+    return { ok: false, wrote: false, detail: error instanceof Refusal ? error.message : `cannot check Claude trust: ${(error as Error).message}` };
   }
 }
 
@@ -166,6 +176,14 @@ function trustSync(request: TrustRequest): Trust {
   if (!request.storeDir || !request.storeDir.startsWith("/")) throw new Refusal("the Claude config directory must be an absolute path");
   const { worktree, canonical } = canonicalProject(request.worktree, request.project, request.git);
   const path = storePath(request.storeDir);
+  const first = ensureTrusted(path, worktree, canonical, request.mode);
+  if (request.mode !== "register") return first;
+  // Another Claude session can rewrite the store from a stale copy before the worker reads it: reassert writes
+  // the same two entries again, for the paths git proved above, and nothing else.
+  return { ...first, reassert: () => trustOrRefusal(() => ensureTrusted(path, worktree, canonical, "register")) };
+}
+
+function ensureTrusted(path: string, worktree: string, canonical: string, mode: PretrustMode): Trust {
   if (existsSync(path)) {
     const st = statSync(path);
     if (!st.isFile()) throw new Refusal(`${path} is not a regular file`);
@@ -176,7 +194,7 @@ function trustSync(request: TrustRequest): Trust {
     throw new Refusal(`the project entry for ${canonical} declined external CLAUDE.md imports; refusing to override that consent`);
   }
   if (isTrusted(current, canonical, worktree)) return { ok: true, wrote: false, detail: `trusted through ${canonical}` };
-  if (request.mode === "check") {
+  if (mode === "check") {
     return { ok: false, wrote: false, detail: `Claude does not trust ${worktree} or ${canonical}; pretrust = "check" never writes .claude.json` };
   }
   for (let attempt = 0; attempt < 3; attempt++) {

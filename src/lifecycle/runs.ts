@@ -104,6 +104,14 @@ export function isTerminal(state: RunState): boolean {
   return TERMINAL_STATES.includes(state);
 }
 
+/**
+ * Has the worker started since the launch at `launchedAt`? Any worker hook counts, not only worker-start:
+ * Claude runs none before its trust dialog is answered (docs/notes/2026-10-14-resumed-worker-loses-ic.md).
+ */
+export function startedSince(run: Pick<RunRow, "worker_started_at" | "last_hook_at">, launchedAt: number): boolean {
+  return Math.max(run.worker_started_at ?? 0, run.last_hook_at ?? 0) >= launchedAt;
+}
+
 export function getRun(db: Db, id: string): RunRow | null {
   return db.query("SELECT * FROM runs WHERE id = ?1").get(id) as RunRow | null;
 }

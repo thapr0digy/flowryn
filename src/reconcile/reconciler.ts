@@ -5,7 +5,7 @@ import { tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { findOpenRunItem, resolveRunItems } from "../attention/items.ts";
 import { identityOf } from "../lifecycle/control.ts";
-import { getRun, isTerminal, openRunItemOnce, openRuns, recordEvidence, setLiveness, taskTitle, type Liveness, type RunRow } from "../lifecycle/runs.ts";
+import { getRun, isTerminal, openRunItemOnce, openRuns, recordEvidence, setLiveness, startedSince, taskTitle, type Liveness, type RunRow } from "../lifecycle/runs.ts";
 import { observedTransition, observeLiveness } from "../lifecycle/observed.ts";
 import { claimAutoResume, deathFacts, deferAutoResume } from "../lifecycle/auto-resume.ts";
 import { flagUnackedSteers, unackedSteers, type MessageRow, type SteerBus } from "../lifecycle/steers.ts";
@@ -404,9 +404,7 @@ export class Reconciler {
     const t = now();
     const tm = timing();
     const launchedAt = run.launched_at ?? run.started_at;
-    // Any worker hook since this launch, not only worker-start, proves no startup dialog holds it: Claude runs no hook
-    // before its trust dialog is answered (docs/notes/2026-10-14-resumed-worker-loses-ic.md).
-    const started = Math.max(run.worker_started_at ?? 0, run.last_hook_at ?? 0) >= launchedAt;
+    const started = startedSince(run, launchedAt);
     let herdrStatus: string | null = null;
     try {
       herdrStatus = run.pane_id ? await runtime.agentStatus(run.pane_id) : null;

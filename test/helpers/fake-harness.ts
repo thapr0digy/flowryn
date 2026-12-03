@@ -23,6 +23,9 @@
  *   FAKE: report <status> [body...]  report, with the body on stdin when given (literal \n tokens become newlines)
  *   FAKE: crash                      exit 1 at once, like a killed process
  *   FAKE: no-start                   never report worker-start (a trust wedge)
+ *   FAKE: trust-race <ms>            (Claude) at boot, another session's stale write drops the project entries of
+ *                                    $CLAUDE_CONFIG_DIR/.claude.json; <ms> later it reads trust once, as Claude does:
+ *                                    untrusted, it holds like no-start (the trust dialog)
  *   FAKE: cwd <path>                 report this cwd at worker-start (isolation test)
  *   FAKE: ignore-steers              never acknowledge a steer
  *   FAKE: ignore-term                ignore SIGTERM, so only the exit's SIGKILL after the grace stops it
@@ -774,7 +777,26 @@ async function awaitWake(): Promise<void> {
   }
 }
 
+/**
+ * trust-race: another session's stale write drops every project entry from $CLAUDE_CONFIG_DIR/.claude.json as
+ * this worker boots; after <ms> it reads trust once, as Claude does, and an untrusted cwd holds at the dialog.
+ */
+async function trustRace(ms: number): Promise<boolean> {
+  const store = join(env.CLAUDE_CONFIG_DIR ?? env.HOME ?? "", ".claude.json");
+  const { projects: _dropped, ...rest } = JSON.parse(readFileSync(store, "utf8")) as Record<string, unknown>;
+  writeFileSync(store, JSON.stringify(rest, null, 2));
+  log(`trust-race: dropped the project entries of ${store}`);
+  await Bun.sleep(ms);
+  const projects = (JSON.parse(readFileSync(store, "utf8")) as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> }).projects ?? {};
+  return projects[realpathSync(process.cwd())]?.hasTrustDialogAccepted === true;
+}
+
 async function main(): Promise<void> {
+  const race = steps.find((s) => s.startsWith("trust-race "));
+  if (race && !(await trustRace(Number(race.split(/\s+/)[1])))) {
+    log("trust-race: untrusted at boot: the trust dialog holds, forever");
+    for (;;) await Bun.sleep(60_000);
+  }
   if (steps.includes("no-start")) {
     log("no-start: waiting forever");
     for (;;) await Bun.sleep(60_000);
