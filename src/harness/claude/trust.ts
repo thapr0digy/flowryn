@@ -160,11 +160,15 @@ function declinedImports(store: Store, canonical: string): boolean {
 }
 
 export function checkOrRegisterTrust(request: TrustRequest): Promise<Trust> {
+  return Promise.resolve(trustOrRefusal(() => trustSync(request)));
+}
+
+/** A refusal keeps its own message; any other error says the check could not be made. */
+function trustOrRefusal(check: () => Trust): Trust {
   try {
-    return Promise.resolve(trustSync(request));
+    return check();
   } catch (error) {
-    if (error instanceof Refusal) return Promise.resolve({ ok: false, wrote: false, detail: error.message });
-    return Promise.resolve({ ok: false, wrote: false, detail: `cannot check Claude trust: ${(error as Error).message}` });
+    return { ok: false, wrote: false, detail: error instanceof Refusal ? error.message : `cannot check Claude trust: ${(error as Error).message}` };
   }
 }
 
@@ -176,14 +180,7 @@ function trustSync(request: TrustRequest): Trust {
   if (request.mode !== "register") return first;
   // Another Claude session can rewrite the store from a stale copy before the worker reads it: reassert writes
   // the same two entries again, for the paths git proved above, and nothing else.
-  const reassert = (): Trust => {
-    try {
-      return ensureTrusted(path, worktree, canonical, "register");
-    } catch (error) {
-      return { ok: false, wrote: false, detail: error instanceof Refusal ? error.message : `cannot check Claude trust: ${(error as Error).message}` };
-    }
-  };
-  return { ...first, reassert };
+  return { ...first, reassert: () => trustOrRefusal(() => ensureTrusted(path, worktree, canonical, "register")) };
 }
 
 function ensureTrusted(path: string, worktree: string, canonical: string, mode: PretrustMode): Trust {

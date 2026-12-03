@@ -29,7 +29,7 @@ import { SNAPSHOT_ROOT } from "../lavish/snapshot.ts";
 import { PROTO } from "../version.ts";
 import { writeStageSkills } from "../skills/stages.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
-import { failRun, getRunWithPolicy, isTerminal, type RunWithPolicy } from "./runs.ts";
+import { failRun, getRun, getRunWithPolicy, isTerminal, startedSince, type RunWithPolicy } from "./runs.ts";
 import { lastStageOf, panelText, positionOf, stageInstructions, verifierText, type StagePos } from "./stages.ts";
 import { stampClaimHead, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { carriedClaims, carriedSection, claimsCheckedBy } from "../claims/carried.ts";
@@ -430,11 +430,8 @@ export class Launcher {
     const { db } = this.deps;
     let ticksLeft = Math.ceil(wedgeMs / TRUST_GUARD_TICK_MS);
     const booting = (): boolean => {
-      const row = db.query("SELECT state, launched_at, worker_started_at, last_hook_at FROM runs WHERE id = ?1").get(run.id) as
-        | { state: string; launched_at: number | null; worker_started_at: number | null; last_hook_at: number | null }
-        | null;
-      if (!row || isTerminal(row.state as RunWithPolicy["state"]) || row.launched_at !== launchedAt) return false;
-      return Math.max(row.worker_started_at ?? 0, row.last_hook_at ?? 0) < launchedAt;
+      const current = getRun(db, run.id);
+      return current !== null && !isTerminal(current.state) && current.launched_at === launchedAt && !startedSince(current, launchedAt);
     };
     const tick = (): void => {
       try {
