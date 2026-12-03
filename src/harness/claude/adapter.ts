@@ -25,6 +25,15 @@ export const WAITER_TIMEOUT_S = 28_800;
  */
 export const NO_ATTRIBUTION = { commit: "", pr: "" } as const;
 
+/**
+ * The context a worker's Claude compacts at, in tokens (task a-fresh-leader-7i): Claude's
+ * `autoCompactWindow` setting (Claude Code 2.1.334: "Auto-compact summarizes the conversation as
+ * the context nears this size, or your model's maximum context window if that is smaller"; at
+ * least 100k). A worker on a 1M-context model otherwise re-reads up to its full window on every
+ * response. Steers it had not acknowledged ring again after the compaction (hook worker-start).
+ */
+export const WORKER_COMPACT_WINDOW = 300_000;
+
 /** Claude's default model for a subagent whose definition names none (Claude Code 2.1.334; `inherit` keeps the session's). */
 export const SUBAGENT_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL";
 
@@ -53,7 +62,8 @@ function hookCommand(bin: string, hook: string): string {
  * subagents run on when their definition names none ([workers.claude]
  * subagent_model, docs/notes/2026-12-02-cheaper-models-where-5y.md): Claude's
  * CLAUDE_CODE_SUBAGENT_MODEL, set without its _FORCE so an agent that pins its
- * own model (Explore on Haiku) keeps it.
+ * own model (Explore on Haiku) keeps it. `autoCompactWindow` caps the context it grows to
+ * (WORKER_COMPACT_WINDOW).
  */
 export function workerSettings(
   bin: string,
@@ -63,6 +73,7 @@ export function workerSettings(
   const waiter = { ...command("wait-steer"), asyncRewake: true, timeout: WAITER_TIMEOUT_S };
   return {
     attribution: { ...NO_ATTRIBUTION },
+    autoCompactWindow: WORKER_COMPACT_WINDOW,
     ...(access.subagentModel ? { env: { [SUBAGENT_MODEL_ENV]: access.subagentModel } } : {}),
     ...(access.deny && access.deny.length > 0 ? { permissions: { deny: access.deny } } : {}),
     hooks: {
