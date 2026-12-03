@@ -1,0 +1,187 @@
+import { dirname, join } from "node:path";
+import type { FlowrynConfig } from "../config/config.ts";
+import { grantsConfig } from "../config/leader.ts";
+import type { Db } from "../db/db.ts";
+import { normalizedTitle } from "../journal/diff.ts";
+import { readSnapshot } from "../journal/snapshot.ts";
+import { sessionProjectsDir } from "../leader/login.ts";
+import type { ScopeLens } from "../leader/scope.ts";
+import { claudeProjectSlug } from "../policy/grants.ts";
+
+/**
+ * What `flowryn cost` reads (docs/notes/2026-12-02-flowryn-cost-53.md), from
+ * Flowryn's own records only: each run's Claude sessions (one per
+ * `run.worker_started`) and the folder their transcripts are in, its stage
+ * starts, each Claude leader session, and the dollars the panel, the gate
+ * validator and asks reported for their own `claude -p` calls. Plain SQLite
+ * reads; the transcripts are read by the caller (src/cost/report.ts).
+ */
+
+export interface SessionRef {
+  session: string;
+  /** The Claude projects folder its `<session>.jsonl` is in. */
+  dir: string;
+}
+
+export interface RunSource {
+  run: string;
+  task: string;
+  project: string;
+  /** False for a task's later runs: their whole cost is a retry. */
+  first: boolean;
+  sessions: SessionRef[];
+  /** Stage starts, oldest first; a response counts to the last stage started at or before it. */
+  stages: { stage: string; at: number }[];
+}
+
+export interface LeaderSource {
+  /** Flowryn's leader session id (L<n>). */
+  session: string;
+  ref: SessionRef;
+}
+
+export type ReportedKind = "panel" | "validator" | "ask";
+
+/** Dollars a `claude -p` call reported for itself, which no run transcript holds. */
+export interface ReportedCost {
+  kind: ReportedKind;
+  task: string;
+  project: string;
+  usd: number;
+  at: number;
+}
+
+export interface CostSources {
+  since: number;
+  until: number;
+  project: string | null;
+  runs: RunSource[];
+  leaders: LeaderSource[];
+  reported: ReportedCost[];
+  titles: Record<string, string>;
+  gaps: string[];
+}
+
+export interface SourceQuery {
+  since: number;
+  until: number;
+  /** Only this project's tasks; also leaves the leader out, which is no project's. */
+  project?: string | null;
+  /** Only these tasks (the daemon's alert pass); also leaves the leader out. */
+  tasks?: readonly string[] | null;
+  lens: ScopeLens;
+}
+
+interface RunRow {
+  run: string;
+  task: string;
+  project: string;
+  harness: string;
+  account: string | null;
+  transcript_path: string | null;
+  agent_session: string | null;
+  earlier: number;
+}
+
+function runsOf(db: Db, q: SourceQuery): RunRow[] {
+  const rows = db
+    .query(
+      `SELECT r.id AS run, r.task_id AS task, tp.project_id AS project, r.harness, r.account, r.transcript_path, r.agent_session,
+         (SELECT COUNT(*) FROM runs e WHERE e.task_id = r.task_id AND (e.started_at < r.started_at OR (e.started_at = r.started_at AND e.rowid < r.rowid))) AS earlier
+       FROM runs r JOIN task_policy tp ON tp.task_id = r.task_id
+       WHERE r.started_at < $until AND (r.ended_at IS NULL OR r.ended_at >= $since)
+         AND ($project IS NULL OR tp.project_id = $project)
+       ORDER BY r.started_at, r.rowid`,
+    )
+    .all({ since: q.since, until: q.until, project: q.project ?? null }) as RunRow[];
+  const only = q.tasks ? new Set(q.tasks) : null;
+  return rows.filter((r) => (only === null || only.has(r.task)) && q.lens.task(r.task));
+}
+
+/** The folder Claude keeps a session's transcript in: the recorded transcript's, else the account's projects folder for its cwd. */
+function folderOf(config: FlowrynConfig, recorded: string | null, account: string | null, cwd: string | null): string | null {
+  if (recorded) return dirname(recorded);
+  if (!cwd) return null;
+  return join(sessionProjectsDir(config, account, grantsConfig(config).claude_projects_dir), claudeProjectSlug(cwd));
+}
+
+function sessionsOf(db: Db, config: FlowrynConfig, r: RunRow): SessionRef[] {
+  const started = db
+    .query(
+      `SELECT json_extract(payload, '$.session') AS session, json_extract(payload, '$.cwd') AS cwd
+       FROM events WHERE run_id = ?1 AND kind = 'run.worker_started' ORDER BY seq`,
+    )
+    .all(r.run) as { session: string | null; cwd: string | null }[];
+  const out = new Map<string, SessionRef>();
+  const cwd = started.findLast((s) => s.cwd)?.cwd ?? null;
+  for (const s of [...started, { session: r.agent_session, cwd }]) {
+    if (!s.session || out.has(s.session)) continue;
+    const dir = folderOf(config, r.transcript_path, r.account, s.cwd ?? cwd);
+    if (dir) out.set(s.session, { session: s.session, dir });
+  }
+  return [...out.values()];
+}
+
+function stagesOf(db: Db, run: string): { stage: string; at: number }[] {
+  return db
+    .query(`SELECT json_extract(payload, '$.stage') AS stage, ts AS at FROM events WHERE run_id = ?1 AND kind = 'stage.started' ORDER BY seq`)
+    .all(run)
+    .filter((s): s is { stage: string; at: number } => typeof (s as { stage: unknown }).stage === "string");
+}
+
+function leadersOf(db: Db, config: FlowrynConfig, q: SourceQuery): LeaderSource[] {
+  const rows = db
+    .query(
+      `SELECT session_id, harness_session, transcript_path, cwd, account, scope FROM leader_sessions
+       WHERE harness = 'claude' AND harness_session IS NOT NULL AND (ended_at IS NULL OR ended_at >= ?1) AND COALESCE(started_at, 0) < ?2
+       ORDER BY session_id`,
+    )
+    .all(q.since, q.until) as { session_id: string; harness_session: string; transcript_path: string | null; cwd: string | null; account: string | null; scope: string }[];
+  const out: LeaderSource[] = [];
+  for (const row of rows) {
+    if (q.lens.restricted && row.scope !== q.lens.scope) continue;
+    const dir = folderOf(config, row.transcript_path, row.account, row.cwd);
+    if (dir) out.push({ session: row.session_id, ref: { session: row.harness_session, dir } });
+  }
+  return out;
+}
+
+function reportedOf(db: Db, q: SourceQuery): ReportedCost[] {
+  const rows = db
+    .query(
+      `SELECT 'panel' AS kind, r.task_id AS task, tp.project_id AS project, l.cost_usd AS usd, l.ended_at AS at
+         FROM panel_lenses l JOIN panel_rounds r ON r.id = l.round_id JOIN task_policy tp ON tp.task_id = r.task_id
+         WHERE l.cost_usd IS NOT NULL AND l.ended_at >= $since AND l.ended_at < $until
+       UNION ALL
+       SELECT 'validator', v.task_id, tp.project_id, v.cost_usd, v.ended_at
+         FROM gate_validations v JOIN task_policy tp ON tp.task_id = v.task_id
+         WHERE v.cost_usd IS NOT NULL AND v.ended_at >= $since AND v.ended_at < $until
+       UNION ALL
+       SELECT 'ask', a.id, a.project_id, a.cost_usd, a.ended_at
+         FROM asks a WHERE a.cost_usd IS NOT NULL AND a.ended_at >= $since AND a.ended_at < $until`,
+    )
+    .all({ since: q.since, until: q.until }) as ReportedCost[];
+  const only = q.tasks ? new Set(q.tasks) : null;
+  return rows.filter((r) => (q.project == null || r.project === q.project) && (only === null || only.has(r.task)) && q.lens.task(r.task));
+}
+
+/** Everything a cost report reads besides the transcripts themselves. */
+export function costSources(db: Db, config: FlowrynConfig, q: SourceQuery): CostSources {
+  const gaps: string[] = [];
+  const runs: RunSource[] = [];
+  let pi = 0;
+  for (const r of runsOf(db, q)) {
+    // Only Claude writes the transcripts read here; a Pi run's usage is not counted.
+    if (r.harness !== "claude") {
+      pi++;
+      continue;
+    }
+    runs.push({ run: r.run, task: r.task, project: r.project, first: r.earlier === 0, sessions: sessionsOf(db, config, r), stages: stagesOf(db, r.run) });
+  }
+  if (pi > 0) gaps.push(`${pi} run${pi === 1 ? "" : "s"} on a harness other than Claude not counted (no Claude transcript)`);
+  const leaders = q.project == null && !q.tasks ? leadersOf(db, config, q) : [];
+  const tasks = new Set(runs.map((r) => r.task));
+  const titles: Record<string, string> = {};
+  for (const t of readSnapshot(db, "backlog")?.tasks ?? []) if (tasks.has(t.id)) titles[t.id] = normalizedTitle(t);
+  return { since: q.since, until: q.until, project: q.project ?? null, runs, leaders, reported: reportedOf(db, q), titles, gaps };
+}

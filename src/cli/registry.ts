@@ -13,6 +13,7 @@ import { VERIFY_CLI_VERBS } from "./commands/verify.ts";
 import { DIAG_CLI_VERBS } from "./commands/diag.ts";
 import { COMPLETION_VERBS } from "./commands/completion.ts";
 import { BUNDLE_VERBS } from "./commands/bundle.ts";
+import { COST_CLI_VERBS } from "./commands/cost.ts";
 
 /**
  * The one command registry (design section 12): every verb the CLI accepts,
@@ -35,4 +36,5 @@ export const CLI_VERBS: readonly VerbSpec[] = [
   ...DIAG_CLI_VERBS,
   ...COMPLETION_VERBS,
   ...BUNDLE_VERBS,
+  ...COST_CLI_VERBS,
 ];
