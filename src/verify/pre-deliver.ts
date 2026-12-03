@@ -1,18 +1,13 @@
 import { FlowrynError } from "../api/errors.ts";
 import type { FlowrynConfig } from "../config/config.ts";
-import { capacityConfig } from "../config/workflows.ts";
 import { tx, type Db } from "../db/db.ts";
-import { appendEvent } from "../db/events.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
 import type { RunWithPolicy } from "../lifecycle/runs.ts";
 import type { GitRunner } from "../policy/landed.ts";
-import { holdsLease } from "../sched/pools.ts";
-import { lightVerifyConfig, verifyConfig, type VerifyConfig } from "./config.ts";
+import { lightVerifyConfig, verifyConfig } from "./config.ts";
 import { verifyPolicyId } from "./policy.ts";
-import { autoVerifyPath, checkAtHead, getRequest, insertRequest, positionOf, type CheckAtHead, type VerifyRequest } from "./queue.ts";
-import { autoRerunAt, queueAutoRerun, sendBackText, verifyVerdict } from "./route.ts";
-import type { VerifyDeps } from "./runner.ts";
-import { admitRequest, launchVerification, planOf, VERIFY_POOL } from "./start.ts";
+import { checkAtHead, getRequest, positionOf, queueLightCheck, type CheckAtHead, type VerifyRequest } from "./queue.ts";
+import { queueAutoRerun, routeByVerdict, sendBackText } from "./route.ts";
 import type { Verification } from "./store.ts";
 
 /**
@@ -22,9 +17,9 @@ import type { Verification } from "./store.ts";
  * and refuses with the failing step's last lines, so the worker fixes it in its own session instead of
  * delivering what the landing line would send back. Plain code: the verify queue and runner do the work
  * in their fresh checkout of the head, under the light check's own policy and the ref `local:<branch>`,
- * the one a batch project's line asks about, which then finds the pass and runs nothing again. A check
- * that did not pass is judged by the same rules as the landing line's (route.ts verifyVerdict, one
- * automatic re-run after a timeout).
+ * the one a batch project's line asks about, which then finds the pass and runs nothing again. The
+ * queue's drain starts it in the validation slot its run's stage holds (src/verify/start.ts inOwnSlot).
+ * A check that did not pass is judged by the verification alone (route.ts routeByVerdict).
  */
 
 /** How long one `deliver` call waits for the verdict; under its reply time, so a refusal reaches the worker instead of a spool. */
@@ -37,25 +32,21 @@ export interface PreDeliverDeps {
   config(): FlowrynConfig;
   git: GitRunner;
   now(): number;
-  /** What a check started in its run's own slot runs with. */
-  verify: VerifyDeps;
-  /** Starts the verify queue's drain (the scheduler's pass), for a check that waits its turn there. */
+  /** Starts the verify queue's drain (the scheduler's pass), for a check just queued. */
   kick(): void;
   sleep?(ms: number): Promise<void>;
   waitMs?: number;
 }
 
 /**
- * A light check that did not pass, judged as the landing line judges one: a failing step is the worker's
- * to fix (refused with its last lines), a timeout runs once more (the re-run's request is returned), and
- * the rest (an error, a second timeout) is refused for the worker to report. A refusal is no send-back:
- * the worker is still in its session, so no count of earlier send-backs applies. Call inside a transaction.
+ * A light check that did not pass: a failing step is the worker's to fix (refused with its last lines), a timeout
+ * runs once more (the re-run's request is returned), and the rest is refused for the worker to report. Call inside a transaction.
  */
 function rerunOrRefuse(deps: PreDeliverDeps, run: RunWithPolicy, v: Verification, policy: string): VerifyRequest {
-  const verdict = verifyVerdict(v);
-  if ("sendBack" in verdict) throw new FlowrynError("verify_failed", sendBackText(v, verdict.sendBack, "Light check", "Each new head gets its own light check."), "fix it, commit, and deliver again");
-  if ("rerun" in verdict && !autoRerunAt(deps.db, v.pr_url, v.head_sha)) return queueAutoRerun(deps.db, deps.config(), v, verdict.rerun, run.id, deps.now(), policy);
-  const why = "hold" in verdict ? verdict.detail : `verify ${v.id} timed out in \`${verdict.rerun.name}\` again after one automatic re-run`;
+  const route = routeByVerdict(deps.db, v);
+  if (route.route === "send_back") throw new FlowrynError("verify_failed", sendBackText(v, route.step, "Light check", "Each new head gets its own light check."), "fix it, commit, and deliver again");
+  if (route.route === "rerun") return queueAutoRerun(deps.db, deps.config(), v, route.step, run.id, deps.now(), policy);
+  const why = route.route === "escalate" ? route.detail : route.why;
   throw new FlowrynError("verify_failed", `the light check of your head ${v.head_sha.slice(0, 8)} cannot finish: ${why}`, "$FLOWRYN_BIN report blocked --body-file - (say the light check cannot run)");
 }
 
@@ -70,22 +61,6 @@ function standing(db: Db, at: CheckAtHead): string {
   if (!("queued" in at)) return at.ended.state;
   const place = positionOf(db, at.queued.id);
   return place ? `queued (${at.queued.id}, ${place.position} of ${place.of})` : `queued (${at.queued.id})`;
-}
-
-/**
- * Start a queued light check now in the validation slot its run's stage holds, ahead of the queue and with no second slot:
- * the check is that stage's validation, and two delivering ships waiting on slots the other holds would never start.
- * False when the run holds no validation slot (it waits its turn in the queue) or the request is no longer queued.
- */
-function startInSlot(deps: PreDeliverDeps, run: RunWithPolicy, project: ProjectRow, request: VerifyRequest, light: VerifyConfig): boolean {
-  const { db } = deps;
-  const started = tx(db, () => {
-    if (!holdsLease(db, run.id, VERIFY_POOL) || getRequest(db, request.id)?.state !== "queued") return null;
-    return admitRequest(db, request, light, capacityConfig(deps.config()).pools, deps.verify.root, project.path, deps.now(), true);
-  });
-  if (!started) return false;
-  launchVerification(deps.verify, started, planOf(request, light));
-  return true;
 }
 
 /**
@@ -113,15 +88,15 @@ export async function requireLightCheck(deps: PreDeliverDeps, run: RunWithPolicy
     if (at && "ended" in at && at.ended.state === "passed") return { head, verification: at.ended.id };
     if (!at || "ended" in at) {
       const ended = at?.ended ?? null;
-      asked = tx(db, () => {
-        if (ended) return rerunOrRefuse(deps, run, ended, policy);
-        const request = insertRequest(db, { project_id: project.id, pr_url: ref, task_id: run.task_id, head_sha: head, policy_id: policy, pr_number: null, head_ref: null, worktree: run.worktree_path, source: "auto", path: autoVerifyPath(db, project.id), now: deps.now() });
-        appendEvent(db, { source: "cli", kind: LIGHT_QUEUED_KIND, runId: run.id, taskId: run.task_id, payload: { request: request.id, head, policy }, ts: deps.now() });
-        return request;
-      });
-      at = { queued: asked };
-      if (!startInSlot(deps, run, project, asked, light)) deps.kick();
-    } else if ("queued" in at) startInSlot(deps, run, project, at.queued, light);
+      const request = tx(db, () =>
+        ended
+          ? rerunOrRefuse(deps, run, ended, policy)
+          : queueLightCheck(db, { project_id: project.id, ref, task_id: run.task_id, run_id: run.id, head, policy, worktree: run.worktree_path, event: { source: "cli", kind: LIGHT_QUEUED_KIND, payload: {} } }, deps.now()),
+      );
+      asked = request;
+      at = { queued: request };
+      deps.kick();
+    }
     if (deps.now() >= deadline) {
       throw new FlowrynError("checks_pending", `your head ${head.slice(0, 8)} must pass its light check before it is delivered; it is ${standing(db, at)}`, "deliver again: each call waits for the light check a while longer");
     }

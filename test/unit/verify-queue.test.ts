@@ -10,7 +10,7 @@ import { ForgeError, type Forge, type PullRequest } from "../../src/forge/types.
 import { gitRunner } from "../../src/policy/git.ts";
 import { grantJobLease, liveJobLeases } from "../../src/sched/pools.ts";
 import type { HostVerdict } from "../../src/sched/host.ts";
-import { verifyConfig } from "../../src/verify/config.ts";
+import { lightVerifyConfig, verifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { cancelRequest, findQueued, getRequest, insertRequest, positionOf, queuedRequests, RECOVERED_RANK, requeuedFrom, type NewRequest } from "../../src/verify/queue.ts";
 import { isVerifying, recoverVerifications, stopVerifications, type VerifyDeps } from "../../src/verify/runner.ts";
@@ -283,6 +283,31 @@ describe("draining the queue", () => {
     expect(queuedRequests(f.db)[0]!.id).toBe(a.id);
     expect(f.db.query("SELECT COUNT(*) AS n FROM verifications").get()).toEqual({ n: 0 });
   });
+
+  test("a light check before deliver whose run holds a validation slot starts in it, ahead of the queue and over a full pool; one whose run holds none waits", async () => {
+    const f = fixture();
+    f.config = parseConfig('[projects.web]\nverify = ["true"]\nlight_verify = ["true"]\n[capacity]\nvalidation = 1\n', tempDir());
+    const light = verifyPolicyId(lightVerifyConfig(verifyConfig(f.config, "web")!)!);
+    tx(f.db, () => grantJobLease(f.db, { kind: "verify", id: "v99", taskId: null }, "validation", { validation: 1 }, Date.now()));
+    for (const [run, task] of [["r1", "t1"], ["r2", "t2"]]) {
+      f.db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', 'ship', 'local-only', 0, 'fix', 0)").run(task!);
+      f.db.query(
+        `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+         VALUES (?1, ?2, 'claude', '1', 'running', 'busy', 'fix', 'ship', ?3, 'b', 'abc', 'h', 1, 1)`,
+      ).run(run!, task!, f.repo);
+    }
+    f.db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('validation', 'r1', 'ship', 1)").run();
+    const pr = f.request(1);
+    const lone = f.request(2, { pr_url: "local:t2", pr_number: null, head_ref: null, worktree: f.repo, task_id: "t2", policy_id: light, source: "auto" });
+    const own = f.request(3, { pr_url: "local:t1", pr_number: null, head_ref: null, worktree: f.repo, task_id: "t1", policy_id: light, source: "auto" });
+    expect(await drainVerifyQueue(f.deps)).toBe(1);
+    expect(getRequest(f.db, own.id)!.state).toBe("started");
+    expect(getRequest(f.db, pr.id)!.state).toBe("queued");
+    expect(getRequest(f.db, lone.id)!.state).toBe("queued");
+    const v = getRequest(f.db, own.id)!.verification_id!;
+    await settled(f.db, [v]);
+    expect(getVerification(f.db, v)).toMatchObject({ state: "passed", policy_id: light });
+  }, 20_000);
 
   test("a request whose PR closed, whose head moved, or whose project lost its verify steps is cancelled; a GitHub outage leaves it queued", async () => {
     const f = fixture();

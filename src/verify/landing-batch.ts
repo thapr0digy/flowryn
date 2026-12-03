@@ -26,7 +26,7 @@ import { batchFlake, FLAKE_FAILED_KIND, FLAKE_PASSES, FLAKE_REFUSED_KIND, FLAKE_
 import type { LandingRow, LandingState } from "./landing-queue.ts";
 import { mergeInStore } from "./object-merge.ts";
 import { verifyPolicyId } from "./policy.ts";
-import { autoVerifyPath, cancelRequest, checkAtHead, findQueued, getRequest, insertRequest } from "./queue.ts";
+import { autoVerifyPath, cancelRequest, checkAtHead, findQueued, getRequest, insertRequest, queueLightCheck } from "./queue.ts";
 import { cleanTail, queueAutoRerun, recordEscalation, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload, verifyVerdict } from "./route.ts";
 import { finishedAtHead, getVerification, interruptedByStop, runningVerifications, type Verification, type VerifyStep } from "./store.ts";
 
@@ -756,11 +756,13 @@ export class LandingBatches {
         else tx(db, () => this.judgeLight(row, at.ended, light));
         continue;
       }
-      tx(db, () => {
-        const now = this.deps.now();
-        insertRequest(db, { project_id: row.project_id, pr_url: row.ref, task_id: row.task_id, head_sha: row.head_sha, policy_id: light, pr_number: null, head_ref: null, worktree: null, source: "auto", path: autoVerifyPath(db, row.project_id), now });
-        appendEvent(db, { source: "daemon", kind: "landing.light_queued", runId: row.run_id, taskId: row.task_id, payload: { landing: row.id, head: row.head_sha, policy: light }, ts: now });
-      });
+      tx(db, () =>
+        queueLightCheck(
+          db,
+          { project_id: row.project_id, ref: row.ref, task_id: row.task_id, run_id: row.run_id, head: row.head_sha, policy: light, worktree: null, event: { source: "daemon", kind: "landing.light_queued", payload: { landing: row.id } } },
+          this.deps.now(),
+        ),
+      );
       queued = true;
     }
     // Each entry's pr_ready line says where its light check stands; a write only where it changed.

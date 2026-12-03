@@ -90,7 +90,7 @@ export function resumeSteps(from: Verification, steps: readonly VerifyStep[]): V
 
 /**
  * Take the request's slot and insert its running verification. Call inside a transaction; throws OverCapacity when the pool is
- * full, unless `overCap`: a check that runs in the validation slot its own run's stage already holds (src/verify/pre-deliver.ts).
+ * full, unless `overCap`: a check that runs in the validation slot its own run's stage already holds (inOwnSlot).
  */
 export function admitRequest(db: Db, request: VerifyRequest, config: VerifyConfig, caps: Record<string, number>, root: string, projectPath: string, now: number, overCap = false): Verification {
   const policy = verifyPolicyId(config);
@@ -126,11 +126,14 @@ export function planOf(request: VerifyRequest, config: VerifyConfig, base: strin
   return { prNumber: request.pr_number, headRef: request.head_ref, binary: config.binary, timeoutMs: config.timeout_ms, stepTimeoutMs: config.step_timeout_ms, path: request.path, base, review: config.review };
 }
 
-/** Why the queue's first request cannot start now, or null when it may (the host check aside: it is read when a start is tried). */
-export function queueHold(db: Db, caps: Record<string, number>, now: number): string | null {
+/**
+ * Why the queue's first request cannot start now, or null when it may (the host check aside: it is read when a start is tried).
+ * `overCap`: the request runs in a slot its run already holds (inOwnSlot), so a full pool does not hold it.
+ */
+export function queueHold(db: Db, caps: Record<string, number>, now: number, overCap = false): string | null {
   const restart = restartHoldingVerifies(db, now);
   if (restart) return `a daemon restart asked for ${Math.max(0, Math.round((now - restart.since) / 60_000))} min ago waits for the running verifies first`;
-  if (fullPools(db, caps, [VERIFY_POOL]).length > 0) return `the ${VERIFY_POOL} pool is full (${liveCounts(db)[VERIFY_POOL] ?? 0}/${caps[VERIFY_POOL] ?? 0}: ${poolHolders(db, VERIFY_POOL) || "nothing listed"})`;
+  if (!overCap && fullPools(db, caps, [VERIFY_POOL]).length > 0) return `the ${VERIFY_POOL} pool is full (${liveCounts(db)[VERIFY_POOL] ?? 0}/${caps[VERIFY_POOL] ?? 0}: ${poolHolders(db, VERIFY_POOL) || "nothing listed"})`;
   return null;
 }
 
@@ -262,6 +265,9 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
     return { wait: `the [projects.${request.project_id}] config is invalid: ${(error as Error).message}`, own: { reason: "config_invalid", ref: null } };
   }
   if (!config) return { cancel: `project ${request.project_id} has no verify steps now` };
+  // A light check (light_verify): a batch entry's delivered head alone, or a ship's head before `deliver`.
+  const lightConfig = lightVerifyConfig(config);
+  const light = lightConfig && request.policy_id === verifyPolicyId(lightConfig) ? lightConfig : null;
   if (request.pr_number === null && request.worktree === null) {
     // A landing batch's head (src/verify/landing-batch.ts): in the object store, wanted while its batch is live at that head.
     if (request.pr_url.startsWith(BATCH_REF_PREFIX)) {
@@ -273,9 +279,8 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
       if (!liveBaselineAt(deps.db, request.pr_url, request.head_sha)) return { cancel: `no lone landing batch waits on main ${request.head_sha.slice(0, 8)} for ${request.pr_url.slice(BASE_REF_PREFIX.length)}` };
       return { start: config, projectPath, base: null };
     }
-    // A batch project's light check: the entry's delivered head alone, with light_verify, while the entry waits at it.
-    const light = lightVerifyConfig(config);
-    if (light && request.policy_id === verifyPolicyId(light)) {
+    // A batch project's light check: the entry's delivered head alone, while the entry waits at it.
+    if (light) {
       const waits = deps.db.query("SELECT 1 FROM landing_queue WHERE ref = ?1 AND head_sha = ?2 AND state = 'waiting'").get(request.pr_url, request.head_sha);
       if (!waits) return { cancel: `no landing entry waits at ${request.head_sha.slice(0, 8)} for its light check now` };
       return { start: light, projectPath, base: null };
@@ -291,8 +296,7 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
     const sha = head.stdout.trim();
     if (sha !== request.head_sha) return { cancel: headMovedCancel("head", request.head_sha, sha) };
     // A light check before `deliver` (src/verify/pre-deliver.ts): the worker's head, while its worktree is still there.
-    const light = lightVerifyConfig(config);
-    return { start: light && request.policy_id === verifyPolicyId(light) ? light : config, projectPath, base: null };
+    return { start: light ?? config, projectPath, base: null };
   }
   const ref = parsePrUrl(request.pr_url, deps.webUrl());
   if (!ref) return { cancel: `${request.pr_url} is not a pull request URL` };
@@ -328,14 +332,30 @@ export function launchVerification(deps: VerifyDeps, v: Verification, plan: Veri
   void runVerification(deps, v, plan, env).catch((error: unknown) => deps.log(`verify ${v.id}: ${(error as Error).message}`));
 }
 
-/** Today's verify policy for a project, or null when it has none or its config is invalid (the start's re-check reports which). */
-function todaysPolicy(config: FlowrynConfig, projectId: string): string | null {
+/** Today's verify (or light check) policy for a project, or null when it has none or its config is invalid (the start's re-check reports which). */
+function todaysPolicy(config: FlowrynConfig, projectId: string, which: "verify" | "light" = "verify"): string | null {
   try {
     const verify = verifyConfig(config, projectId);
-    return verify ? verifyPolicyId(verify) : null;
+    const steps = verify && which === "light" ? lightVerifyConfig(verify) : verify;
+    return steps ? verifyPolicyId(steps) : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether the request is a ship's light check before `deliver` (src/verify/pre-deliver.ts) whose run's stage holds a
+ * validation slot. It starts in that slot, ahead of the queue and over the pool's cap: the check is that stage's
+ * validation, and two delivering ships waiting on the slots the other holds would never start.
+ */
+function inOwnSlot(db: Db, config: FlowrynConfig, request: VerifyRequest): boolean {
+  if (request.pr_number !== null || request.worktree === null || request.task_id === null) return false;
+  if (request.policy_id !== todaysPolicy(config, request.project_id, "light")) return false;
+  return (
+    db
+      .query("SELECT 1 FROM pool_leases l JOIN runs r ON r.id = l.run_id WHERE r.task_id = ?1 AND r.worktree_path = ?2 AND l.pool = ?3 AND l.released_at IS NULL LIMIT 1")
+      .get(request.task_id, request.worktree, VERIFY_POOL) !== null
+  );
 }
 
 /** Mark a queued request started on a running verification of its PR and head under the policy; it takes no slot. Call inside a transaction. */
@@ -366,11 +386,15 @@ export async function drainVerifyQueue(deps: QueueDeps): Promise<number> {
   // Requests that must wait on their own PR (GitHub lagging, unreadable, a bad project config): the ones behind go first.
   const waiting = new Set<string>();
   for (;;) {
-    const first = queuedRequests(db).find((r) => !waiting.has(r.id));
+    const queued = queuedRequests(db).filter((r) => !waiting.has(r.id));
+    // A light check in its run's own validation slot goes first, over the pool's cap (inOwnSlot).
+    const own = queued.find((r) => inOwnSlot(db, deps.config(), r));
+    const first = own ?? queued[0];
     if (!first) return started;
+    const overCap = own !== undefined;
     if (tx(db, () => followRunning(db, first.id, todaysPolicy(deps.config(), first.project_id), deps.now()))) continue;
     const caps = capacityConfig(deps.config()).pools;
-    if (queueHold(db, caps, deps.now())) return started;
+    if (queueHold(db, caps, deps.now(), overCap)) return started;
     if (!(await deps.host()).ok) return started;
     const wanted = await stillWanted(deps, first);
     if ("wait" in wanted) {
@@ -391,8 +415,8 @@ export async function drainVerifyQueue(deps: QueueDeps): Promise<number> {
         if (followRunning(db, first.id, verifyPolicyId(wanted.start), deps.now())) return null;
         const fresh = getRequest(db, first.id);
         if (fresh?.state !== "queued") return null;
-        if (queueHold(db, caps, deps.now())) return null;
-        return admitRequest(db, fresh, wanted.start, caps, deps.root, wanted.projectPath, deps.now());
+        if (queueHold(db, caps, deps.now(), overCap)) return null;
+        return admitRequest(db, fresh, wanted.start, caps, deps.root, wanted.projectPath, deps.now(), overCap);
       });
     } catch (error) {
       if (error instanceof OverCapacity) return started;

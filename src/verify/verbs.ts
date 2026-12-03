@@ -39,7 +39,7 @@ export function verifyRoot(ctx: Pick<HandlerCtx, "config">): string {
 
 export { VERIFY_POOL };
 
-export function verifyDeps(ctx: HandlerCtx): VerifyDeps {
+function verifyDeps(ctx: HandlerCtx): VerifyDeps {
   return { db: ctx.db, git: ctx.delivery.git, now: ctx.now, log: ctx.log, root: verifyRoot(ctx), released: () => ctx.sched.kick(), config: ctx.config, build: verifyBuild(ctx.info()) };
 }
 

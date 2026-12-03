@@ -11,7 +11,6 @@ import { lightVerifyConfig, verifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { requireLightCheck, type PreDeliverDeps } from "../../src/verify/pre-deliver.ts";
 import { cancelRequest, getRequest, queuedRequests } from "../../src/verify/queue.ts";
-import type { VerifyDeps } from "../../src/verify/runner.ts";
 import { finishVerification, insertVerification, type VerifyStep } from "../../src/verify/store.ts";
 
 /**
@@ -52,7 +51,6 @@ function deps(over: Partial<PreDeliverDeps> = {}): PreDeliverDeps {
     config: () => config,
     git: async () => ({ code: 0, stdout: `${HEAD}\n`, stderr: "" }),
     now,
-    verify: { root: join(dir, "verify") } as VerifyDeps,
     kick: () => kicks++,
     sleep: async () => {},
     waitMs: 0,

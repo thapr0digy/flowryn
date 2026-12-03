@@ -31,7 +31,6 @@ import type { GitRunner } from "../policy/landed.ts";
 import { landingBatched, verifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { requireLightCheck, type PreDeliverDeps } from "../verify/pre-deliver.ts";
-import { verifyDeps } from "../verify/verbs.ts";
 import { getRunWithPolicy, holdReason, isTerminal, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
 import { ackSteer, getMessage, unackedSteers } from "./steers.ts";
 import { deliveryHandoff, deliveryStages, pipelineNeedsLastStage, recordStageDelivered, requireLastStageStarted, smallChangeSkips, startPooledStages, type SmallChangeSkips } from "./stages.ts";
@@ -493,7 +492,7 @@ async function carryOf(ctx: HandlerCtx, git: GitRunner, run: RunWithPolicy, base
 }
 
 function preDeliverDeps(ctx: HandlerCtx): PreDeliverDeps {
-  return { db: ctx.db, config: ctx.config, git: ctx.delivery.git, now: ctx.now, verify: verifyDeps(ctx), kick: () => ctx.sched.kick() };
+  return { db: ctx.db, config: ctx.config, git: ctx.delivery.git, now: ctx.now, kick: () => ctx.sched.kick() };
 }
 
 /** The head being delivered is the one whose light check passed: a PR pushed from elsewhere, or a commit made meanwhile, is refused. */
