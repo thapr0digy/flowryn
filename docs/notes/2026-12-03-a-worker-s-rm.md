@@ -10,7 +10,7 @@ The user asked (2026-12-03) that a PR for a ticket carries the ticket in its tit
 `ticketKeys` in src/lifecycle/ticket.ts reads the task as dispatched (its title and brief, from the `run.dispatched` event).
 
 - A key is `[A-Z][A-Z0-9]+-[0-9]+` standing alone: no letter, digit, `_` or `-` on either side. `XSEC-1x` and `SEC-1-2` are not keys.
-- Every key in the **title** counts.
+- In the **title**, a key counts written bracketed (`[SEC-227] Fix`, `Fix [SEC-227]`) or as the title's first word (`SEC-227: Fix`). A bare key later in the title does not, so `Add X86-64 release builds` names no ticket.
 - In the **brief**, a key counts only where it is clearly a ticket reference: on a line labelled `Ticket:`, `Tickets:` or `Jira:` (a list marker and bold are fine, e.g. `- **Jira:** SEC-301`), written bracketed (`[SEC-301]`), or in a Jira link (`.../browse/SEC-301`). A bare key in prose does not count, because a false ticket blocks delivery.
 - Text in inline code or a fenced block never counts: it is an example.
 - Prefixes in `NOT_TICKETS` (CVE, CWE, GHSA, RFC, ISO, UTF, SHA, MD, AES, RSA, TLS, SSL, HTTP, IPV, ECMA, PEP, WCAG, GPT, PR, COVID) never count, so "UTF-8" or "SHA-256" is no ticket.
@@ -48,5 +48,5 @@ If a false key ever blocks a delivery, add its prefix to `NOT_TICKETS`.
 
 ## Tests
 
-- test/unit/ticket.test.ts: key in title, key only in brief (ticket line, bold label, Jira link, brackets), no key, key already prefixed, several keys; standards, prose, code and this task's own brief find none; the title check and the suggested title; the acli site (current profile, sole profile, missing, bad YAML, not a hostname); delivery lines with and without a ticket, identical to before without one.
+- test/unit/ticket.test.ts: key in the title (bracketed or first word), key only in brief (ticket line, bold label, Jira link, brackets), no key, key already prefixed, several keys; standards, a bare or key-shaped word mid-title (`Add X86-64 release builds`), prose, code and this task's own brief find none; the title check and the suggested title; the acli site (current profile, sole profile, missing, bad YAML, not a hostname); delivery lines with and without a ticket, identical to before without one.
 - test/integration/delivery.test.ts: a `[SEC-227]` task's PR titled without the key is refused with the exact edit and no divergence, then accepted once the title is fixed.

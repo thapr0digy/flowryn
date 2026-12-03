@@ -16,8 +16,6 @@ export interface Ticket {
   key: string;
   /** The other keys the task names, for the PR body. */
   also: string[];
-  /** Where the first key came from. */
-  from: "title" | "brief";
   /** The ticket's Jira page, when the Jira site is known; else null (name the key only). */
   url: string | null;
 }
@@ -52,22 +50,34 @@ function keysIn(line: string): { key: string; at: number }[] {
   return [...line.matchAll(KEY)].filter((m) => !NOT_TICKETS.includes(m[1]!)).map((m) => ({ key: m[0], at: m.index }));
 }
 
+function bracketed(line: string, key: string, at: number): boolean {
+  return line[at - 1] === "[" && line[at + key.length] === "]";
+}
+
+/** A title key counts written bracketed or as the title's first word ("SEC-227: Fix"); a bare key later in the title does not ("Add X86-64 builds"). */
+function titleKeys(title: string): string[] {
+  return proseLines(title).flatMap((line, i) =>
+    keysIn(line)
+      .filter(({ key, at }) => bracketed(line, key, at) || (i === 0 && line.slice(0, at).trim() === "" && title.trimStart().startsWith(key)))
+      .map(({ key }) => key),
+  );
+}
+
 /** A brief key counts on a ticket line, written bracketed, or in a Jira browse link; a bare key in prose does not. */
 function briefKeys(brief: string): string[] {
   return proseLines(brief).flatMap((line) => {
     const labelled = TICKET_LINE.test(line);
     return keysIn(line)
-      .filter(({ key, at }) => labelled || (line[at - 1] === "[" && line[at + key.length] === "]") || line.slice(0, at).endsWith("/browse/"))
+      .filter(({ key, at }) => labelled || bracketed(line, key, at) || line.slice(0, at).endsWith("/browse/"))
       .map(({ key }) => key);
   });
 }
 
-/** The ticket keys a task names: every key in its title, then the brief's ticket references; the first is the ticket. */
+/** The ticket keys a task names: its title's ticket references, then the brief's; the first is the ticket. */
 export function ticketKeys(title: string, brief: string): Omit<Ticket, "url"> | null {
-  const fromTitle = proseLines(title).flatMap((line) => keysIn(line).map(({ key }) => key));
-  const keys = [...new Set([...fromTitle, ...briefKeys(brief)])];
+  const keys = [...new Set([...titleKeys(title), ...briefKeys(brief)])];
   if (keys.length === 0) return null;
-  return { key: keys[0]!, also: keys.slice(1), from: fromTitle.length > 0 ? "title" : "brief" };
+  return { key: keys[0]!, also: keys.slice(1) };
 }
 
 /**

@@ -9,13 +9,15 @@ import { jiraSite, ticketKeys, ticketTitle, ticketTitleProblem, type Ticket } fr
 
 describe("ticketKeys", () => {
   test.each([
-    ["key in title", "[SEC-227] An admin can overwrite box binaries", "Fix the link.", { key: "SEC-227", also: [], from: "title" }],
-    ["key only in brief, on a ticket line", "Stop webhook replay", "## Intent\nTicket: SEC-301\nDedupe deliveries.", { key: "SEC-301", also: [], from: "brief" }],
-    ["key only in brief, bold list label", "Stop webhook replay", "- **Jira:** SEC-301", { key: "SEC-301", also: [], from: "brief" }],
-    ["key only in brief, a Jira link", "Stop webhook replay", "See https://acme.atlassian.net/browse/SEC-301 for the report.", { key: "SEC-301", also: [], from: "brief" }],
-    ["key only in brief, bracketed", "Stop webhook replay", "Filed as [SEC-301] yesterday.", { key: "SEC-301", also: [], from: "brief" }],
-    ["key already prefixed and named again in the brief", "[SEC-227] Fix it", "Ticket: SEC-227", { key: "SEC-227", also: [], from: "title" }],
-    ["several keys: title first, the rest in order", "SEC-1 and the rest", "Tickets: SEC-2, SEC-3\n[SEC-2]", { key: "SEC-1", also: ["SEC-2", "SEC-3"], from: "title" }],
+    ["key in title", "[SEC-227] An admin can overwrite box binaries", "Fix the link.", { key: "SEC-227", also: [] }],
+    ["key only in brief, on a ticket line", "Stop webhook replay", "## Intent\nTicket: SEC-301\nDedupe deliveries.", { key: "SEC-301", also: [] }],
+    ["key only in brief, bold list label", "Stop webhook replay", "- **Jira:** SEC-301", { key: "SEC-301", also: [] }],
+    ["key only in brief, a Jira link", "Stop webhook replay", "See https://acme.atlassian.net/browse/SEC-301 for the report.", { key: "SEC-301", also: [] }],
+    ["key only in brief, bracketed", "Stop webhook replay", "Filed as [SEC-301] yesterday.", { key: "SEC-301", also: [] }],
+    ["key already prefixed and named again in the brief", "[SEC-227] Fix it", "Ticket: SEC-227", { key: "SEC-227", also: [] }],
+    ["key as the title's first word", "SEC-227: Fix the link", "", { key: "SEC-227", also: [] }],
+    ["key bracketed later in the title", "Fix the link [SEC-227]", "", { key: "SEC-227", also: [] }],
+    ["several keys: title first, the rest in order", "SEC-1 and the rest", "Tickets: SEC-2, SEC-3\n[SEC-2]", { key: "SEC-1", also: ["SEC-2", "SEC-3"] }],
   ])("%s", (_name, title, brief, expected) => {
     expect(ticketKeys(title, brief)).toEqual(expected as Omit<Ticket, "url">);
   });
@@ -28,6 +30,9 @@ describe("ticketKeys", () => {
     ["a key in a fenced block", "Fix the login loop", "```\nTicket: SEC-9\n[SEC-9]\n```"],
     ["this task's own brief (it quotes its example in code)", "A worker's PR title starts with its Jira ticket key", "Jira links a PR whose title holds the issue key (e.g. `[SEC-227] ...`).\npattern like `[A-Z][A-Z0-9]+-\\d+`"],
     ["a longer word is not a key", "Fix XSEC-1x and SEC-1-2", ""],
+    ["a key-shaped word mid-title", "Add X86-64 release builds", ""],
+    ["a bare key mid-title", "Fix SEC-9 later", ""],
+    ["a key after inline code at the title's start", "`x` SEC-9 fix", ""],
   ])("%s: none", (_name, title, brief) => {
     expect(ticketKeys(title, brief)).toBeNull();
   });
@@ -89,7 +94,7 @@ describe("jiraSite", () => {
 });
 
 describe("the delivery lines name the PR title", () => {
-  const ticket: Ticket = { key: "SEC-227", also: [], from: "title", url: "https://acme.atlassian.net/browse/SEC-227" };
+  const ticket: Ticket = { key: "SEC-227", also: [], url: "https://acme.atlassian.net/browse/SEC-227" };
   const base: ContractDelivery = { kind: "ship", mode: "direct-PR", defaultBranch: "main", harness: "claude" };
 
   test("direct-PR: the title prefix and the ticket link", () => {
