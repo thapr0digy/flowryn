@@ -19,7 +19,9 @@ import { runBounded } from "../runtime/bounded.ts";
  * memory free level (`sysctl kern.memorystatus_level`, what `memory_pressure`
  * prints), the rate macOS swaps out (vm_stat's Swapouts counter between two
  * readings) and a CPU-starved Docker VM (`colima ssh -- cat
- * /proc/pressure/cpu`, "some" avg60). Swap used (`sysctl vm.swapusage`) is
+ * /proc/pressure/cpu`, "some" avg60). Swap-out holds only after two windows
+ * in a row over its line, and only heavy grants (verdictFor, GrantWeight).
+ * Swap used (`sysctl vm.swapusage`) is
  * shown but never held on: macOS keeps swapped pages long after the pressure
  * that wrote them, so it reads high on a healthy host. Every limit is
  * fixed and releases only once the reading is back past a second level, so a reading at the
@@ -34,6 +36,8 @@ import { runBounded } from "../runtime/bounded.ts";
  */
 
 export type HostHold = "memory" | "load" | "mem_free" | "swap_out" | "vm_cpu" | "probe";
+/** The holds `pressure` adds, in the order judgeHost checks them; fixed limits, so no config key names them. */
+export const PRESSURE_HOLDS = ["mem_free", "swap_out", "vm_cpu"] as const satisfies readonly HostHold[];
 
 /** Host swap: the swap-out rate macOS writes now (held on) and the swap in use (shown only). */
 export interface SwapReading {
@@ -44,6 +48,8 @@ export interface SwapReading {
   out_mb_s: number | null;
   /** `sysctl vm.swapusage` used, in GB; null when not read. */
   used_gb: number | null;
+  /** Consecutive measured windows over SWAP_OUT_HOLD_MB_S, this one included; 0 when this one is not over or was not measured. */
+  over_windows: number;
 }
 
 /** The Docker VM's CPU pressure ("some" avg60, percent), when it was read and, with no value, why. */
@@ -89,6 +95,8 @@ export interface HostVerdict {
   reason: string;
   /** What holds new starts; the next check reads it for the release levels. */
   holds: HostHold[];
+  /** Each hold's own problem, the parts of `reason` (judgeHost's); absent on a verdict not judged from a sample (a failed probe, a stand-in). */
+  problems?: Partial<Record<HostHold, string>>;
   /** Why Docker work (a verify, a docker_env grant) waits while other work may start; null or absent when it may start. */
   docker_hold?: string | null;
 }
@@ -108,6 +116,9 @@ export function dockerWorkWait(host: Pick<HostVerdict, "ok" | "reason" | "docker
 export function dockerHoldFor(host: Pick<HostVerdict, "docker_hold"> | null, needs: readonly string[]): string | null {
   return host?.docker_hold && needs.includes(DOCKER_POOL) ? host.docker_hold : null;
 }
+
+/** What a grant waits on: a verdict, or the host state the scheduler recorded from one. */
+export type Held = Pick<HostVerdict, "reason" | "problems"> & { holds?: readonly HostHold[] };
 
 /** System-wide memory free under this percentage holds new starts (a healthy fleet reads 40-45%)... */
 export const MEM_FREE_HOLD_PCT = 20;
@@ -131,6 +142,15 @@ export const SWAP_OUT_HOLD_MB_S = 5;
 export const SWAP_OUT_RELEASE_MB_S = 1;
 /** The swap-out rate is measured over at least this long, so a burst of a few seconds does not hold. */
 export const SWAP_WINDOW_MS = 30_000;
+/** Swap-out starts to hold only once this many consecutive windows read over SWAP_OUT_HOLD_MB_S: one window over is a burst. */
+export const SWAP_HOLD_WINDOWS = 2;
+
+/**
+ * What a grant weighs on the host. A light one starts nothing that loads it (the ship stage of a direct-PR or
+ * local-only run whose worker carries on: it pushes and opens a PR); a heavy one does (a verify, a build or QA
+ * stage, a no-mistakes pipeline, a worker launch). A light grant does not wait on swap-out; every other hold applies.
+ */
+export type GrantWeight = "light" | "heavy";
 
 const READ_TIMEOUT_MS = 5_000;
 const GB = 1024 ** 3;
@@ -170,7 +190,12 @@ export function swapReading(outBytes: number | null, usedGb: number | null, prev
   if (previous && now - previous.at < SWAP_WINDOW_MS) return previous;
   const base = previous && now - previous.at <= 4 * SWAP_WINDOW_MS ? previous.out_bytes : null;
   const out_mb_s = outBytes !== null && base !== null && outBytes >= base ? (outBytes - base) / MB / ((now - previous!.at) / 1000) : null;
-  return { out_bytes: outBytes, at: now, out_mb_s, used_gb: usedGb };
+  return { out_bytes: outBytes, at: now, out_mb_s, used_gb: usedGb, over_windows: windowsOver(out_mb_s, previous) };
+}
+
+/** The run of windows over SWAP_OUT_HOLD_MB_S that a window reading `outMbS` after `previous` makes. */
+function windowsOver(outMbS: number | null, previous: SwapReading | null): number {
+  return outMbS !== null && outMbS > SWAP_OUT_HOLD_MB_S ? (previous?.over_windows ?? 0) + 1 : 0;
 }
 
 /** `sysctl -n kern.memorystatus_level`: the system-wide memory free percentage, 0 to 100. */
@@ -249,7 +274,8 @@ function optionalNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-async function sampleProbe(probe: string, pressure: boolean, now: number): Promise<HostSample> {
+/** A probe's sample; each probe read is one swap window, counted on from `previousSwap`. */
+async function sampleProbe(probe: string, pressure: boolean, now: number, previousSwap: SwapReading | null): Promise<HostSample> {
   const { out } = await read([probe], "host probe");
   if (out === null) throw new Error(`the host probe ${probe} failed`);
   let parsed: Record<string, unknown>;
@@ -269,7 +295,7 @@ async function sampleProbe(probe: string, pressure: boolean, now: number): Promi
     load_per_core: parsed.load_per_core,
     source: "probe",
     mem_free_pct: pressure ? memFree : null,
-    swap: pressure && (swapOut !== null || swapUsed !== null) ? { out_bytes: null, at: now, out_mb_s: swapOut, used_gb: swapUsed } : null,
+    swap: pressure && (swapOut !== null || swapUsed !== null) ? { out_bytes: null, at: now, out_mb_s: swapOut, used_gb: swapUsed, over_windows: windowsOver(swapOut, previousSwap) } : null,
     vm_cpu: pressure && some !== null ? { some_avg60: some, at: now, note: null } : null,
     vm_disk: pressure && diskFree !== null ? { free_gb: diskFree, at: now, note: null } : null,
     notes: [],
@@ -284,7 +310,7 @@ async function readSwapUsed(): Promise<number | null> {
 /** One sample of the host: the configured probe command, else vm_stat, the load average and (with pressure on) the memory free level, swap and the Docker VM's CPU and disk. */
 export async function sampleHost(cfg: Pick<HostCheckConfig, "probe" | "pressure">, options: SampleOptions = {}): Promise<HostSample> {
   const now = options.now ?? Date.now();
-  if (cfg.probe) return sampleProbe(cfg.probe, cfg.pressure, now);
+  if (cfg.probe) return sampleProbe(cfg.probe, cfg.pressure, now, options.previous?.swap ?? null);
   const cores = Math.max(1, availableParallelism());
   const load = loadavg()[0]! / cores;
   const colima = cfg.pressure && options.colima === undefined ? Bun.which("colima") : (options.colima ?? null);
@@ -319,11 +345,11 @@ function pastLimit(value: number, held: boolean, side: "over" | "under", hold: n
 /** The verdict on `sample`; `previous` (the last verdict) sets the release levels for the memory free level, the swap-out rate and VM CPU pressure. */
 export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: HostVerdict | null = null): HostVerdict {
   const held = new Set(previous?.holds ?? []);
-  const problems: string[] = [];
   const holds: HostHold[] = [];
+  const problems: Partial<Record<HostHold, string>> = {};
   const hold = (what: HostHold, problem: string) => {
     holds.push(what);
-    problems.push(problem);
+    problems[what] = problem;
   };
   if (sample.free_mem_gb < cfg.min_free_mem_gb) hold("memory", `${sample.free_mem_gb.toFixed(1)} GB available, under ${cfg.min_free_mem_gb} GB`);
   if (sample.load_per_core > cfg.max_load_per_core) hold("load", `load ${sample.load_per_core.toFixed(2)} per core, over ${cfg.max_load_per_core}`);
@@ -331,10 +357,11 @@ export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: Ho
     const limit = pastLimit(sample.mem_free_pct, held.has("mem_free"), "under", MEM_FREE_HOLD_PCT, MEM_FREE_RELEASE_PCT);
     if (limit.holds) hold("mem_free", `system-wide memory free ${sample.mem_free_pct}%, ${limit.tail}`);
   }
-  const swapOut = sample.swap?.out_mb_s;
-  if (cfg.pressure && swapOut != null) {
-    const limit = pastLimit(swapOut, held.has("swap_out"), "over", SWAP_OUT_HOLD_MB_S, SWAP_OUT_RELEASE_MB_S, " MB/s");
-    if (limit.holds) hold("swap_out", `swapping out ${swapOut.toFixed(1)} MB/s, ${limit.tail}`);
+  const swap = sample.swap;
+  if (cfg.pressure && swap?.out_mb_s != null) {
+    const wasHeld = held.has("swap_out");
+    const limit = pastLimit(swap.out_mb_s, wasHeld, "over", SWAP_OUT_HOLD_MB_S, SWAP_OUT_RELEASE_MB_S, " MB/s");
+    if (limit.holds && (wasHeld || swap.over_windows >= SWAP_HOLD_WINDOWS)) hold("swap_out", `swapping out ${swap.out_mb_s.toFixed(1)} MB/s, ${limit.tail}`);
   }
   const some = sample.vm_cpu?.some_avg60;
   if (cfg.pressure && some != null) {
@@ -342,7 +369,7 @@ export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: Ho
     if (limit.holds) hold("vm_cpu", `Docker VM CPU pressure ${some.toFixed(1)}% (some avg60), ${limit.tail}`);
   }
   const docker_hold = cfg.pressure ? dockerDiskHold(sample, !!previous?.docker_hold) : null;
-  return { ok: problems.length === 0, sample, reason: problems.length === 0 ? "ok" : problems.join("; "), holds, docker_hold };
+  return { ok: holds.length === 0, sample, reason: holds.length === 0 ? "ok" : holds.map((what) => problems[what]).join("; "), holds, problems, docker_hold };
 }
 
 /** Why Docker work waits on the VM's disk, or null: under DOCKER_DISK_HOLD_GB free, and while `held`, not yet over DOCKER_DISK_RELEASE_GB. */
@@ -353,10 +380,35 @@ function dockerDiskHold(sample: HostSample, held: boolean): string | null {
   return limit.holds ? `Docker VM disk ${free.toFixed(1)} GB free, ${limit.tail}; ${DOCKER_DISK_FREE_HINT}` : null;
 }
 
+/** One hold's own problem: judgeHost's wording, or its id in a state recorded before problems were kept. */
+export function problemOf(held: Held, what: HostHold): string {
+  return held.problems?.[what] ?? what;
+}
+
+/** The holds a grant of `weight` waits on: a light grant does not wait on swap-out. */
+export function holdsFor(held: Held, weight: GrantWeight): HostHold[] {
+  const all = held.holds ?? [];
+  return weight === "light" ? all.filter((what) => what !== "swap_out") : [...all];
+}
+
+/** Why a grant of `weight` waits on `held`: its whole reason, or for a light grant the problems of the holds it waits on. */
+export function reasonFor(held: Held, weight: GrantWeight): string {
+  const holds = holdsFor(held, weight);
+  if (holds.length === (held.holds ?? []).length) return held.reason;
+  return holds.length === 0 ? "ok" : holds.map((what) => problemOf(held, what)).join("; ");
+}
+
+/** The verdict as a grant of `weight` sees it: a light grant does not wait on swap-out. */
+export function verdictFor(verdict: HostVerdict, weight: GrantWeight): HostVerdict {
+  const holds = holdsFor(verdict, weight);
+  if (holds.length === (verdict.holds ?? []).length) return verdict;
+  return { ...verdict, ok: holds.length === 0, reason: reasonFor(verdict, weight), holds };
+}
+
 /** What the host check needs, for `flowryn capacity`, doctor and the wait reasons. */
 export function hostNeeds(cfg: HostCheckConfig): string {
   const base = `${cfg.min_free_mem_gb} GB free, load per core under ${cfg.max_load_per_core}`;
-  return cfg.pressure ? `${base}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%, swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s, Docker VM CPU pressure under ${VM_CPU_HOLD_PCT}%` : base;
+  return cfg.pressure ? `${base}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%, swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s (heavy starts), Docker VM CPU pressure under ${VM_CPU_HOLD_PCT}%` : base;
 }
 
 /** What `sample` read, for `flowryn capacity` and doctor: every reading it has, in the order the check judges them. */

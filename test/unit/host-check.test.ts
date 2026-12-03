@@ -14,15 +14,20 @@ import {
   parsePressureSome,
   parseSwapouts,
   parseSwapUsed,
+  reasonFor,
   sampleHost,
+  SWAP_HOLD_WINDOWS,
+  SWAP_OUT_HOLD_MB_S,
   SWAP_WINDOW_MS,
   swapReading,
+  verdictFor,
   VM_READ_MS,
   vmCpuReading,
   vmDiskReading,
   type HostSample,
   type HostVerdict,
 } from "../../src/sched/host.ts";
+import { grantWeight, type StagePos } from "../../src/lifecycle/stages.ts";
 
 // The memory free level, the swap-out rate and Docker VM CPU pressure in the host check
 // (docs/notes/2026-11-25-host-capacity-check-gs.md), and the Docker VM disk hold (docs/notes/2026-12-02-verify-and-qa-ve.md).
@@ -45,7 +50,9 @@ function sample(over: Partial<HostSample> = {}): HostSample {
 }
 
 const memFree = (mem_free_pct: number) => sample({ mem_free_pct });
-const swapOut = (out_mb_s: number | null, used_gb: number | null = 15) => sample({ swap: { out_bytes: null, at: 0, out_mb_s, used_gb } });
+/** A swap reading; one over the hold line has been over for SWAP_HOLD_WINDOWS windows unless `over_windows` says otherwise. */
+const swapOut = (out_mb_s: number | null, used_gb: number | null = 15, over_windows = out_mb_s !== null && out_mb_s > SWAP_OUT_HOLD_MB_S ? SWAP_HOLD_WINDOWS : 0) =>
+  sample({ swap: { out_bytes: null, at: 0, out_mb_s, used_gb, over_windows } });
 const vm = (some_avg60: number | null, note: string | null = null) => sample({ vm_cpu: { some_avg60, at: 0, note } });
 const disk = (free_gb: number | null, note: string | null = null) => sample({ vm_disk: { free_gb, at: 0, note } });
 
@@ -100,10 +107,10 @@ describe("swap", () => {
 
   test("the rate is measured between readings at least SWAP_WINDOW_MS apart; the first has none, and a counter reset or an idle gap restarts it", () => {
     const first = swapReading(1_000 * 1024 ** 2, 9, null, 0);
-    expect(first).toEqual({ out_bytes: 1_000 * 1024 ** 2, at: 0, out_mb_s: null, used_gb: 9 });
+    expect(first).toEqual({ out_bytes: 1_000 * 1024 ** 2, at: 0, out_mb_s: null, used_gb: 9, over_windows: 0 });
     expect(swapReading(2_000 * 1024 ** 2, 10, first, SWAP_WINDOW_MS - 1)).toBe(first);
     const second = swapReading(1_300 * 1024 ** 2, 10, first, 60_000);
-    expect(second).toEqual({ out_bytes: 1_300 * 1024 ** 2, at: 60_000, out_mb_s: 5, used_gb: 10 });
+    expect(second).toEqual({ out_bytes: 1_300 * 1024 ** 2, at: 60_000, out_mb_s: 5, used_gb: 10, over_windows: 0 });
     expect(swapReading(10, 10, second, 120_000).out_mb_s).toBeNull();
     expect(swapReading(1_900 * 1024 ** 2, 10, second, 60_000 + 60_300).out_mb_s).toBeCloseTo(600 / 60.3, 6);
     const afterGap = swapReading(4_000 * 1024 ** 2, 10, second, 60_000 + 4 * SWAP_WINDOW_MS + 1);
@@ -112,8 +119,28 @@ describe("swap", () => {
     expect(swapReading(null, 10, second, 120_000)).toMatchObject({ out_bytes: null, out_mb_s: null });
   });
 
-  test("swapping out over 5 MB/s holds, and says so", () => {
+  test("swapping out over 5 MB/s for two windows holds, and says so", () => {
     expect(judgeHost(swapOut(12.34), HOST)).toMatchObject({ ok: false, holds: ["swap_out"], reason: "swapping out 12.3 MB/s, over 5 MB/s" });
+  });
+
+  test("one window over 5 MB/s is a burst: it holds nothing until the next window is over too", () => {
+    expect(judgeHost(swapOut(153.6, 15, 1), HOST)).toMatchObject({ ok: true, holds: [] });
+    expect(judgeHost(swapOut(153.6, 15, 2), HOST, judgeHost(swapOut(153.6, 15, 1), HOST)).holds).toEqual(["swap_out"]);
+  });
+
+  test("swapReading counts the windows in a row over 5 MB/s; one under it, or a window with no rate, starts the count again", () => {
+    const MB = 1024 ** 2;
+    let reading = swapReading(0, 10, null, 0);
+    const counts: number[] = [];
+    // MB pushed out in each 30 s window: 6 MB/s, 6 MB/s, 3 MB/s, 6 MB/s.
+    for (const mb of [180, 180, 90, 180]) {
+      reading = swapReading(reading.out_bytes! + mb * MB, 10, reading, reading.at + SWAP_WINDOW_MS);
+      counts.push(reading.over_windows);
+    }
+    expect(counts).toEqual([1, 2, 0, 1]);
+    const afterGap = swapReading(reading.out_bytes! + 900 * MB, 10, reading, reading.at + 4 * SWAP_WINDOW_MS + 1);
+    expect(afterGap).toMatchObject({ out_mb_s: null, over_windows: 0 });
+    expect(swapReading(reading.out_bytes! + 900 * MB, 10, reading, reading.at + SWAP_WINDOW_MS - 1)).toBe(reading);
   });
 
   test("between 1 and 5 MB/s it keeps its last state", () => {
@@ -129,11 +156,14 @@ describe("swap", () => {
     expect(judgeHost(swapOut(50), { ...HOST, pressure: false })).toMatchObject({ ok: true, holds: [] });
   });
 
-  test("a probe may report the swap-out rate and swap used; checkHost carries the swap hold into its release level", async () => {
+  test("a probe may report the swap-out rate and swap used; each probe read is a window, and checkHost carries the swap hold into its release level", async () => {
     const thrashing = script("probe-swap", `echo '{"free_mem_gb": 20, "load_per_core": 0.2, "swap_out_mb_s": 40, "swap_used_gb": 15}'`);
-    const verdict = await checkHost({ ...HOST, probe: thrashing });
+    const burst = await checkHost({ ...HOST, probe: thrashing });
+    expect(burst).toMatchObject({ ok: true, holds: [] });
+    expect(burst.sample?.swap).toMatchObject({ out_mb_s: 40, used_gb: 15, over_windows: 1 });
+    const verdict = await checkHost({ ...HOST, probe: thrashing }, burst);
     expect(verdict).toMatchObject({ ok: false, holds: ["swap_out"], reason: "swapping out 40.0 MB/s, over 5 MB/s" });
-    expect(verdict.sample?.swap).toMatchObject({ out_mb_s: 40, used_gb: 15 });
+    expect(verdict.sample?.swap).toMatchObject({ over_windows: 2 });
     const easing = script("probe-swap-band", `echo '{"free_mem_gb": 20, "load_per_core": 0.2, "swap_out_mb_s": 2}'`);
     expect((await checkHost({ ...HOST, probe: easing }, verdict)).holds).toEqual(["swap_out"]);
     const calm = script("probe-swap-calm", `echo '{"free_mem_gb": 20, "load_per_core": 0.2, "swap_out_mb_s": 0.2, "swap_used_gb": 15}'`);
@@ -257,14 +287,50 @@ describe("the probe and the stated needs", () => {
   });
 
   test("the needs name the memory free level, swap-out and VM pressure only while pressure is on", () => {
-    expect(hostNeeds(HOST)).toBe("8 GB free, load per core under 1.5, system-wide memory free over 20%, swap-out under 5 MB/s, Docker VM CPU pressure under 30%");
+    expect(hostNeeds(HOST)).toBe("8 GB free, load per core under 1.5, system-wide memory free over 20%, swap-out under 5 MB/s (heavy starts), Docker VM CPU pressure under 30%");
     expect(hostNeeds({ ...HOST, pressure: false })).toBe("8 GB free, load per core under 1.5");
   });
 
   test("the readings name every value the sample has", () => {
-    const full = sample({ mem_free_pct: 43, swap: { out_bytes: 1, at: 0, out_mb_s: 0.04, used_gb: 9.23 }, vm_cpu: { some_avg60: 12.34, at: 0, note: null } });
+    const full = sample({ mem_free_pct: 43, swap: { out_bytes: 1, at: 0, out_mb_s: 0.04, used_gb: 9.23, over_windows: 0 }, vm_cpu: { some_avg60: 12.34, at: 0, note: null } });
     expect(hostReadings(full)).toBe("20.0 GB available, load 0.30 per core, memory free 43%, swap-out 0.0 MB/s (9.2 GB swap used), Docker VM CPU pressure 12.3%");
     expect(hostReadings(swapOut(null, 15))).toBe("20.0 GB available, load 0.30 per core, swap-out not measured yet (15.0 GB swap used)");
     expect(hostReadings(sample())).toBe("20.0 GB available, load 0.30 per core");
+  });
+});
+
+describe("light grants", () => {
+  test("a light grant does not wait on swap-out; a heavy one does", () => {
+    const swapOnly = judgeHost(swapOut(153.6), HOST);
+    expect(verdictFor(swapOnly, "light")).toMatchObject({ ok: true, reason: "ok", holds: [] });
+    expect(verdictFor(swapOnly, "heavy")).toBe(swapOnly);
+  });
+
+  test("every other hold still holds a light grant, named by each hold's own problem", () => {
+    const swapAndLoad = judgeHost({ ...swapOut(153.6), load_per_core: 2.57, vm_cpu: { some_avg60: 40.8, at: 0, note: null } }, HOST);
+    expect(swapAndLoad).toMatchObject({ holds: ["load", "swap_out", "vm_cpu"], reason: "load 2.57 per core, over 1.5; swapping out 153.6 MB/s, over 5 MB/s; Docker VM CPU pressure 40.8% (some avg60), over 30%" });
+    expect(verdictFor(swapAndLoad, "light")).toMatchObject({ ok: false, holds: ["load", "vm_cpu"], reason: "load 2.57 per core, over 1.5; Docker VM CPU pressure 40.8% (some avg60), over 30%" });
+    expect(reasonFor(swapAndLoad, "heavy")).toBe(swapAndLoad.reason);
+    const probeFailed: HostVerdict = { ok: false, sample: null, reason: "the host probe /x failed", holds: ["probe"] };
+    expect(verdictFor(probeFailed, "light")).toBe(probeFailed);
+  });
+
+  test("the reason for a light grant comes from the problems, not from the reason's wording", () => {
+    const recorded = { reason: "anything; at all", holds: ["swap_out", "mem_free"] as const, problems: { swap_out: "s; with a separator", mem_free: "m; also one" } };
+    expect(reasonFor(recorded, "light")).toBe("m; also one");
+    expect(reasonFor(recorded, "heavy")).toBe("anything; at all");
+    expect(reasonFor({ reason: "older state", holds: ["swap_out", "load"] }, "light")).toBe("load");
+  });
+
+  test("only a ship's last stage on a direct-PR or local-only run that launches no worker is light", () => {
+    const last = { last: true } as StagePos;
+    const ship = { kind: "ship" as const, delivery_mode: "direct-PR", pending_launch: null };
+    expect(grantWeight(ship, last)).toBe("light");
+    expect(grantWeight({ ...ship, delivery_mode: "local-only" }, last)).toBe("light");
+    expect(grantWeight({ ...ship, delivery_mode: "no-mistakes" }, last)).toBe("heavy");
+    expect(grantWeight({ ...ship, pending_launch: "stage" }, last)).toBe("heavy");
+    expect(grantWeight({ ...ship, pending_launch: "fresh" }, last)).toBe("heavy");
+    expect(grantWeight(ship, { last: false } as StagePos)).toBe("heavy");
+    expect(grantWeight({ ...ship, kind: "scout" }, last)).toBe("heavy");
   });
 });

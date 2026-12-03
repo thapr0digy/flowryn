@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { explain } from "../../src/attention/explanations.ts";
+import { explain, openExplanations } from "../../src/attention/explanations.ts";
 import { LEADER_WAKE_SQL, openItem } from "../../src/attention/items.ts";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { effectiveConfig } from "../../src/config/effective.ts";
@@ -14,6 +14,8 @@ import { writeSnapshot } from "../../src/journal/snapshot.ts";
 import { checkWaits, collectWaits, deadlineLabel, hostCause, RECOVERY_GRACE_MS, WAIT_DEADLINES_MS, waitDeadlines, type WaitPassDeps } from "../../src/reconcile/waits.ts";
 import { contractRevision } from "../../src/contracts/revision.ts";
 import { AUTO_BUILD_KEY, saveAutoAttempt } from "../../src/lifecycle/harness-gate.ts";
+import type { HostVerdict } from "../../src/sched/host.ts";
+import type { HostState } from "../../src/sched/scheduler.ts";
 import { hostRefusal } from "../../src/sched/wait-reasons.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { clearWaiting, getRequest, insertRequest, markStarted, markWaiting } from "../../src/verify/queue.ts";
@@ -88,7 +90,7 @@ function hostHeld(db: Db, since: number): void {
   seedRun(db, { id: "r1", task: "t1", waitingSince: since });
   tx(db, () => {
     setMeta(db, "sched_host", JSON.stringify({ ok: false, reason: "free memory 7.8 GB < 8 GB", since, free_mem_gb: 7.8, load_per_core: 0.4 }));
-    const why = hostRefusal({ ok: false, reason: "free memory 7.8 GB < 8 GB", since, free_mem_gb: 7.8, load_per_core: 0.4 }, { ...DEFAULT_HOST, min_free_mem_gb: 8 }, "free memory 7.8 GB < 8 GB", since);
+    const why = hostRefusal({ ok: false, reason: "free memory 7.8 GB < 8 GB", since, free_mem_gb: 7.8, load_per_core: 0.4 }, { ...DEFAULT_HOST, min_free_mem_gb: 8 }, { ok: false, sample: null, reason: "free memory 7.8 GB < 8 GB", holds: ["memory"] }, since, "heavy");
     explain(db, { run: { id: "r1", task_id: "t1", stage: "build" }, kind: "capacity", ...why, source: "daemon", now: since });
   });
 }
@@ -525,8 +527,34 @@ test("hostCause names every hold: memory with the floor's key, and memory free l
   const db = database();
   const memFree = "system-wide memory free 12%, under 20%";
   const vm = "Docker VM CPU pressure 41.0% (some avg60), over 30%";
-  setMeta(db, "sched_host", JSON.stringify({ ok: false, reason: `3.0 GB available, under 8 GB; ${memFree}; ${vm}`, since: 1, free_mem_gb: 3, load_per_core: 0.4, holds: ["memory", "mem_free", "vm_cpu"] }));
-  const { cause, fix } = hostCause(db, config(FLOOR_8));
-  expect(cause).toBe(`the host check fails: 3 GB free memory, under the 8 GB floor ([capacity.host] min_free_mem_gb); ${memFree}; ${vm}`);
+  const memory = "3.0 GB available, under 8 GB";
+  // holds are recorded sorted; the cause keeps the order the check judges them, each by its own problem (one may hold "; ").
+  const state = { ok: false, reason: `${memory}; ${memFree}; ${vm}`, since: 1, free_mem_gb: 3, load_per_core: 0.4, holds: ["mem_free", "memory", "vm_cpu"] };
+  setMeta(db, "sched_host", JSON.stringify({ ...state, problems: { memory, mem_free: memFree, vm_cpu: `${vm}; rising` } }));
+  const { cause, fix } = hostCause(db, config(FLOOR_8), "heavy");
+  expect(cause).toBe(`the host check fails: 3 GB free memory, under the 8 GB floor ([capacity.host] min_free_mem_gb); ${memFree}; ${vm}; rising`);
   expect(fix).toContain("[capacity.host] min_free_mem_gb in config.toml");
+  setMeta(db, "sched_host", JSON.stringify(state));
+  expect(hostCause(db, config(FLOOR_8), "heavy").cause).toBe("the host check fails: 3 GB free memory, under the 8 GB floor ([capacity.host] min_free_mem_gb); mem_free; vm_cpu");
+});
+
+test("a run's host wait leaves swap-out out for a light grant (a direct-PR ship stage), as its refusal does, and names it for a heavy one", () => {
+  const db = database();
+  const swap = "swapping out 153.6 MB/s, over 5 MB/s";
+  const memFree = "system-wide memory free 12%, under 20%";
+  const problems = { mem_free: memFree, swap_out: swap };
+  const state = { ok: false, reason: `${memFree}; ${swap}`, since: 1_000, free_mem_gb: 20, load_per_core: 0.4, holds: ["mem_free", "swap_out"], problems };
+  seedRun(db, { id: "r1", task: "t1", waitingSince: 1_000 });
+  tx(db, () => {
+    setMeta(db, "sched_host", JSON.stringify(state));
+    db.query("UPDATE runs SET stage = 'ship' WHERE id = 'r1'").run();
+    db.query("UPDATE task_policy SET delivery_mode = 'no-mistakes' WHERE task_id = 't1'").run();
+    const why = hostRefusal(state as HostState, DEFAULT_HOST, { ...state, sample: null } as HostVerdict, 1_000, "light");
+    explain(db, { run: { id: "r1", task_id: "t1", stage: "ship" }, kind: "capacity", ...why, source: "daemon", now: 1_000 });
+  });
+  const cfg = config(FLOOR_8);
+  expect(collectWaits(db, cfg, 2_000)[0]!.cause).toBe(`the host check fails: ${memFree}; ${swap}`);
+  db.query("UPDATE task_policy SET delivery_mode = 'direct-PR' WHERE task_id = 't1'").run();
+  expect(collectWaits(db, cfg, 2_000)[0]!.cause).toBe(`the host check fails: ${memFree}`);
+  expect(openExplanations(db, "r1")[0]!.reason).toBe(`the host check fails: ${memFree}`);
 });

@@ -19,10 +19,10 @@ import { shownPhase, type PhaseRow } from "../lifecycle/plans.ts";
 import { phaseReadiness } from "../lifecycle/stacks.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
-import { activateStage, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
+import { activateStage, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
-import { checkHost, dockerHoldFor, type HostReadingAt, type HostVerdict } from "./host.ts";
+import { checkHost, dockerHoldFor, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
 import { freeHeldWorkers, fullPools, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
@@ -92,8 +92,10 @@ export interface HostState {
   since: number;
   free_mem_gb: number | null;
   load_per_core: number | null;
-  /** What held (src/sched/host.ts HostHold); absent in a state recorded before pressure was read. */
-  holds?: string[];
+  /** What held; absent in a state recorded before pressure was read. */
+  holds?: HostHold[];
+  /** Each hold's problem, so a light grant's wait names only the holds it waits on; absent in a state recorded before light grants. */
+  problems?: Partial<Record<HostHold, string>>;
   /** Why Docker work waits on the Docker VM's disk (src/sched/host.ts docker_hold); absent or null when it may start. */
   docker_hold?: string | null;
 }
@@ -317,7 +319,7 @@ export class Scheduler {
     const dockerSame = !previous?.docker_hold === !docker_hold;
     if (hostSame && dockerSame) return;
     const since = previous && previous.ok === verdict.ok ? previous.since : now;
-    const state: HostState = { ok: verdict.ok, reason: verdict.reason, since, free_mem_gb: verdict.sample?.free_mem_gb ?? null, load_per_core: verdict.sample?.load_per_core ?? null, holds, docker_hold };
+    const state: HostState = { ok: verdict.ok, reason: verdict.reason, since, free_mem_gb: verdict.sample?.free_mem_gb ?? null, load_per_core: verdict.sample?.load_per_core ?? null, holds, problems: verdict.problems, docker_hold };
     tx(db, () => {
       setMeta(db, HOST_KEY, JSON.stringify(state));
       if (!hostSame) appendEvent(db, { source: "daemon", kind: verdict.ok ? "sched.host_ok" : "sched.host_blocked", payload: state, ts: now });
@@ -529,7 +531,8 @@ export class Scheduler {
     }
     if (c.needs.length > 0) {
       pass.host ??= await this.hostVerdict(capacity.host);
-      if (!pass.host.ok) return this.refuse(c, hostRefusal(hostState(db), capacity.host, pass.host.reason, now()));
+      const weight = grantWeight(c.run, c.pos);
+      if (!verdictFor(pass.host, weight).ok) return this.refuse(c, hostRefusal(hostState(db), capacity.host, pass.host, now(), weight));
       const dockerHold = dockerHoldFor(pass.host, c.needs);
       if (dockerHold) return this.refuse(c, dockerDiskRefusal(hostState(db), dockerHold, now()));
       const full = fullPools(db, capacity.pools, c.needs);

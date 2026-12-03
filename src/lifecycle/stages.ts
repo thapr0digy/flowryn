@@ -13,6 +13,7 @@ import type { Db } from "../db/db.ts";
 import { getMeta, setMeta, tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { deliveryLines, type ContractDelivery } from "../harness/contract-text.ts";
+import type { GrantWeight } from "../sched/host.ts";
 import { grantLeases, holdsLease, releaseLeases, runLeases, type ProjectLimit } from "../sched/pools.ts";
 import { DESIGN_TEMPLATE_FILE, designPageProblems } from "../skills/design-template.ts";
 import { QA_CHECKLIST, QA_CHECKLIST_MAX_BYTES, QA_PAGE_MAX_BYTES, QA_TEMPLATE_FILE, qaChecklistProblems, qaNothingVisible, qaPageProblems } from "../skills/qa-template.ts";
@@ -452,6 +453,15 @@ export function neededPools(db: Db, run: RunRow, pos: StagePos): string[] {
   const needs = run.stage_state === "waiting" ? [...pos.stage.pools] : [];
   if (run.pending_launch && !holdsLease(db, run.id, WORKER_POOL)) needs.unshift(WORKER_POOL);
   return needs;
+}
+
+/**
+ * How heavy the run's grant is on the host (src/sched/host.ts GrantWeight): light only for a ship's last stage
+ * on a direct-PR or local-only run that launches no worker, which pushes and opens a PR (its verify, if any, is a
+ * job with its own host check). A launch, a no-mistakes ship (its pipeline runs here) and every other stage are heavy.
+ */
+export function grantWeight(run: Pick<RunWithPolicy, "kind" | "delivery_mode" | "pending_launch">, pos: StagePos): GrantWeight {
+  return run.kind === "ship" && pos.last && run.delivery_mode !== "no-mistakes" && !run.pending_launch ? "light" : "heavy";
 }
 
 /** Was this stage requested again from itself (a send-back, review changes, a nudge)? Then the worker's task file already holds its steps. */

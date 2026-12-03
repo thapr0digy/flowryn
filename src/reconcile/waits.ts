@@ -7,8 +7,10 @@ import { readSnapshot } from "../journal/snapshot.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { deliveredOf, prEvidence } from "../lifecycle/delivery.ts";
 import { activeAutoAttempt } from "../lifecycle/harness-gate.ts";
-import { taskTitle } from "../lifecycle/runs.ts";
+import { getRunWithPolicy, taskTitle } from "../lifecycle/runs.ts";
 import { phaseReadiness } from "../lifecycle/stacks.ts";
+import { grantWeight, positionOf } from "../lifecycle/stages.ts";
+import { holdsFor, PRESSURE_HOLDS, problemOf, reasonFor, type GrantWeight } from "../sched/host.ts";
 import { hostState } from "../sched/scheduler.ts";
 import type { HarnessId } from "../harness/types.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
@@ -224,8 +226,8 @@ function phaseLabel(db: Db, taskId: string): string | null {
   return phase ? `phase ${phase.phase_no + (phase.source_task ? 1 : 0)} of "${phase.title}"` : null;
 }
 
-/** The host check's cause: the measured value, the floor and the key that sets it. */
-export function hostCause(db: Db, config: FlowrynConfig): { cause: string; fix: string } {
+/** The host check's cause for a grant of `weight`: the measured value, the floor and the key that sets it. */
+export function hostCause(db: Db, config: FlowrynConfig, weight: GrantWeight): { cause: string; fix: string } {
   const host = hostState(db);
   let floors: { min_free_mem_gb: number; max_load_per_core: number } | null = null;
   try {
@@ -243,14 +245,10 @@ export function hostCause(db: Db, config: FlowrynConfig): { cause: string; fix: 
     parts.push(`load ${host.load_per_core} per core, over the ${floors.max_load_per_core} limit ([capacity.host] max_load_per_core)`);
     keys.push("max_load_per_core");
   }
-  const holds = host?.holds ?? [];
-  const problems = host?.reason.split("; ") ?? [];
-  if (holds.length === problems.length) {
-    problems.forEach((problem, i) => {
-      if (holds[i] === "mem_free" || holds[i] === "swap_out" || holds[i] === "vm_cpu") parts.push(problem);
-    });
-  }
-  const cause = `the host check fails: ${parts.length > 0 ? parts.join("; ") : (host?.reason ?? "no reading yet")}`;
+  // The pressure holds have no config key: each is named by its own recorded problem.
+  const holds = new Set(host ? holdsFor(host, weight) : []);
+  for (const pressure of PRESSURE_HOLDS) if (host && holds.has(pressure)) parts.push(problemOf(host, pressure));
+  const cause = `the host check fails: ${parts.length > 0 ? parts.join("; ") : host ? reasonFor(host, weight) : "no reading yet"}`;
   const fix = keys.length > 0 ? `free the host, or change [capacity.host] ${keys.join(" / ")} in config.toml, then reload it (SIGHUP to the daemon, or flowryn daemon restart); flowryn capacity` : "flowryn capacity";
   return { cause, fix };
 }
@@ -277,7 +275,11 @@ function runWaits(db: Db, config: FlowrynConfig, deadlines: Record<WaitKind, num
     const kind = kindOfRule(why?.rule);
     const phase = phaseLabel(db, run.task_id);
     const what = `${phase ? `${phase} (${run.task_id})` : run.task_id}, stage ${run.stage}`;
-    if (kind === "host") return { key: `run:${run.id}`, kind, task_id: run.task_id, run_id: run.id, since: run.waiting_since, due: run.waiting_since + deadlines.host, what, ...hostCause(db, config) };
+    if (kind === "host") {
+      const waiting = getRunWithPolicy(db, run.id);
+      const weight = waiting ? grantWeight(waiting, positionOf(db, waiting, waiting.kind)) : "heavy";
+      return { key: `run:${run.id}`, kind, task_id: run.task_id, run_id: run.id, since: run.waiting_since, due: run.waiting_since + deadlines.host, what, ...hostCause(db, config, weight) };
+    }
     let captain: string | null = null;
     try {
       captain = (JSON.parse(why?.unblock ?? "[]") as { by: string; action: string }[]).find((u) => u.by === "captain")?.action ?? null;
