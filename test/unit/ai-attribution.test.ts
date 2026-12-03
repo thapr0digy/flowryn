@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { writeLeaderFiles } from "../../src/bridges/files.ts";
 import { leaderSettings } from "../../src/bridges/claude/settings.ts";
 import { defaultConfig } from "../../src/config/config.ts";
+import { DEFAULT_LEADER_TIMING } from "../../src/config/leader.ts";
 import { FlowrynError } from "../../src/api/errors.ts";
 import type { CommitInfo } from "../../src/forge/types.ts";
 import { aiAttributionLines, branchCommits, findAiAttribution } from "../../src/policy/ai-attribution.ts";
@@ -170,7 +171,7 @@ describe("the leader settings", () => {
     const home = scratch();
     const toolkit = configStaticLayers(defaultConfig(home));
     expect(leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit }).attribution).toEqual({ commit: "", pr: "" });
-    const files = await writeLeaderFiles({ home, command: ["flowryn"], socket: join(home, "s"), style: null, toolkit });
+    const files = await writeLeaderFiles({ home, command: ["flowryn"], socket: join(home, "s"), style: null, toolkit, wakeSeconds: DEFAULT_LEADER_TIMING.wake_seconds });
     expect(JSON.parse(readFileSync(files.claudeSettings, "utf8")).attribution).toEqual({ commit: "", pr: "" });
   });
 });

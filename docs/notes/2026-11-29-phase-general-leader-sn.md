@@ -6,7 +6,7 @@ Phase of "Flowryn keeps what we learned" (plan p170): ten general leader rules t
 
 ## Where they go
 
-`LEADER_RULES` in `src/bridges/files.ts`. `writeLeaderFiles` (run by every `flowryn lead`) concatenates `<home>/leader/system-prompt.md` in this order:
+`leaderRules` in `src/bridges/files.ts` (rule 11 takes `[leader] wake_seconds`, docs/notes/2026-12-03-the-leader-s-yg.md). `writeLeaderFiles` (run by every `flowryn lead`) concatenates `<home>/leader/system-prompt.md` in this order:
 
 1. the style block (`[style]`; left out with `terse = false`),
 2. the leader rules (always),
