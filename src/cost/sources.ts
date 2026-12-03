@@ -2,10 +2,10 @@ import { dirname, join } from "node:path";
 import type { FlowrynConfig } from "../config/config.ts";
 import { grantsConfig } from "../config/leader.ts";
 import type { Db } from "../db/db.ts";
-import { normalizedTitle } from "../journal/diff.ts";
-import { readSnapshot } from "../journal/snapshot.ts";
 import { sessionProjectsDir } from "../leader/login.ts";
 import { panelLensCosts } from "../panel/view.ts";
+import { askCosts } from "../ask/store.ts";
+import { taskTitles } from "../attention/timings.ts";
 import type { ScopeLens } from "../leader/scope.ts";
 import { claudeProjectSlug } from "../policy/grants.ts";
 
@@ -153,17 +153,15 @@ function reportedOf(db: Db, q: SourceQuery): ReportedCost[] {
     const row = projectOf.get(l.task_id) as { project: string } | null;
     return l.cost_usd === null || !row ? [] : [{ kind: "panel", task: l.task_id, project: row.project, usd: l.cost_usd, at: l.ended_at }];
   });
-  const others = db
+  const validator = db
     .query(
       `SELECT 'validator' AS kind, v.task_id AS task, tp.project_id AS project, v.cost_usd AS usd, v.ended_at AS at
          FROM gate_validations v JOIN task_policy tp ON tp.task_id = v.task_id
-         WHERE v.cost_usd IS NOT NULL AND v.ended_at >= $since AND v.ended_at < $until
-       UNION ALL
-       SELECT 'ask', a.id, a.project_id, a.cost_usd, a.ended_at
-         FROM asks a WHERE a.cost_usd IS NOT NULL AND a.ended_at >= $since AND a.ended_at < $until`,
+         WHERE v.cost_usd IS NOT NULL AND v.ended_at >= ?1 AND v.ended_at < ?2`,
     )
-    .all({ since: q.since, until: q.until }) as ReportedCost[];
-  const rows = [...panel, ...others];
+    .all(q.since, q.until) as ReportedCost[];
+  const asks = askCosts(db, q.since, q.until).flatMap((a): ReportedCost[] => (a.cost_usd === null ? [] : [{ kind: "ask", task: a.id, project: a.project_id, usd: a.cost_usd, at: a.ended_at }]));
+  const rows = [...panel, ...validator, ...asks];
   const only = q.tasks ? new Set(q.tasks) : null;
   return rows.filter((r) => (q.project == null || r.project === q.project) && (only === null || only.has(r.task)) && q.lens.task(r.task));
 }
@@ -185,6 +183,6 @@ export function costSources(db: Db, config: FlowrynConfig, q: SourceQuery): Cost
   const leaders = q.project == null && !q.tasks ? leadersOf(db, config, q) : [];
   const tasks = new Set(runs.map((r) => r.task));
   const titles: Record<string, string> = {};
-  for (const t of readSnapshot(db, "backlog")?.tasks ?? []) if (tasks.has(t.id)) titles[t.id] = normalizedTitle(t);
+  for (const [id, title] of taskTitles(db)) if (tasks.has(id)) titles[id] = title;
   return { since: q.since, until: q.until, project: q.project ?? null, runs, leaders, reported: reportedOf(db, q), titles, gaps };
 }

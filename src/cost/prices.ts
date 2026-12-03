@@ -35,8 +35,8 @@ const LIST: Record<string, ListPrice> = {
   "claude-haiku-4-5": { input: 1, output: 5 },
 };
 
-export const CACHE_WRITE_5M_FACTOR = 1.25;
-export const CACHE_WRITE_1H_FACTOR = 2;
+const CACHE_WRITE_5M_FACTOR = 1.25;
+const CACHE_WRITE_1H_FACTOR = 2;
 const CACHE_READ_FACTOR = 0.1;
 
 export type PriceTable = Record<TokenKind, number>;

@@ -268,7 +268,8 @@ function conflictHotspots(db: Db, runs: readonly string[], since: number): strin
   return `${rows.map((r) => `${r.path} ${r.n}`).join(", ")}: each conflicted in ${HOTSPOT_MIN} or more send-backs; give it a merge rule (.gitattributes merge=union, or regenerate it after the merge)`;
 }
 
-function titles(db: Db): Map<string, string> {
+/** Each backlog task's title, by id: how timings and cost rows name a task. */
+export function taskTitles(db: Db): Map<string, string> {
   const tasks = readSnapshot(db, "backlog")?.tasks ?? [];
   return new Map(tasks.map((t) => [t.id, normalizedTitle(t)]));
 }
@@ -325,7 +326,7 @@ export function timingsReport(ctx: ReadCtx, project: string, sinceText: string, 
   const seen = new Set(timings.flatMap((t) => [...t.stages.keys()]));
   const stageColumns = [...STAGE_ORDER.filter((s) => seen.has(s)), ...[...seen].filter((s) => !STAGE_ORDER.includes(s)).toSorted()];
   const withPush = timings.some((t) => t.toPushed !== null);
-  const named = titles(ctx.db);
+  const named = taskTitles(ctx.db);
   const { summary, send_backs } = summarize(timings);
   if (!withPush) gaps.push(`no ${PUSHED_KIND} events: landed→pushed is left out`);
   // Design panels read only ship tasks' designs; a scout-only report has none to count.

@@ -230,6 +230,15 @@ describe("cost per task, stage, model and leader wake", () => {
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
     expect(report.tasks[0]).toMatchObject({ task: "web-a", usd: 0.35, driver: "long context", driver_usd: 0.08 });
     expect(report.reported_usd).toEqual({ panel: 0.25, validator: 0, ask: 0 });
+    // Asks count to the totals only, a cancelled one not at all: the briefing's spend line reads the same (askCosts).
+    tx(db, () => {
+      for (const [id, state, usd] of [["a1", "answered", 0.5], ["a2", "cancelled", 9]] as const) {
+        db.query("INSERT INTO asks (id, project_id, title, question, harness, account, max_usd, state, created_by, created_at, ended_at, cost_usd) VALUES (?1, 'web', 't', 'q', 'claude', 'me', 1, ?2, 'leader', ?3, ?3, ?4)").run(id, state, t0, usd);
+      }
+    });
+    const withAsks = costSources(db, config, { since: t0 - HOUR, until: t0 + HOUR, lens: SEES_ALL });
+    const asked = buildReport(withAsks, await readSessions(withAsks, new TranscriptReader()), 10);
+    expect([asked.reported_usd.ask, asked.usd, asked.tasks.map((t) => t.task)]).toEqual([0.5, 0.85, ["web-a"]]);
     expect(report.stages.map((s) => s.stage)).toEqual(["panel", "build"]);
   });
 
