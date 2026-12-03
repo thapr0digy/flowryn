@@ -23,4 +23,9 @@ Its `deliver` from build no longer starts a pooled ship stage (`startPooledStage
 
 - `test/unit/ship-stage-pools.test.ts`: `neededPools` for each mode; a relaunch takes only its worker slot; a per-task override; an explicit `[workflows]` pool on every mode; a workflow frozen without the marker; `forDelivery` on no-mistakes and an unknown mode; `activateStage` with the validation pool full refuses a no-mistakes ship (`OverCapacity`) and starts direct-PR and local-only ones holding no lease.
 - `test/unit/stage-begin-handoff.test.ts`: the pooled-delivery cases now use the feature workflow as an explicit `[workflows]` table; the built-in ship starts no stage for direct-PR and local-only.
+- `test/unit/contracts.test.ts`: the Claude urgent step sees its long command run when its only pre-tool hook came before the acknowledgement (see below).
 - `test/integration/workflows.test.ts`: a local-only delivery from build takes no validation lease and starts no ship stage. `test/integration/capacity.test.ts`'s shared verify/ship budget uses a `[workflows.fix]` table naming the slot.
+
+## The contract's long-command wait (Claude revision 12)
+
+This ship's merge verify failed the live Claude contract at "urgent while busy" (`timed out after 120s waiting for perl -e sleep 60 to start`), two of the five live runs since Claude 2.1.335 failed it: Claude 2.1.335 ran `$FLOWRYN_BIN ack m3; perl -e 'sleep 60'` as one Bash call, so its only pre-tool hook came before the acknowledgement and the step's wait, for a pre-tool after it, never ended. The urgent and interrupt steps now wait for the command in the worker's process tree for both harnesses (`waitLongCommand`, `src/contracts/suite.ts`), as Pi's already did; the fakes run a real `perl -e sleep N` child, so the offline suite proves it too. `CONTRACT_REVISIONS.claude` is 12.
