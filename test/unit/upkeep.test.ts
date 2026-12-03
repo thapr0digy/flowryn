@@ -96,15 +96,21 @@ interface Loop {
   config: UpkeepConfig;
   /** The projects' ids. */
   projects: string[];
+  logs: string[];
+  costPasses: number;
 }
 
-function loop(over: Partial<UpkeepConfig> = {}, build: BuildPass = { outcome: "skipped", reason: "the daemon runs this commit" }, reprove?: UpkeepDeps["reprove"]): Loop {
-  const l: Loop = { upkeep: null as unknown as Upkeep, calls: [], reproved: [], busy: null, config: { ...DEFAULT_UPKEEP, ...over }, projects: ["web"] };
+function loop(over: Partial<UpkeepConfig> = {}, build: BuildPass = { outcome: "skipped", reason: "the daemon runs this commit" }, reprove?: UpkeepDeps["reprove"], cost?: UpkeepDeps["cost"]): Loop {
+  const l: Loop = { upkeep: null as unknown as Upkeep, calls: [], reproved: [], busy: null, config: { ...DEFAULT_UPKEEP, ...over }, projects: ["web"], logs: [], costPasses: 0 };
   l.upkeep = new Upkeep({
     db,
     config: () => l.config,
     now: () => 100 * HOUR,
-    log: () => {},
+    log: (message) => l.logs.push(message),
+    cost: async () => {
+      l.costPasses += 1;
+      return cost ? cost() : { day: null, alerted: [] };
+    },
     // No project has a checkout here, so a sync is a quiet skip.
     git: async (args) => {
       l.calls.push(`git ${args[0]}`);
@@ -133,6 +139,18 @@ function loop(over: Partial<UpkeepConfig> = {}, build: BuildPass = { outcome: "s
 }
 
 describe("the upkeep pass", () => {
+  test("the cost pass runs on the first pass, then waits an hour; a failure is logged and the pass goes on (src/cost/watch.ts)", async () => {
+    const l = loop();
+    expect((await l.upkeep.pass()).cost).toEqual({ day: null, alerted: [] });
+    expect((await l.upkeep.pass()).cost).toBeNull();
+    expect(l.costPasses).toBe(1);
+    const failing = loop({}, undefined, undefined, async () => {
+      throw new Error("transcripts unreadable");
+    });
+    expect((await failing.upkeep.pass()).cost).toBeNull();
+    expect(failing.logs).toContain("upkeep: the cost pass failed: transcripts unreadable");
+  });
+
   test("the weekly corrections pass runs on the first pass, then waits a week without reading events again (src/leader/corrections.ts)", async () => {
     const l = loop();
     const first = await l.upkeep.pass();

@@ -4,6 +4,7 @@ import { closeSeenInfoItems, INFO_KEEP_MS } from "../attention/items.ts";
 import { tx, type Db } from "../db/db.ts";
 import { classPass, correctionsDueAt, correctionsPass, CORRECTIONS_WINDOW_MS, type ClassPass, type CorrectionsPass } from "../leader/corrections.ts";
 import { maintainabilityPass, type MaintainabilityPass } from "../leader/maintainability.ts";
+import { COST_CHECK_MS, type CostPassReport } from "../cost/watch.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { lastReproved, recordReproof, reproveDue, reproveDueAt, type ProjectReproof } from "../verify/reprove.ts";
@@ -56,6 +57,8 @@ export interface UpkeepDeps {
   sweep(runId: string): Promise<{ outcome: string; reason: string; task: string }>;
   /** Re-prove one project's laws (src/verify/reprove.ts); the signal ends it when the loop stops. */
   reprove(project: ProjectRow, signal: AbortSignal): Promise<ProjectReproof>;
+  /** The cost pass (src/cost/watch.ts), run at most hourly. */
+  cost(): Promise<CostPassReport>;
 }
 
 export interface PassReport {
@@ -74,6 +77,8 @@ export interface PassReport {
   swept: { run: string; outcome: string; reason: string }[];
   /** The weekly re-prove of every project's laws, when this pass started it: its results, or undefined when stopped or failed. */
   reproving?: Promise<ProjectReproof[] | undefined>;
+  /** The hourly cost pass, or null when it was not due or failed; absent when the pass waited. */
+  cost?: CostPassReport | null;
 }
 
 export class Upkeep {
@@ -87,6 +92,8 @@ export class Upkeep {
   private correctionsDue = 0;
   /** When a repeated class is next looked for. */
   private classDue = 0;
+  /** When the cost pass is next due. */
+  private costDue = 0;
   /** When a project's weekly re-prove is next due, as last read (0: read it on the next pass). */
   private reproveDue = 0;
   /** Ends a re-prove under way when the loop stops. */
@@ -200,6 +207,20 @@ export class Upkeep {
     }
   }
 
+  /** At most hourly: the cost pass (src/cost/watch.ts), yesterday's cost once a day and alerts on costly tasks. */
+  private async cost(): Promise<CostPassReport | null> {
+    const now = this.deps.now();
+    if (now < this.costDue) return null;
+    this.costDue = now + COST_CHECK_MS;
+    try {
+      return await this.deps.cost();
+    } catch (error) {
+      // Tried again at the next hour; nothing it does holds up the rest.
+      this.deps.log(`upkeep: the cost pass failed: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
   /** Between weekly passes, at most hourly: a scout for a project whose corrections repeat. */
   private repeats(weekly: CorrectionsPass | null): ClassPass | null {
     const now = this.deps.now();
@@ -303,6 +324,7 @@ export class Upkeep {
       const reproving = this.startReprove();
       if (reproving) report.reproving = reproving;
     }
+    if (!this.stopped) report.cost = await this.cost();
     return report;
   }
 }

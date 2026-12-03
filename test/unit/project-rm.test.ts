@@ -206,6 +206,7 @@ describe("a removed project is skipped", () => {
       busy: () => null,
       sweep: async () => ({ outcome: "kept", reason: "-", task: "-" }),
       reprove: async (project) => ({ project: project.id, head: null, skipped: "not under test", laws: [] }),
+      cost: async () => ({ day: null, alerted: [] }),
     });
     for (const p of ["web", "api"]) mkdirSync(join(dir, p));
     await upkeep.pass();
