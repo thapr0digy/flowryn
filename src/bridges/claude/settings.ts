@@ -1,4 +1,4 @@
-import { NO_ATTRIBUTION, USAGE_NOTIFICATIONS } from "../../harness/claude/adapter.ts";
+import { NO_ATTRIBUTION, promptCacheTtl, USAGE_NOTIFICATIONS } from "../../harness/claude/adapter.ts";
 import type { StaticLayers } from "../../policy/static.ts";
 
 /**
@@ -58,6 +58,8 @@ export function leaderSettings(input: LeaderSettingsInput): Record<string, unkno
     ...(disabled.length > 0 ? { enabledPlugins: Object.fromEntries(disabled.map((id) => [id, false])) } : {}),
     // The leader never commits as Claude's co-author, whatever your own settings say.
     attribution: { ...NO_ATTRIBUTION },
+    // Event-driven wakes leave the leader idle for minutes at a time, so its own context keeps the 1-hour cache.
+    ...promptCacheTtl("1h"),
     permissions: {
       allow: [...LEADER_PERMISSIONS.allow],
       ask: [...LEADER_PERMISSIONS.ask],

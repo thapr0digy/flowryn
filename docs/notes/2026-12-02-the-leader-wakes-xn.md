@@ -47,6 +47,8 @@ Action items already waited `[leader] action_batch_ms` (60 s) from the oldest be
 
 The new shipped leader rule 11 (src/bridges/files.ts, in `system-prompt.md`) says that Flowryn wakes the leader within about a minute of each event. The leader schedules its own wake-up only as a 2-3 hour safety heartbeat, never every 20-60 minutes. The rule went into the system prompt, not the skill: the skill is at its 6,000-character budget, and the rules there are always loaded. The user's `~/.flowryn/leader/loop.md` step 10 must say the same. That file belongs to the user and lies outside the repository.
 
+The leader's settings file asks Claude for the 1-hour prompt cache on its own conversation, so a wake within the hour reads its context back from the cache. Workers ask for 5 minutes. See docs/notes/2026-12-02-the-right-cache-wy.md.
+
 ## Tests
 
 - test/unit/leader-wakes.test.ts, "routine wakes": each event kind's item drives exactly one rewake. All the kinds opened 8 s apart over a minute give one rewake, questions first. On the waiter path, a due question batch takes the action items along. The runaway ceiling still holds for routine events. A quiet fleet (informational items only) types nothing over three hours of ticks. A daemon landing (`by: auto`) opens `landed`.

@@ -36,6 +36,8 @@ describe("flowryn lead", () => {
     expect(settings.permissions.deny).toContain("mcp__claude-in-chrome");
     expect(settings.permissions.deny).toContain(`Edit(/${loadConfig(env.h.home).config.tasks.backlog})`);
     expect(settings.sandbox.filesystem.denyWrite).toEqual(toolkit.denyWrite);
+    // docs/notes/2026-12-02-the-right-cache-wy.md: the leader keeps the 1-hour cache; its subagents take 5 minutes.
+    expect(settings).toMatchObject({ promptCacheTtl: "1h", subagentPromptCacheTtl: "5m" });
     expect(Object.keys(settings.hooks).toSorted()).toEqual(["Notification", "PostToolUse", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "StopFailure", "UserPromptSubmit"]);
     for (const event of ["SessionStart", "Stop"]) {
       const waiter = settings.hooks[event][0].hooks.find((h: { asyncRewake?: boolean }) => h.asyncRewake);
