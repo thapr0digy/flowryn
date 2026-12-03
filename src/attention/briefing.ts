@@ -6,7 +6,7 @@ import { readSnapshot } from "../journal/snapshot.ts";
 import { localDate, localYesterday as yesterday } from "../lifecycle/dates.ts";
 import { openDecisions } from "../lifecycle/decision-verbs.ts";
 import { DEADLINE_VIA, LEADER_AWAY_VIA, VALIDATOR_VIA } from "../lifecycle/decisions.ts";
-import { awayMergeLines, evidenceGateLines, validatorRoundLines } from "./validator-report.ts";
+import { awayMergeLines, evidenceGateLines, taskLabel, validatorRoundLines } from "./validator-report.ts";
 import { todoViews } from "../lifecycle/todos.ts";
 import { queuedSummary, queuedWork } from "../lifecycle/queue-view.ts";
 import { isTerminal, taskTitle, type RunState } from "../lifecycle/runs.ts";
@@ -26,7 +26,7 @@ import { RUN_HOLD_KINDS, waitingPointer, waitingRuns } from "./explanations.ts";
 import { FLAKE_FAILED_KIND, FLAKE_KIND } from "../verify/flake.ts";
 import { FACTS_NOTE, openActionable, type RankedItem } from "./router.ts";
 import { panelSpend } from "../panel/view.ts";
-import { costTaskLabel, lastCostDay } from "../cost/watch.ts";
+import { lastCostDay } from "../cost/watch.ts";
 import { askCosts } from "../ask/store.ts";
 
 /**
@@ -91,7 +91,7 @@ function costYesterdayLine(db: Db, day: string, lens: ScopeLens): string | null 
   const top = recorded.top
     .filter((t) => lens.task(t.task))
     .slice(0, 3)
-    .map((t) => `${costTaskLabel(t)} ${usd(t.usd)}`);
+    .map((t) => `${taskLabel(t.title, t.task)} ${usd(t.usd)}`);
   const topPart = top.length > 0 ? `top: ${top.join(" · ")}` : "no task of yours";
   if (lens.restricted) return `Cost yesterday (your scope's top tasks, API list prices): ${topPart}. flowryn cost`;
   return `Cost yesterday: ${usd(recorded.usd)} at API list prices (workers ${usd(recorded.workers_usd)}, leader ${usd(recorded.leader_usd)}); ${topPart}. flowryn cost`;
@@ -455,7 +455,7 @@ function taskNames(db: Db, events: WindowEvent[], suffix: (e: WindowEvent) => st
     .map((e) => {
       if (!e.task_id) return `?${suffix(e)}`;
       const title = taskTitle(db, e.task_id);
-      return `${sanitizeLine(title, 60)}${title === e.task_id ? "" : ` (${e.task_id})`}${suffix(e)}`;
+      return `${taskLabel(title, e.task_id)}${suffix(e)}`;
     })
     .join(" · ")
     .concat(events.length > MAX_DECISION_LINES ? ` · +${events.length - MAX_DECISION_LINES} more` : "");

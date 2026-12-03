@@ -5,7 +5,7 @@ import { tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { SEES_ALL } from "../leader/scope.ts";
 import { localDayStart, localYesterday } from "../lifecycle/dates.ts";
-import { sanitizeLine } from "../util/sanitize.ts";
+import { taskLabel } from "../attention/validator-report.ts";
 import { buildReport, readSessions, type TaskCost } from "./report.ts";
 import { costSources } from "./sources.ts";
 import { TranscriptReader } from "./transcript.ts";
@@ -48,10 +48,6 @@ export interface CostWatchDeps {
   log(message: string): void;
 }
 
-/** How a cost line names a task: its title and id, or the bare id when it has no title. */
-export function costTaskLabel(t: { task: string; title: string }): string {
-  return t.title === t.task ? t.task : `${sanitizeLine(t.title, 40)} (${t.task})`;
-}
 
 /** The newest recorded day, or null when none is. */
 export function lastCostDay(db: Db): CostDay | null {
@@ -120,7 +116,7 @@ export class CostWatch {
     return tx(this.deps.db, () => {
       const event = appendEvent(this.deps.db, { source: "daemon", kind: TASK_COST_KIND, taskId: t.task, payload: { usd: t.usd, threshold, driver: t.driver, driver_usd: t.driver_usd, stage: t.stage }, ts: now });
       const driver = t.driver === "-" ? "" : `; main driver: ${t.driver} ($${t.driver_usd.toFixed(2)})`;
-      const line = `${costTaskLabel(t)} has cost $${t.usd.toFixed(2)} at API list prices, over [upkeep] task_cost_alert_usd $${threshold}${driver}. flowryn cost --project ${t.project}`;
+      const line = `${taskLabel(t.title, t.task)} has cost $${t.usd.toFixed(2)} at API list prices, over [upkeep] task_cost_alert_usd $${threshold}${driver}. flowryn cost --project ${t.project}`;
       return openItem(this.deps.db, { kind: "task_cost_high", eventSeq: event.seq, taskId: t.task, line, now });
     });
   }
