@@ -4,7 +4,7 @@ import type { Db } from "../db/db.ts";
 import { listProjects } from "../lifecycle/projects.ts";
 import { AUTONOMY_MAX_MS, autonomyRef, awayRef, canonicalTerms, checkTerms, endAutonomy, grantSpan, liveAutonomy, parseAutonomyRenewRef, projectsOf, renewableAutonomy, splitProjects, stampOf, startAutonomy, type AutonomyRow, type AutonomyTerms } from "../policy/autonomy.ts";
 import { AUTONOMY_SUMMARY, chatAsk, chatForm } from "../policy/chat-questions.ts";
-import { claudeLeaderSession, GRANT_ARG, grantActor, prepareCaptainGrant, takeGrant } from "../policy/grants.ts";
+import { claudeLeaderSession, GRANT_ARG, grantActor, prepareCaptainGrant, recordPending, takeGrant } from "../policy/grants.ts";
 import { mergeConfig } from "../config/merge.ts";
 import { PARKING_CLASSES } from "./autonomy-pass.ts";
 import { awayConfig, leaderTiming } from "../config/leader.ts";
@@ -157,7 +157,7 @@ const away: VerbSpec = {
     until: { type: "string", help: "when it ends: HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM (default: [away] default_hours)", placeholder: "time" },
     "body-file": { type: "string", help: "the user's words, from a file or - for stdin", fileFor: "body" },
     autonomous: { type: "boolean", help: "also grant unattended mode (at most 7 days): in your terminal it asks for a code; the Claude leader needs the user's chat answer" },
-    projects: { type: "string", help: "with --autonomous, or a leader's away: the projects it covers or asks for (default: every project with verify steps you see)", placeholder: "a,b" },
+    projects: { type: "string", help: "with --autonomous: the projects it covers (default: every project with verify steps you see)", placeholder: "a,b" },
     renew: { type: "string", help: "with --autonomous: renew the grant this autonomy-renew:<projects>@<until> item names, on the user's chat answer (flowryn grant use passes it)", placeholder: "item" },
   },
   kind: "mutation",
@@ -166,7 +166,7 @@ const away: VerbSpec = {
   scope: { kind: "none" },
   async prepare(ctx, args): Promise<AwayPrepared> {
     if (!boolArg(args, "autonomous")) {
-      if (stringArg(args, "projects") !== undefined && ctx.caller.role !== "leader") throw new FlowrynError("bad_args", "--projects belongs to --autonomous");
+      if (stringArg(args, "projects") !== undefined) throw new FlowrynError("bad_args", "--projects belongs to --autonomous");
       if (stringArg(args, "renew") !== undefined) throw new FlowrynError("bad_args", "--renew belongs to --autonomous");
       return { autonomy: null, chat: chatAwayGrant(ctx, args) };
     }
@@ -208,8 +208,6 @@ const away: VerbSpec = {
     if (until === null) throw new FlowrynError("bad_args", `--until ${text} is not a time`, "HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM");
     if (until <= now) throw new FlowrynError("bad_args", `--until ${text} is in the past`);
     if (until - now > AWAY_MAX_MS) throw new FlowrynError("bad_args", `--until ${text} is more than 7 days away`);
-    // Checked before the away starts, so a project out of scope refuses the whole call.
-    const candidates = ctx.caller.role === "leader" ? candidateProjects(ctx, args) : [];
     const chat = (prepared as AwayPrepared | undefined)?.chat ?? null;
     let words = stringArg(args, "body") ?? null;
     let by: string = ctx.caller.role;
@@ -221,7 +219,7 @@ const away: VerbSpec = {
       by = CHAT_AWAY_BY;
     }
     const { posture, extended } = startAway(ctx.db, { until, words, by, now });
-    const ask = ctx.caller.role === "leader" ? autonomyAsk(ctx, candidates, posture, now) : null;
+    const ask = ctx.caller.role === "leader" ? autonomyAsk(ctx, posture, now) : null;
     // The ask comes first: a reply keeps only MAX_HINTS hints.
     const hints = [...(ask?.hints ?? []), "flowryn back ends it and prints the return brief"];
     // A leader's own away delivers items but decides nothing for the user; their chat answer makes it theirs.
@@ -293,22 +291,23 @@ function autonomyTermsOf(ctx: Pick<HandlerCtx, "db" | "config" | "caller">, args
   const text = stringArg(args, "until");
   const until = text === undefined ? now + Math.min(awayConfig(config).default_hours * 60 * 60_000, AUTONOMY_MAX_MS) : parseUntil(text, now);
   if (until === null) throw new FlowrynError("bad_args", `--until ${text} is not a time`, "HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM");
-  const candidates = candidateProjects(ctx, args);
+  const named = stringArg(args, "projects");
   // Named projects go to checkTerms as they are, so a refused one is an error; the default takes only what a grant accepts.
-  const projects = stringArg(args, "projects") !== undefined ? candidates : splitProjects(ctx.db, config, candidates).accepted;
+  const projects = named !== undefined ? namedProjects(ctx, named) : splitProjects(ctx.db, config, visibleProjects(ctx)).accepted;
   const terms = canonicalTerms(projects, until);
   checkTerms(ctx.db, config, terms, now);
   return terms;
 }
 
-/** The projects `--projects` names, each in the caller's scope, or by default every project the caller sees. */
-function candidateProjects(ctx: Pick<HandlerCtx, "db" | "config" | "caller">, args: Args): string[] {
+/** Every project the caller sees. */
+function visibleProjects(ctx: Pick<HandlerCtx, "db" | "config" | "caller">): string[] {
+  const lens = lensFor(ctx.db, ctx.config(), ctx.caller.scope);
+  return listProjects(ctx.db).filter((p) => lens.project(p.id)).map((p) => p.id);
+}
+
+/** The projects `--projects` names, each in the caller's scope. */
+function namedProjects(ctx: Pick<HandlerCtx, "db" | "config" | "caller">, named: string): string[] {
   const config = ctx.config();
-  const named = stringArg(args, "projects");
-  if (named === undefined) {
-    const lens = lensFor(ctx.db, config, ctx.caller.scope);
-    return listProjects(ctx.db).filter((p) => lens.project(p.id)).map((p) => p.id);
-  }
   const projects = named.split(",").map((p) => p.trim()).filter((p) => p.length > 0);
   for (const p of projects) requireInScope(config, ctx.caller, projectRefScope(ctx.db, config, p), `project ${p}`);
   return projects;
@@ -325,15 +324,17 @@ interface AutonomyAsk {
  * its AskUserQuestion question, and each project left out with the reason. It grants nothing: only the
  * user's answer and `flowryn grant use` do. Call inside the away's transaction.
  */
-function autonomyAsk(ctx: HandlerCtx, candidates: string[], posture: AwayPosture, now: number): AutonomyAsk {
+function autonomyAsk(ctx: HandlerCtx, posture: AwayPosture, now: number): AutonomyAsk {
   const live = liveAutonomy(ctx.db, now);
   if (live) return { data: { autonomy: `live ${live.id} until ${clockLabel(live.expires_at, now)}` }, hints: [] };
-  if (!claudeLeaderSession(ctx)) return { data: { autonomy: "terminal" }, hints: ["unattended mode needs the user's own grant: they run flowryn away --autonomous in their terminal"] };
+  const session = claudeLeaderSession(ctx);
+  if (!session) return { data: { autonomy: "terminal" }, hints: ["unattended mode needs the user's own grant: they run flowryn away --autonomous in their terminal"] };
   const config = ctx.config();
-  const { accepted, refused } = splitProjects(ctx.db, config, candidates);
+  const { accepted, refused } = splitProjects(ctx.db, config, visibleProjects(ctx));
   const left_out = refused.map((r) => `${r.id} (${r.reason})`).join(", ") || "-";
   if (accepted.length === 0) return { data: { autonomy: "none", left_out }, hints: [] };
   const form = chatForm(ctx.db, autonomyRef(canonicalTerms(accepted, posture.until)), mergeConfig(config), now);
+  recordPending(ctx.db, { session, form, now });
   // Never typed: the autonomy question is answered only through AskUserQuestion.
   const ask = chatAsk(form, false);
   return { data: { autonomy: "ask", ask: form.ref, question: ask.question, left_out }, hints: ask.hints.map((hint) => `ask the user now, before anything else (unattended mode starts only on their answer): ${hint}`) };

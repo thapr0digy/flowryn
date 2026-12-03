@@ -280,8 +280,17 @@ describe("unattended mode", () => {
       expect((await e.fleet.json(["project", "add", other, "--id", "other", "--mode", "local-only"], { env: { FLOWRYN_TOKEN: e.leaderToken() } })).code).toBe(0);
       const leader: FakeClaudeLeader = await e.claude();
       await leader.start();
+      const seed = e.fleet.h.db();
+      try {
+        seed.query("INSERT INTO chat_pending (session_id, item, question_hash, created_at) SELECT session_id, 'merge:t1', 'h', ?1 FROM leader_lease").run(Date.now());
+      } finally {
+        seed.close();
+      }
+      expect(rows(e, "SELECT item FROM chat_pending")).toEqual([{ item: "merge:t1" }]);
       const away = await e.fleet.json(["away", "--until", "+2h"], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
       expect(away.code).toBe(0);
+      // A newer question supersedes the pending one: a typed "pass" no longer answers merge:t1.
+      expect(rows(e, "SELECT item FROM chat_pending")).toEqual([]);
       const data = away.reply.data as { away: string; autonomy: string; ask: string; question: string; left_out: string };
       expect(data).toMatchObject({ away: "started", autonomy: "ask", left_out: "other (no verify steps)" });
       expect(data.ask).toMatch(/^autonomy:web@\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
@@ -315,6 +324,9 @@ describe("unattended mode", () => {
       expect(away.code).toBe(0);
       expect(away.reply.data).toMatchObject({ away: "started", autonomy: "none", left_out: "web (no verify steps)" });
       expect(JSON.stringify(away.reply.hints)).toContain("flowryn chat-question away:");
+      const named = await e.fleet.json(["away", "--until", "+2h", "--projects", "web"], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
+      expect(named.code).not.toBe(0);
+      expect(JSON.stringify(named.reply)).toContain("--projects belongs to --autonomous");
       const mine = await e.call("away", { until: "+3h" }, null);
       expect(mine.ok).toBe(true);
       expect(mine.data).not.toHaveProperty("autonomy");
