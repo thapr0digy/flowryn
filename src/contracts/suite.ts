@@ -225,16 +225,16 @@ function timings(env: ContractEnv, id: string): string {
 
 /**
  * Wait until the worker's long command is running, so a steer sent then
- * meets a running tool. Claude's pre-tool hook says so for every tool. Pi's
- * extension pings a tool start at most once a minute, so for Pi the process
- * table says it: until the command runs, an urgent steer meets the model's
- * inference instead and blocks the tool call rather than cutting it (a real
- * model can take half a minute to call it after the acknowledgement).
+ * meets a running tool. The process table says so for every harness: until
+ * the command runs, an urgent steer meets the model's inference instead and
+ * blocks the tool call rather than cutting it (a real model can take half a
+ * minute to call it after the acknowledgement). A hook cannot say it: Pi's
+ * extension pings a tool start at most once a minute, and Claude 2.1.335 may
+ * run the ack and the command in one Bash call, whose only pre-tool hook
+ * comes before the acknowledgement.
  */
-async function waitLongCommand(env: ContractEnv, command: string, since: number): Promise<void> {
-  const what = `\`${command}\` to start`;
-  if (env.harness === "claude") await waitToolStart(env, what, since, MID_MS);
-  else await env.waitFor(what, MID_MS, () => env.commandRunning(command));
+async function waitLongCommand(env: ContractEnv, command: string): Promise<void> {
+  await env.waitFor(`\`${command}\` to start`, MID_MS, () => env.commandRunning(command));
 }
 
 /** Wait until the worker starts a tool call after `since`: a steer sent then waits only for that tool. */
@@ -446,8 +446,8 @@ export function contractSteps(harness: HarnessId): ContractStep[] {
       async run(env, state) {
         // A long tool, then an urgent steer a second into it: the tool is cut at the threshold, never run to its end.
         const long = await sendSteer(env, state, "First acknowledge this steer. Then run exactly this command and wait for it: perl -e 'sleep 60'");
-        const acked = await waitAcked(env, long, LONG_MS);
-        await waitLongCommand(env, "perl -e sleep 60", acked.acked_at!);
+        await waitAcked(env, long, LONG_MS);
+        await waitLongCommand(env, "perl -e sleep 60");
         await Bun.sleep(1_000);
         const id = await sendSteer(
           env,
@@ -469,8 +469,8 @@ export function contractSteps(harness: HarnessId): ContractStep[] {
       async run(env, state) {
         // Acknowledged first, so the interrupted command leaves no open steer for the resumed worker to re-run.
         const long = await sendSteer(env, state, "First acknowledge this steer. Then run exactly this command and wait for it: perl -e 'sleep 120'");
-        const acked = await waitAcked(env, long, LONG_MS);
-        await waitLongCommand(env, "perl -e sleep 120", acked.acked_at!);
+        await waitAcked(env, long, LONG_MS);
+        await waitLongCommand(env, "perl -e sleep 120");
         const reply = await env.call("interrupt", { target: state.task });
         if (!reply.ok) throw new Error(`interrupt not verified: ${reply.error?.message}`);
         const run = env.run();
