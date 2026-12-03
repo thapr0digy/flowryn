@@ -350,7 +350,8 @@ describe("capacity: a scheduler wait", () => {
 
     tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: true }, "test", clock));
     db.query("UPDATE runs SET stage_state = 'waiting' WHERE id = 'r1'").run();
-    const loaded: HostVerdict = { ok: false, sample: null, reason: "load 2.57 per core, over 1.25; swapping out 153.6 MB/s, over 5 MB/s", holds: ["load", "swap_out"] };
+    const problems = { load: "load 2.57 per core, over 1.25", swap_out: "swapping out 153.6 MB/s, over 5 MB/s" };
+    const loaded: HostVerdict = { ok: false, sample: null, reason: `${problems.load}; ${problems.swap_out}`, holds: ["load", "swap_out"], problems };
     const s2 = scheduler({ now: () => clock + 60_000, host: loaded });
     await s2.passNow();
     s2.stop();

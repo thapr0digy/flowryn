@@ -22,7 +22,7 @@ import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../
 import { activateStage, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
-import { checkHost, verdictFor, type HostReadingAt, type HostVerdict } from "./host.ts";
+import { checkHost, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
 import { freeHeldWorkers, fullPools, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
@@ -92,8 +92,10 @@ export interface HostState {
   since: number;
   free_mem_gb: number | null;
   load_per_core: number | null;
-  /** What held (src/sched/host.ts HostHold); absent in a state recorded before pressure was read. */
-  holds?: string[];
+  /** What held; absent in a state recorded before pressure was read. */
+  holds?: HostHold[];
+  /** Each hold's problem, so a light grant's wait names only the holds it waits on; absent in a state recorded before light grants. */
+  problems?: Partial<Record<HostHold, string>>;
 }
 
 const HOST_KEY = "sched_host";
@@ -309,7 +311,7 @@ export class Scheduler {
     const holds = [...(verdict.holds ?? [])].toSorted();
     if (previous && previous.ok === verdict.ok && (verdict.ok || (previous.holds ?? []).join() === holds.join())) return;
     const since = previous && previous.ok === verdict.ok ? previous.since : now;
-    const state: HostState = { ok: verdict.ok, reason: verdict.reason, since, free_mem_gb: verdict.sample?.free_mem_gb ?? null, load_per_core: verdict.sample?.load_per_core ?? null, holds };
+    const state: HostState = { ok: verdict.ok, reason: verdict.reason, since, free_mem_gb: verdict.sample?.free_mem_gb ?? null, load_per_core: verdict.sample?.load_per_core ?? null, holds, problems: verdict.problems };
     tx(db, () => {
       setMeta(db, HOST_KEY, JSON.stringify(state));
       appendEvent(db, { source: "daemon", kind: verdict.ok ? "sched.host_ok" : "sched.host_blocked", payload: state, ts: now });

@@ -11,6 +11,7 @@ import {
   parsePressureSome,
   parseSwapouts,
   parseSwapUsed,
+  reasonFor,
   sampleHost,
   SWAP_HOLD_WINDOWS,
   SWAP_OUT_HOLD_MB_S,
@@ -19,7 +20,6 @@ import {
   verdictFor,
   VM_READ_MS,
   vmCpuReading,
-  withoutSwapOut,
   type HostSample,
   type HostVerdict,
 } from "../../src/sched/host.ts";
@@ -235,24 +235,26 @@ describe("the probe and the stated needs", () => {
 });
 
 describe("light grants", () => {
-  const swapAndLoad: HostVerdict = {
-    ok: false,
-    sample: null,
-    reason: "load 2.57 per core, over 1.5; swapping out 153.6 MB/s, over 5 MB/s; Docker VM CPU pressure 40.8% (some avg60), over 30%",
-    holds: ["load", "swap_out", "vm_cpu"],
-  };
-
   test("a light grant does not wait on swap-out; a heavy one does", () => {
     const swapOnly = judgeHost(swapOut(153.6), HOST);
     expect(verdictFor(swapOnly, "light")).toMatchObject({ ok: true, reason: "ok", holds: [] });
     expect(verdictFor(swapOnly, "heavy")).toBe(swapOnly);
   });
 
-  test("every other hold still holds a light grant, named without swap-out", () => {
+  test("every other hold still holds a light grant, named by each hold's own problem", () => {
+    const swapAndLoad = judgeHost({ ...swapOut(153.6), load_per_core: 2.57, vm_cpu: { some_avg60: 40.8, at: 0, note: null } }, HOST);
+    expect(swapAndLoad).toMatchObject({ holds: ["load", "swap_out", "vm_cpu"], reason: "load 2.57 per core, over 1.5; swapping out 153.6 MB/s, over 5 MB/s; Docker VM CPU pressure 40.8% (some avg60), over 30%" });
     expect(verdictFor(swapAndLoad, "light")).toMatchObject({ ok: false, holds: ["load", "vm_cpu"], reason: "load 2.57 per core, over 1.5; Docker VM CPU pressure 40.8% (some avg60), over 30%" });
+    expect(reasonFor(swapAndLoad, "heavy")).toBe(swapAndLoad.reason);
     const probeFailed: HostVerdict = { ok: false, sample: null, reason: "the host probe /x failed", holds: ["probe"] };
     expect(verdictFor(probeFailed, "light")).toBe(probeFailed);
-    expect(withoutSwapOut("swapping out 6.0 MB/s, not yet under 1 MB/s")).toBe("");
+  });
+
+  test("the reason for a light grant comes from the problems, not from the reason's wording", () => {
+    const recorded = { reason: "anything; at all", holds: ["swap_out", "mem_free"] as const, problems: { swap_out: "s; with a separator", mem_free: "m; also one" } };
+    expect(reasonFor(recorded, "light")).toBe("m; also one");
+    expect(reasonFor(recorded, "heavy")).toBe("anything; at all");
+    expect(reasonFor({ reason: "older state", holds: ["swap_out", "load"] }, "light")).toBe("load");
   });
 
   test("only a ship's last stage on a direct-PR or local-only run that launches no worker is light", () => {

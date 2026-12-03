@@ -1,6 +1,6 @@
 import type { Fact, Unblock } from "../attention/explanations.ts";
 import type { HostCheckConfig } from "../config/workflows.ts";
-import { hostNeeds, withoutSwapOut, type GrantWeight } from "./host.ts";
+import { hostNeeds, reasonFor, type GrantWeight } from "./host.ts";
 import type { Db } from "../db/db.ts";
 import { harnessFacts, harnessUnblock, harnessWaitReason, type AutoAttempt, type HarnessCheck } from "../lifecycle/harness-gate.ts";
 import type { OperationRow } from "../lifecycle/operations.ts";
@@ -97,8 +97,7 @@ export function harnessRefusalOf(check: Exclude<HarnessCheck, { state: "verified
  */
 export function hostRefusal(host: HostState | null, cfg: HostCheckConfig, reason: string, now: number, weight: GrantWeight = "heavy"): Refusal {
   const since = host?.since ?? now;
-  const recorded = host && weight === "light" ? withoutSwapOut(host.reason) : host?.reason;
-  const held = recorded || reason;
+  const held = host ? reasonFor(host, weight) : reason;
   return {
     rule: "capacity.host_check",
     reason: `the host check fails: ${held}`,

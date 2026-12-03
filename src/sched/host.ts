@@ -77,7 +77,12 @@ export interface HostVerdict {
   reason: string;
   /** What holds new starts; the next check reads it for the release levels. */
   holds: HostHold[];
+  /** Each hold's own problem, the parts of `reason` (judgeHost's); absent on a verdict not judged from a sample (a failed probe, a stand-in). */
+  problems?: Partial<Record<HostHold, string>>;
 }
+
+/** What a grant waits on: a verdict, or the host state the scheduler recorded from one. */
+export type Held = Pick<HostVerdict, "reason" | "problems"> & { holds?: readonly HostHold[] };
 
 /** System-wide memory free under this percentage holds new starts (a healthy fleet reads 40-45%)... */
 export const MEM_FREE_HOLD_PCT = 20;
@@ -108,9 +113,6 @@ export type GrantWeight = "light" | "heavy";
 const READ_TIMEOUT_MS = 5_000;
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
-/** How judgeHost joins its problems into a reason, and how its swap-out problem begins: withoutSwapOut takes it back out. */
-const PROBLEM_SEPARATOR = "; ";
-const SWAP_OUT_PROBLEM = "swapping out ";
 
 /** Available memory from vm_stat's page counts (free + inactive + speculative), in GB. */
 export function parseVmStat(text: string): number | null {
@@ -278,11 +280,11 @@ function pastLimit(value: number, held: boolean, side: "over" | "under", hold: n
 /** The verdict on `sample`; `previous` (the last verdict) sets the release levels for the memory free level, the swap-out rate and VM CPU pressure. */
 export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: HostVerdict | null = null): HostVerdict {
   const held = new Set(previous?.holds ?? []);
-  const problems: string[] = [];
   const holds: HostHold[] = [];
+  const problems: Partial<Record<HostHold, string>> = {};
   const hold = (what: HostHold, problem: string) => {
     holds.push(what);
-    problems.push(problem);
+    problems[what] = problem;
   };
   if (sample.free_mem_gb < cfg.min_free_mem_gb) hold("memory", `${sample.free_mem_gb.toFixed(1)} GB available, under ${cfg.min_free_mem_gb} GB`);
   if (sample.load_per_core > cfg.max_load_per_core) hold("load", `load ${sample.load_per_core.toFixed(2)} per core, over ${cfg.max_load_per_core}`);
@@ -294,30 +296,37 @@ export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: Ho
   if (cfg.pressure && swap?.out_mb_s != null) {
     const wasHeld = held.has("swap_out");
     const limit = pastLimit(swap.out_mb_s, wasHeld, "over", SWAP_OUT_HOLD_MB_S, SWAP_OUT_RELEASE_MB_S, " MB/s");
-    if (limit.holds && (wasHeld || swap.over_windows >= SWAP_HOLD_WINDOWS)) hold("swap_out", `${SWAP_OUT_PROBLEM}${swap.out_mb_s.toFixed(1)} MB/s, ${limit.tail}`);
+    if (limit.holds && (wasHeld || swap.over_windows >= SWAP_HOLD_WINDOWS)) hold("swap_out", `swapping out ${swap.out_mb_s.toFixed(1)} MB/s, ${limit.tail}`);
   }
   const some = sample.vm_cpu?.some_avg60;
   if (cfg.pressure && some != null) {
     const limit = pastLimit(some, held.has("vm_cpu"), "over", VM_CPU_HOLD_PCT, VM_CPU_RELEASE_PCT);
     if (limit.holds) hold("vm_cpu", `Docker VM CPU pressure ${some.toFixed(1)}% (some avg60), ${limit.tail}`);
   }
-  return { ok: problems.length === 0, sample, reason: problems.length === 0 ? "ok" : problems.join(PROBLEM_SEPARATOR), holds };
+  return { ok: holds.length === 0, sample, reason: reasonOf(holds, problems), holds, problems };
 }
 
-/** A held reason (judgeHost's problems) without its swap-out problem: what a light grant waits on. */
-export function withoutSwapOut(reason: string): string {
-  return reason
-    .split(PROBLEM_SEPARATOR)
-    .filter((problem) => !problem.startsWith(SWAP_OUT_PROBLEM))
-    .join(PROBLEM_SEPARATOR);
+function reasonOf(holds: readonly HostHold[], problems: Held["problems"]): string {
+  return holds.length === 0 ? "ok" : holds.map((what) => problems?.[what] ?? what).join("; ");
+}
+
+/** The holds a grant of `weight` waits on: a light grant does not wait on swap-out. */
+function holdsFor(held: Held, weight: GrantWeight): HostHold[] {
+  const all = held.holds ?? [];
+  return weight === "light" ? all.filter((what) => what !== "swap_out") : [...all];
+}
+
+/** Why a grant of `weight` waits on `held`: its whole reason, or for a light grant the problems of the holds it waits on. */
+export function reasonFor(held: Held, weight: GrantWeight): string {
+  const holds = holdsFor(held, weight);
+  return holds.length === (held.holds ?? []).length ? held.reason : reasonOf(holds, held.problems);
 }
 
 /** The verdict as a grant of `weight` sees it: a light grant does not wait on swap-out. */
 export function verdictFor(verdict: HostVerdict, weight: GrantWeight): HostVerdict {
-  const all = verdict.holds ?? [];
-  if (weight === "heavy" || !all.includes("swap_out")) return verdict;
-  const holds = all.filter((what) => what !== "swap_out");
-  return { ...verdict, ok: holds.length === 0, reason: holds.length === 0 ? "ok" : withoutSwapOut(verdict.reason), holds };
+  const holds = holdsFor(verdict, weight);
+  if (holds.length === (verdict.holds ?? []).length) return verdict;
+  return { ...verdict, ok: holds.length === 0, reason: reasonFor(verdict, weight), holds };
 }
 
 /** What the host check needs, for `flowryn capacity`, doctor and the wait reasons. */
