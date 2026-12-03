@@ -7,8 +7,8 @@ import { unverifiedVersion } from "../lifecycle/harness-gate.ts";
 import { neededPools, positionOf, projectLimit } from "../lifecycle/stages.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { fullPools, liveCounts, liveJobLeases, projectAtLimit, projectWorkerHolders } from "./pools.ts";
-import { hostState } from "./scheduler.ts";
-import { hostNeeds, hostReadings, type HostReadingAt } from "./host.ts";
+import { hostState, type HostState } from "./scheduler.ts";
+import { dockerHoldFor, hostNeeds, hostReadings, type HostReadingAt } from "./host.ts";
 import { overrideQuota, quotaHolds, quotaLine, quotaState, quotaStates, type QuotaState } from "./quota.ts";
 import { clearUsageLimit, resumeCommand, usageGate, usagePause, usagePauses, type UsagePause } from "./usage.ts";
 import { signedOutAccounts } from "./signed-out.ts";
@@ -28,7 +28,7 @@ function age(now: number, since: number): string {
 }
 
 /** Why a waiting run has no grant yet, as the scheduler would see it now. */
-function waitReason(ctx: CapacityFacts, run: RunWithPolicy, needs: string[], caps: Record<string, number>, hostOk: boolean, signedOut: string[]): string {
+function waitReason(ctx: CapacityFacts, run: RunWithPolicy, needs: string[], caps: Record<string, number>, host: HostState | null, signedOut: string[]): string {
   const account = run.account ?? run.harness;
   if (run.pending_launch && signedOut.includes(account)) return `${account} signed out`;
   if (usageGate(ctx.db, ctx.now, account, run.id) === "paused") return `${account} usage limit`;
@@ -43,7 +43,8 @@ function waitReason(ctx: CapacityFacts, run: RunWithPolicy, needs: string[], cap
   if (full.length > 0) return `full: ${full.join(", ")}`;
   const limit = projectLimit(ctx.config, run.project_id);
   if (projectAtLimit(ctx.db, limit, needs)) return `project ${limit!.project} at its worker limit (${projectWorkerHolders(ctx.db, limit!.project).length}/${limit!.max})`;
-  if (!hostOk) return "host check";
+  if (host?.ok === false) return "host check";
+  if (dockerHoldFor(host, needs)) return "Docker VM disk";
   return "next pass";
 }
 
@@ -95,7 +96,7 @@ export function capacityView(ctx: CapacityFacts, lens: ScopeLens): CapacityView 
       stage: w.pos.stage.id,
       needs: w.needs.join(" ") || "-",
       waited: w.run.waiting_since ? age(ctx.now, w.run.waiting_since) : "-",
-      why: waitReason(ctx, w.run, w.needs, cfg.pools, host?.ok !== false, signedOut),
+      why: waitReason(ctx, w.run, w.needs, cfg.pools, host, signedOut),
       title: sanitizeLine(taskTitle(ctx.db, w.run.task_id), 60),
     }));
   const data: Record<string, unknown> = {
@@ -104,6 +105,7 @@ export function capacityView(ctx: CapacityFacts, lens: ScopeLens): CapacityView 
     host: host
       ? `${host.ok ? "ok" : `blocked: ${host.reason}`} (since ${age(ctx.now, host.since)} ago; needs ${hostNeeds(cfg.host)})`
       : `not checked yet (needs ${hostNeeds(cfg.host)})`,
+    ...(host?.docker_hold ? { docker_work: `waits: ${host.docker_hold}` } : {}),
     // The read-only fallback has no scheduler, so no readings.
     ...(ctx.hostReading !== undefined ? { host_readings: hostReadingsLine(ctx.now, ctx.hostReading) } : {}),
     usage_limit: pauses.size > 0 ? [...pauses].map(([account, pause]) => ({ account, state: usageLine(ctx.now, pause) })) : "-",
