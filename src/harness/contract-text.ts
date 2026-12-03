@@ -1,5 +1,6 @@
 import type { HarnessId } from "./types.ts";
 import { TOOL_MAP } from "../policy/toolkit.ts";
+import type { Ticket } from "../lifecycle/ticket.ts";
 
 /**
  * The terse style block (design section 11). The same stable text leads the
@@ -28,6 +29,8 @@ export interface ContractDelivery {
   inLastStage?: boolean;
   /** The worker's harness, which names the shell timeout a foreground pipeline wait needs. */
   harness?: HarnessId;
+  /** The task's Jira ticket, which its PR title starts with (src/lifecycle/ticket.ts). */
+  ticket?: Ticket | null;
 }
 
 /** Each harness's shell timeout that outlasts no-mistakes' default 8-minute --wait (Claude's Bash defaults to 2 minutes). */
@@ -70,6 +73,16 @@ function baseLines(d: ContractDelivery): string[] {
 /** Every ship's commits and PR body: the merge gate refuses either line (docs/notes/2026-11-08-never-commit-claude-ks.md). */
 export const NO_AI_ATTRIBUTION_LINE = '  Commits and PR body: no AI Co-authored-by trailer, no "Generated with Claude Code" line (merge refuses them).';
 
+/** A ticketed ship's PR title and body (docs/notes/2026-12-03-a-worker-s-rm.md); deliver refuses a PR title without the prefix. */
+function ticketLines(d: ContractDelivery): string[] {
+  const t = d.ticket;
+  if (!t) return [];
+  const also = t.also.length > 0 ? `; also name ${t.also.join(", ")}` : "";
+  const lines = [`  PR title: start it with "[${t.key}] " exactly once; PR body: ${t.url ? `link ${t.url}` : `name ${t.key}`}${also}.`];
+  if (d.mode === "no-mistakes") lines.push(`  Put that title rule in your --intent; if its PR title lacks it, gh-axi pr edit <n> --title "[${t.key}] <title>" before deliver (deliver refuses it).`);
+  return lines;
+}
+
 /** The "finished" lines: how this worker delivers, and that it is verified. */
 export function deliveryLines(d: ContractDelivery): string[] {
   if (d.kind === "scout") {
@@ -82,12 +95,14 @@ export function deliveryLines(d: ContractDelivery): string[] {
   if (d.mode === "direct-PR") {
     return [
       `- Ship: commit, git push origin HEAD, open a PR into ${targetOf(d)} (gh-axi pr create).`,
+      ...ticketLines(d),
       NO_AI_ATTRIBUTION_LINE,
       `  Finished: $FLOWRYN_BIN deliver --pr <url>${handoffFlag(d)}. Verified: your HEAD must be the PR head.`,
     ];
   }
   return [
     "- Ship with no-mistakes: commit, then run its pipeline; it pushes and opens the PR.",
+    ...ticketLines(d),
     NO_AI_ATTRIBUTION_LINE,
     ...baseLines(d),
     ...beginLines(d),

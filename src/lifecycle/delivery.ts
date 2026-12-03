@@ -13,6 +13,8 @@ import { closeDivergence, openDivergence, type DivergenceRow } from "../reconcil
 import type { ProjectRow } from "./projects.ts";
 import { recordEvidence, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
 import { queueCarriedVerify } from "../verify/queue.ts";
+import { sanitizeLine } from "../util/sanitize.ts";
+import { runTicketKeys, ticketTitle, ticketTitleProblem } from "./ticket.ts";
 
 /**
  * Delivery (design sections 8, 9 and 14, lifecycle/deliver). A ship ends in a
@@ -149,6 +151,14 @@ function diverge(deps: DeliveryDeps, run: RunWithPolicy, summary: string): void 
   tx(deps.db, () => openDivergence(deps.db, "github", { runId: run.id, taskId: run.task_id, higher: "github", lower: "worker", summary }, deps.now()));
 }
 
+/** A ticketed task's open PR title starts with `[KEY] ` and names the key once, so Jira links it (docs/notes/2026-12-03-a-worker-s-rm.md). */
+function requireTicketTitle(db: Db, run: RunWithPolicy, pr: PullRequest, url: string): void {
+  const ticket = runTicketKeys(db, run.id);
+  const problem = ticket ? ticketTitleProblem(pr.title, ticket.key) : null;
+  if (!ticket || !problem) return;
+  refuse(`${url}'s title ${JSON.stringify(sanitizeLine(pr.title))} ${problem}: this task's ticket is ${ticket.key}`, `gh-axi pr edit ${pr.number} --title ${JSON.stringify(sanitizeLine(ticketTitle(pr.title, ticket.key)))}, then deliver again`);
+}
+
 /** The named-head gate. Async reads only; the caller records the result in one transaction. */
 export async function verifyPrDelivery(deps: DeliveryDeps, run: RunWithPolicy, project: ProjectRow, rawUrl: string): Promise<VerifiedPr> {
   const ref = parsePrUrl(rawUrl, deps.webUrl);
@@ -175,6 +185,7 @@ export async function verifyPrDelivery(deps: DeliveryDeps, run: RunWithPolicy, p
   const base = runBase(run, project);
   if (pr.baseRef !== base) refuse(`${url} targets ${pr.baseRef}, not ${base}`, run.base_branch ? `open it into ${base}: this task's base` : undefined);
   if (pr.state === "open") {
+    requireTicketTitle(deps.db, run, pr, url);
     const onRemote = await remoteHead(deps.git, run.worktree_path, pr.headRef);
     if (onRemote !== pr.headSha) {
       diverge(deps, run, `deliver named ${url} at ${pr.headSha.slice(0, 8)}, which is not the head of ${pr.headRef} on the remote (${onRemote?.slice(0, 8) ?? "absent"})`);
