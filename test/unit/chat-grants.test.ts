@@ -4,6 +4,7 @@ import { MERGE_DEFAULTS } from "../../src/config/merge.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
+import { LEADER_PERMISSIONS } from "../../src/bridges/claude/settings.ts";
 import { parseConfig } from "../../src/config/config.ts";
 import { grantsConfig } from "../../src/config/leader.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
@@ -191,10 +192,11 @@ describe("assumptions the design rests on (c15, run live by spikes/claude/c15-as
   });
 
   test("A5: a grant runs through grant use, which no ask rule matches, since a hook allow does not override one", () => {
-    // The leader's ask rules (src/bridges/claude/settings.ts) match decide --by captain and gate pass, never grant use.
-    const rules = ["flowryn gate pass *", "flowryn cleanup * --discard*", "flowryn decide *captain*", "flowryn merge *allow-red*"].map((r) => new RegExp(`^${r.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`));
+    // The leader's static ask rules match neither grant use nor a captain decide (its prompt is the PreToolUse hook's).
+    const rules = LEADER_PERMISSIONS.ask.map((rule) => rule.replace(/^Bash\((.*)\)$/, "$1")).map((r) => new RegExp(`^${r.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`));
     expect(rules.some((r) => r.test("flowryn grant use c7"))).toBe(false);
-    expect(rules.some((r) => r.test("flowryn decide q1 yes --by captain"))).toBe(true);
+    expect(rules.some((r) => r.test("flowryn decide q1 yes --by captain"))).toBe(false);
+    expect(rules.some((r) => r.test("flowryn cleanup T1 --discard"))).toBe(true);
   });
 });
 

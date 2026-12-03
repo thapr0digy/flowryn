@@ -109,10 +109,12 @@ describe("the toolkit's static layers", () => {
 
   test("the leader settings append them to the leader's own denies and add the sandbox denyWrite", () => {
     const settings = leaderSettings({ bin: "/bin/flowryn", socket: "/h/run/s.sock", toolkit: layers }) as {
-      permissions: { deny: string[] };
+      permissions: { ask: string[]; deny: string[] };
       sandbox: { network: { allowUnixSockets: string[] }; filesystem: { denyWrite: string[] } };
     };
     expect(settings.permissions.deny).toEqual([...LEADER_PERMISSIONS.deny, ...layers.permissionsDeny]);
+    // Only discards and red-check waivers ask statically; merges, gate passes and captain answers are the hook's to ask.
+    expect(settings.permissions.ask).toEqual(["Bash(flowryn cleanup * --discard*)", "Bash(flowryn merge *allow-red*)"]);
     expect(settings.sandbox.filesystem.denyWrite).toEqual(layers.denyWrite);
     expect(settings.sandbox.network.allowUnixSockets).toEqual(["/h/run/s.sock"]);
   });
