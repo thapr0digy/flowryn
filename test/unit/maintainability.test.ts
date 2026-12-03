@@ -98,6 +98,8 @@ describe("the weekly pass files a maintainability scout per code project", () =>
     const brief = (db.query("SELECT body FROM plan_phases WHERE task_id = ?1").get(web.task) as { body: string }).body;
     expect(brief).toContain("2 ships landed this week: web-b-b2, web-a-a1");
     expect(brief).toContain("git diff --numstat $BASE HEAD");
+    expect(brief).toContain(`\`$FLOWRYN_BIN cost --project web --since ${new Date(NOW - 7 * DAY).toISOString().slice(0, 10)} --top 10\`: the 10 costliest tasks this week`);
+    expect(brief).toContain("the 10 costliest tasks with each one's cost and main driver");
     expect(brief).toContain(`## ${FIXES_HEADING}`);
     expect(brief).not.toContain("golangci-lint");
     const api = pass.filed.find((f) => f.project === "api")!;
