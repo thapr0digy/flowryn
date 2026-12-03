@@ -11,12 +11,17 @@ The user (2026-11-05) could not leave Flowryn to run overnight because every rev
 
 - **Your terminal.** The CLI runs `autonomy.begin`, shows the terms (the projects, the end time, what parks) and reads a four-letter code back from `/dev/tty`, then runs `autonomy.confirm`. It works like `flowryn approve` (`src/cli/commands/away.ts`). Both verbs are for the human role only.
 - **Your chat answer to the Claude leader.** Without a grant, the leader's `away --autonomous` is refused with `approval_required`, and the refusal names the item: `flowryn chat-question autonomy:<projects>@<YYYY-MM-DDTHH:MM>`. That prints one binding AskUserQuestion question. The question states the terms and what parks. Your "Start autonomy" answer becomes a grant (grant action `autonomy`), minted only by the leader's own hooks and checked against Claude's transcript as every grant is. The leader then runs `flowryn grant use <grant>`. The item carries the terms, so a grant for other projects or another end time is a different item and starts nothing.
+- **A leader's away asks it in the same step** (2026-12-03, task a-leader-s-3r). The user's "I'm away" implies unattended mode, so the leader never has to remember the chat question. A leader's plain `flowryn away [--until] [--projects a,b]` starts away as before, and its reply adds:
+  - `autonomy: ask`, `ask: autonomy:<projects>@<stamp>` (the away's end, every project a grant takes) and `question`: the same AskUserQuestion JSON `chat-question` prints for that item. Its first hint says to ask now, then `flowryn grant use <grant>`.
+  - `left_out: <id> (<reason>), …`: each project the grant would refuse (`no verify steps`, `no such project`), so `grant use` never fails on one. One rule decides both (`projectRefusal`, `src/policy/autonomy.ts`), and `checkTerms` calls it.
+  - `autonomy: none` when no project qualifies (the away still starts, and the `away:<until>` hint stays); `live u<N> until <time>` when a grant is in force (no question); `terminal` on a Pi leader, which cannot relay a chat grant.
+  - The away grants nothing itself and never uses an autonomy grant: a relative `--until` would name another minute than the answered item. Explicit `--autonomous` stays the strict path `grant use` runs. Your terminal's plain away is unchanged.
 
 Terms:
 
 - `--until` is at most 7 days ahead (`AUTONOMY_MAX_MS`; 16 h until 2026-11-22). It takes `+7d`, `1d12h`, `+8h`, `HH:MM` or a date and time. By default it is `[away] default_hours`, capped at 7 days, and it is cut to the minute. The chat question states the end and "(at most 7 days)".
 - `--projects` defaults to every project the caller sees that has `verify` steps. Each named project must be in the caller's scope and have `verify` steps, because an autonomous merge goes only through the verify-backed auto-merge or landing queue.
-- A worker cannot call `away`. A reader, a Pi leader and a socket call from the human role without the challenge are refused. Plain `away` (no flag) is unchanged and grants nothing.
+- A worker cannot call `away`. A reader, a Pi leader and a socket call from the human role without the challenge are refused. Plain `away` (no flag) grants nothing; a leader's names the question to ask (above), and only a leader's may take `--projects`.
 
 The grant is one row in `autonomy_grants` (migration 54 `autonomy`): `u<N>`, channel `cli-tty` or `claude-chat`, actor, chat grant id, projects, the user's words (sanitised, at most 500 characters), a terms hash, start, expiry, end and reason. At most one row is live (a partial unique index). A new grant supersedes the live one, so extending needs you again.
 
@@ -85,7 +90,7 @@ The return brief gains an `Autonomous (…)` section after "Settled by rule" whe
 
 ## Leader skill
 
-The away line says `--autonomous` names the chat question to ask once. The refusal's hint carries the exact item. The skill stays within its 6,000-character budget.
+The away line says: when the user leaves, run `flowryn away`, then at once ask its autonomy question with AskUserQuestion and run `grant use`. The away reply carries the exact item and question. The skill stays within its 6,000-character budget.
 
 ## Choices
 
@@ -118,4 +123,5 @@ The away line says `--autonomous` names the chat question to ask once. The refus
   - a worker's `away --autonomous` and `back` are refused (exit 77);
   - the leader without a grant, a socket call without the code, the leader's call of the terminal verb, a wrong code and 7 days and a minute are all refused;
   - the fake Claude leader starts it through the real hooks with your chat answer, once;
+  - a leader's plain away prints the question `chat-question` prints, leaves out a project without verify steps by name, and the answer starts exactly the printed projects; a live grant asks nothing; with no project that qualifies it says `none`, and your terminal's away has no autonomy fields;
   - a `+7d` question says "(at most 7 days)"; the leader's own `--renew` and a socket call are refused, a No grants nothing, and Renew starts `u2` for the same span with `renews: u1`.

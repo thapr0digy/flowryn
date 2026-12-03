@@ -5,7 +5,7 @@ import { mergeConfig } from "../config/merge.ts";
 import { DECISION_VERBS } from "../lifecycle/decision-verbs.ts";
 import { DIVERGENCE_VERBS } from "../lifecycle/divergences.ts";
 import { parseAutonomyRef, parseAutonomyRenewRef, parseAwayRef, stampOf } from "./autonomy.ts";
-import { chatForm, parseRef, typedReplies } from "./chat-questions.ts";
+import { chatAsk, chatForm, parseRef } from "./chat-questions.ts";
 import { GATE_VERBS } from "./gates.ts";
 import { claudeLeaderSession, getGrant, GRANT_ARG, recordPending, type GrantRow } from "./grants.ts";
 import { POLICY_VERBS } from "./verbs.ts";
@@ -31,14 +31,8 @@ const chatQuestion: VerbSpec = {
     // An autonomy item names projects, not a task: each must be in the caller's scope.
     for (const project of (parseAutonomyRef(ref) ?? parseAutonomyRenewRef(ref))?.projects ?? []) requireInScope(ctx.config, ctx.caller, projectRefScope(ctx.db, ctx.config, project), `project ${project}`);
     const form = chatForm(ctx.db, ref, mergeConfig(ctx.config), ctx.now);
-    const typed = claudeLeaderSession(ctx) ? typedReplies(form) : null;
-    return {
-      data: { item: form.ref, action: form.action, question: JSON.stringify(form.question) },
-      hints: [
-        ...(typed ? [`the user may type ${typed} as their whole reply: show the question's text verbatim in chat, and use AskUserQuestion only if they don't`] : []),
-        "pass question unchanged as the one element of AskUserQuestion's questions (up to 4 such questions per call); then flowryn grant use <grant>",
-      ],
-    };
+    const ask = chatAsk(form, claudeLeaderSession(ctx) !== null);
+    return { data: { item: form.ref, action: form.action, question: ask.question }, hints: ask.hints };
   },
   // The Claude leader's read makes the item its pending one, so the user's next prompt may answer it (docs/notes/2026-11-30-accept-the-user-bk.md).
   afterRead(ctx, result) {

@@ -4,6 +4,7 @@ import { DOC_TEMPLATES } from "../../src/lifecycle/brief-templates.ts";
 import { stampOf } from "../../src/policy/autonomy.ts";
 import { filledDesignPage } from "../helpers/design-page.ts";
 import type { FakeClaudeLeader } from "../helpers/fake-claude-leader.ts";
+import { makeRepo } from "../helpers/fleet-env.ts";
 import { REPO_ROOT, waitUntil } from "../helpers/harness.ts";
 import { Pty } from "../helpers/pty.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
@@ -266,6 +267,57 @@ describe("unattended mode", () => {
       expect(row).toMatchObject({ channel: "claude-chat", grant_id: grant, words: "back at 8" });
       // The grant is used once; a second use, or the same command again, starts nothing.
       expect((await leader.runBash(`flowryn grant use ${grant} --json`, { approve: false })).code).toBe(2);
+    },
+    { timeout: 60_000 },
+  );
+
+  test(
+    "a leader's plain away prints the autonomy question to ask now, leaving out a project the grant would refuse; the user's answer starts exactly that; a live grant asks nothing",
+    async () => {
+      env = await makeShipEnv({ mode: "direct-PR", yolo: false, extraConfig: CONFIG });
+      const e = env;
+      const other = makeRepo(join(e.fleet.h.home, "other-repo"));
+      expect((await e.fleet.json(["project", "add", other, "--id", "other", "--mode", "local-only"], { env: { FLOWRYN_TOKEN: e.leaderToken() } })).code).toBe(0);
+      const leader: FakeClaudeLeader = await e.claude();
+      await leader.start();
+      const away = await e.fleet.json(["away", "--until", "+2h"], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
+      expect(away.code).toBe(0);
+      const data = away.reply.data as { away: string; autonomy: string; ask: string; question: string; left_out: string };
+      expect(data).toMatchObject({ away: "started", autonomy: "ask", left_out: "other (no verify steps)" });
+      expect(data.ask).toMatch(/^autonomy:web@\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+      expect(JSON.stringify(away.reply.hints)).toContain("AskUserQuestion");
+      // assumption: the printed question is the one chat-question prints for that item, so the hooks bind the answer to it.
+      const asked = await e.fleet.json(["chat-question", data.ask], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
+      expect((asked.reply.data as { question: string }).question).toBe(data.question);
+      expect(rows(e, "SELECT 1 FROM autonomy_grants")).toHaveLength(0);
+      const q = JSON.parse(data.question);
+      const answered = await leader.ask([q], { answers: { [q.question]: "Start autonomy" } });
+      const grant = /Grant (c\d+)/.exec(answered.contexts.join("\n"))?.[1];
+      expect(grant).toBeDefined();
+      const used = await leader.runBash(`flowryn grant use ${grant} --json`, { approve: false });
+      expect(used.code).toBe(0);
+      expect(JSON.parse(used.stdout).data).toMatchObject({ autonomy: "u1", projects: "web", ran: "away" });
+      const again = await e.fleet.json(["away", "--until", "+3h"], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
+      expect(again.reply.data).toMatchObject({ away: "extended", autonomy: expect.stringMatching(/^live u1 until /) });
+      expect(again.reply.data).not.toHaveProperty("question");
+    },
+    { timeout: 60_000 },
+  );
+
+  test(
+    "a leader's away with no project a grant would take still starts, names each project left out, and keeps the away question; your terminal's away prints no autonomy fields",
+    async () => {
+      env = await makeShipEnv({ mode: "direct-PR", yolo: false });
+      const e = env;
+      const leader: FakeClaudeLeader = await e.claude();
+      await leader.start();
+      const away = await e.fleet.json(["away", "--until", "+2h"], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
+      expect(away.code).toBe(0);
+      expect(away.reply.data).toMatchObject({ away: "started", autonomy: "none", left_out: "web (no verify steps)" });
+      expect(JSON.stringify(away.reply.hints)).toContain("flowryn chat-question away:");
+      const mine = await e.call("away", { until: "+3h" }, null);
+      expect(mine.ok).toBe(true);
+      expect(mine.data).not.toHaveProperty("autonomy");
     },
     { timeout: 60_000 },
   );

@@ -44,6 +44,11 @@ describe("rendered sizes stay under fixed limits", () => {
   });
 
   test("assumption: the leader skill keeps to its budget by cutting", () => expect(SKILL_BODY.length).toBeLessThanOrEqual(SKILL_MAX_CHARS));
+
+  test("the leader skill's away line asks the autonomy question at once, by AskUserQuestion, then grant use", () => {
+    const line = SKILL_BODY.split("\n").find((l) => l.includes("`flowryn away"));
+    expect(line).toContain("at once AskUserQuestion with its autonomy question and `grant use`");
+  });
 });
 
 describe("each rule once", () => {
