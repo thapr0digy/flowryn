@@ -15,6 +15,12 @@ import { createHash } from "node:crypto";
 
 export type FakeCheckState = "green" | "red" | "pending";
 
+/**
+ * A head's check runs are listed in the order they started: a name listed
+ * twice is the same check run again (a re-run, or a pull_request_target
+ * workflow on opened then edited), the later one newer. The answer lists the
+ * newest first, so a reader cannot lean on list order.
+ */
 export interface FakeCheck {
   name: string;
   state: FakeCheckState;
@@ -22,6 +28,8 @@ export interface FakeCheck {
   status?: boolean;
   /** A red check run GitHub never started (Actions billing): its failure annotation says so. */
   notStarted?: boolean;
+  /** A red check run that was cancelled (conclusion cancelled, not failure). */
+  cancelled?: boolean;
 }
 
 /** GitHub's annotation on a job it never started, verbatim from a real PR whose Actions minutes ran out. */
@@ -508,19 +516,23 @@ export class FakeGitHub {
       const sha = repo.heads.get(commit[1]!) ?? commit[1]!;
       const checks = repo.checks.get(sha) ?? repo.defaultChecks;
       if (commit[2] === "check-runs") {
-        const runs = checks.filter((c) => !c.status).map((c) => {
-          const id = this.checkRunId(`${repo.owner}/${repo.repo}`, sha, c.name);
+        const earlier = new Map<string, number>();
+        const runs = checks.filter((c) => !c.status).map((c, order) => {
+          const attempt = earlier.get(c.name) ?? 0;
+          earlier.set(c.name, attempt + 1);
+          const id = this.checkRunId(`${repo.owner}/${repo.repo}`, sha, attempt === 0 ? c.name : `${c.name}#${attempt}`);
           this.checkRuns.set(id, c);
           return {
             id,
             name: c.name,
             head_sha: sha,
             status: c.state === "pending" ? "in_progress" : "completed",
-            conclusion: c.state === "pending" ? null : c.state === "green" ? "success" : "failure",
+            conclusion: c.state === "pending" ? null : c.state === "green" ? "success" : c.cancelled ? "cancelled" : "failure",
+            started_at: new Date(Date.UTC(2026, 0, 1, 0, 0, order)).toISOString(),
             app: { slug: "github-actions" },
             output: { title: null, summary: null, annotations_count: c.notStarted ? 2 : 0 },
           };
-        });
+        }).toReversed();
         return this.json(req, path, 200, { total_count: runs.length, check_runs: runs });
       }
       const statuses = checks.filter((c) => c.status).map((c) => ({ context: c.name, state: c.state === "green" ? "success" : c.state === "red" ? "failure" : "pending" }));

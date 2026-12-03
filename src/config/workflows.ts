@@ -221,7 +221,7 @@ export interface HostCheckConfig {
    * average, the memory free level, swap and the Docker VM (tests and the lab point it at a file).
    */
   probe: string | null;
-  /** Also hold on macOS's memory free level, its swap-out rate and the Docker VM's CPU pressure, at fixed limits (src/sched/host.ts); false turns all three off. */
+  /** Also hold on macOS's memory free level, its swap-out rate and the Docker VM's CPU pressure, and Docker work on the VM's free disk, at fixed limits (src/sched/host.ts); false turns all four off. */
   pressure: boolean;
 }
 

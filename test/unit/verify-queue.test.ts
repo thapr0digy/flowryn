@@ -276,6 +276,9 @@ describe("draining the queue", () => {
     f.db.exec("DELETE FROM meta WHERE key = 'restart_pending'");
     f.host = { ok: false, sample: null, reason: "2.0 GB available, under 8 GB", holds: ["memory"] };
     expect(await drainVerifyQueue(f.deps)).toBe(0);
+    // A nearly full Docker VM disk holds verifies too, though the host check passes.
+    f.host = { ok: true, sample: null, reason: "ok", holds: [], docker_hold: "Docker VM disk 3.0 GB free, under 5 GB" };
+    expect(await drainVerifyQueue(f.deps)).toBe(0);
     f.host = { ok: true, sample: null, reason: "ok", holds: [] };
     f.config = parseConfig('[projects.web]\nverify = ["true"]\n[capacity]\nvalidation = 1\n', tempDir());
     tx(f.db, () => grantJobLease(f.db, { kind: "verify", id: "v99", taskId: null }, "validation", { validation: 1 }, Date.now()));

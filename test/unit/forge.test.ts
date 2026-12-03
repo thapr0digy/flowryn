@@ -134,6 +134,39 @@ describe("GitHub forge client", () => {
     expect((await forge.checks({ owner: "acme", repo: "web" }, head)).state).toBe("none");
   });
 
+  test("checks: each check is judged by its latest run for the head (docs/notes/2026-12-02-pr-check-reads-5q.md)", async () => {
+    await openPr();
+    const head = git(clone, ["rev-parse", "HEAD"]);
+    const read = async () => {
+      const summary = await forge.checks({ owner: "acme", repo: "web" }, head);
+      return { state: summary.state, checks: summary.checks.map((c) => `${c.name}:${c.detail}`).toSorted() };
+    };
+
+    fake.setChecks("acme/web", head, [
+      { name: "pr-title", state: "red" },
+      { name: "pr-description", state: "red", cancelled: true },
+      { name: "pr-title", state: "green" },
+      { name: "pr-description", state: "green" },
+    ]);
+    expect(await read()).toEqual({ state: "green", checks: ["pr-description:success", "pr-title:success"] });
+
+    fake.setChecks("acme/web", head, [
+      { name: "pr-title", state: "green" },
+      { name: "pr-title", state: "red" },
+    ]);
+    expect(await read()).toEqual({ state: "red", checks: ["pr-title:failure"] });
+
+    fake.setChecks("acme/web", head, [
+      { name: "pr-title", state: "red", cancelled: true },
+      { name: "pr-title", state: "pending" },
+    ]);
+    expect(await read()).toEqual({ state: "pending", checks: ["pr-title:in_progress"] });
+
+    // A lone cancelled run, with nothing newer, is still red.
+    fake.setChecks("acme/web", head, [{ name: "pr-title", state: "red", cancelled: true }]);
+    expect(await read()).toEqual({ state: "red", checks: ["pr-title:cancelled"] });
+  });
+
   test("lists a branch's pull requests", async () => {
     const number = await openPr();
     const list = await forge.pullsForBranch({ owner: "acme", repo: "web" }, "flowryn/t1");
