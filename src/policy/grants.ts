@@ -576,7 +576,7 @@ function transcriptRecord(
 }
 
 /** The text of a message entry: a typed prompt (a string or text parts) or a queued one. */
-function messageText(entry: Record<string, unknown>): string | null {
+export function messageText(entry: Record<string, unknown>): string | null {
   if (entry.type === "attachment") {
     const prompt = (entry.attachment as { prompt?: unknown } | undefined)?.prompt;
     return typeof prompt === "string" ? prompt : null;

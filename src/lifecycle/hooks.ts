@@ -299,6 +299,8 @@ const workerStart: VerbSpec = {
     resolveRunItems(ctx.db, run.id, ["trust_dialog"], "run.worker_started", now);
     // A new or resumed session: a prompt from the last one can no longer be told answered or blocked.
     voidPendingEpisodes(ctx.db, run, "run.worker_started", "hook", now);
+    // A compaction summarized away the steers the worker had not acknowledged: each rings again at once.
+    if (input.source === "compact") markLost(ctx.db, run, "context compacted", now, true);
     if (run.liveness === "starting" || run.liveness === "blocked_dialog" || run.liveness === "unknown") setLiveness(ctx.db, run, "idle", "hook", { signal: "started" }, now);
     return { data: { run: run.id, isolation: "ok" } };
   },
@@ -311,7 +313,11 @@ const workerStart: VerbSpec = {
         await ctx.fleet.exitRun(runId).catch(() => null);
       })();
     }
-    if (runId) ctx.fleet.reconcile(runId);
+    if (runId) {
+      // A steer a compaction lost rings again: wake a waiter for it.
+      ctx.fleet.bus.notify(runId);
+      ctx.fleet.reconcile(runId);
+    }
     return result;
   },
 };
@@ -674,7 +680,7 @@ const stop = signalVerb("stop", "Hook: a turn ended; may continue it with a pend
   else markIdle(ctx, run, HOOK_SIGNALS.stop);
   const data = reminder !== null ? { run: run.id, reminder: true, context: reminder } : { run: run.id };
   return withUsage({ data }, usageSignal(ctx, harness, runAccountId(run), `worker ${run.task_id}`, { stop: true }));
-}, (ctx, input, args) => withUsage(leader.stop(ctx), usageSignal(ctx, harnessOf(args), leaderAccount(ctx, input), "the leader", { stop: true })), undefined, prepareTurnEndSafeguard);
+}, (ctx, input, args, prepared) => withUsage(leader.stop(ctx, prepared as leader.StopFacts), usageSignal(ctx, harnessOf(args), leaderAccount(ctx, input), "the leader", { stop: true })), (ctx) => leader.prepareStop(ctx), prepareTurnEndSafeguard);
 
 const stopFailure = signalVerb(
   "stop-failure",

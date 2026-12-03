@@ -353,7 +353,8 @@ describe("the merge gate", () => {
   test(
     "yolo merges green work without a human record; sensitive work still needs one",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR", yolo: true });
+      // The merge verb under yolo: opted out of the daemon's auto-merge on green checks (docs/notes/2026-12-02-a-yolo-pr-kc.md).
+      env = await makeShipEnv({ mode: "direct-PR", yolo: true, extraConfig: "[projects.web]\nauto_merge = false\n" });
       const e = env;
       const { task, run } = await shipPr(e);
       await delivered(e, run);
