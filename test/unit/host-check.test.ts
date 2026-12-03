@@ -3,10 +3,13 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  admitsDocker,
   checkHost,
+  dockerHoldFor,
   hostNeeds,
   hostReadings,
   judgeHost,
+  parseDfAvailable,
   parseMemFreeLevel,
   parsePressureSome,
   parseSwapouts,
@@ -16,12 +19,13 @@ import {
   swapReading,
   VM_READ_MS,
   vmCpuReading,
+  vmDiskReading,
   type HostSample,
   type HostVerdict,
 } from "../../src/sched/host.ts";
 
 // The memory free level, the swap-out rate and Docker VM CPU pressure in the host check
-// (docs/notes/2026-11-25-host-capacity-check-gs.md).
+// (docs/notes/2026-11-25-host-capacity-check-gs.md), and the Docker VM disk hold (docs/notes/2026-12-02-verify-and-qa-ve.md).
 // Nothing here reads this machine's memory or a real Colima: samples are built by hand, and colima and the probe are stand-in scripts.
 
 const dir = mkdtempSync(join(tmpdir(), "fw-host-check-"));
@@ -37,12 +41,13 @@ function script(name: string, body: string): string {
 const HOST = { min_free_mem_gb: 8, max_load_per_core: 1.5, probe: null, pressure: true };
 
 function sample(over: Partial<HostSample> = {}): HostSample {
-  return { free_mem_gb: 20, load_per_core: 0.3, source: "probe", mem_free_pct: null, swap: null, vm_cpu: null, notes: [], ...over };
+  return { free_mem_gb: 20, load_per_core: 0.3, source: "probe", mem_free_pct: null, swap: null, vm_cpu: null, vm_disk: null, notes: [], ...over };
 }
 
 const memFree = (mem_free_pct: number) => sample({ mem_free_pct });
 const swapOut = (out_mb_s: number | null, used_gb: number | null = 15) => sample({ swap: { out_bytes: null, at: 0, out_mb_s, used_gb } });
 const vm = (some_avg60: number | null, note: string | null = null) => sample({ vm_cpu: { some_avg60, at: 0, note } });
+const disk = (free_gb: number | null, note: string | null = null) => sample({ vm_disk: { free_gb, at: 0, note } });
 
 describe("readings", () => {
   test("sysctl kern.memorystatus_level is a percentage", () => {
@@ -170,6 +175,66 @@ describe("Docker VM CPU pressure", () => {
     expect(await vmCpuReading(colima, first, 1_000 + VM_READ_MS - 1)).toBe(first);
     expect((await vmCpuReading(colima, first, 1_000 + VM_READ_MS)).at).toBe(1_000 + VM_READ_MS);
     expect(readFileSync(calls, "utf8")).toBe("ssh -- cat /proc/pressure/cpu\n".repeat(2));
+  });
+});
+
+describe("Docker VM disk", () => {
+  const HINT = "run `docker builder prune` and remove leftover flowryn-* volumes";
+
+  test("df -Pk's Available column, in GB", () => {
+    const df = "Filesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/vdb1         82045336 74598424   3355736      96% /var/lib/docker\n";
+    expect(parseDfAvailable(df)).toBeCloseTo(3.2, 1);
+    expect(parseDfAvailable("Filesystem 1024-blocks Used Available Capacity Mounted on\n")).toBeNull();
+    expect(parseDfAvailable("df: /var/lib/docker: No such file or directory")).toBeNull();
+  });
+
+  test("under 5 GB free holds Docker work only, says what frees it, and the host check still passes", () => {
+    const verdict = judgeHost(disk(3.24), HOST);
+    expect(verdict).toMatchObject({ ok: true, reason: "ok", holds: [], docker_hold: `Docker VM disk 3.2 GB free, under 5 GB; ${HINT}` });
+    expect(admitsDocker(verdict)).toBe(false);
+    expect(dockerHoldFor(verdict, ["docker_env", "browser"])).toBe(verdict.docker_hold!);
+    expect(dockerHoldFor(verdict, ["worker"])).toBeNull();
+    expect(judgeHost(disk(40), HOST)).toMatchObject({ ok: true, docker_hold: null });
+  });
+
+  test("pressure = false reads and holds nothing on the disk, so a test home never reaches a real Colima", async () => {
+    expect(judgeHost(disk(3), { ...HOST, pressure: false }).docker_hold).toBeNull();
+    expect((await sampleHost({ probe: null, pressure: false }, { colima: script("colima-unreached", "exit 1") })).vm_disk).toBeNull();
+  });
+
+  test("between 5 and 6 GB it keeps its last state", () => {
+    const held = judgeHost(disk(2), HOST);
+    expect(judgeHost(disk(5.5), HOST, held).docker_hold).toBe(`Docker VM disk 5.5 GB free, not yet over 6 GB; ${HINT}`);
+    expect(judgeHost(disk(5.5), HOST, null).docker_hold).toBeNull();
+    expect(judgeHost(disk(6.5), HOST, held).docker_hold).toBeNull();
+  });
+
+  test("an unreadable figure holds nothing, with why in the notes", async () => {
+    const verdict = judgeHost(disk(null, "Docker VM disk not read (colima ssh exited 1)"), HOST);
+    expect(verdict).toMatchObject({ ok: true, docker_hold: null });
+    expect(admitsDocker(verdict)).toBe(true);
+    const failing = await vmDiskReading(script("colima-disk-down", 'echo "colima not running" >&2\nexit 1'), null, 1_000);
+    expect(failing).toMatchObject({ free_gb: null, note: "Docker VM disk not read (colima ssh exited 1: colima not running)" });
+    expect((await vmDiskReading(null, null, 1_000)).note).toBe("Docker VM disk not read (no colima on PATH)");
+    expect((await vmDiskReading(script("colima-disk-garbled", "echo nothing"), null, 1_000)).note).toBe("Docker VM disk not read (df printed no Available figure for /var/lib/docker)");
+  });
+
+  test("one read serves the checks for VM_READ_MS; the stand-in sees the argv a real colima would", async () => {
+    const calls = join(dir, "disk-calls");
+    writeFileSync(calls, "");
+    const colima = script("colima-disk", `echo "$@" >> ${JSON.stringify(calls)}\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/vdb1 82045336 70000000 10485760 87%% /var/lib/docker\\n'`);
+    const first = await vmDiskReading(colima, null, 1_000);
+    expect(first).toEqual({ free_gb: 10, at: 1_000, note: null });
+    expect(await vmDiskReading(colima, first, 1_000 + VM_READ_MS - 1)).toBe(first);
+    expect(readFileSync(calls, "utf8")).toBe("ssh -- df -Pk /var/lib/docker\n");
+  });
+
+  test("a probe may report it; the readings name it", async () => {
+    const low = script("probe-disk", `echo '{"free_mem_gb": 20, "load_per_core": 0.2, "vm_disk_free_gb": 1.5}'`);
+    const verdict = await checkHost({ ...HOST, probe: low });
+    expect(verdict).toMatchObject({ ok: true, docker_hold: `Docker VM disk 1.5 GB free, under 5 GB; ${HINT}` });
+    expect((await checkHost({ ...HOST, probe: low, pressure: false })).docker_hold).toBeNull();
+    expect(hostReadings(disk(12.34))).toBe("20.0 GB available, load 0.30 per core, Docker VM disk 12.3 GB free");
   });
 });
 
