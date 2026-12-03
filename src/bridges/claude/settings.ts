@@ -18,24 +18,22 @@ function shellQuote(text: string): string {
 
 /**
  * Permission rules (design section 12): the leader may run flowryn;
- * discards and captain answers ask you (a content-matching ask rule still
- * prompts in auto mode, M0 c08), and it can never run approve, leader repin or
- * a hook verb itself. Merges and gate passes have no static ask rule: the
+ * discards ask you (a content-matching ask rule still prompts in auto mode,
+ * M0 c08), and it can never run approve, leader repin or a hook verb itself.
+ * Merges, gate passes and captain answers have no static ask rule: the
  * PreToolUse hook asks for every one that needs your word (its own ask prompts
  * in auto mode too, M0 c08) and lets a routine yolo, non-sensitive merge, or a
  * user-kept design review the leader judges while you are away under a grant,
- * run unprompted; without a recorded attempt the verb refuses either. A
- * merge that waives a red check (`--allow-red`) does have one, so Claude asks
+ * run unprompted; without a recorded attempt the verb refuses any of them. An
+ * answer you gave in chat goes through `grant use`, which nothing asks about.
+ * A merge that waives a red check (`--allow-red`) does have one, so Claude asks
  * from its own engine even when the hook fails open (its ask lost after the
- * daemon recorded the attempt); the attempt must still match. Deny
- * beats ask beats allow. The captain-answer rule is deliberately wide (`*captain*`, not `--by captain*`): a PreToolUse hook is
- * the real gate (it over-matches `--by=captain`, reordered flags and quoting,
- * and never trusts an attempt it did not itself record), and this static rule
- * is only the defense-in-depth prompt Claude's own permission engine shows.
+ * daemon recorded the attempt); the attempt must still match. Deny beats ask
+ * beats allow.
  */
 export const LEADER_PERMISSIONS = {
   allow: ["Bash(flowryn *)"],
-  ask: ["Bash(flowryn cleanup * --discard*)", "Bash(flowryn decide *captain*)", "Bash(flowryn merge *allow-red*)"],
+  ask: ["Bash(flowryn cleanup * --discard*)", "Bash(flowryn merge *allow-red*)"],
   deny: ["Bash(flowryn approve*)", "Bash(flowryn hook *)", "Bash(flowryn leader repin*)"],
 } as const;
 
