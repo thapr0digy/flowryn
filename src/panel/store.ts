@@ -203,7 +203,7 @@ export type LensEnd =
   /** `stored`: the lead's reply, kept as it came (its groups are applied when the round settles). */
   | { state: "done"; findings: LensFinding[]; notes: string[]; costUsd: number | null; stored?: string }
   | { state: "failed"; reason: string; costUsd: number | null }
-  /** Try once more (a spawn failure, an unreadable reply, a daemon stop) while attempts remain; else failed. */
+  /** Try once more (a spawn failure, a daemon stop) while attempts remain; else failed. An unreadable reply is retried inside the call (runner.ts). */
   | { state: "retry"; reason: string; costUsd: number | null };
 
 /** A lens call ended: its slot released, its outcome recorded. Whether the row was still running. */

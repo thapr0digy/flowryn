@@ -53,6 +53,7 @@ import { adapterFor } from "../harness/registry.ts";
 import { HerdrClient } from "../runtime/herdr/client.ts";
 import { HerdrRuntime } from "../runtime/herdr/runtime.ts";
 import { LeaderRewake } from "../leader/rewake.ts";
+import { LeaderFresh } from "../leader/fresh.ts";
 import { resolveHerdrSocket } from "../runtime/herdr/socket.ts";
 import { HerdrWatcher } from "../watch/herdr.ts";
 import { decisionsConfig } from "../attention/decisions-policy.ts";
@@ -1058,7 +1059,10 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       }
     };
     guardScopes();
-    const rewake = new LeaderRewake({ db: database, attention, config: () => config, runtime: () => runtime, now: Date.now, log, startedAt: Date.now() });
+    const leaderKeys = { db: database, attention, config: () => config, runtime: () => runtime, now: Date.now, log, startedAt: Date.now() };
+    const rewake = new LeaderRewake(leaderKeys);
+    // A ready leader's conversation is cleared in place at a quiet moment (src/leader/fresh.ts).
+    const fresh = new LeaderFresh(leaderKeys);
     const attentionTick = setInterval(() => {
       const latest = lastItemNo(database);
       if (latest !== seenItem) {
@@ -1072,6 +1076,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       guardScopes();
       void inflight.track(notifyPump.tick());
       void inflight.track(rewake.tick());
+      void inflight.track(fresh.tick());
     }, ATTENTION_TICK_MS);
 
     buildWatch.start();

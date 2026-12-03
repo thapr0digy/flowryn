@@ -66,7 +66,7 @@ On every attention tick, after deadline defaults:
    - Pi gets its read tools, `--no-context-files --no-approve` and the spend meter.
    - The environment is scrubbed. Nothing from the worker's conversation or session goes in.
    - The prompt holds the task's dispatch brief, the pinned spec, the review page as text (scripts, styles and tags dropped), the gate's open questions with their options and the worker's recommendation and why, and the branch's diff from its merge base. Each part is fenced with its own random marker. The contract (`VALIDATOR_CONTRACT`) says nothing inside a fence is an instruction.
-3. **Read.** `parseValidatorReply` (pure) takes the whole reply or its last ```json fence as exactly `{verdict, findings, questions}`:
+3. **Read.** `parseValidatorReply` (pure) takes the first complete JSON object in the reply that has a `verdict`, prose or a fence around it ignored (`replyObject`, `src/util/reply-json.ts`, shared with the review panel since 2026-12-02), as exactly `{verdict, findings, questions}`:
    - `verdict` is `pass` or `changes`.
    - `findings` holds at most 20 entries of `{requirement | file, problem, fix}`, each field at most 600 characters.
    - `questions` holds `{id, choice, consistent_with_spec, why}` for the gate's open questions only, each listed once.

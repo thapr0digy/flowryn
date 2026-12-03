@@ -56,6 +56,7 @@ import { rewakesLastHour } from "./wake-state.ts";
 import { learningsBlock } from "./learnings.ts";
 import { checkPreferences } from "./preferences.ts";
 import { leaderDir } from "../bridges/files.ts";
+import { contextTokens, freshAskLine, freshDue, freshState, noteAsked, noteConversationStart } from "./fresh.ts";
 
 /**
  * The leader side of the hook verbs (design sections 5, 9 and 10). The
@@ -117,7 +118,8 @@ export function leaderSession(ctx: HandlerCtx): LeaderSessionRow {
   return session;
 }
 
-function busyNow(s: LeaderSessionRow, now: number): boolean {
+/** The session's turn runs: busy, and its busy lease not yet expired. */
+export function busyNow(s: Pick<LeaderSessionRow, "busy" | "busy_until">, now: number): boolean {
   return s.busy === 1 && s.busy_until !== null && s.busy_until > now;
 }
 
@@ -431,6 +433,7 @@ export function sessionStart(ctx: HandlerCtx, input: LeaderHookInput, prepared: 
     setSession(ctx.db, s.session_id, { busy: 0, busy_until: null, continuations: 0 });
     loseCarried(ctx.db, s.session_id, null, now);
     s.busy = 0;
+    noteConversationStart(ctx.db, s, source, now);
   }
   const loginProblem = checkLogin(ctx, s, input, login, now);
   let claimed: Claimed | null = null;
@@ -983,14 +986,30 @@ export function approvalKey(ctx: HandlerCtx): HandlerResult {
 
 // --- turn end -------------------------------------------------------------------------------
 
+/** The Stop hook continues the turn: one more of its MAX_LEADER_CONTINUATIONS, and the busy lease runs on. */
+function continueAtStop(ctx: HandlerCtx, s: LeaderSessionRow, now: number): void {
+  setSession(ctx.db, s.session_id, { continuations: s.continuations + 1, busy: 1, busy_until: now + ctx.attention.timing().busy_lease_ms });
+}
+
+/** What the Stop hook reads before its transaction: the context the session's last response read. */
+export interface StopFacts {
+  tokens: number | null;
+}
+
+export async function prepareStop(ctx: HandlerCtx): Promise<StopFacts> {
+  const s = leaderSession(ctx);
+  return { tokens: s.harness === "claude" ? contextTokens(s.transcript_path) : null };
+}
+
 /**
  * The turn ended (Claude Stop, Pi agent_settled): what it carried is
  * presented. A busy-time P0 continues a Claude turn, at most twice in a row;
  * Stop asks once, and a P0 that arrives after goes to the waiter. Otherwise
  * worker questions and items to relay (RELAY_KINDS) not yet shown to the
- * session continue it once each, together.
+ * session continue it once each, together. With none of those, a session due
+ * a fresh conversation is asked for one (src/leader/fresh.ts).
  */
-export function stop(ctx: HandlerCtx): HandlerResult {
+export function stop(ctx: HandlerCtx, prepared: StopFacts | null = null): HandlerResult {
   const s = leaderSession(ctx);
   const now = ctx.now();
   // Fail-closed (design section 7): a declined prompt that ends the turn here, rather than at the
@@ -1006,7 +1025,7 @@ export function stop(ctx: HandlerCtx): HandlerResult {
     const visible = visibleTo(ctx, s);
     const item = p0Candidate(ctx.db, s.session_id, now, ageMs(ctx), visible);
     if (item && carry(ctx.db, { itemId: item.id, session: s.session_id, turn: s.turn_no, path: "continuation", now })) {
-      setSession(ctx.db, s.session_id, { continuations: s.continuations + 1, busy: 1, busy_until: now + ctx.attention.timing().busy_lease_ms });
+      continueAtStop(ctx, s, now);
       appendEvent(ctx.db, { source: "hook", kind: "leader.p0_pushed", payload: { session: s.session_id, item: item.id, path: "continuation", turn: s.turn_no }, ts: now });
       return { data: { context: p0Line(item), item: item.id, presented } };
     }
@@ -1022,7 +1041,7 @@ export function stop(ctx: HandlerCtx): HandlerResult {
     const follow = followUpBatch(ctx.db, s.session_id, ctx.attention.timing().action_batch_ms, visible, RELAY_KINDS);
     const actions = (follow?.items ?? []).filter(carryNow);
     if (questions.length > 0 || relayed.length > 0 || actions.length > 0) {
-      setSession(ctx.db, s.session_id, { continuations: s.continuations + 1, busy: 1, busy_until: now + ctx.attention.timing().busy_lease_ms });
+      continueAtStop(ctx, s, now);
       const texts: string[] = [];
       if (questions.length > 0) {
         appendEvent(ctx.db, { source: "hook", kind: "leader.questions_pushed", payload: { session: s.session_id, items: questions.map((q) => q.id), path: "continuation", turn: s.turn_no }, ts: now });
@@ -1037,6 +1056,14 @@ export function stop(ctx: HandlerCtx): HandlerResult {
         texts.push(followUpText(actions, follow!.more));
       }
       return { data: { context: texts.join("\n"), item: (questions[0] ?? relayed[0] ?? actions[0])!.id, presented } };
+    }
+    // Nothing else rides this Stop: a quiet point to ask for a fresh conversation (src/leader/fresh.ts).
+    const fresh = freshState(ctx.db, s);
+    const reason = freshDue(s, fresh, prepared?.tokens ?? null, now);
+    if (reason) {
+      continueAtStop(ctx, s, now);
+      noteAsked(ctx.db, fresh, reason, now);
+      return { data: { context: freshAskLine(reason), presented } };
     }
   }
   markIdle(ctx, s, now, "stop");

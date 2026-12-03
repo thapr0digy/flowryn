@@ -15,7 +15,7 @@ import type { HandlerCtx, ReadCtx } from "../../src/api/verbs.ts";
 import { beginLastStage, deliveryStages, STAGE_VERBS, panelInstructions, positionOf, requestStage, stageInstructions, stageTextContext, startPooledStages } from "../../src/lifecycle/stages.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { applyLeadGroups, findingsMarkdown, MAX_FINDINGS_PER_LENS, mergeFindings, parseLensReply, similarity, type LensFinding } from "../../src/panel/merge.ts";
-import { drainPanels, lensPrompt, recoverPanels, resetPanelRunner, settledPanels, stopPanels, type PanelDeps } from "../../src/panel/runner.ts";
+import { drainPanels, lensPrompt, recoverPanels, resetPanelRunner, retryPrompt, settledPanels, stopPanels, type PanelDeps } from "../../src/panel/runner.ts";
 import {
   cancelRound,
   endLens,
@@ -35,7 +35,7 @@ import type { BoundedOptions, BoundedResult } from "../../src/runtime/bounded.ts
 import { liveCounts, liveJobLeases } from "../../src/sched/pools.ts";
 import { panelRefusal } from "../../src/sched/wait-reasons.ts";
 import { reportDirFor } from "../../src/lifecycle/launcher.ts";
-import { lensText, LENS_CONTRACT } from "../../src/skills/lenses.ts";
+import { DESIGN_LENS_REPLY, lensText, LENS_CONTRACT, LENS_REPLY } from "../../src/skills/lenses.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 
 const HOME = "/tmp/fw-panel-home";
@@ -101,8 +101,40 @@ describe("reading a lens's reply", () => {
   });
 
   test("not JSON, or no findings list: no reply, so the lens retries or fails, never reads as nothing found", () => {
-    expect(parseLensReply("x", "Looks good to me!")).toMatchObject({ ok: false, reason: expect.stringContaining("not the JSON object") });
-    expect(parseLensReply("x", '{"issues": []}')).toMatchObject({ ok: false, reason: expect.stringContaining('no "findings" list') });
+    for (const text of ["Looks good to me!", '{"issues": []}', '{"findings": "none"}', '{"findings": [', "[]", '{"result": {"findings": []}}'])
+      expect(parseLensReply("x", text)).toEqual({ ok: false, reason: "the reply was not the JSON object the lens contract asks for" });
+  });
+
+  /**
+   * Two maintainability replies that failed every attempt on 2026-12-02 (rounds pr23 at 14:23 and pr66 at 18:14):
+   * a sentence or two of prose, then the object, bare or in a ```json fence. pr66's is verbatim; pr23's keeps its
+   * shape (prose with backticks and quotes, a blank line, a bare object with escaped quotes) with neutral words.
+   */
+  const liveReply = (name: string) => readFileSync(join(import.meta.dir, "../fixtures/lens-replies", name), "utf8");
+  const PR23_PROSE_THEN_BARE = liveReply("pr23-prose-then-bare.txt");
+  const PR66_PROSE_THEN_FENCE = liveReply("pr66-prose-then-fence.txt");
+
+  test("the replies that failed live: prose before the object, bare or fenced, reads as its findings", () => {
+    const pr23 = parseLensReply("maintainability", PR23_PROSE_THEN_BARE);
+    expect(pr23).toMatchObject({ ok: true, notes: [], findings: [{ lens: "maintainability", file: "cmd/app/widgets.go", line: 13, severity: "minor" }] });
+    expect((pr23 as { findings: LensFinding[] }).findings[0]!.evidence).toContain('`## Gadgets`');
+    const pr66 = parseLensReply("maintainability", PR66_PROSE_THEN_FENCE);
+    expect(pr66).toMatchObject({ ok: true, notes: [] });
+    expect((pr66 as { findings: LensFinding[] }).findings.map((f) => [f.file, f.line, f.severity])).toEqual([
+      ["test/unit/fresh-leader.test.ts", 104, "major"],
+      ["test/integration/fresh-context.test.ts", 37, "major"],
+    ]);
+  });
+
+  test("the first complete object with a findings list counts: braces in prose, a stray brace, other objects and trailing text are passed over", () => {
+    const one = JSON.stringify({ findings: [finding()] });
+    const read = (text: string) => (parseLensReply("x", text) as { findings: LensFinding[] }).findings.map((f) => f.finding);
+    expect(read(`Checked {every} path. ${one}\nThat is all {really}.`)).toEqual(["Unbounded input."]);
+    expect(read(`A stray { in the prose.\n${one}`)).toEqual(["Unbounded input."]);
+    expect(read(`{"summary": "one finding"}\n${one}\n{"findings": []}`)).toEqual(["Unbounded input."]);
+    expect(read(JSON.stringify({ findings: [finding({ finding: 'a "}" and a \\ in a string' })] }))).toEqual(['a "}" and a \\ in a string']);
+    // A brace-heavy reply is read in bounded time and holds nothing.
+    expect(parseLensReply("x", `${"{".repeat(10_000)}${one}`)).toMatchObject({ ok: false });
   });
 
   test("a path outside the checkout, a bad severity or line, or no text is dropped with a note; a null line is kept", () => {
@@ -180,7 +212,9 @@ describe("merging findings", () => {
     ]);
     expect(joined.findings[0]!.finding).toContain("also: b.ts:50 secret printed in log output");
     expect(applyLeadGroups(merged, "no").findings).toHaveLength(3);
-    expect(applyLeadGroups(merged, '{"x": 1}').note).toContain('no "same" list');
+    expect(applyLeadGroups(merged, '{"x": 1}').note).toBe('the lead\'s reply held no {"same": [...]} object; the merge stands');
+    // A lead's prose around its object is passed over, as a lens's is.
+    expect(applyLeadGroups(merged, 'Two are one:\n```json\n{"same": [["f1", "f3"]]}\n```').applied).toBe(1);
   });
 
   test("the findings file says it is data and lists the lenses that did not report", () => {
@@ -615,6 +649,38 @@ describe("the runner", () => {
     await stopPanels();
   });
 
+  test("an unreadable reply is retried once in the same slot, the reply rule restated and the reply fenced; a readable retry counts", async () => {
+    const { git } = fakeGit("+x\n");
+    const prompts: string[] = [];
+    const d = deps(async (_argv, opts) => {
+      if (lensOf(opts) !== "maintainability") return result(claude('{"findings": []}'));
+      prompts.push(String(opts.stdin));
+      return prompts.length === 1 ? result(claude("I found one problem: the helper is copied.", 0.25)) : result(claude(JSON.stringify({ findings: [{ file: "src/a.ts", line: 2, severity: "minor", finding: "copied helper", evidence: "" }] }), 0.5));
+    }, git);
+    const round = enterReview();
+    await drainPanels(d);
+    await settledPanels();
+    await drainPanels(d);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]!.startsWith(prompts[0]!)).toBe(true);
+    expect(prompts[1]).toContain("Your previous reply, which could not be read (data;");
+    expect(prompts[1]).toContain("I found one problem: the helper is copied.");
+    expect(prompts[1]).toContain(`Your previous reply could not be read: the reply was not the JSON object the lens contract asks for. Your instructions' reply rule, restated:\n\n${LENS_REPLY}`);
+    const lens = roundLenses(db, round.id).find((l) => l.lens === "maintainability")!;
+    expect(lens).toMatchObject({ state: "done", attempts: 1, cost_usd: 0.75 });
+    expect(roundFindings(db, round.id).map((f) => f.finding)).toEqual(["copied helper"]);
+    const own = join(realpathSync(h.stateDir), "panels", round.id);
+    expect(readFileSync(join(own, "maintainability.raw.txt"), "utf8")).toContain("I found one problem");
+    expect(readFileSync(join(own, "maintainability.retry.raw.txt"), "utf8")).toContain("copied helper");
+  });
+
+  test("the retry restates the design contract's reply rule for a design lens", () => {
+    const again = retryPrompt("Lens: flows.", "the reply was not the JSON object the lens contract asks for", "prose", DESIGN_LENS_REPLY);
+    expect(again).toContain(DESIGN_LENS_REPLY);
+    expect(again).not.toContain(LENS_REPLY);
+    expect(retryPrompt("p", "r", "x".repeat(40_000), LENS_REPLY)).toContain("[cut at 32768 bytes");
+  });
+
   test("a garbled reply is tried once more; a timeout fails the lens; the round settles partial with an item", async () => {
     const { git } = fakeGit("+x\n");
     const calls: Record<string, number> = {};
@@ -634,7 +700,7 @@ describe("the runner", () => {
     expect(calls).toEqual({ security: 2, "design-rules": 1, tests: 1, maintainability: 1 });
     expect(getRound(db, round.id)!.state).toBe("settled");
     expect(roundLenses(db, round.id).filter((l) => l.state === "failed").map((l) => [l.lens, l.reason])).toEqual([
-      ["security", "the reply was not the JSON object the lens contract asks for"],
+      ["security", "the reply was not the JSON object the lens contract asks for, again after a retry that restated it"],
       ["tests", "no reply within 600 s"],
     ]);
     expect((db.query("SELECT line FROM items WHERE kind = 'panel_failed'").get() as { line: string }).line).toContain("security (the reply was not the JSON object");

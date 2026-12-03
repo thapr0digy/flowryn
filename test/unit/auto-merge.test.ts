@@ -15,6 +15,8 @@ import { recordMergeResult } from "../../src/policy/merge.ts";
 import { inertDelivery } from "../../src/policy/services.ts";
 import {
   AutoMerger,
+  CHECKS_WAIT_MS,
+  createAutoMerge,
   getAutoMerge,
   HEAD_MOVED_WAIT_MS,
   MAX_VERIFY_REQUEUES,
@@ -129,10 +131,10 @@ function merger(f: Fixture, cfg: FlowrynConfig, now = 10_000): { auto: AutoMerge
 
 describe("[projects.<id>] auto_merge", () => {
   test("unset it follows the project's yolo posture (off here), on with verify steps, and refused without them or as a non-boolean", () => {
-    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\n`), "web")).toBe(false);
-    expect(autoMergeEnabled(config(OPTED_IN), "web")).toBe(true);
-    expect(autoMergeEnabled(config(""), "web")).toBe(false);
-    expect(() => autoMergeEnabled(config(`[projects.web]\nauto_merge = true\n`), "web")).toThrow("auto_merge needs verify steps");
+    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\n`), "web", false, "direct-PR")).toBe(false);
+    expect(autoMergeEnabled(config(OPTED_IN), "web", false, "direct-PR")).toBe(true);
+    expect(autoMergeEnabled(config(""), "web", false, "direct-PR")).toBe(false);
+    expect(() => autoMergeEnabled(config(`[projects.web]\nauto_merge = true\n`), "web", false, "direct-PR")).toThrow("auto_merge needs verify steps");
     expect(() => verifyConfig(config(`[projects.web]\nauto_merge = true\n`), "web")).toThrow("auto_merge needs verify steps");
     expect(() => verifyConfig(config(`[projects.web]\nverify = ["true"]\nauto_merge = "yes"\n`), "web")).toThrow("auto_merge must be true or false");
     // Opting out without steps is fine.
@@ -175,8 +177,8 @@ describe("the deliver-time trigger", () => {
     const held = tx(sensitive.db, () => startAutoMerge(sensitive.db, config(OPTED_IN), sensitive.run(), sensitive.delivery, 5_000));
     for (const row of [out, plain, held]) expect(row).toMatchObject({ merge: 0, state: "queued" });
     for (const f of [optedOut, notYolo, sensitive]) expect(f.db.query("SELECT COUNT(*) AS n FROM verify_queue WHERE source = 'auto'").get()).toEqual({ n: 1 });
-    // No verify steps: nothing to verify, nothing queued.
-    const none = fixture();
+    // No verify steps and no auto-merge: nothing to verify, nothing queued.
+    const none = fixture({ yolo: 0 });
     expect(tx(none.db, () => startAutoMerge(none.db, config(""), none.run(), none.delivery, 5_000))).toBeNull();
     expect(none.db.query("SELECT COUNT(*) AS n FROM verify_queue").get()).toEqual({ n: 0 });
   });
@@ -196,9 +198,9 @@ describe("the deliver-time trigger", () => {
     const careful = fixture();
     careful.db.query("UPDATE projects SET yolo = 0 WHERE id = 'web'").run();
     expect(tx(careful.db, () => startAutoMerge(careful.db, config(`[projects.web]\nverify = ["true"]\n`), careful.run(), careful.delivery, 5_000))).toMatchObject({ merge: 0 });
-    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\n`), "web", true)).toBe(true);
-    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\nauto_merge = false\n`), "web", true)).toBe(false);
-    expect(autoMergeEnabled(config(`[projects.web]\nauto_merge = false\n`), "web", true)).toBe(false);
+    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\n`), "web", true, "direct-PR")).toBe(true);
+    expect(autoMergeEnabled(config(`[projects.web]\nverify = ["true"]\nauto_merge = false\n`), "web", true, "direct-PR")).toBe(false);
+    expect(autoMergeEnabled(config(`[projects.web]\nauto_merge = false\n`), "web", true, "direct-PR")).toBe(false);
   });
 
   test("it follows a passed, running or queued verify of the head rather than queueing another", () => {
@@ -234,6 +236,69 @@ describe("the deliver-time trigger", () => {
     expect(third).toMatchObject({ merge: 0 });
     expect(getAutoMerge(f.db, second.id)?.state).toBe("superseded");
     expect(() => f.db.query("INSERT INTO auto_merges (id, run_id, task_id, project_id, ref, head_sha, state, created_at, state_since, updated_at) VALUES ('x1', 'r1', 't1', 'web', 'u', 'h', 'queued', 1, 1, 1), ('x2', 'r1', 't1', 'web', 'u', 'h', 'merging', 1, 1, 1)").run()).toThrow();
+  });
+});
+
+describe("no verify steps: GitHub's checks alone (docs/notes/2026-12-02-a-yolo-pr-kc.md)", () => {
+  const NONE = config("");
+
+  test("a yolo direct-PR delivery auto-merges without them; another delivery mode, auto_merge = false or a project that is not yolo does not", () => {
+    expect(autoMergeEnabled(NONE, "web", true, "direct-PR")).toBe(true);
+    expect(autoMergeEnabled(NONE, "web", false, "direct-PR")).toBe(false);
+    expect(autoMergeEnabled(config(`[projects.web]\nauto_merge = false\n`), "web", true, "direct-PR")).toBe(false);
+    for (const mode of ["no-mistakes", "local-only", null]) expect(autoMergeEnabled(NONE, "web", true, mode)).toBe(false);
+    // Writing auto_merge = true without steps stays refused: the config cannot tell a PR project from a local one.
+    expect(() => autoMergeEnabled(config(`[projects.web]\nauto_merge = true\n`), "web", true, "direct-PR")).toThrow("auto_merge needs verify steps");
+  });
+
+  test("the row starts waiting on checks with no verify behind it, and nothing is queued", () => {
+    const f = fixture();
+    const row = tx(f.db, () => startAutoMerge(f.db, NONE, f.run(), f.delivery, 5_000))!;
+    expect(row).toMatchObject({ merge: 1, state: "waiting_checks", verification_id: null, request_id: null });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM verify_queue").get()).toEqual({ n: 0 });
+    const started = f.db.query("SELECT payload FROM events WHERE kind = 'auto_merge.started'").get() as { payload: string };
+    expect(JSON.parse(started.payload)).toMatchObject({ auto_merge: row.id, state: "waiting_checks", policy: null, merge: true });
+    expect(readyLine(f.db)).toBe("PR ready: t1 (web), 1 green; auto-merge: no verify steps, waiting on checks");
+  });
+
+  test("sensitive or not-yolo work gets no row: the merge still waits for a human", () => {
+    for (const f of [fixture({ sensitive: 1 }), fixture({ yolo: 0 })]) {
+      expect(tx(f.db, () => startAutoMerge(f.db, NONE, f.run(), f.delivery, 5_000))).toBeNull();
+      expect(f.db.query("SELECT COUNT(*) AS n FROM auto_merges").get()).toEqual({ n: 0 });
+    }
+  });
+
+  test("a local branch, or a row that only verifies, is refused without verify steps", () => {
+    const f = fixture();
+    expect(() => tx(f.db, () => createAutoMerge(f.db, NONE, f.run(), { ...f.delivery, ref: "local:flowryn/t1", prNumber: null, headRef: null, worktree: "/tmp/wt" }, 5_000))).toThrow("only a PR auto-merges without them");
+    expect(() => tx(f.db, () => createAutoMerge(f.db, NONE, f.run(), f.delivery, 5_000, { merge: false }))).toThrow("only a PR auto-merges without them");
+    expect(f.db.query("SELECT COUNT(*) AS n FROM auto_merges").get()).toEqual({ n: 0 });
+  });
+
+  test("no checks reported (or no evidence yet) is waited on like pending ones, then held after 6 h", async () => {
+    const f = fixture();
+    const row = tx(f.db, () => startAutoMerge(f.db, NONE, f.run(), f.delivery, 5_000))!;
+    await merger(f, NONE, 5_000 + 60_000).auto.pass();
+    expect(getAutoMerge(f.db, row.id)?.state).toBe("waiting_checks");
+    tx(f.db, () =>
+      f.db
+        .query("INSERT OR REPLACE INTO run_evidence (run_id, source, rank, value, observed_at) VALUES ('r1', 'github', 1, ?1, 1)")
+        .run(JSON.stringify({ url: PR_URL, number: 7, title: "t", state: "open", draft: false, head: HEAD, head_ref: "flowryn/t1", merge_sha: null, checks: { state: "none", line: "no checks", red: [], pending: [], total: 0 }, observed_at: 1 })),
+    );
+    await merger(f, NONE, 5_000 + CHECKS_WAIT_MS).auto.pass();
+    expect(getAutoMerge(f.db, row.id)?.state).toBe("waiting_checks");
+    await merger(f, NONE, 5_000 + CHECKS_WAIT_MS + 1).auto.pass();
+    const held = getAutoMerge(f.db, row.id)!;
+    expect(held).toMatchObject({ state: "held", reason: "checks_timeout" });
+    expect(held.detail).toContain("GitHub has reported no checks");
+    expect(f.db.query("SELECT COUNT(*) AS n FROM merges").get()).toEqual({ n: 0 });
+  });
+
+  test("a verify-backed row on a project with steps is unchanged: it still needs its verify", () => {
+    const f = fixture();
+    const row = tx(f.db, () => startAutoMerge(f.db, config(OPTED_IN), f.run(), f.delivery, 5_000))!;
+    expect(row).toMatchObject({ merge: 1, state: "queued" });
+    expect(row.request_id).not.toBeNull();
   });
 });
 
