@@ -184,16 +184,36 @@ export function checkTerms(db: Db, config: FlowrynConfig, terms: AutonomyTerms, 
   if (terms.until <= now) throw new FlowrynError("bad_args", `autonomy until ${stampOf(terms.until)} is not ahead`);
   if (terms.until - now > AUTONOMY_MAX_MS) throw new FlowrynError("bad_args", `autonomy until ${stampOf(terms.until)} is more than 7 days away`, "--until at most 7d from now");
   for (const id of terms.projects) {
-    const project = PROJECT_ID.test(id) ? getProject(db, id) : null;
-    if (!project || project.removed_at != null) throw new FlowrynError("bad_args", `no project ${sanitizeLine(id, 40)}`, "flowryn project list");
-    let steps: ReturnType<typeof verifyConfig> = null;
-    try {
-      steps = verifyConfig(config, id);
-    } catch {
-      steps = null;
-    }
-    if (!steps) throw new FlowrynError("bad_args", `project ${id} has no verify steps; autonomy merges only verified work`, `add [projects.${id}] verify steps, or leave ${id} out of --projects`);
+    const refusal = projectRefusal(db, config, id);
+    if (refusal === NO_PROJECT) throw new FlowrynError("bad_args", `no project ${sanitizeLine(id, 40)}`, "flowryn project list");
+    if (refusal === NO_VERIFY_STEPS) throw new FlowrynError("bad_args", `project ${id} has no verify steps; autonomy merges only verified work`, `add [projects.${id}] verify steps, or leave ${id} out of --projects`);
   }
+}
+
+const NO_PROJECT = "no such project";
+const NO_VERIFY_STEPS = "no verify steps";
+
+/** Why a grant would refuse this project, or null when it would take it: the one per-project rule checkTerms applies. */
+export function projectRefusal(db: Db, config: FlowrynConfig, id: string): string | null {
+  const project = PROJECT_ID.test(id) ? getProject(db, id) : null;
+  if (!project || project.removed_at != null) return NO_PROJECT;
+  try {
+    return verifyConfig(config, id) ? null : NO_VERIFY_STEPS;
+  } catch {
+    return NO_VERIFY_STEPS;
+  }
+}
+
+/** Projects split by projectRefusal: the ones a grant takes, and the rest with the reason. */
+export function splitProjects(db: Db, config: FlowrynConfig, ids: readonly string[]): { accepted: string[]; refused: { id: string; reason: string }[] } {
+  const accepted: string[] = [];
+  const refused: { id: string; reason: string }[] = [];
+  for (const id of ids) {
+    const reason = projectRefusal(db, config, id);
+    if (reason === null) accepted.push(id);
+    else refused.push({ id: sanitizeLine(id, 40), reason });
+  }
+  return { accepted, refused };
 }
 
 export function getAutonomy(db: Db, id: string): AutonomyRow | null {

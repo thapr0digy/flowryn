@@ -469,6 +469,22 @@ export function typedPair(form: ChatForm): { yes: ChatForm["choices"][number]; n
   return { yes: yes[0]!, no: form.choices.find((c) => c !== yes[0])! };
 }
 
+/**
+ * How the leader asks a chat form (chat-question, and the autonomy question a leader's away prints):
+ * the question as AskUserQuestion takes it, and the hints. offerTyped: the user may type a typeable form's
+ * answer (only the Claude leader's chat-question records it as pending).
+ */
+export function chatAsk(form: ChatForm, offerTyped: boolean): { question: string; hints: string[] } {
+  const typed = offerTyped ? typedReplies(form) : null;
+  return {
+    question: JSON.stringify(form.question),
+    hints: [
+      ...(typed ? [`the user may type ${typed} as their whole reply: show the question's text verbatim in chat, and use AskUserQuestion only if they don't`] : []),
+      "pass question unchanged as the one element of AskUserQuestion's questions (up to 4 such questions per call); then flowryn grant use <grant>",
+    ],
+  };
+}
+
 /** What the user may type as their whole reply to a typeable item, for chat-question's hint; null when the item needs AskUserQuestion. */
 export function typedReplies(form: ChatForm): string | null {
   const pair = typedPair(form);
