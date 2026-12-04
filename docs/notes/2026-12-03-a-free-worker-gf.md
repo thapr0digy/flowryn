@@ -39,4 +39,4 @@ A cancelled task's `next` in fleet, show and the board said `unhold`, which star
 
 ## Tests
 
-`test/unit/capacity-alert.test.ts` (the set, its dedupe, dismissal, the free-slot rise, a full pool and a failing host check, the resume command), `test/unit/queue-view.test.ts` (next step), `test/unit/hold.test.ts` (the resume note).
+`test/unit/capacity-alert.test.ts` (the set, its dedupe, dismissal, the free-slot rise, a full pool and a failing host check, the resume command), `test/unit/queue-view.test.ts` (next step), `test/unit/hold.test.ts` (the resume note), `test/integration/queued.test.ts` (`show` on a cancelled task with its resume note).
