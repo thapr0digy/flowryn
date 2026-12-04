@@ -8,10 +8,10 @@ import { composeBriefing } from "../../src/attention/briefing.ts";
 import { openItem } from "../../src/attention/items.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
-import { heldBlocker, heldLine, holdRun, releaseRun, requireNotHeld } from "../../src/lifecycle/hold.ts";
+import { heldBlocker, heldLine, holdRun, releaseRun, requireNotHeld, withResumeNote } from "../../src/lifecycle/hold.ts";
 import { waitingOnOthers } from "../../src/lifecycle/idle-alert.ts";
 import { NO_GIT_FACTS, runIdleNudge } from "../../src/lifecycle/idle-nudge.ts";
-import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { getRun, getRunWithPolicy, holdReason } from "../../src/lifecycle/runs.ts";
 import { phaseReadiness } from "../../src/lifecycle/stacks.ts";
 import { pendingWait } from "../../src/lifecycle/turn-end-guard.ts";
 import { recordGatePass } from "../../src/policy/gates.ts";
@@ -101,6 +101,24 @@ describe("hold and release", () => {
     expect(heldLine(run())).toBe("held: the user wants to see design artifacts first");
     expect(thrown(() => hold("again")).message).toContain("already held");
     expect(steers()).toHaveLength(1);
+  });
+
+  test("a resume note (--until) leads the reason, one sanitized line kept to 100 chars; width cuts take the reason, never the note; a blank one keeps the reason", () => {
+    expect(withResumeNote("memory pressure", "the fix lands")).toBe("resume when: the fix lands · memory pressure");
+    expect(withResumeNote("", "the fix lands")).toBe("resume when: the fix lands");
+    expect(withResumeNote("by leader", "  ")).toBe("by leader");
+    expect(withResumeNote("by leader", undefined)).toBe("by leader");
+    const long = withResumeNote("r", `a\nb${"x".repeat(200)}`);
+    expect(long).not.toContain("\n");
+    expect(long.length).toBeLessThanOrEqual("resume when:  · r".length + 100);
+    const note = "the memory fix lands and swap stays under one gigabyte for an hour";
+    const noted = withResumeNote(`memory pressure ${"y".repeat(200)}`, note);
+    expect(holdReason(`cancelled: ${noted}`)).toContain(note);
+    const longReason = `stop until the memory fix lands\n${"keep the branch as it is. ".repeat(12)}\nthen rerun the bench`;
+    hold(withResumeNote(longReason, note));
+    expect(run().held_reason).toBe(`resume when: ${note} · ${longReason}`);
+    expect(steers()[0]!.body).toContain(longReason);
+    expect(heldLine(run(), 200)).toStartWith(`held: resume when: ${note} · stop until`);
   });
 
   test("a hold with no reason says so; the reason is untrusted text kept to one sanitized line where shown", () => {

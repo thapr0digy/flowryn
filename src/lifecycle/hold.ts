@@ -1,5 +1,5 @@
 import { FlowrynError } from "../api/errors.ts";
-import { stringArg, type VerbSpec } from "../api/verbs.ts";
+import { stringArg, type FlagSpec, type VerbSpec } from "../api/verbs.ts";
 import { resolveRunItems, type ItemKind } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
@@ -33,6 +33,24 @@ const DEFAULT_REASON = "no reason given";
 const MAX_REASON_CHARS = 500;
 /** The open items a hold settles: the worker is told to wait, so it is not stalled or idle. */
 const IDLE_ITEMS: readonly ItemKind[] = ["worker_stalled", "worker_idle"];
+
+/** The longest resume note `--until` keeps. */
+const MAX_RESUME_NOTE_CHARS = 100;
+
+/**
+ * A reason with the resume condition a cancel or hold was given (`--until`) put before it, so every place that shows the
+ * reason shows the condition too, and a line cut for width cuts the reason, never the condition
+ * (docs/notes/2026-12-03-a-free-worker-gf.md). The reason itself is kept whole. No note, or a blank one, keeps the reason.
+ */
+export function withResumeNote(reason: string, until: string | undefined): string {
+  const note = until === undefined ? "" : sanitizeLine(until, MAX_RESUME_NOTE_CHARS);
+  if (note.length === 0) return reason;
+  const rest = reason.trim();
+  return rest.length > 0 ? `resume when: ${note} · ${rest}` : `resume when: ${note}`;
+}
+
+/** The `--until` flag cancel and hold share. */
+export const UNTIL_FLAG: FlagSpec = { type: "string", help: "a short resume condition, shown with the reason and in the leader's parked-work item", placeholder: "text" };
 
 export function isHeld(run: Pick<RunRow, "held_at">): boolean {
   return run.held_at != null;
@@ -118,13 +136,13 @@ const hold: VerbSpec = {
   name: "hold",
   summary: "Hold a running task: its worker is told to stop, and gets no idle nudges, automatic gate passes or plan successors until release",
   positionals: [{ name: "target", required: true, help: "task or run id", complete: "task" }],
-  flags: { "body-file": { type: "string", help: "the reason, from a file or - for stdin", fileFor: "body" } },
+  flags: { "body-file": { type: "string", help: "the reason, from a file or - for stdin", fileFor: "body" }, until: UNTIL_FLAG },
   kind: "mutation",
   roles: ["leader", "human"],
   scope: { kind: "ref", arg: "target" },
   apply(ctx, args) {
     const run = runOf(ctx.db, stringArg(args, "target")!);
-    const held = holdRun(ctx.db, run, stringArg(args, "body") ?? "", ctx.caller.role, ctx.now());
+    const held = holdRun(ctx.db, run, withResumeNote(stringArg(args, "body") ?? "", stringArg(args, "until")), ctx.caller.role, ctx.now());
     return { data: { task: run.task_id, run: run.id, held: sanitizeLine(held.reason, 120), steer: held.steer }, hints: [`flowryn release ${run.task_id} --body-file - (the instruction it goes on with)`] };
   },
   async settle(ctx, result) {

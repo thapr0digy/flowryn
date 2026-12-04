@@ -175,3 +175,17 @@ test("show --full prints a queued task's whole title and body, which tasks-axi l
   expect(whole.reply.data).toMatchObject({ title, body });
   expect((whole.reply.data as { truncated?: string }).truncated).toBeUndefined();
 });
+
+test("show on a task the leader cancelled with --until gives its hold with the resume note (docs/notes/2026-12-03-a-free-worker-gf.md)", async () => {
+  const env = await makeFleetEnv();
+  envs.push(env);
+  const r = await env.json(["dispatch", "web", "--kind", "ship", "--body-file", "-"], { stdin: "# Cart API\n\nFAKE: sleep 600000\n" });
+  expect(r.code).toBe(0);
+  const { task, run } = r.reply.data as { task: string; run: string };
+  await env.waitRun(run, (x) => x.state === "running", "running", 30_000);
+  expect((await env.json(["cancel", task, "--reason", "stop the swapping", "--until", "memory fix lands"])).code).toBe(0);
+  await env.waitRun(run, (x) => x.state === "cancelled", "cancelled", 30_000);
+  await waitUntil(() => (readSnapshot(env.h.db(), "backlog")?.tasks ?? []).some((t) => t.id === task && t.hold !== null), 10_000, "parked in the snapshot");
+  const shown = await env.json(["show", task]);
+  expect(shown.reply.data).toMatchObject({ state: "cancelled", queued: `held · flowryn resume ${task}`, hold: "parked: cancelled: resume when: memory fix lands · stop the swapping" });
+});

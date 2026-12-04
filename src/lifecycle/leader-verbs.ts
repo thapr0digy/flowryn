@@ -1,6 +1,7 @@
 import { autonomyLines } from "../attention/autonomy-report.ts";
 import { autonomyForDecision, getAutonomy, latestAutonomy, projectsShown } from "../policy/autonomy.ts";
 import { FlowrynError } from "../api/errors.ts";
+import { ageLabel as age } from "../util/age.ts";
 import { askLines, askView } from "../ask/view.ts";
 import { panelLines, panelsField } from "../panel/view.ts";
 import { claimLines, claimsField } from "../claims/view.ts";
@@ -29,7 +30,7 @@ import { lensFor } from "../leader/scope.ts";
 import { pinHistory } from "../lease/repin.ts";
 import { getDecision } from "./decisions.ts";
 import { findRun, getRunWithPolicy, isTerminal, modelView, taskTitle, type RunRow } from "./runs.ts";
-import { heldLine } from "./hold.ts";
+import { heldLine, UNTIL_FLAG, withResumeNote } from "./hold.ts";
 import { createSteer, recentSteers, steerBrief, steerStatus } from "./steers.ts";
 import { openActionable } from "../attention/router.ts";
 import { leaderTiming } from "../config/leader.ts";
@@ -167,7 +168,7 @@ const cancel: VerbSpec = {
   name: "cancel",
   summary: "Stop a worker and park its task (the worktree is kept)",
   positionals: [{ name: "target", required: true, help: "task or run id", complete: "task" }],
-  flags: { reason: { type: "string", help: "one line, for the backlog hold", placeholder: "text" } },
+  flags: { reason: { type: "string", help: "one line, for the backlog hold", placeholder: "text" }, until: UNTIL_FLAG },
   kind: "mutation",
   roles: ["leader", "human"],
   scope: { kind: "ref", arg: "target" },
@@ -192,7 +193,7 @@ const cancel: VerbSpec = {
       landRun(ctx.db, getRunWithPolicy(ctx.db, run.id)!, { mergeSha: merged.sha, how: "merged_elsewhere", by: ctx.caller.role === "leader" ? "leader" : "other" }, ctx.now());
       return { data: { run: run.id, task: run.task_id, landed: merged.sha, base: merged.base } };
     }
-    const reason = stringArg(args, "reason") ?? `by ${ctx.caller.role}`;
+    const reason = withResumeNote(stringArg(args, "reason") ?? `by ${ctx.caller.role}`, stringArg(args, "until"));
     const op = requestCancel(ctx.db, run, { id: ctx.ulid, by: ctx.caller.role, reason, source: "cli", now: ctx.now() });
     return { data: { run: run.id, task: run.task_id, operation: op.id } };
   },
@@ -365,14 +366,6 @@ const interrupt: VerbSpec = {
 };
 
 // --- reads ------------------------------------------------------------------------------------
-
-function age(now: number, since: number): string {
-  const s = Math.max(0, Math.round((now - since) / 1000));
-  if (s < 90) return `${s}s`;
-  if (s < 5400) return `${Math.round(s / 60)}m`;
-  if (s < 172_800) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86_400)}d`;
-}
 
 interface FleetRow extends RunRow {
   project_id: string;
@@ -1060,6 +1053,8 @@ const show: VerbSpec = {
         // Each stage's model and effort as a launch for it looks them up now (the current one: model and effort above).
         stages: stageChoiceLines(ctx.db, ctx.config, { ...run, project_id: policy.project_id }, policy.kind as "ship" | "scout"),
         ...(requeued ? { queued: `${requeued.status} · ${requeued.next}` } : {}),
+        // The backlog hold's reason: a cancel's carries its --until resume note (docs/notes/2026-12-03-a-free-worker-gf.md).
+        ...(requeued?.status === "held" && requeued.hold?.reason ? { hold: sanitizeLine(waitsCell(requeued), 200) } : {}),
         ...(gatesView(ctx, run.id) ? { gates: gatesView(ctx, run.id) } : {}),
         ...grantsField(ctx, { task: run.task_id }),
         leases: runLeases(ctx.db, run.id).map((l) => l.pool).join(" ") || "-",

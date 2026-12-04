@@ -1,8 +1,11 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parkedByLeader } from "../../src/attention/parked-work.ts";
 import { parseConfig } from "../../src/config/config.ts";
+import { writeSnapshot } from "../../src/journal/snapshot.ts";
+import type { BacklogTask } from "../../src/journal/tasks-axi.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import type { HostVerdict } from "../../src/sched/host.ts";
@@ -35,8 +38,8 @@ afterEach(() => {
 });
 
 /** One scheduler pass in which no run is granted (each reads as launching), so its waits stay as seeded. */
-async function pass(): Promise<void> {
-  const config = parseConfig(`[tools]\nclaude = "/bin/true"\n`, HOME);
+async function pass(opts: { extraConfig?: string; host?: () => HostVerdict } = {}): Promise<void> {
+  const config = parseConfig(`[tools]\nclaude = "/bin/true"\n${opts.extraConfig ?? ""}`, HOME);
   const now = () => NOW;
   const s = new Scheduler({
     db,
@@ -49,7 +52,7 @@ async function pass(): Promise<void> {
     notify: () => {},
     startDeps: { db, config: () => config, runtime: () => null, harnessVersion: async () => "1", git: async () => null, signIn: async () => null, now },
     kickJournal: () => {},
-    host: async () => ({ ok: true, reason: "test" }) as HostVerdict,
+    host: async () => opts.host?.() ?? ({ ok: true, reason: "test" } as HostVerdict),
     quota: async () => ({ state: "known", percent: 80, window: "five_hour", resets_at: null }),
   });
   await s.passNow();
@@ -130,4 +133,157 @@ test("a run counts as waiting once its cover closes, or when only another key wi
   waitRow("auto_merge:am1", "i1");
   await pass();
   expect(alerts()).toHaveLength(1);
+});
+
+/**
+ * Parked work beside free worker slots (docs/notes/2026-12-03-a-free-worker-gf.md): tasks the leader cancelled or held,
+ * parked past wait_alert_ms while worker slots are free, open one parked_idle item, once per change in that set.
+ */
+describe("parked work beside free worker slots", () => {
+  let host: HostVerdict;
+  beforeEach(() => {
+    host = { ok: true, reason: "test" } as HostVerdict;
+  });
+
+  /** A pass with three worker slots and the test's host verdict. */
+  const parkedPass = () => pass({ extraConfig: "[capacity]\nworker = 3\n", host: () => host });
+
+  const backlogTasks: BacklogTask[] = [];
+  function parkedTask(id: string, kind = "parked", reason = "cancelled: by leader"): void {
+    backlogTasks.push({ id, title: id, state: "queued", kind: "ship", repo: "web", priority: null, body: "", created: null, closed: null, deps: [], hold: { kind, reason, until: null }, links: [] });
+    tx(db, () => writeSnapshot(db, "backlog", `h${backlogTasks.length}`, backlogTasks, NOW));
+  }
+
+  function policyRow(task: string): void {
+    db.query("INSERT OR IGNORE INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, sensitive, workflow, auto, created_at) VALUES (?1, 'web', 'ship', 'local-only', 0, 0, 'fix', 0, 0)").run(task);
+  }
+
+  function runRow(id: string, task: string, state: string, extra: { endedAt?: number; heldAt?: number; worktree?: string } = {}): void {
+    db.query(
+      `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at, ended_at, held_at, held_reason)
+       VALUES (?1, ?2, 'claude', '1', ?3, ?4, 'fix', 'build', ?5, 'flowryn/x', 'abc', 'x', 0, 0, ?6, ?7, ?8)`,
+    ).run(id, task, state, state === "cancelled" ? "dead" : "idle", extra.worktree ?? dir, extra.endedAt ?? null, extra.heldAt ?? null, extra.heldAt === undefined ? null : "waiting on review");
+  }
+
+  /** A task cancelled by `by` at `endedAt`, parked in the backlog. */
+  function cancelled(task: string, by: string, endedAt = 0, worktree = dir): void {
+    tx(db, () => {
+      policyRow(task);
+      runRow(`r-${task}`, task, "cancelled", { endedAt, worktree });
+      db.query(
+        `INSERT INTO operations (id, run_id, task_id, kind, generation, desired, phase, requested_by, reason, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'cancel', 1, 'run_cancelled', 'confirmed', ?4, 'x', ?5, ?5)`,
+      ).run(`op-${task}`, `r-${task}`, task, by, endedAt);
+    });
+    parkedTask(task);
+  }
+
+  /** A running task held by `by` at `heldAt`. */
+  function held(task: string, by: string, heldAt = 0): void {
+    tx(db, () => {
+      policyRow(task);
+      runRow(`r-${task}`, task, "running", { heldAt });
+      appendEvent(db, { source: "cli", kind: "run.held", runId: `r-${task}`, taskId: task, payload: { by }, ts: heldAt });
+    });
+    backlogTasks.push({ id: task, title: task, state: "in_flight", kind: "ship", repo: "web", priority: null, body: "", created: null, closed: null, deps: [], hold: null, links: [] });
+    tx(db, () => writeSnapshot(db, "backlog", `h${backlogTasks.length}`, backlogTasks, NOW));
+  }
+
+  afterEach(() => {
+    backlogTasks.length = 0;
+  });
+
+  const items = () => db.query("SELECT id, state FROM items WHERE kind = 'parked_idle' ORDER BY rowid").all() as { id: string; state: string }[];
+  const reported = () =>
+    (db.query("SELECT payload FROM events WHERE kind = 'parked.idle' ORDER BY seq").all() as { payload: string }[]).map((r) => JSON.parse(r.payload) as { tasks: string[]; free: number; cap: number });
+  const dismiss = (id: string) => tx(db, () => db.query("UPDATE items SET state = 'dismissed' WHERE id = ?1").run(id));
+
+  test("only the leader's cancels and holds parked past wait_alert_ms are listed, once per change in the set", async () => {
+    cancelled("t-lead", "leader", 10 * 60_000);
+    held("t-hold", "leader", 20 * 60_000);
+    cancelled("t-user", "human");
+    held("t-user-hold", "human");
+    cancelled("t-recent", "leader", NOW - 5 * 60_000);
+    parkedTask("t-decision", "captain", "decision k3");
+    await parkedPass();
+    expect(reported()).toEqual([{ tasks: ["t-hold", "t-lead"], free: 3, cap: 3 }]);
+    expect(items().map((i) => i.state)).toEqual(["open"]);
+
+    await parkedPass();
+    expect(items()).toHaveLength(1);
+
+    dismiss(items()[0]!.id);
+    await parkedPass();
+    expect(items().map((i) => i.state)).toEqual(["dismissed"]);
+
+    cancelled("t-more", "leader");
+    await parkedPass();
+    expect(items().map((i) => i.state)).toEqual(["dismissed", "open"]);
+    expect(reported().at(-1)!.tasks).toEqual(["t-hold", "t-lead", "t-more"]);
+  });
+
+  test("a changed set closes the open item and opens one for the new set; an empty set only closes it", async () => {
+    cancelled("t-a", "leader");
+    await parkedPass();
+    cancelled("t-b", "leader");
+    await parkedPass();
+    expect(items().map((i) => i.state)).toEqual(["resolved", "open"]);
+    tx(db, () => db.query("UPDATE runs SET state = 'running', liveness = 'busy'").run());
+    await parkedPass();
+    expect(items().map((i) => i.state)).toEqual(["resolved", "resolved"]);
+    tx(db, () => db.query("UPDATE runs SET state = 'cancelled', liveness = 'dead'").run());
+    await parkedPass();
+    expect(items().map((i) => i.state)).toEqual(["resolved", "resolved", "open"]);
+  });
+
+  test("a dismissed set that empties and comes back is news again", async () => {
+    cancelled("t-a", "leader");
+    await parkedPass();
+    dismiss(items()[0]!.id);
+    tx(db, () => db.query("UPDATE runs SET state = 'running', liveness = 'busy'").run());
+    await parkedPass();
+    tx(db, () => db.query("UPDATE runs SET state = 'cancelled', liveness = 'dead'").run());
+    await parkedPass();
+    expect(items().map((i) => i.state)).toEqual(["dismissed", "open"]);
+  });
+
+  test("after a dismissal, more free slots than reported opens it again", async () => {
+    cancelled("t-a", "leader");
+    held("t-h", "leader");
+    tx(db, () => db.query("INSERT INTO pool_leases (run_id, pool, stage, granted_at) VALUES ('r-t-h', 'worker', 'build', 0)").run());
+    await parkedPass();
+    expect(reported().map((r) => r.free)).toEqual([2]);
+    dismiss(items()[0]!.id);
+    tx(db, () => db.query("UPDATE pool_leases SET released_at = 1").run());
+    await parkedPass();
+    expect(reported().map((r) => r.free)).toEqual([2, 3]);
+    expect(items().map((i) => i.state)).toEqual(["dismissed", "open"]);
+  });
+
+  test("no item while the pool is full or the host check holds grants", async () => {
+    cancelled("t-a", "leader");
+    host = { ok: false, reason: "swapping" } as HostVerdict;
+    await parkedPass();
+    expect(items()).toEqual([]);
+    host = { ok: true, reason: "test" } as HostVerdict;
+    tx(db, () => {
+      for (const n of [1, 2, 3]) {
+        policyRow(`t-busy${n}`);
+        runRow(`busy${n}`, `t-busy${n}`, "running");
+        db.query("INSERT INTO pool_leases (run_id, pool, stage, granted_at) VALUES (?1, 'worker', 'build', 0)").run(`busy${n}`);
+      }
+    });
+    await parkedPass();
+    expect(items()).toEqual([]);
+  });
+
+  test("a cancelled task whose worktree is gone is listed with its dispatch command, a standing one with resume", async () => {
+    cancelled("t-gone", "leader", 0, join(dir, "no-such-worktree"));
+    cancelled("t-here", "leader", 60_000);
+    const parked = parkedByLeader(db, NOW, 30 * 60_000);
+    expect(parked.map((p) => [p.taskId, p.resume])).toEqual([
+      ["t-here", "flowryn resume t-here"],
+      ["t-gone", "flowryn dispatch web --task t-gone"],
+    ]);
+  });
 });

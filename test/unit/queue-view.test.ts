@@ -134,6 +134,18 @@ describe("each queued task's status", () => {
     expect(q).toMatchObject({ status: "held", next: "unhold" });
     expect(waitsCell(q)).toBe("parked: cancelled by human");
   });
+
+  test("a cancelled task's next step resumes it while its worktree stands, else dispatches it again; a failure's park stays unhold", () => {
+    policy("web-cancelled");
+    run("web-cancelled", "cancelled");
+    db.query("UPDATE runs SET worktree_path = ?1 WHERE task_id = 'web-cancelled'").run(h.home);
+    backlog(task("web-cancelled", { hold: { kind: "parked", reason: "cancelled: by leader", until: null } }));
+    expect(queuedTask(db, "web-cancelled")).toMatchObject({ status: "held", next: "flowryn resume web-cancelled" });
+    db.query("UPDATE runs SET worktree_path = '/nonexistent/wt' WHERE task_id = 'web-cancelled'").run();
+    expect(queuedTask(db, "web-cancelled")!.next).toBe("flowryn dispatch web --task web-cancelled");
+    db.query("UPDATE runs SET state = 'failed', worktree_path = ?1 WHERE task_id = 'web-cancelled'").run(h.home);
+    expect(queuedTask(db, "web-cancelled")!.next).toBe("unhold");
+  });
 });
 
 /** An approved two-phase plan, both phases Queued in the backlog. */
