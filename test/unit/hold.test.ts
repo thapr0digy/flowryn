@@ -8,7 +8,7 @@ import { composeBriefing } from "../../src/attention/briefing.ts";
 import { openItem } from "../../src/attention/items.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
-import { heldBlocker, heldLine, holdRun, releaseRun, requireNotHeld } from "../../src/lifecycle/hold.ts";
+import { heldBlocker, heldLine, holdRun, releaseRun, requireNotHeld, withResumeNote } from "../../src/lifecycle/hold.ts";
 import { waitingOnOthers } from "../../src/lifecycle/idle-alert.ts";
 import { NO_GIT_FACTS, runIdleNudge } from "../../src/lifecycle/idle-nudge.ts";
 import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
@@ -101,6 +101,18 @@ describe("hold and release", () => {
     expect(heldLine(run())).toBe("held: the user wants to see design artifacts first");
     expect(thrown(() => hold("again")).message).toContain("already held");
     expect(steers()).toHaveLength(1);
+  });
+
+  test("a resume note (--until) joins the reason, one sanitized line kept to 100 chars; a blank one keeps the reason", () => {
+    expect(withResumeNote("memory pressure", "the fix lands")).toBe("memory pressure · resume when: the fix lands");
+    expect(withResumeNote("", "the fix lands")).toBe("resume when: the fix lands");
+    expect(withResumeNote("by leader", "  ")).toBe("by leader");
+    expect(withResumeNote("by leader", undefined)).toBe("by leader");
+    const long = withResumeNote("r", `a\nb${"x".repeat(200)}`);
+    expect(long).not.toContain("\n");
+    expect(long.length).toBeLessThanOrEqual("r · resume when: ".length + 100);
+    hold(withResumeNote("memory pressure", "the fix lands"));
+    expect(heldLine(run(), 200)).toBe("held: memory pressure · resume when: the fix lands");
   });
 
   test("a hold with no reason says so; the reason is untrusted text kept to one sanitized line where shown", () => {

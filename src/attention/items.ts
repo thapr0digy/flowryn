@@ -113,6 +113,8 @@ export type ItemClass = "actionable" | "info";
  * The leader's preferences.md (src/leader/preferences.ts): preferences_expired,
  * time-boxed lines whose (until) date passed, which no longer apply, for the
  * leader to stop following and delete; preferences_over_budget, the file over its character budget.
+ * parked_idle: tasks the leader cancelled or held still parked while worker slots are free, one item per change in
+ * that set (src/attention/parked-work.ts). P1, so it wakes the leader: a P2 never would, and the work would sit unseen.
  */
 export const LANE_TABLE = {
   worker_question_blocking: { lane: "P0", class: "actionable" },
@@ -149,6 +151,7 @@ export const LANE_TABLE = {
   scout_branch_kept: { lane: "P1", class: "actionable" },
   nomistakes_down: { lane: "P1", class: "actionable" },
   capacity_wait: { lane: "P1", class: "actionable" },
+  parked_idle: { lane: "P1", class: "actionable" },
   docker_leftover: { lane: "P1", class: "actionable" },
   contract_leftover: { lane: "P1", class: "actionable" },
   phase_blocked: { lane: "P1", class: "actionable" },
@@ -278,6 +281,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   scout_branch_kept: "act",
   nomistakes_down: "act",
   capacity_wait: "act",
+  parked_idle: "act",
   docker_leftover: "act",
   contract_leftover: "act",
   phase_blocked: "act",

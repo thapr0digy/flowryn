@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { FlowrynError } from "../api/errors.ts";
 import { findOpenItem, findOpenRunItem, openItem, resolveItems, resolveRunItems } from "../attention/items.ts";
+import { parkedByLeader, parkedWorkDue, syncParkedWork } from "../attention/parked-work.ts";
 import { existsSync } from "node:fs";
 import { accountsConfig, capacityAccount, resolveAccount, runAccount, type Account } from "../config/accounts.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
-import { capacityConfig, currentWorkflow, isVerifier, readsDesign, schedTiming, workflowFor, type HostCheckConfig, type WorkflowDef } from "../config/workflows.ts";
+import { capacityConfig, currentWorkflow, isVerifier, readsDesign, schedTiming, workflowFor, WORKER_POOL, type HostCheckConfig, type WorkflowDef } from "../config/workflows.ts";
 import { checkPins, modelFits, resolveModelChoice } from "../config/model-choice.ts";
 import { tx, type Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
@@ -23,7 +24,7 @@ import { activateStage, grantWeight, neededPools, positionOf, projectLimit, type
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
 import { checkHost, dockerHoldFor, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
-import { freeHeldWorkers, fullPools, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
+import { freeHeldWorkers, fullPools, liveCounts, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
 import { moveLegacyCapacity } from "./legacy.ts";
@@ -239,6 +240,7 @@ export class Scheduler {
     await this.step("retire freed workers", () => this.retireFreedWorkers());
     await this.step("grant", () => this.grant());
     await this.step("alerts", async () => this.alerts());
+    await this.step("parked work", () => this.parkedWork());
   }
 
   /**
@@ -947,6 +949,21 @@ export class Scheduler {
         resolveItems(db, "capacity_wait", null, "nothing waits that long", t);
       });
     }
+  }
+
+  /** Parked work beside free worker slots (src/attention/parked-work.ts), parked as long as a wait the capacity alert reports. Slots are not free while the host check holds grants. */
+  private async parkedWork(): Promise<void> {
+    const { db } = this.deps;
+    const t = this.deps.now();
+    const config = this.deps.config();
+    const capacity = capacityConfig(config);
+    const cap = capacity.pools[WORKER_POOL] ?? 0;
+    const unleased = Math.max(0, cap - (liveCounts(db)[WORKER_POOL] ?? 0));
+    if (!parkedWorkDue(db, unleased)) return;
+    const parked = parkedByLeader(db, t, schedTiming(config).wait_alert_ms);
+    // The host is sampled (on the grant's cache) only when there is parked work to report.
+    const free = unleased > 0 && parked.length > 0 && (await this.hostVerdict(capacity.host)).ok ? unleased : 0;
+    tx(db, () => syncParkedWork(db, { parked, free, cap, now: t }));
   }
 }
 

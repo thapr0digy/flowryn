@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { findOpenItem } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { normalizedTitle } from "../journal/diff.ts";
@@ -131,7 +132,7 @@ function describe(db: Db, task: BacklogTask, backlog: BacklogTask[]): QueuedTask
     waits,
     waitLabels: waits.map((dep) => blockerLabel(db, dep)),
     hold: task.hold,
-    next: nextStep(db, task.id, policy, status, startsByItself, project),
+    next: nextStep(db, task, policy, status, startsByItself, project),
     filed: policy === null ? "backlog" : policy.import_source ? "imported" : "flowryn",
     importSource: policy?.import_source ?? null,
     plan: phase ? { id: phase.plan_id, phase: shownPhase(phase).no, of: shownPhase(phase).of, title: phase.plan_title } : null,
@@ -140,8 +141,27 @@ function describe(db: Db, task: BacklogTask, backlog: BacklogTask[]): QueuedTask
   };
 }
 
-function nextStep(db: Db, taskId: string, policy: QueuedPolicy | null, status: QueuedStatus, startsByItself: boolean, project: string): string {
-  if (status === "held") return "unhold";
+/**
+ * What brings back a task parked by a cancel: `flowryn resume` while its run's worktree stands (it unholds the task
+ * and restarts the worker in place), else a fresh dispatch, since resume refuses a cleaned run. Null for any other
+ * hold (a failure's park, a decision's or a watch's), whose next step stays "unhold".
+ */
+export function cancelledResume(db: Db, task: Pick<BacklogTask, "id" | "hold">, project: string): string | null {
+  if (task.hold?.kind !== "parked") return null;
+  const latest = db.query("SELECT state, cleanup, worktree_path FROM runs WHERE task_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1").get(task.id) as {
+    state: string;
+    cleanup: string | null;
+    worktree_path: string;
+  } | null;
+  if (latest === null) return null;
+  const cancelled = latest.state === "cancelled" || (latest.state === "cleaned" && task.hold.reason?.startsWith("cancelled:") === true);
+  if (!cancelled) return null;
+  return latest.state === "cancelled" && latest.cleanup !== "done" && existsSync(latest.worktree_path) ? `flowryn resume ${task.id}` : `flowryn dispatch ${project} --task ${task.id}`;
+}
+
+function nextStep(db: Db, task: BacklogTask, policy: QueuedPolicy | null, status: QueuedStatus, startsByItself: boolean, project: string): string {
+  const taskId = task.id;
+  if (status === "held") return cancelledResume(db, task, project) ?? "unhold";
   // A hand-added task has no Flowryn policy, so dispatch --task cannot start it.
   if (policy === null) return "-";
   if (status === "waiting") return startsByItself ? "starts when unblocked" : "dispatch when unblocked";
