@@ -231,6 +231,20 @@ describe("parked work beside free worker slots", () => {
     tx(db, () => db.query("UPDATE runs SET state = 'running', liveness = 'busy'").run());
     await parkedPass();
     expect(items().map((i) => i.state)).toEqual(["resolved", "resolved"]);
+    tx(db, () => db.query("UPDATE runs SET state = 'cancelled', liveness = 'dead'").run());
+    await parkedPass();
+    expect(items().map((i) => i.state)).toEqual(["resolved", "resolved", "open"]);
+  });
+
+  test("a dismissed set that empties and comes back is news again", async () => {
+    cancelled("t-a", "leader");
+    await parkedPass();
+    dismiss(items()[0]!.id);
+    tx(db, () => db.query("UPDATE runs SET state = 'running', liveness = 'busy'").run());
+    await parkedPass();
+    tx(db, () => db.query("UPDATE runs SET state = 'cancelled', liveness = 'dead'").run());
+    await parkedPass();
+    expect(items().map((i) => i.state)).toEqual(["dismissed", "open"]);
   });
 
   test("after a dismissal, more free slots than reported opens it again", async () => {

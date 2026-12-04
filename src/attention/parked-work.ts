@@ -13,7 +13,7 @@ import { findOpenItem, openItem, resolveItem } from "./items.ts";
  * parked_idle item lists them while worker slots are free; the newest parked.idle event remembers what it said.
  */
 
-export const PARKED_IDLE_EVENT = "parked.idle";
+const PARKED_IDLE_EVENT = "parked.idle";
 const CLEARED_EVENT = "parked.idle_cleared";
 
 export interface ParkedTask {
@@ -75,10 +75,13 @@ interface Reported {
   free: number;
 }
 
-/** What the newest parked.idle event reported; null when none did or its payload cannot be read. */
+/** What the newest parked.idle event reported; null when none did, a clearing came after it, or its payload cannot be read. */
 function lastReported(db: Db): Reported | null {
-  const row = db.query("SELECT payload FROM events WHERE kind = ?1 ORDER BY seq DESC LIMIT 1").get(PARKED_IDLE_EVENT) as { payload: string } | null;
-  if (!row) return null;
+  const row = db.query("SELECT kind, payload FROM events WHERE kind IN (?1, ?2) ORDER BY seq DESC LIMIT 1").get(PARKED_IDLE_EVENT, CLEARED_EVENT) as {
+    kind: string;
+    payload: string;
+  } | null;
+  if (!row || row.kind === CLEARED_EVENT) return null;
   try {
     const payload = JSON.parse(row.payload) as Partial<Reported>;
     return Array.isArray(payload.tasks) && typeof payload.free === "number" ? { tasks: payload.tasks, free: payload.free } : null;
@@ -114,25 +117,29 @@ export interface ParkedWorkInput {
 }
 
 /**
- * One pass of the rule; call inside a transaction. An open item whose task set no longer matches closes. A new one
- * opens when none is open, something is parked, a worker slot is free, and the set differs from the last report or
- * more slots are free than it said: so a dismissal holds until one of those changes, and a full pool closes nothing.
+ * One pass of the rule; call inside a transaction. An open item whose task set no longer matches the last report
+ * closes. A new one opens when something is parked, a worker slot is free, and the set differs from the last report
+ * or more slots are free than it said: so a dismissal holds until one of those changes, and a full pool closes
+ * nothing. A set that changed with nothing opened clears the report (parked.idle_cleared), so the same tasks parked
+ * again later are news again.
  */
 export function syncParkedWork(db: Db, input: ParkedWorkInput): { opened: string | null; resolved: number } {
   const { parked, free, cap, now } = input;
   const open = findOpenItem(db, "parked_idle", null);
   const tasks = parked.map((p) => p.taskId).toSorted();
   const last = lastReported(db);
+  const changed = last === null || !sameTasks(tasks, last.tasks);
+  if (open && !changed) return { opened: null, resolved: 0 };
+  const opens = tasks.length > 0 && free > 0 && (changed || free > (last?.free ?? 0));
+  const why = tasks.length === 0 ? "nothing parked" : "parked set changed";
   let resolved = 0;
-  if (open && (tasks.length === 0 || last === null || !sameTasks(tasks, last.tasks))) {
-    const why = tasks.length === 0 ? "nothing parked" : "parked set changed";
+  if (open) {
     resolved = resolveItem(db, open.id, why, now);
     appendEvent(db, { source: "daemon", kind: CLEARED_EVENT, payload: { item: open.id, why }, ts: now });
-  } else if (open) {
-    return { opened: null, resolved: 0 };
+  } else if (changed && last !== null && !opens) {
+    appendEvent(db, { source: "daemon", kind: CLEARED_EVENT, payload: { item: null, why }, ts: now });
   }
-  if (tasks.length === 0 || free <= 0) return { opened: null, resolved };
-  if (last !== null && sameTasks(tasks, last.tasks) && free <= last.free) return { opened: null, resolved };
+  if (!opens) return { opened: null, resolved };
   const event = appendEvent(db, { source: "daemon", kind: PARKED_IDLE_EVENT, payload: { tasks, free, cap }, ts: now });
   return { opened: openItem(db, { kind: "parked_idle", eventSeq: event.seq, line: line(parked, free, cap, now), now }), resolved };
 }

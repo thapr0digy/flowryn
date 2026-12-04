@@ -23,6 +23,8 @@ The scheduler runs the rule (`src/attention/parked-work.ts`) as its own step aft
 - An open item closes when the parked set changes (`parked set changed`) or empties (`nothing parked`), with a `parked.idle_cleared` event.
 - A new item opens when none is open, something is parked, a slot is free, and the set differs from the last `parked.idle` event's, or more slots are free than it reported.
 
+- A set that changed (or emptied) with nothing opened, say while the pool is full or after a dismissal, appends `parked.idle_cleared` with no item, so the same tasks parked again later are news again.
+
 So it is raised once per change in the set; dismissing it quiets it until the set changes or more slots free up than it said. A pool that fills closes nothing: the work is still parked. The memory is the newest `parked.idle` event (`{ tasks, free, cap }`); no table or migration.
 
 A scoped leader sees the item through the existing redaction of task-less items, so no other scope's titles show.
