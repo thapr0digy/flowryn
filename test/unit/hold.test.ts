@@ -8,7 +8,7 @@ import { composeBriefing } from "../../src/attention/briefing.ts";
 import { openItem } from "../../src/attention/items.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
-import { heldBlocker, heldLine, holdRun, releaseRun, requireNotHeld, withResumeNote } from "../../src/lifecycle/hold.ts";
+import { heldBlocker, heldLine, holdRun, releaseRun, requireNotHeld, resumeNoteOf, resumeReason, resumeTaskOf, stopHint, withResumeNote } from "../../src/lifecycle/hold.ts";
 import { waitingOnOthers } from "../../src/lifecycle/idle-alert.ts";
 import { NO_GIT_FACTS, runIdleNudge } from "../../src/lifecycle/idle-nudge.ts";
 import { getRun, getRunWithPolicy, holdReason } from "../../src/lifecycle/runs.ts";
@@ -119,6 +119,32 @@ describe("hold and release", () => {
     expect(run().held_reason).toBe(`resume when: ${note} · ${longReason}`);
     expect(steers()[0]!.body).toContain(longReason);
     expect(heldLine(run(), 200)).toStartWith(`held: resume when: ${note} · stop until`);
+  });
+
+  test("the resume note reads back from a hold's or a cancel's stored reason; a reason without one is a stop", () => {
+    const noted = withResumeNote("memory pressure", "task:fix-mem-ab lands · then rerun");
+    expect(resumeNoteOf(noted)).toBe("task:fix-mem-ab lands");
+    expect(resumeNoteOf(holdReason(`cancelled: ${withResumeNote("by leader", "the fix lands")}`))).toBe("the fix lands");
+    expect(resumeNoteOf(withResumeNote("", "the fix lands"))).toBe("the fix lands");
+    for (const stop of ["cancelled: by leader", "by leader", "", null]) expect(resumeNoteOf(stop)).toBeNull();
+    expect(resumeTaskOf("task:fix-mem-ab lands")).toBe("fix-mem-ab");
+    expect(resumeTaskOf("task:fix-mem-ab")).toBe("fix-mem-ab");
+    expect(resumeTaskOf("the task:fix-mem-ab lands")).toBeNull();
+    expect(resumeTaskOf("task:Bad_Id")).toBeNull();
+  });
+
+  test("a task: resume condition must name a task Flowryn knows; words are never checked", () => {
+    expect(resumeReason(db, "by leader", "task:t1 lands")).toBe("resume when: task:t1 lands · by leader");
+    expect(resumeReason(db, "by leader", "the nightly run is green")).toBe("resume when: the nightly run is green · by leader");
+    for (const bad of ["task:no-such-task", "task:Bad_Id lands", "task:"]) {
+      const error = thrown(() => resumeReason(db, "by leader", bad));
+      expect(error).toBeInstanceOf(FlowrynError);
+      expect(error.message).toContain("no such task");
+    }
+    expect(stopHint("leader", undefined)).toHaveLength(1);
+    expect(stopHint("leader", " ")).toHaveLength(1);
+    expect(stopHint("leader", "the fix lands")).toEqual([]);
+    expect(stopHint("human", undefined)).toEqual([]);
   });
 
   test("a hold with no reason says so; the reason is untrusted text kept to one sanitized line where shown", () => {

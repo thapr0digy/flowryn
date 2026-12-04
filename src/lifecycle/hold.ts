@@ -6,6 +6,7 @@ import { appendEvent } from "../db/events.ts";
 import { HUMAN_CHANNELS, type Channel } from "../policy/approvals.ts";
 import { workerFreedWhileHeld } from "../sched/pools.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
+import { takenIds } from "./plans.ts";
 import { findRun, isTerminal, type RunRow } from "./runs.ts";
 import { createSteer } from "./steers.ts";
 
@@ -36,6 +37,13 @@ const IDLE_ITEMS: readonly ItemKind[] = ["worker_stalled", "worker_idle"];
 
 /** The longest resume note `--until` keeps. */
 const MAX_RESUME_NOTE_CHARS = 100;
+const RESUME_PREFIX = "resume when: ";
+const RESUME_SEPARATOR = " · ";
+/** What a cancel's backlog hold reason starts with (requestCancel's park). */
+const CANCELLED_PREFIX = "cancelled: ";
+/** A resume note whose first word names a task: `task:<id>`, met once that task lands. */
+const RESUME_TASK = /^task:(\S*)(?:\s|$)/;
+const TASK_ID = /^[a-z0-9][a-z0-9-]*$/;
 
 /**
  * A reason with the resume condition a cancel or hold was given (`--until`) put before it, so every place that shows the
@@ -46,11 +54,51 @@ export function withResumeNote(reason: string, until: string | undefined): strin
   const note = until === undefined ? "" : sanitizeLine(until, MAX_RESUME_NOTE_CHARS);
   if (note.length === 0) return reason;
   const rest = reason.trim();
-  return rest.length > 0 ? `resume when: ${note} · ${rest}` : `resume when: ${note}`;
+  return rest.length > 0 ? `${RESUME_PREFIX}${note}${RESUME_SEPARATOR}${rest}` : `${RESUME_PREFIX}${note}`;
+}
+
+/** The resume note a cancel's or hold's reason carries (withResumeNote), or null: a park without one is a stop, not a pause. */
+export function resumeNoteOf(reason: string | null): string | null {
+  const text = reason?.startsWith(CANCELLED_PREFIX) ? reason.slice(CANCELLED_PREFIX.length) : reason;
+  if (!text?.startsWith(RESUME_PREFIX)) return null;
+  const rest = text.slice(RESUME_PREFIX.length);
+  const end = rest.indexOf(RESUME_SEPARATOR);
+  const note = (end < 0 ? rest : rest.slice(0, end)).trim();
+  return note.length > 0 ? note : null;
+}
+
+/** The task a resume note waits for (`task:<id>` as its first word), or null for a note in words. */
+export function resumeTaskOf(note: string): string | null {
+  const id = RESUME_TASK.exec(note)?.[1];
+  return id !== undefined && TASK_ID.test(id) ? id : null;
+}
+
+/**
+ * The reason a cancel or hold stores: withResumeNote, after refusing a `task:<id>` note that names no task Flowryn
+ * knows or no task at all, since that pause could never be met.
+ */
+export function resumeReason(db: Db, reason: string, until: string | undefined): string {
+  const note = until?.trim() ?? "";
+  if (RESUME_TASK.test(note)) {
+    const id = resumeTaskOf(note);
+    if (id === null || !takenIds(db)(id)) throw new FlowrynError("bad_args", `--until ${sanitizeLine(note, 60)}: no such task`, "--until task:<id> names a task Flowryn knows, or say the condition in words");
+  }
+  return withResumeNote(reason, until);
+}
+
+/** A leader's cancel or hold with no resume note is a stop: the parked-work item never lists it. Says so, once, in the reply. */
+export function stopHint(role: string, until: string | undefined): string[] {
+  return role === "leader" && (until?.trim() ?? "") === ""
+    ? ['no --until: a stop, so the parked-work item will not list it; to be told when it can go on, give --until "task:<id>" or the condition in words']
+    : [];
 }
 
 /** The `--until` flag cancel and hold share. */
-export const UNTIL_FLAG: FlagSpec = { type: "string", help: "a short resume condition, shown with the reason and in the leader's parked-work item", placeholder: "text" };
+export const UNTIL_FLAG: FlagSpec = {
+  type: "string",
+  help: "a short resume condition, shown with the reason and in the leader's parked-work item; task:<id> as its first word waits for that task to land",
+  placeholder: "text",
+};
 
 export function isHeld(run: Pick<RunRow, "held_at">): boolean {
   return run.held_at != null;
@@ -142,8 +190,12 @@ const hold: VerbSpec = {
   scope: { kind: "ref", arg: "target" },
   apply(ctx, args) {
     const run = runOf(ctx.db, stringArg(args, "target")!);
-    const held = holdRun(ctx.db, run, withResumeNote(stringArg(args, "body") ?? "", stringArg(args, "until")), ctx.caller.role, ctx.now());
-    return { data: { task: run.task_id, run: run.id, held: sanitizeLine(held.reason, 120), steer: held.steer }, hints: [`flowryn release ${run.task_id} --body-file - (the instruction it goes on with)`] };
+    const until = stringArg(args, "until");
+    const held = holdRun(ctx.db, run, resumeReason(ctx.db, stringArg(args, "body") ?? "", until), ctx.caller.role, ctx.now());
+    return {
+      data: { task: run.task_id, run: run.id, held: sanitizeLine(held.reason, 120), steer: held.steer },
+      hints: [`flowryn release ${run.task_id} --body-file - (the instruction it goes on with)`, ...stopHint(ctx.caller.role, until)],
+    };
   },
   async settle(ctx, result) {
     ctx.fleet.bus.notify(String(result.data.run));

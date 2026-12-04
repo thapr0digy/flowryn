@@ -113,8 +113,8 @@ export type ItemClass = "actionable" | "info";
  * The leader's preferences.md (src/leader/preferences.ts): preferences_expired,
  * time-boxed lines whose (until) date passed, which no longer apply, for the
  * leader to stop following and delete; preferences_over_budget, the file over its character budget.
- * parked_idle: tasks the leader cancelled or held still parked while worker slots are free, one item per change in
- * that set (src/attention/parked-work.ts). P1, so it wakes the leader: a P2 never would, and the work would sit unseen.
+ * parked_idle: tasks the leader paused (cancelled or held with a resume condition) that nothing blocks any more, while
+ * worker slots are free; raised when one not yet reported becomes ready (src/attention/parked-work.ts). P1, so it wakes the leader: a P2 never would, and the work would sit unseen.
  */
 export const LANE_TABLE = {
   worker_question_blocking: { lane: "P0", class: "actionable" },

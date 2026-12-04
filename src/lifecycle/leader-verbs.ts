@@ -30,7 +30,7 @@ import { lensFor } from "../leader/scope.ts";
 import { pinHistory } from "../lease/repin.ts";
 import { getDecision } from "./decisions.ts";
 import { findRun, getRunWithPolicy, isTerminal, modelView, taskTitle, type RunRow } from "./runs.ts";
-import { heldLine, UNTIL_FLAG, withResumeNote } from "./hold.ts";
+import { heldLine, resumeReason, stopHint, UNTIL_FLAG } from "./hold.ts";
 import { createSteer, recentSteers, steerBrief, steerStatus } from "./steers.ts";
 import { openActionable } from "../attention/router.ts";
 import { leaderTiming } from "../config/leader.ts";
@@ -193,9 +193,10 @@ const cancel: VerbSpec = {
       landRun(ctx.db, getRunWithPolicy(ctx.db, run.id)!, { mergeSha: merged.sha, how: "merged_elsewhere", by: ctx.caller.role === "leader" ? "leader" : "other" }, ctx.now());
       return { data: { run: run.id, task: run.task_id, landed: merged.sha, base: merged.base } };
     }
-    const reason = withResumeNote(stringArg(args, "reason") ?? `by ${ctx.caller.role}`, stringArg(args, "until"));
+    const until = stringArg(args, "until");
+    const reason = resumeReason(ctx.db, stringArg(args, "reason") ?? `by ${ctx.caller.role}`, until);
     const op = requestCancel(ctx.db, run, { id: ctx.ulid, by: ctx.caller.role, reason, source: "cli", now: ctx.now() });
-    return { data: { run: run.id, task: run.task_id, operation: op.id } };
+    return { data: { run: run.id, task: run.task_id, operation: op.id }, hints: stopHint(ctx.caller.role, until) };
   },
   // Also a replay's settlement: it drives the recorded operation by its phase, so a stored cancel finishes and is never stopped twice.
   async settle(ctx, result) {
@@ -212,7 +213,7 @@ const cancel: VerbSpec = {
       throw new FlowrynError("run_not_active", `${String(result.data.task)}: ${outcome.detail}; nothing was cancelled`, `flowryn show ${String(result.data.task)}`);
     }
     if (!outcome.ok) throw new FlowrynError("internal", `the worker for ${String(result.data.task)} did not exit (${outcome.detail ?? outcome.evidence}); nothing was cancelled`);
-    return { data: { ...result.data, state: "cancelled", exited: outcome.evidence } };
+    return { ...result, data: { ...result.data, state: "cancelled", exited: outcome.evidence } };
   },
 };
 
