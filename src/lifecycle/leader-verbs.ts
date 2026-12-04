@@ -1053,6 +1053,8 @@ const show: VerbSpec = {
         // Each stage's model and effort as a launch for it looks them up now (the current one: model and effort above).
         stages: stageChoiceLines(ctx.db, ctx.config, { ...run, project_id: policy.project_id }, policy.kind as "ship" | "scout"),
         ...(requeued ? { queued: `${requeued.status} · ${requeued.next}` } : {}),
+        // The backlog hold's reason: a cancel's carries its --until resume note (docs/notes/2026-12-03-a-free-worker-gf.md).
+        ...(requeued?.status === "held" && requeued.hold?.reason ? { hold: sanitizeLine(waitsCell(requeued), 200) } : {}),
         ...(gatesView(ctx, run.id) ? { gates: gatesView(ctx, run.id) } : {}),
         ...grantsField(ctx, { task: run.task_id }),
         leases: runLeases(ctx.db, run.id).map((l) => l.pool).join(" ") || "-",
