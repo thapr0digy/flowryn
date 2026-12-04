@@ -14,7 +14,7 @@ On 2026-12-03 the leader cancelled three ships to stop the Mac swapping. The mem
 
 Your own cancels and holds, the daemon's (a landing batch), and holds for a decision, a watch or a failed run are left out. A task counts only once it has been parked as long as the scheduler's `wait_alert_ms` (default 30 minutes), so a cancel just made is not news. There is no staleness cut: Flowryn has no staleness notion for parked work, so all are listed, newest first, oldest last. Each entry carries its age, its reason, and the command that brings it back: `flowryn resume <id>` while the cancelled run's worktree stands, `flowryn dispatch <project> --task <id>` once it is gone, `flowryn release <id> --body-file -` for a hold.
 
-Example line: `2 parked task(s) while 4 of 6 worker slots are free: [t1] Cart API (cancelled 5h ago: cancelled: by leader · resume when: memory fix lands) → flowryn resume t1; …`
+Example line: `2 parked task(s) while 4 of 6 worker slots are free: [t1] Cart API (cancelled 5h ago: cancelled: resume when: memory fix lands · by leader) → flowryn resume t1; …`
 
 ## When it opens and closes
 
@@ -31,7 +31,7 @@ A scoped leader sees the item through the existing redaction of task-less items,
 
 ## Resume notes: `--until <text>`
 
-`flowryn cancel <task> --until "<text>"` and `flowryn hold <task> --until "<text>"` take a short resume condition (one line, at most 100 characters). It joins the reason as `<reason> · resume when: <text>`, with the reason cut to one line first so the whole fits in 139 characters (what a cancel's backlog hold keeps after `cancelled: `) and the note is never the part cut off, so it shows wherever the reason does: the backlog hold for a cancel (fleet's waits cell, the board, `flowryn show`), `held_reason` for a hold (`flowryn show`, the briefing), and the item. tasks-axi's own `--until` was not used: it is a date that lifts the hold by itself, an auto-resume. A separate column was not worth a migration for text nobody parses.
+`flowryn cancel <task> --until "<text>"` and `flowryn hold <task> --until "<text>"` take a short resume condition (one line, at most 100 characters). It leads the reason as `resume when: <text> · <reason>`, so a line cut for width (a cancel's 150-character backlog hold, the item's 160, `flowryn show`'s 200) cuts the reason, never the condition, and the stored reason itself stays whole; so it shows wherever the reason does: the backlog hold for a cancel (fleet's waits cell, the board, `flowryn show`), `held_reason` for a hold (`flowryn show`, the briefing), and the item. tasks-axi's own `--until` was not used: it is a date that lifts the hold by itself, an auto-resume. A separate column was not worth a migration for text nobody parses.
 
 ## Fleet's next step
 

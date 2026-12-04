@@ -103,21 +103,22 @@ describe("hold and release", () => {
     expect(steers()).toHaveLength(1);
   });
 
-  test("a resume note (--until) joins the reason, one sanitized line kept to 100 chars; a long reason is cut, never the note; a blank one keeps the reason", () => {
-    expect(withResumeNote("memory pressure", "the fix lands")).toBe("memory pressure · resume when: the fix lands");
+  test("a resume note (--until) leads the reason, one sanitized line kept to 100 chars; width cuts take the reason, never the note; a blank one keeps the reason", () => {
+    expect(withResumeNote("memory pressure", "the fix lands")).toBe("resume when: the fix lands · memory pressure");
     expect(withResumeNote("", "the fix lands")).toBe("resume when: the fix lands");
     expect(withResumeNote("by leader", "  ")).toBe("by leader");
     expect(withResumeNote("by leader", undefined)).toBe("by leader");
     const long = withResumeNote("r", `a\nb${"x".repeat(200)}`);
     expect(long).not.toContain("\n");
-    expect(long.length).toBeLessThanOrEqual("r · resume when: ".length + 100);
+    expect(long.length).toBeLessThanOrEqual("resume when:  · r".length + 100);
     const note = "the memory fix lands and swap stays under one gigabyte for an hour";
     const noted = withResumeNote(`memory pressure ${"y".repeat(200)}`, note);
-    expect(noted.startsWith("memory pressure y")).toBe(true);
-    expect(noted.endsWith(` · resume when: ${note}`)).toBe(true);
-    expect(holdReason(`cancelled: ${noted}`).endsWith(note)).toBe(true);
-    hold(withResumeNote("memory pressure", "the fix lands"));
-    expect(heldLine(run(), 200)).toBe("held: memory pressure · resume when: the fix lands");
+    expect(holdReason(`cancelled: ${noted}`)).toContain(note);
+    const longReason = `stop until the memory fix lands\n${"keep the branch as it is. ".repeat(12)}\nthen rerun the bench`;
+    hold(withResumeNote(longReason, note));
+    expect(run().held_reason).toBe(`resume when: ${note} · ${longReason}`);
+    expect(steers()[0]!.body).toContain(longReason);
+    expect(heldLine(run(), 200)).toStartWith(`held: resume when: ${note} · stop until`);
   });
 
   test("a hold with no reason says so; the reason is untrusted text kept to one sanitized line where shown", () => {

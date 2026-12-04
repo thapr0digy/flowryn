@@ -36,20 +36,17 @@ const IDLE_ITEMS: readonly ItemKind[] = ["worker_stalled", "worker_idle"];
 
 /** The longest resume note `--until` keeps. */
 const MAX_RESUME_NOTE_CHARS = 100;
-/** The longest reason with a note joined on: what a cancel's park keeps after "cancelled: " (holdReason's 150), within the item's 160. */
-const MAX_NOTED_REASON_CHARS = 139;
-const RESUME_SEPARATOR = " · resume when: ";
 
 /**
- * A reason with the resume condition a cancel or hold was given (`--until`) joined on, so every place that shows the
- * reason shows the condition too (docs/notes/2026-12-03-a-free-worker-gf.md). The reason is shortened to one line first,
- * so the note is never the part cut off. No note, or a blank one, keeps the reason.
+ * A reason with the resume condition a cancel or hold was given (`--until`) put before it, so every place that shows the
+ * reason shows the condition too, and a line cut for width cuts the reason, never the condition
+ * (docs/notes/2026-12-03-a-free-worker-gf.md). The reason itself is kept whole. No note, or a blank one, keeps the reason.
  */
 export function withResumeNote(reason: string, until: string | undefined): string {
   const note = until === undefined ? "" : sanitizeLine(until, MAX_RESUME_NOTE_CHARS);
   if (note.length === 0) return reason;
-  const head = sanitizeLine(reason, MAX_NOTED_REASON_CHARS - RESUME_SEPARATOR.length - note.length);
-  return head.length > 0 ? `${head}${RESUME_SEPARATOR}${note}` : `resume when: ${note}`;
+  const rest = reason.trim();
+  return rest.length > 0 ? `resume when: ${note} · ${rest}` : `resume when: ${note}`;
 }
 
 /** The `--until` flag cancel and hold share. */
