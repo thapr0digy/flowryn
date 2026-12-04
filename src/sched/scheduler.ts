@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { FlowrynError } from "../api/errors.ts";
 import { findOpenItem, findOpenRunItem, openItem, resolveItems, resolveRunItems } from "../attention/items.ts";
-import { parkedByLeader, parkedWorkDue, syncParkedWork } from "../attention/parked-work.ts";
+import { parkedWorkDue, resumableParks, syncParkedWork } from "../attention/parked-work.ts";
 import { existsSync } from "node:fs";
 import { accountsConfig, capacityAccount, resolveAccount, runAccount, type Account } from "../config/accounts.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
@@ -951,7 +951,10 @@ export class Scheduler {
     }
   }
 
-  /** Parked work beside free worker slots (src/attention/parked-work.ts), parked as long as a wait the capacity alert reports. Slots are not free while the host check holds grants. */
+  /**
+   * Parked work beside free worker slots (src/attention/parked-work.ts): pauses parked as long as a wait the capacity
+   * alert reports, and news no more often than that either. Slots are not free while the host check holds grants.
+   */
   private async parkedWork(): Promise<void> {
     const { db } = this.deps;
     const t = this.deps.now();
@@ -960,10 +963,11 @@ export class Scheduler {
     const cap = capacity.pools[WORKER_POOL] ?? 0;
     const unleased = Math.max(0, cap - (liveCounts(db)[WORKER_POOL] ?? 0));
     if (!parkedWorkDue(db, unleased)) return;
-    const parked = parkedByLeader(db, t, schedTiming(config).wait_alert_ms);
+    const { wait_alert_ms } = schedTiming(config);
+    const parked = resumableParks(db, t, wait_alert_ms);
     // The host is sampled (on the grant's cache) only when there is parked work to report.
     const free = unleased > 0 && parked.length > 0 && (await this.hostVerdict(capacity.host)).ok ? unleased : 0;
-    tx(db, () => syncParkedWork(db, { parked, free, cap, now: t }));
+    tx(db, () => syncParkedWork(db, { parked, free, cap, now: t, quietMs: wait_alert_ms }));
   }
 }
 
