@@ -27,10 +27,10 @@ Example line: `1 parked task(s) ready to resume while 4 of 6 worker slots are fr
 The scheduler runs the rule (`src/attention/parked-work.ts`, `resumableParks` then `syncParkedWork`) as its own step after the capacity alert, each pass. Free slots are the `[capacity] worker` cap less the live worker leases (runs and jobs), and count as none while the host check holds grants. The host is sampled, on the grant's cache, only when a pause is ready.
 
 - **Nothing ready**: an open item closes (`nothing ready to resume`) and a `parked.idle_cleared` event clears the memory, so the same tasks ready again later are news.
-- **News**: a new item opens only when a ready task is not in the last report, a slot is free, and the last raise is at least `wait_alert_ms` old (the quiet window). It lists every ready task and replaces an open item (`more parked work ready to resume`, with a `parked.idle_cleared`). Tasks that become ready inside the quiet window wait for it to end and are raised together.
-- **Nothing else raises it**: an unchanged set, a set that only shrank (the open item stays: something is still ready), more free slots, or a full pool. Dismissing it quiets it until a task not yet reported is ready, or the set empties and fills again.
+- **News**: a new item opens only when a ready pause is not in the last report (a task resumed and paused again is a new pause, even if its old one was reported), a slot is free, and the last raise is at least `wait_alert_ms` old (the quiet window). It lists every ready task and replaces an open item (`more parked work ready to resume`, with a `parked.idle_cleared`). Tasks that become ready inside the quiet window wait for it to end and are raised together.
+- **Nothing else raises it**: an unchanged set, a set that only shrank (the open item stays: something is still ready), more free slots, or a full pool. Dismissing it quiets it until a pause not yet reported is ready, or the set empties and fills again.
 
-The memory is the newest `parked.idle` event (`{ tasks, free, cap }`; `free` is for the reader only); no table or migration.
+The memory is the newest `parked.idle` event (`{ tasks, pauses, free, cap }`; `pauses` holds `<task>@<paused at>` and is what news compares; `tasks` and `free` are for the reader only); no table or migration.
 
 A scoped leader sees the item through the existing redaction of task-less items, so no other scope's titles show.
 

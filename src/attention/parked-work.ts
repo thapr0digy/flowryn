@@ -107,8 +107,8 @@ export function resumableParks(db: Db, now: number, minAgeMs: number): ParkedTas
 }
 
 interface LastRaise {
-  /** The tasks it listed; null when a clearing came after it or its payload cannot be read. */
-  tasks: string[] | null;
+  /** The pauses it listed (pauseKey); null when a clearing came after it or its payload cannot be read. */
+  pauses: string[] | null;
   at: number;
 }
 
@@ -121,16 +121,21 @@ function lastRaise(db: Db): LastRaise | null {
   } | null;
   if (!raised) return null;
   const cleared = db.query("SELECT 1 FROM events WHERE kind = ?1 AND seq > ?2 LIMIT 1").get(CLEARED_EVENT, raised.seq) !== null;
-  return { tasks: cleared ? null : tasksOf(raised.payload), at: raised.ts };
+  return { pauses: cleared ? null : pausesOf(raised.payload), at: raised.ts };
 }
 
-function tasksOf(payload: string): string[] | null {
+function pausesOf(payload: string): string[] | null {
   try {
-    const tasks = (JSON.parse(payload) as { tasks?: unknown }).tasks;
-    return Array.isArray(tasks) && tasks.every((t) => typeof t === "string") ? tasks : null;
+    const pauses = (JSON.parse(payload) as { pauses?: unknown }).pauses;
+    return Array.isArray(pauses) && pauses.every((t) => typeof t === "string") ? pauses : null;
   } catch {
     return null;
   }
+}
+
+/** One pause of a task: re-parking the same task makes a new one. */
+function pauseKey(park: ParkedTask): string {
+  return `${park.taskId}@${park.since}`;
 }
 
 function line(parked: readonly ParkedTask[], free: number, cap: number, now: number): string {
@@ -140,7 +145,7 @@ function line(parked: readonly ParkedTask[], free: number, cap: number, now: num
 
 /** Whether a pass has anything to do: a free slot, an open item, or a report an empty set would clear. */
 export function parkedWorkDue(db: Db, unleasedSlots: number): boolean {
-  return unleasedSlots > 0 || findOpenItem(db, "parked_idle", null) !== null || (lastRaise(db)?.tasks ?? null) !== null;
+  return unleasedSlots > 0 || findOpenItem(db, "parked_idle", null) !== null || (lastRaise(db)?.pauses ?? null) !== null;
 }
 
 export interface ParkedWorkInput {
@@ -156,8 +161,8 @@ export interface ParkedWorkInput {
 
 /**
  * One pass of the rule; call inside a transaction. Nothing ready: an open item closes and the report clears
- * (parked.idle_cleared), so the same tasks ready again later are news. Otherwise an item opens only when a task not
- * in the last report is ready, a slot is free and the last raise is at least quietMs old; it lists every ready task
+ * (parked.idle_cleared), so the same tasks ready again later are news. Otherwise an item opens only when a pause not
+ * in the last report is ready (a task paused again is a new pause), a slot is free and the last raise is at least quietMs old; it lists every ready task
  * and replaces an open one. An unchanged or shrinking set, more free slots, or a full pool raise nothing, so a
  * dismissal holds until something new is ready.
  */
@@ -165,14 +170,15 @@ export function syncParkedWork(db: Db, input: ParkedWorkInput): { opened: string
   const { parked, free, cap, now, quietMs } = input;
   const open = findOpenItem(db, "parked_idle", null);
   const tasks = parked.map((p) => p.taskId).toSorted();
+  const pauses = parked.map(pauseKey).toSorted();
   const last = lastRaise(db);
   if (tasks.length === 0) {
     const resolved = open ? resolveItem(db, open.id, NOTHING_READY, now) : 0;
-    if (open || last?.tasks) appendEvent(db, { source: "daemon", kind: CLEARED_EVENT, payload: { item: open?.id ?? null, why: NOTHING_READY }, ts: now });
+    if (open || last?.pauses) appendEvent(db, { source: "daemon", kind: CLEARED_EVENT, payload: { item: open?.id ?? null, why: NOTHING_READY }, ts: now });
     return { opened: null, resolved };
   }
-  const reported = last?.tasks ?? [];
-  const news = tasks.some((id) => !reported.includes(id));
+  const reported = last?.pauses ?? [];
+  const news = pauses.some((key) => !reported.includes(key));
   const quiet = last !== null && now - last.at < quietMs;
   if (!news || free <= 0 || quiet) return { opened: null, resolved: 0 };
   let resolved = 0;
@@ -180,6 +186,6 @@ export function syncParkedWork(db: Db, input: ParkedWorkInput): { opened: string
     resolved = resolveItem(db, open.id, MORE_READY, now);
     appendEvent(db, { source: "daemon", kind: CLEARED_EVENT, payload: { item: open.id, why: MORE_READY }, ts: now });
   }
-  const event = appendEvent(db, { source: "daemon", kind: PARKED_IDLE_EVENT, payload: { tasks, free, cap }, ts: now });
+  const event = appendEvent(db, { source: "daemon", kind: PARKED_IDLE_EVENT, payload: { tasks, pauses, free, cap }, ts: now });
   return { opened: openItem(db, { kind: "parked_idle", eventSeq: event.seq, line: line(parked, free, cap, now), now }), resolved };
 }

@@ -209,7 +209,7 @@ describe("parked work beside free worker slots", () => {
 
   const items = () => db.query("SELECT id, state FROM items WHERE kind = 'parked_idle' ORDER BY rowid").all() as { id: string; state: string }[];
   const reported = () =>
-    (db.query("SELECT payload FROM events WHERE kind = 'parked.idle' ORDER BY seq").all() as { payload: string }[]).map((r) => JSON.parse(r.payload) as { tasks: string[]; free: number; cap: number });
+    (db.query("SELECT payload FROM events WHERE kind = 'parked.idle' ORDER BY seq").all() as { payload: string }[]).map((r) => JSON.parse(r.payload) as { tasks: string[]; pauses: string[]; free: number; cap: number });
   const dismiss = (id: string) => tx(db, () => db.query("UPDATE items SET state = 'dismissed' WHERE id = ?1").run(id));
 
   test("only the leader's pauses parked past wait_alert_ms are listed, once per new ready task", async () => {
@@ -223,7 +223,7 @@ describe("parked work beside free worker slots", () => {
     // The over-eager case (2026-12-03): a leader cancel with no resume condition is a stop, not a pause.
     cancelled("t-stop", "leader", { note: null });
     await parkedPass();
-    expect(reported()).toEqual([{ tasks: ["t-hold", "t-lead"], free: 3, cap: 3 }]);
+    expect(reported()).toEqual([{ tasks: ["t-hold", "t-lead"], pauses: [`t-hold@${20 * 60_000}`, `t-lead@${10 * 60_000}`], free: 3, cap: 3 }]);
     expect(items().map((i) => i.state)).toEqual(["open"]);
 
     await parkedPass(NOW + QUIET);
@@ -332,6 +332,23 @@ describe("parked work beside free worker slots", () => {
     tx(db, () => db.query("UPDATE runs SET state = 'cancelled', liveness = 'dead'").run());
     await parkedPass(NOW + QUIET);
     expect(items().map((i) => i.state)).toEqual(["dismissed", "open"]);
+  });
+
+  test("a reported task resumed and paused again is news while another reported pause stays parked", async () => {
+    cancelled("t-a", "leader");
+    cancelled("t-words", "leader", { note: "the user says go" });
+    await parkedPass();
+    expect(reported().map((r) => r.tasks)).toEqual([["t-a", "t-words"]]);
+
+    tx(db, () => db.query("UPDATE runs SET state = 'running', liveness = 'busy', ended_at = NULL WHERE task_id = 't-a'").run());
+    await parkedPass(NOW + QUIET);
+    tx(db, () => {
+      db.query("UPDATE runs SET state = 'cancelled', liveness = 'dead', ended_at = ?1 WHERE task_id = 't-a'").run(NOW);
+      db.query("UPDATE operations SET created_at = ?1 WHERE task_id = 't-a'").run(NOW);
+    });
+    await parkedPass(NOW + 2 * QUIET);
+    expect(reported().map((r) => r.tasks)).toEqual([["t-a", "t-words"], ["t-a", "t-words"]]);
+    expect(items().map((i) => i.state)).toEqual(["resolved", "open"]);
   });
 
   test("no item while the pool is full or the host check holds grants", async () => {
