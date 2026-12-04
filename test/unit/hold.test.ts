@@ -11,7 +11,7 @@ import { appendEvent } from "../../src/db/events.ts";
 import { heldBlocker, heldLine, holdRun, releaseRun, requireNotHeld, withResumeNote } from "../../src/lifecycle/hold.ts";
 import { waitingOnOthers } from "../../src/lifecycle/idle-alert.ts";
 import { NO_GIT_FACTS, runIdleNudge } from "../../src/lifecycle/idle-nudge.ts";
-import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { getRun, getRunWithPolicy, holdReason } from "../../src/lifecycle/runs.ts";
 import { phaseReadiness } from "../../src/lifecycle/stacks.ts";
 import { pendingWait } from "../../src/lifecycle/turn-end-guard.ts";
 import { recordGatePass } from "../../src/policy/gates.ts";
@@ -103,7 +103,7 @@ describe("hold and release", () => {
     expect(steers()).toHaveLength(1);
   });
 
-  test("a resume note (--until) joins the reason, one sanitized line kept to 100 chars; a blank one keeps the reason", () => {
+  test("a resume note (--until) joins the reason, one sanitized line kept to 100 chars; a long reason is cut, never the note; a blank one keeps the reason", () => {
     expect(withResumeNote("memory pressure", "the fix lands")).toBe("memory pressure · resume when: the fix lands");
     expect(withResumeNote("", "the fix lands")).toBe("resume when: the fix lands");
     expect(withResumeNote("by leader", "  ")).toBe("by leader");
@@ -111,6 +111,11 @@ describe("hold and release", () => {
     const long = withResumeNote("r", `a\nb${"x".repeat(200)}`);
     expect(long).not.toContain("\n");
     expect(long.length).toBeLessThanOrEqual("r · resume when: ".length + 100);
+    const note = "the memory fix lands and swap stays under one gigabyte for an hour";
+    const noted = withResumeNote(`memory pressure ${"y".repeat(200)}`, note);
+    expect(noted.startsWith("memory pressure y")).toBe(true);
+    expect(noted.endsWith(` · resume when: ${note}`)).toBe(true);
+    expect(holdReason(`cancelled: ${noted}`).endsWith(note)).toBe(true);
     hold(withResumeNote("memory pressure", "the fix lands"));
     expect(heldLine(run(), 200)).toBe("held: memory pressure · resume when: the fix lands");
   });

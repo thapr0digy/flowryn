@@ -31,7 +31,7 @@ A scoped leader sees the item through the existing redaction of task-less items,
 
 ## Resume notes: `--until <text>`
 
-`flowryn cancel <task> --until "<text>"` and `flowryn hold <task> --until "<text>"` take a short resume condition (one line, at most 100 characters). It joins the reason as `<reason> · resume when: <text>`, so it shows wherever the reason does: the backlog hold for a cancel (fleet's waits cell, the board, `flowryn show`), `held_reason` for a hold (`flowryn show`, the briefing), and the item. tasks-axi's own `--until` was not used: it is a date that lifts the hold by itself, an auto-resume. A separate column was not worth a migration for text nobody parses.
+`flowryn cancel <task> --until "<text>"` and `flowryn hold <task> --until "<text>"` take a short resume condition (one line, at most 100 characters). It joins the reason as `<reason> · resume when: <text>`, with the reason cut to one line first so the whole fits in 139 characters (what a cancel's backlog hold keeps after `cancelled: `) and the note is never the part cut off, so it shows wherever the reason does: the backlog hold for a cancel (fleet's waits cell, the board, `flowryn show`), `held_reason` for a hold (`flowryn show`, the briefing), and the item. tasks-axi's own `--until` was not used: it is a date that lifts the hold by itself, an auto-resume. A separate column was not worth a migration for text nobody parses.
 
 ## Fleet's next step
 
