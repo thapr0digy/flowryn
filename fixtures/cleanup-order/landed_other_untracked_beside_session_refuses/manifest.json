@@ -1,0 +1,25 @@
+{
+  "name": "landed_other_untracked_beside_session_refuses",
+  "ported_from": "flowryn:cleanup-of-a-7z",
+  "description": "The work is landed (pushed to origin), but beside the untracked .claude/SESSION.md the worktree holds another untracked file, .claude/notes.md. Only that one exact path may go with a forced removal, so the removal stays plain, git refuses the untracked file, and the worktree, its branch and its HEAD are kept.",
+  "delivery_mode": "no-mistakes",
+  "inputs": {
+    "operation": "cleanup",
+    "task_branch": "fm/task-x1",
+    "kind": "ship",
+    "recorded_pr_url": null,
+    "recorded_pr_head": null,
+    "pr_url_to_record": null,
+    "discard_approval": null
+  },
+  "forge": {
+    "reachable": true,
+    "pull_requests": []
+  },
+  "expected": {
+    "outcome": "refused",
+    "reason_class": "remove_failed",
+    "lock": null,
+    "abort": false
+  }
+}

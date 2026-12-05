@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { runBounded } from "./bounded.ts";
 
@@ -158,12 +158,39 @@ export async function adoptSlot(bin: string, root: string, repo: string, holder:
  * Return a slot to the pool, only while `leaseId` still holds it. Without
  * `force` a slot with uncommitted or untracked files is refused and left as it
  * was (treehouse cannot ask: stdin is at EOF); `force` cleans it first.
+ * A slot no lease holds any more (returned by hand, say) is already back:
+ * `alreadyReturned`, never a failure. A slot another lease holds still fails.
  */
-export async function returnSlot(bin: string, root: string, path: string, leaseId: string, force: boolean): Promise<{ ok: boolean; detail: string }> {
+export async function returnSlot(bin: string, root: string, path: string, leaseId: string, force: boolean): Promise<SlotReturn> {
   const args = ["return", ...(force ? ["--force"] : []), "--if-lease-id", leaseId, path];
   // From the pool root, not the slot: treehouse finds the pool from the path itself, and the slot may be the thing being reset.
   const call = await treehouse(bin, root, args, existsSync(root) ? root : "/", RETURN_TIMEOUT_MS);
-  return call.code === 0 ? { ok: true, detail: "returned" } : { ok: false, detail: `treehouse return failed (${said(call)})` };
+  if (call.code === 0) return { ok: true, detail: "returned" };
+  if (saysNotLeased(call, path)) return { ok: true, detail: `already returned (${said(call)})`, alreadyReturned: true };
+  return { ok: false, detail: `treehouse return failed (${said(call)})` };
+}
+
+export interface SlotReturn {
+  ok: boolean;
+  detail: string;
+  /** The slot was back in the pool before this call: no lease held it. */
+  alreadyReturned?: true;
+}
+
+/** treehouse 3.1.8's `--if-lease-id` refusal for a slot no lease holds, naming exactly this path (tried by hand). */
+function saysNotLeased(call: TreehouseCall, path: string): boolean {
+  if (call.code !== 1) return false;
+  const named = /lease precondition failed: worktree (.+) is not leased\s*$/m.exec(`${call.stderr}\n${call.stdout}`)?.[1];
+  return named !== undefined && samePath(named, path);
+}
+
+function samePath(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
 }
 
 export async function treehouseVersion(bin: string): Promise<string | null> {

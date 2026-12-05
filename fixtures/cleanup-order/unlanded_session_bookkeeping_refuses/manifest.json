@@ -1,0 +1,25 @@
+{
+  "name": "unlanded_session_bookkeeping_refuses",
+  "ported_from": "flowryn:cleanup-of-a-7z",
+  "description": "A local-only task's commit is on no remote and not on local main, and the worktree's only change is an untracked .claude/SESSION.md. The SESSION.md allowance applies only after the landed proof, so the verdict refuses the unpushed work as it always did, and nothing is touched.",
+  "delivery_mode": "local-only",
+  "inputs": {
+    "operation": "cleanup",
+    "task_branch": "fm/task-x1",
+    "kind": "ship",
+    "recorded_pr_url": null,
+    "recorded_pr_head": null,
+    "pr_url_to_record": null,
+    "discard_approval": null
+  },
+  "forge": {
+    "reachable": true,
+    "pull_requests": []
+  },
+  "expected": {
+    "outcome": "refused",
+    "reason_class": "unpushed",
+    "lock": null,
+    "abort": false
+  }
+}

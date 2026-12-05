@@ -9,7 +9,7 @@ import type { Forge } from "../forge/types.ts";
 import { recordIntent } from "../journal/journal.ts";
 import { consumeApproval, discardRef, insertApproval, matchAttempt } from "../policy/approvals.ts";
 import { grantActor, takeGrant } from "../policy/grants.ts";
-import { runCleanup, type CleanupOutcome } from "../policy/cleanup.ts";
+import { runCleanup, type CleanupDeps, type CleanupOutcome } from "../policy/cleanup.ts";
 import { scoutLandingLine, type ScoutLanding } from "../policy/scout-landing.ts";
 import { verifyConfig } from "../verify/config.ts";
 import { poolRoot, returnSlot } from "../runtime/treehouse.ts";
@@ -262,12 +262,12 @@ function releaseStep(deps: LandingDeps, run: RunWithPolicy, projectId: string): 
  * a git worktree. With treehouse gone since the launch, the return refuses:
  * removing the slot with git would leave treehouse holding its lease for good.
  */
-function poolReturn(deps: LandingDeps, run: RunWithPolicy, projectId: string): ((path: string, discard: boolean) => Promise<{ ok: boolean; detail: string }>) | null {
+function poolReturn(deps: LandingDeps, run: RunWithPolicy, projectId: string): NonNullable<CleanupDeps["returnWorktree"]> | null {
   const lease = run.worktree_lease;
   if (!lease) return null;
   const th = deps.treehouse?.() ?? null;
   if (!th) return async () => ({ ok: false, detail: "treehouse is not installed, so the pool worktree cannot go back to its pool; install it and retry" });
-  return (path, discard) => returnSlot(th.bin, poolRoot(th.worktreeRoot, projectId), path, lease, discard);
+  return (path, force) => returnSlot(th.bin, poolRoot(th.worktreeRoot, projectId), path, lease, force);
 }
 
 /**

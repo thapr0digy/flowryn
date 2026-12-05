@@ -26,6 +26,11 @@ landed. This set checks what a cleanup *does* once that verdict allows it:
    main first in a local-only project (a fast-forward, or git's own merge made
    in the object store), and otherwise keep their branch: the worktree goes,
    the branch never does (docs/notes/2026-12-01-a-scout-s-w2.md).
+6. Landed work whose one change is an untracked `.claude/SESSION.md` (that
+   exact path) is removed with force; any other untracked file beside it keeps
+   the removal plain, so git refuses it, and unlanded work is refused by the
+   verdict before the allowance is ever weighed
+   (docs/notes/2026-12-05-cleanup-of-a-7z.md).
 
 Every refusal must leave the worktree, its branch and its HEAD exactly as they
 were.
@@ -33,9 +38,11 @@ were.
 ## Where they come from
 
 The cases are ported from the reference's `tests/fm-teardown.test.sh` at commit
-`a09090d1`, the same revision as the first set, except two of Flowryn's own
-(`ported_from` is `flowryn:<task id>`): `scout_local_only_commits_land_on_main`
-and `scout_direct_pr_commits_keep_branch`. Each `manifest.json` names its
+`a09090d1`, the same revision as the first set, except Flowryn's own
+(`ported_from` is `flowryn:<task id>`): `scout_local_only_commits_land_on_main`,
+`scout_direct_pr_commits_keep_branch`, `landed_session_bookkeeping_is_removed`,
+`landed_other_untracked_beside_session_refuses` and
+`unlanded_session_bookkeeping_refuses`. Each `manifest.json` names its
 source test (`ported_from`) and, for the lock cases, the row of that file's
 header matrix. The reference returns its worktree through `treehouse return
 --force`, which fails on a present `index.lock`; Flowryn removes a linked

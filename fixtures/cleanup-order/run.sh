@@ -67,7 +67,10 @@ process_spawned_during_grace_is_reaped_on_later_pass removed
 exec_changed_process_is_still_reaped removed
 run_abort_precedes_process_reap_precedes_worktree_removal removed
 scout_local_only_commits_land_on_main removed
-scout_direct_pr_commits_keep_branch removed'
+scout_direct_pr_commits_keep_branch removed
+landed_session_bookkeeping_is_removed removed
+landed_other_untracked_beside_session_refuses refused
+unlanded_session_bookkeeping_refuses refused'
 EXPECTED_COUNT=$(printf '%s\n' "$EXPECTED_CASES" | grep -c .)
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cleanup-order-fixtures.XXXXXX") || exit 2
