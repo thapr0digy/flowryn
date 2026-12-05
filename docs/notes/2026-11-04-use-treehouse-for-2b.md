@@ -45,7 +45,7 @@ The order is unchanged (src/policy/cleanup.ts): the landed-work verdict, the ind
 
 What the guard protects is kept the same way:
 
-- A plain return refuses a slot with uncommitted or untracked files (treehouse cannot ask with stdin at EOF: exit 3), as `git worktree remove` without `--force` did; the cleanup is refused `remove_failed` with treehouse's words and the slot, branch and head stay.
+- A plain return refuses a slot with uncommitted or untracked files (treehouse cannot ask with stdin at EOF: exit 3), as `git worktree remove` without `--force` did; the cleanup is refused `remove_failed` with treehouse's words and the slot, branch and head stay. Landed work whose one change is an untracked `.claude/SESSION.md` returns forced, and a slot already returned by hand counts as returned once its branch is judged (docs/notes/2026-12-05-cleanup-of-a-7z.md).
 - A discard needs your approval as before; it returns forced and records `discarded_head`.
 - A clean return of a slot on an unlanded branch resets the slot but the branch ref keeps its commits; the guard's verdict came first, as for git.
 
