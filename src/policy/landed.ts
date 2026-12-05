@@ -201,7 +201,11 @@ async function scoutVerdict(input: GuardInput, deps: GuardDeps, cwd: string, tip
  * HEAD. Only a branch that is gone too has nothing to lose.
  */
 async function absentWorktreeVerdict(input: GuardInput, deps: GuardDeps): Promise<GuardVerdict> {
-  const gone = `${input.worktree} is not a git worktree any more`;
+  return branchVerdict(input, deps, `${input.worktree} is not a git worktree any more`);
+}
+
+/** The task's branch ref judged from the primary checkout; `gone` says why the worktree no longer speaks for it. */
+async function branchVerdict(input: GuardInput, deps: GuardDeps, gone: string): Promise<GuardVerdict> {
   if (!input.primary) return verdict("refuse", "uninspectable", `${gone}, and there is no primary checkout to judge branch ${input.branch} from`);
   const ref = `refs/heads/${input.branch}`;
   const found = await deps.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], input.primary);
@@ -261,7 +265,20 @@ async function committedVerdict(input: GuardInput, deps: GuardDeps, cwd: string,
  * worktree always refuses without one.
  */
 export async function judgeCleanup(input: GuardInput, deps: GuardDeps): Promise<GuardVerdict> {
-  const landed = await landedVerdict(input, deps);
+  return withDiscard(input, await landedVerdict(input, deps));
+}
+
+/**
+ * The verdict once the worktree was handed back to its pool by someone else
+ * (treehouse answers "is not leased"): the slot no longer holds the task's
+ * HEAD, so only the branch ref, judged from the primary checkout, can say
+ * whether deleting it loses work.
+ */
+export async function judgeReturnedBranch(input: GuardInput, deps: GuardDeps): Promise<GuardVerdict> {
+  return withDiscard(input, await branchVerdict(input, deps, `${input.worktree} was already returned to its pool`));
+}
+
+function withDiscard(input: GuardInput, landed: GuardVerdict): GuardVerdict {
   if (landed.verdict === "refuse" && input.discardApproved) {
     return { ...landed, verdict: "discard", reason: "discard_approved", detail: `discarding: ${landed.detail} (a human approved the discard)` };
   }

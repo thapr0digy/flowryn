@@ -2,7 +2,8 @@ import { existsSync, rmSync } from "node:fs";
 import type { CleanupConfig } from "../config/delivery.ts";
 import type { Forge } from "../forge/types.ts";
 import type { PsRunner } from "../runtime/proc.ts";
-import { indexLockPath, judgeCleanup, unlandedCommits, type GitRunner, type GuardInput, type GuardVerdict, type ReasonClass } from "./landed.ts";
+import type { SlotReturn } from "../runtime/treehouse.ts";
+import { indexLockPath, judgeCleanup, judgeReturnedBranch, unlandedCommits, type GitRunner, type GuardInput, type GuardVerdict, type ReasonClass } from "./landed.ts";
 import { provablyStale } from "./locks.ts";
 import { concludeParkedRun } from "./nomistakes.ts";
 import { reapUnder } from "./reap.ts";
@@ -17,9 +18,11 @@ import { landScoutCommits, type ScoutLanding } from "./scout-landing.ts";
  * worker stops; the project's release commands free the worktree's own
  * services (`release`, never a refusal); leaked processes are reaped by
  * identity (the release's leftovers too); and last the
- * worktree is removed, with --force only for an approved discard, and its
+ * worktree is removed, with --force only for an approved discard or for landed
+ * work whose one change is an untracked SESSION_BOOKKEEPING, and its
  * branch deleted. A pool worktree is returned to its pool instead
- * (`returnWorktree`), forced likewise only for an approved discard. A worktree already gone is pruned; its branch goes only
+ * (`returnWorktree`), forced likewise; one already back in its pool (no lease
+ * holds it) counts as returned once its branch, judged on its own, allows it. A worktree already gone is pruned; its branch goes only
  * when the guard, judging the branch itself, allows it or a human approved
  * the discard. A scout's commits that are on neither the default branch nor a
  * remote are landed first where the project allows it (src/policy/scout-landing.ts);
@@ -59,11 +62,11 @@ export interface CleanupDeps {
   config: CleanupConfig;
   log(line: string): void;
   /**
-   * Hand a pool worktree back instead of removing it (treehouse return, src/runtime/treehouse.ts): `discard`
-   * only for an approved discard, as `--force` is for git. Absent, the worktree is removed with git; the
-   * fixtures have none.
+   * Hand a pool worktree back instead of removing it (treehouse return, src/runtime/treehouse.ts): `force`
+   * exactly when git's removal would take `--force`. `alreadyReturned`: no lease held the slot any more.
+   * Absent, the worktree is removed with git; the fixtures have none.
    */
-  returnWorktree?(path: string, discard: boolean): Promise<{ ok: boolean; detail: string }>;
+  returnWorktree?(path: string, force: boolean): Promise<SlotReturn>;
   /**
    * Free the worktree's own services (src/lifecycle/release.ts) once the worker has stopped, before the reap
    * and the return or removal: after a return the next run may hold the slot. A failure is the caller's to
@@ -227,18 +230,34 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
   const again = await gate();
   if (again) return { ...again, aborted, reaped: reap.reaped };
 
-  const discard = verdict.verdict === "discard";
-  const head = existsSync(req.guard.worktree)
-    ? (await deps.git(["rev-parse", "HEAD"], req.guard.worktree)).stdout.trim() || null
-    : (await deps.git(["rev-parse", "--verify", "--quiet", `refs/heads/${req.guard.branch}`], req.primary)).stdout.trim() || null;
-  const returned = existsSync(req.guard.worktree) && deps.returnWorktree !== undefined;
+  let discard = verdict.verdict === "discard";
+  const branchTip = async () => (await deps.git(["rev-parse", "--verify", "--quiet", `refs/heads/${req.guard.branch}`], req.primary)).stdout.trim() || null;
+  const present = existsSync(req.guard.worktree);
+  let head = present ? (await deps.git(["rev-parse", "HEAD"], req.guard.worktree)).stdout.trim() || null : await branchTip();
+  // Forced only for an approved discard, or for landed work whose one leftover is the session handoff.
+  const bookkeepingOnly = present && !discard && (await onlySessionBookkeeping(deps.git, req.guard.worktree));
+  if (bookkeepingOnly) {
+    steps.push("session_bookkeeping_dropped");
+    deps.log(`the landed worktree's only change is an untracked ${SESSION_BOOKKEEPING}; it goes with the worktree`);
+  }
+  const force = discard || bookkeepingOnly;
+  const returned = present && deps.returnWorktree !== undefined;
   if (returned) {
     // A pool worktree goes back clean and detached, its ignored files (the warm caches) kept; a plain return refuses changes.
-    const back = await deps.returnWorktree!(req.guard.worktree, discard);
-    steps.push(`worktree_return:${back.ok ? "ok" : "failed"}`);
+    const back = await deps.returnWorktree!(req.guard.worktree, force);
+    steps.push(`worktree_return:${returnStep(back)}`);
     if (!back.ok) return result("refused", "remove_failed", `${back.detail}; the worktree is kept for inspection or a retry`, { verdict, lock, aborted, reaped: reap.reaped });
-  } else if (existsSync(req.guard.worktree)) {
-    const removed = await deps.git(["worktree", "remove", ...(discard ? ["--force"] : []), req.guard.worktree], req.primary);
+    if (back.alreadyReturned) {
+      // Returned before this cleanup (by hand, say): the slot no longer speaks for the task, so its branch is judged before it goes.
+      deps.log(`${req.guard.worktree} was already back in its pool: ${back.detail}`);
+      verdict = await judgeReturnedBranch({ ...req.guard, primary: req.guard.primary ?? req.primary }, { git: deps.git, forge: deps.forge, webUrl: deps.webUrl });
+      steps.push(`verdict:${verdict.verdict}:${verdict.reason}`);
+      if (verdict.verdict === "refuse") return result("refused", verdict.reason, verdict.detail, { verdict, lock, aborted, reaped: reap.reaped });
+      discard = verdict.verdict === "discard";
+      head = await branchTip();
+    }
+  } else if (present) {
+    const removed = await deps.git(["worktree", "remove", ...(force ? ["--force"] : []), req.guard.worktree], req.primary);
     steps.push(`worktree_remove:${removed.code === 0 ? "ok" : "failed"}`);
     if (removed.code !== 0) {
       return result("refused", "remove_failed", `git worktree remove failed: ${removed.stderr.trim() || removed.stdout.trim()}`, { verdict, lock, aborted, reaped: reap.reaped });
@@ -246,7 +265,7 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
   } else {
     if (deps.returnWorktree) {
       const back = await deps.returnWorktree(req.guard.worktree, true);
-      steps.push(`worktree_return:${back.ok ? "ok" : "failed"}`);
+      steps.push(`worktree_return:${returnStep(back)}`);
       if (!back.ok) deps.log(`the lease on ${req.guard.worktree}, which is gone, was not returned, so it stays held in treehouse: ${back.detail}`);
     }
     await deps.git(["worktree", "prune"], req.primary);
@@ -264,6 +283,26 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
   }
   deps.log(`${returned ? "returned worktree to the pool" : "removed worktree"} ${req.guard.worktree}${branchDeleted ? ` and branch ${req.guard.branch}` : ""} (${verdict.reason})`);
   return result("removed", verdict.reason, verdict.detail, { verdict, lock, aborted, reaped: reap.reaped, branchDeleted, discardedHead: discard ? head : null });
+}
+
+function returnStep(back: SlotReturn): string {
+  if (back.alreadyReturned) return "already";
+  return back.ok ? "ok" : "failed";
+}
+
+/**
+ * The one untracked file a forced removal may take from a landed worktree:
+ * the session handoff the user's global CLAUDE.md has every Claude session,
+ * workers too, keep. An exact path, never a pattern.
+ */
+const SESSION_BOOKKEEPING = ".claude/SESSION.md";
+
+/** The worktree's every change, untracked files listed one by one, is an untracked SESSION_BOOKKEEPING; a status that fails is not. */
+async function onlySessionBookkeeping(git: GitRunner, worktree: string): Promise<boolean> {
+  const status = await git(["status", "--porcelain", "--untracked-files=all", "-z"], worktree);
+  if (status.code !== 0) return false;
+  const entries = status.stdout.split("\0").filter((entry) => entry.length > 0);
+  return entries.length > 0 && entries.every((entry) => entry === `?? ${SESSION_BOOKKEEPING}`);
 }
 
 /** The commit a scout's landing starts from: the worktree's HEAD, or its branch's tip once the worktree is gone. */

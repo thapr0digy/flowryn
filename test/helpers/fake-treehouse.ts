@@ -6,7 +6,8 @@
  * --json` (a slot cut detached from the checkout's HEAD, a fresh one with a
  * real `git worktree add --detach`); `status --json`; and `return [--force]
  * [--if-lease-id <id>] <path>`, which refuses a slot with changes unless forced
- * (exit 3, as with stdin at EOF), refuses another lease (exit 1), and resets a
+ * (exit 3, as with stdin at EOF), refuses another lease or a slot no lease
+ * holds ("is not leased", exit 1), and resets a
  * returned slot clean and detached while keeping its ignored files; a slot
  * whose folder is gone is forgotten once its lease matches.
  *
@@ -147,6 +148,11 @@ if (command === "return") {
   const slot = target ? slots.find((s) => real(s.path) === real(target)) : undefined;
   if (!slot) {
     console.error(`worktree ${target} is not managed by treehouse`);
+    process.exit(1);
+  }
+  if (ifLease !== null && slot.lease_id === "") {
+    // 3.1.8 by hand: the slot was returned already (no lease holds it), forced or not.
+    console.error(`failed to return worktree: lease precondition failed: worktree ${slot.path} is not leased`);
     process.exit(1);
   }
   if (ifLease !== null && slot.lease_id !== ifLease) {

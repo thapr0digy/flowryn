@@ -1,0 +1,26 @@
+{
+  "name": "landed_session_bookkeeping_is_removed",
+  "ported_from": "flowryn:cleanup-of-a-7z",
+  "description": "The work is landed (pushed to origin) and the worktree's only change is an untracked .claude/SESSION.md, the session handoff the user's global CLAUDE.md has every Claude session keep. A plain removal would refuse it as an untracked file; the cleanup removes the worktree with force, since the guard proved the work landed and nothing else changed, and deletes the branch.",
+  "delivery_mode": "no-mistakes",
+  "inputs": {
+    "operation": "cleanup",
+    "task_branch": "fm/task-x1",
+    "kind": "ship",
+    "recorded_pr_url": null,
+    "recorded_pr_head": null,
+    "pr_url_to_record": null,
+    "discard_approval": null
+  },
+  "forge": {
+    "reachable": true,
+    "pull_requests": []
+  },
+  "expected": {
+    "outcome": "removed",
+    "reason_class": "on_remote_tracking_branch",
+    "lock": null,
+    "abort": false,
+    "branch": "deleted"
+  }
+}

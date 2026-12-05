@@ -15,7 +15,7 @@ import { cleanupConfig } from "../../src/config/delivery.ts";
 import { parseConfig } from "../../src/config/config.ts";
 import { runCleanup, type CleanupDeps } from "../../src/policy/cleanup.ts";
 import { gitRunner } from "../../src/policy/git.ts";
-import { acquireSlot, adoptSlot, leaseHolder, parseLease, parseStatus, poolRoot, poolSlots, poolStatus, returnSlot, treehouseVersion } from "../../src/runtime/treehouse.ts";
+import { acquireSlot, adoptSlot, leaseHolder, parseLease, parseStatus, poolRoot, poolSlots, poolStatus, returnSlot, treehouse, treehouseVersion } from "../../src/runtime/treehouse.ts";
 import { worktreeChecks, VERIFIED_TREEHOUSE } from "../../src/doctor/doctor.ts";
 import { GIT_ENV, sh } from "../helpers/scratch-git.ts";
 
@@ -58,6 +58,25 @@ async function leased(s: Scratch, holder = leaseHolder("r1")) {
   if (!got.ok) throw new Error(got.detail);
   return got.value;
 }
+
+/** The slot on branch flowryn/t with one commit, merged into the repository's main when `landed`; its HEAD. */
+function withCommit(s: Scratch, slot: { path: string }, landed: boolean): string {
+  sh(slot.path, ["switch", "-q", "-c", "flowryn/t"]);
+  writeFileSync(join(slot.path, "b.txt"), "work\n");
+  sh(slot.path, ["add", "."]);
+  sh(slot.path, ["commit", "-q", "-m", "work"]);
+  if (landed) sh(s.repo, ["merge", "-q", "--ff-only", "flowryn/t"]);
+  return git(slot.path, ["rev-parse", "HEAD"]).out;
+}
+
+/** An untracked .claude/SESSION.md in the slot, and any `extra` files beside it. */
+function writeSession(path: string, extra: Record<string, string> = {}) {
+  mkdirSync(join(path, ".claude"), { recursive: true });
+  writeFileSync(join(path, ".claude", "SESSION.md"), "# Session State\n");
+  for (const [file, text] of Object.entries(extra)) writeFileSync(join(path, file), text);
+}
+
+const branchThere = (s: Scratch) => git(s.repo, ["rev-parse", "--verify", "--quiet", "refs/heads/flowryn/t"]).code === 0;
 
 describe("treehouse's output", () => {
   test("a lease is the object get --lease --json prints; anything else is no lease", () => {
@@ -156,6 +175,16 @@ describe("the pool calls", () => {
     expect(stale.ok).toBe(false);
     expect(stale.detail).toContain("lease precondition failed");
     expect((await adoptSlot(s.bin, s.root, s.repo, leaseHolder("r2"))).ok).toBe(true);
+  });
+
+  // Stand-in fidelity: 3.1.8 by hand answers `lease precondition failed: worktree <path> is not leased` for a slot returned already.
+  test("stand-in fidelity: --if-lease-id on a slot no lease holds says it is not leased, which a return reads as already returned", async () => {
+    const s = scratch();
+    const slot = await leased(s);
+    expect((await treehouse(s.bin, s.root, ["return", "--force", slot.path], s.root, 10_000)).code).toBe(0);
+    const again = await returnSlot(s.bin, s.root, slot.path, slot.lease_id, false);
+    expect(again).toMatchObject({ ok: true, alreadyReturned: true });
+    expect(again.detail).toContain(`worktree ${slot.path} is not leased`);
   });
 });
 
@@ -329,6 +358,88 @@ describe("the cleanup's return path", () => {
     expect(gone.outcome).toBe("removed");
     expect(released).toEqual([]);
     expect(gone.steps.some((step) => step.startsWith("release:"))).toBe(false);
+  });
+
+  test("landed work whose one change is an untracked .claude/SESSION.md is returned forced and its branch deleted", async () => {
+    const s = scratch();
+    const slot = await leased(s);
+    withCommit(s, slot, true);
+    writeSession(slot.path);
+    const returned: string[] = [];
+    const outcome = await cleanup(s, slot.path, slot.lease_id, false, returned);
+    expect(outcome).toMatchObject({ outcome: "removed", branchDeleted: true, discardedHead: null });
+    expect(returned).toEqual([`${slot.path} force`]);
+    expect(outcome.steps).toContain("session_bookkeeping_dropped");
+    expect(existsSync(join(slot.path, ".claude", "SESSION.md"))).toBe(false);
+    expect(branchThere(s)).toBe(false);
+  });
+
+  test("landed work with any other untracked file beside SESSION.md, even under .claude/, is returned plain and refused", async () => {
+    const s = scratch();
+    const slot = await leased(s);
+    const head = withCommit(s, slot, true);
+    writeSession(slot.path, { ".claude/notes.md": "mine\n" });
+    const returned: string[] = [];
+    const outcome = await cleanup(s, slot.path, slot.lease_id, false, returned);
+    expect(outcome).toMatchObject({ outcome: "refused", reason: "remove_failed", branchDeleted: false });
+    expect(returned).toEqual([`${slot.path} plain`]);
+    expect(outcome.steps).not.toContain("session_bookkeeping_dropped");
+    expect(readFileSync(join(slot.path, ".claude", "notes.md"), "utf8")).toBe("mine\n");
+    expect(git(slot.path, ["rev-parse", "HEAD"]).out).toBe(head);
+    expect(branchThere(s)).toBe(true);
+  });
+
+  test("landed work with a changed file beside SESSION.md is refused as dirty before any return", async () => {
+    const s = scratch();
+    const slot = await leased(s);
+    withCommit(s, slot, true);
+    writeSession(slot.path, { "a.txt": "changed\n" });
+    const returned: string[] = [];
+    const outcome = await cleanup(s, slot.path, slot.lease_id, false, returned);
+    expect(outcome).toMatchObject({ outcome: "refused", reason: "dirty" });
+    expect(returned).toEqual([]);
+    expect(existsSync(join(slot.path, ".claude", "SESSION.md"))).toBe(true);
+  });
+
+  test("unlanded work whose one change is SESSION.md is refused as today; only an approved discard forces it", async () => {
+    const s = scratch();
+    const slot = await leased(s);
+    const head = withCommit(s, slot, false);
+    writeSession(slot.path);
+    const returned: string[] = [];
+    const refused = await cleanup(s, slot.path, slot.lease_id, false, returned);
+    expect(refused).toMatchObject({ outcome: "refused", reason: "unpushed" });
+    expect(returned).toEqual([]);
+    expect(existsSync(join(slot.path, ".claude", "SESSION.md"))).toBe(true);
+    expect(branchThere(s)).toBe(true);
+    const discarded = await cleanup(s, slot.path, slot.lease_id, true, returned);
+    expect(discarded).toMatchObject({ outcome: "removed", reason: "discard_approved", discardedHead: head });
+    expect(discarded.steps).not.toContain("session_bookkeeping_dropped");
+  });
+
+  test("a slot already returned by hand counts as returned: the cleanup finishes and deletes the landed branch", async () => {
+    const s = scratch();
+    const slot = await leased(s);
+    withCommit(s, slot, true);
+    writeSession(slot.path);
+    expect((await treehouse(s.bin, s.root, ["return", "--force", slot.path], s.root, 10_000)).code).toBe(0);
+    const returned: string[] = [];
+    const outcome = await cleanup(s, slot.path, slot.lease_id, false, returned);
+    expect(outcome).toMatchObject({ outcome: "removed", branchDeleted: true });
+    expect(outcome.steps).toContain("worktree_return:already");
+    expect(branchThere(s)).toBe(false);
+  });
+
+  test("a slot already returned by hand with an unlanded branch refuses and keeps the branch, judged on the branch itself", async () => {
+    const s = scratch();
+    const slot = await leased(s);
+    const head = withCommit(s, slot, false);
+    expect((await treehouse(s.bin, s.root, ["return", "--force", slot.path], s.root, 10_000)).code).toBe(0);
+    const outcome = await cleanup(s, slot.path, slot.lease_id, false, []);
+    expect(outcome).toMatchObject({ outcome: "refused", reason: "unpushed", branchDeleted: false });
+    expect(outcome.detail).toContain("already returned to its pool");
+    expect(outcome.steps).toContain("worktree_return:already");
+    expect(git(s.repo, ["rev-parse", "refs/heads/flowryn/t"]).out).toBe(head);
   });
 
   test("a failed return refuses the cleanup and keeps the slot, its branch and its head", async () => {
