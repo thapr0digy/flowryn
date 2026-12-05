@@ -77,6 +77,22 @@ export interface GuardVerdict {
 /** Untracked paths a harness may leave that are not work: Claude's own per-project directory. */
 const IGNORED_UNTRACKED = /^\?\? \.claude\//;
 
+/**
+ * The one untracked file a forced removal may take from a landed worktree
+ * (src/policy/cleanup.ts): the session handoff the user's global CLAUDE.md has
+ * every Claude session, workers too, keep. An exact path, never a pattern; the
+ * rest of IGNORED_UNTRACKED only keeps the verdict from counting it as work.
+ */
+export const SESSION_BOOKKEEPING = ".claude/SESSION.md";
+
+/** The worktree's every change, untracked files listed one by one, is an untracked SESSION_BOOKKEEPING; a status that fails is not. */
+export async function onlySessionBookkeeping(git: GitRunner, worktree: string): Promise<boolean> {
+  const status = await git(["status", "--porcelain", "--untracked-files=all", "-z"], worktree);
+  if (status.code !== 0) return false;
+  const entries = status.stdout.split("\0").filter((entry) => entry.length > 0);
+  return entries.length > 0 && entries.every((entry) => entry === `?? ${SESSION_BOOKKEEPING}`);
+}
+
 async function out(deps: GuardDeps, cwd: string, args: string[]): Promise<string | null> {
   const result = await deps.git(args, cwd);
   return result.code === 0 ? result.stdout.trim() : null;

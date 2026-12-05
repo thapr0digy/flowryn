@@ -3,7 +3,7 @@ import type { CleanupConfig } from "../config/delivery.ts";
 import type { Forge } from "../forge/types.ts";
 import type { PsRunner } from "../runtime/proc.ts";
 import type { SlotReturn } from "../runtime/treehouse.ts";
-import { indexLockPath, judgeCleanup, judgeReturnedBranch, unlandedCommits, type GitRunner, type GuardInput, type GuardVerdict, type ReasonClass } from "./landed.ts";
+import { indexLockPath, judgeCleanup, judgeReturnedBranch, onlySessionBookkeeping, SESSION_BOOKKEEPING, unlandedCommits, type GitRunner, type GuardInput, type GuardVerdict, type ReasonClass } from "./landed.ts";
 import { provablyStale } from "./locks.ts";
 import { concludeParkedRun } from "./nomistakes.ts";
 import { reapUnder } from "./reap.ts";
@@ -288,21 +288,6 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
 function returnStep(back: SlotReturn): string {
   if (back.alreadyReturned) return "already";
   return back.ok ? "ok" : "failed";
-}
-
-/**
- * The one untracked file a forced removal may take from a landed worktree:
- * the session handoff the user's global CLAUDE.md has every Claude session,
- * workers too, keep. An exact path, never a pattern.
- */
-const SESSION_BOOKKEEPING = ".claude/SESSION.md";
-
-/** The worktree's every change, untracked files listed one by one, is an untracked SESSION_BOOKKEEPING; a status that fails is not. */
-async function onlySessionBookkeeping(git: GitRunner, worktree: string): Promise<boolean> {
-  const status = await git(["status", "--porcelain", "--untracked-files=all", "-z"], worktree);
-  if (status.code !== 0) return false;
-  const entries = status.stdout.split("\0").filter((entry) => entry.length > 0);
-  return entries.length > 0 && entries.every((entry) => entry === `?? ${SESSION_BOOKKEEPING}`);
 }
 
 /** The commit a scout's landing starts from: the worktree's HEAD, or its branch's tip once the worktree is gone. */

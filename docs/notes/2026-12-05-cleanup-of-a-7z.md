@@ -7,7 +7,7 @@ Seen on a landed task (2026-12-05): the cleanup refused with `remove_failed` bec
 
 ## SESSION.md on landed work
 
-The guard's verdict comes first, as before: it already skips untracked `.claude/` lines when judging dirtiness, and refuses unlanded work and any other change. Only when it allows, just before the return or removal (worker stopped, processes reaped, locks checked), the cleanup reads `git status --porcelain --untracked-files=all -z` once more. If every entry is exactly `?? .claude/SESSION.md` (`SESSION_BOOKKEEPING` in src/policy/cleanup.ts), the return is `treehouse return --force` (a git worktree: `git worktree remove --force`) and the step `session_bookkeeping_dropped` is recorded. One exact path, never a pattern:
+The guard's verdict comes first, as before: it already skips untracked `.claude/` lines when judging dirtiness, and refuses unlanded work and any other change. Only when it allows, just before the return or removal (worker stopped, processes reaped, locks checked), the cleanup reads `git status --porcelain --untracked-files=all -z` once more. If every entry is exactly `?? .claude/SESSION.md` (`SESSION_BOOKKEEPING` in src/policy/landed.ts, beside the guard's `IGNORED_UNTRACKED`), the return is `treehouse return --force` (a git worktree: `git worktree remove --force`) and the step `session_bookkeeping_dropped` is recorded. One exact path, never a pattern:
 
 | Worktree | Outcome |
 |---|---|
