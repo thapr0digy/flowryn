@@ -155,6 +155,7 @@ export const LANE_TABLE = {
   scout_branch_kept: { lane: "P1", class: "actionable" },
   nomistakes_down: { lane: "P1", class: "actionable" },
   capacity_wait: { lane: "P1", class: "actionable" },
+  host_disk_low: { lane: "P1", class: "actionable" },
   parked_idle: { lane: "P1", class: "actionable" },
   docker_leftover: { lane: "P1", class: "actionable" },
   contract_leftover: { lane: "P1", class: "actionable" },
@@ -287,6 +288,8 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   scout_branch_kept: "act",
   nomistakes_down: "act",
   capacity_wait: "act",
+  // The Mac's own disk is low and heavy starts wait (src/sched/scheduler.ts noteDiskHold): the leader frees space.
+  host_disk_low: "act",
   parked_idle: "act",
   docker_leftover: "act",
   contract_leftover: "act",

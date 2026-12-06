@@ -1,4 +1,5 @@
-import { availableParallelism, freemem, loadavg } from "node:os";
+import { statfs } from "node:fs/promises";
+import { availableParallelism, freemem, homedir, loadavg } from "node:os";
 import type { HostCheckConfig } from "../config/workflows.ts";
 import { DOCKER_POOL } from "../reconcile/docker.ts";
 import { runBounded } from "../runtime/bounded.ts";
@@ -33,11 +34,18 @@ import { runBounded } from "../runtime/bounded.ts";
  * (`colima ssh -- df -Pk /var/lib/docker`, read with `pressure` on, like the
  * VM's CPU): that hold is the verdict's `docker_hold`, not a failed check, so
  * other work still starts (docs/notes/2026-12-02-verify-and-qa-ve.md).
+ *
+ * With `pressure` on, heavy grants also wait while the Mac's own disk (the
+ * volumes holding $HOME and the data dir, read with statfs) has under
+ * HOST_DISK_HOLD_GB free: a full disk fails every build, not only Docker's
+ * (docs/notes/2026-12-06-host-check-holds-rd.md).
  */
 
-export type HostHold = "memory" | "load" | "mem_free" | "swap_out" | "vm_cpu" | "probe";
+export type HostHold = "memory" | "load" | "mem_free" | "swap_out" | "vm_cpu" | "disk" | "probe";
 /** The holds `pressure` adds, in the order judgeHost checks them; fixed limits, so no config key names them. */
-export const PRESSURE_HOLDS = ["mem_free", "swap_out", "vm_cpu"] as const satisfies readonly HostHold[];
+export const PRESSURE_HOLDS = ["mem_free", "swap_out", "vm_cpu", "disk"] as const satisfies readonly HostHold[];
+/** The holds a light grant does not wait on (GrantWeight): neither swapping nor a low disk is made worse by a push. */
+const HEAVY_ONLY_HOLDS: readonly HostHold[] = ["swap_out", "disk"];
 
 /** Host swap: the swap-out rate macOS writes now (held on) and the swap in use (shown only). */
 export interface SwapReading {
@@ -66,6 +74,14 @@ export interface VmDiskReading {
   note: string | null;
 }
 
+/** The Mac's own disk: GB free on the tightest of the volumes read, which path that was and, with no value, why. */
+export interface DiskReading {
+  free_gb: number | null;
+  /** The path whose volume had the least free; null from a probe or when nothing was read. */
+  path: string | null;
+  note: string | null;
+}
+
 export interface HostSample {
   free_mem_gb: number;
   load_per_core: number;
@@ -78,6 +94,8 @@ export interface HostSample {
   vm_cpu: VmCpuReading | null;
   /** Null when not read (pressure off, a probe without it). */
   vm_disk: VmDiskReading | null;
+  /** Null when not read (pressure off, a probe without it). */
+  disk: DiskReading | null;
   /** Readings that failed, and why: each holds nothing. */
   notes: string[];
 }
@@ -134,6 +152,12 @@ export const DOCKER_DISK_HOLD_GB = 5;
 export const DOCKER_DISK_RELEASE_GB = 6;
 /** What frees the Docker VM's disk, named in the wait: the build cache and the volumes QA runs left behind. */
 const DOCKER_DISK_FREE_HINT = "run `docker builder prune` and remove leftover flowryn-* volumes";
+/** The Mac's own disk with under this many GB free holds heavy starts (a 582 GB Go build cache filled it and builds failed with "no space left on device")... */
+export const HOST_DISK_HOLD_GB = 15;
+/** ...until it is back over this many. */
+export const HOST_DISK_RELEASE_GB = 20;
+/** What usually fills the Mac's disk, named in the wait and the leader's item: the leader decides what to delete. */
+const HOST_DISK_FREE_HINT = "usually the Go build cache (`go clean -cache`) or the Docker VM image (~/.colima)";
 /** avg60 and the disk move slowly: one VM read serves the checks for this long. */
 export const VM_READ_MS = 30_000;
 /** Swapping out faster than this (MB/s) holds new starts (a busy healthy fleet reads 0 with 9 GB of swap in use)... */
@@ -148,7 +172,7 @@ export const SWAP_HOLD_WINDOWS = 2;
 /**
  * What a grant weighs on the host. A light one starts nothing that loads it (the ship stage of a direct-PR or
  * local-only run whose worker carries on: it pushes and opens a PR); a heavy one does (a verify, a build or QA
- * stage, a no-mistakes pipeline, a worker launch). A light grant does not wait on swap-out; every other hold applies.
+ * stage, a no-mistakes pipeline, a worker launch). A light grant does not wait on swap-out or a low Mac disk; every other hold applies.
  */
 export type GrantWeight = "light" | "heavy";
 
@@ -262,9 +286,31 @@ export async function vmDiskReading(colima: string | null, previous: VmDiskReadi
   return { free_gb: value, at: now, note };
 }
 
+/**
+ * The Mac's own free disk: one statfs per path (in-process, no command), the tightest volume
+ * winning. A path that cannot be read is a note and holds nothing; the others still count.
+ */
+export async function diskReading(paths: readonly string[]): Promise<DiskReading> {
+  let tightest: { free_gb: number; path: string } | null = null;
+  const failures: string[] = [];
+  for (const path of new Set(paths)) {
+    try {
+      const fs = await statfs(path);
+      const free_gb = (fs.bavail * fs.bsize) / GB;
+      if (!tightest || free_gb < tightest.free_gb) tightest = { free_gb, path };
+    } catch (error) {
+      failures.push(`${path}: ${(error as Error).message}`.slice(0, 200));
+    }
+  }
+  const note = failures.length > 0 ? `Mac disk not read (${failures.join("; ")})` : tightest ? null : "Mac disk not read (no path to read)";
+  return { free_gb: tightest?.free_gb ?? null, path: tightest?.path ?? null, note };
+}
+
 export interface SampleOptions {
   /** The colima binary; defaults to the one on PATH. */
   colima?: string | null;
+  /** The configured data dir: the Mac disk reading covers its volume beside the home dir's. */
+  dataDir?: string;
   /** The last sample, whose VM reading is reused while it is younger than VM_READ_MS. */
   previous?: HostSample | null;
   now?: number;
@@ -290,6 +336,7 @@ async function sampleProbe(probe: string, pressure: boolean, now: number, previo
   const swapOut = optionalNumber(parsed.swap_out_mb_s);
   const swapUsed = optionalNumber(parsed.swap_used_gb);
   const diskFree = optionalNumber(parsed.vm_disk_free_gb);
+  const hostDiskFree = optionalNumber(parsed.disk_free_gb);
   return {
     free_mem_gb: parsed.free_mem_gb,
     load_per_core: parsed.load_per_core,
@@ -298,6 +345,7 @@ async function sampleProbe(probe: string, pressure: boolean, now: number, previo
     swap: pressure && (swapOut !== null || swapUsed !== null) ? { out_bytes: null, at: now, out_mb_s: swapOut, used_gb: swapUsed, over_windows: windowsOver(swapOut, previousSwap) } : null,
     vm_cpu: pressure && some !== null ? { some_avg60: some, at: now, note: null } : null,
     vm_disk: pressure && diskFree !== null ? { free_gb: diskFree, at: now, note: null } : null,
+    disk: pressure && hostDiskFree !== null ? { free_gb: hostDiskFree, path: null, note: null } : null,
     notes: [],
   };
 }
@@ -307,7 +355,7 @@ async function readSwapUsed(): Promise<number | null> {
   return out === null ? null : parseSwapUsed(out);
 }
 
-/** One sample of the host: the configured probe command, else vm_stat, the load average and (with pressure on) the memory free level, swap and the Docker VM's CPU and disk. */
+/** One sample of the host: the configured probe command, else vm_stat, the load average and (with pressure on) the memory free level, swap, the Docker VM's CPU and disk, and the Mac's own disk. */
 export async function sampleHost(cfg: Pick<HostCheckConfig, "probe" | "pressure">, options: SampleOptions = {}): Promise<HostSample> {
   const now = options.now ?? Date.now();
   if (cfg.probe) return sampleProbe(cfg.probe, cfg.pressure, now, options.previous?.swap ?? null);
@@ -317,19 +365,20 @@ export async function sampleHost(cfg: Pick<HostCheckConfig, "probe" | "pressure"
   const darwin = process.platform === "darwin";
   const previousSwap = options.previous?.swap ?? null;
   const swapFresh = previousSwap !== null && now - previousSwap.at < SWAP_WINDOW_MS;
-  const [vmStat, memFree, vm_cpu, vm_disk, swapUsed] = await Promise.all([
+  const [vmStat, memFree, vm_cpu, vm_disk, swapUsed, disk] = await Promise.all([
     darwin ? read(["/usr/bin/vm_stat"], "vm_stat") : Promise.resolve({ out: null, failure: null }),
     cfg.pressure ? readMemFree() : Promise.resolve({ mem_free_pct: null, note: null }),
     cfg.pressure ? vmCpuReading(colima, options.previous?.vm_cpu ?? null, now) : Promise.resolve(null),
     cfg.pressure ? vmDiskReading(colima, options.previous?.vm_disk ?? null, now) : Promise.resolve(null),
     cfg.pressure && darwin && !swapFresh ? readSwapUsed() : Promise.resolve(null),
+    cfg.pressure ? diskReading(options.dataDir ? [homedir(), options.dataDir] : [homedir()]) : Promise.resolve(null),
   ]);
   const fromVm = vmStat.out ? parseVmStat(vmStat.out) : null;
   const swapOut = vmStat.out ? parseSwapouts(vmStat.out) : null;
   const swap = cfg.pressure && darwin ? swapReading(swapOut, swapUsed, previousSwap, now) : null;
   const swapNote = swap && swap.out_bytes === null ? `swap-out rate not read (${vmStat.failure ?? "vm_stat printed no Swapouts line"})` : null;
-  const notes = [memFree.note, swapNote, vm_cpu?.note ?? null, vm_disk?.note ?? null].filter((note): note is string => note !== null);
-  const pressure = { mem_free_pct: memFree.mem_free_pct, swap, vm_cpu, vm_disk, notes };
+  const notes = [memFree.note, swapNote, vm_cpu?.note ?? null, vm_disk?.note ?? null, disk?.note ?? null].filter((note): note is string => note !== null);
+  const pressure = { mem_free_pct: memFree.mem_free_pct, swap, vm_cpu, vm_disk, disk, notes };
   if (fromVm !== null) return { free_mem_gb: fromVm, load_per_core: load, source: "vm_stat", ...pressure };
   return { free_mem_gb: freemem() / GB, load_per_core: load, source: "freemem", ...pressure };
 }
@@ -368,6 +417,12 @@ export function judgeHost(sample: HostSample, cfg: HostCheckConfig, previous: Ho
     const limit = pastLimit(some, held.has("vm_cpu"), "over", VM_CPU_HOLD_PCT, VM_CPU_RELEASE_PCT);
     if (limit.holds) hold("vm_cpu", `Docker VM CPU pressure ${some.toFixed(1)}% (some avg60), ${limit.tail}`);
   }
+  const diskFree = sample.disk?.free_gb;
+  if (cfg.pressure && diskFree != null) {
+    const limit = pastLimit(diskFree, held.has("disk"), "under", HOST_DISK_HOLD_GB, HOST_DISK_RELEASE_GB, " GB");
+    const where = sample.disk?.path ? ` (${sample.disk.path})` : "";
+    if (limit.holds) hold("disk", `Mac disk ${diskFree.toFixed(1)} GB free${where}, ${limit.tail}; ${HOST_DISK_FREE_HINT}`);
+  }
   const docker_hold = cfg.pressure ? dockerDiskHold(sample, !!previous?.docker_hold) : null;
   return { ok: holds.length === 0, sample, reason: holds.length === 0 ? "ok" : holds.map((what) => problems[what]).join("; "), holds, problems, docker_hold };
 }
@@ -385,10 +440,10 @@ export function problemOf(held: Held, what: HostHold): string {
   return held.problems?.[what] ?? what;
 }
 
-/** The holds a grant of `weight` waits on: a light grant does not wait on swap-out. */
+/** The holds a grant of `weight` waits on: a light grant does not wait on swap-out or a low Mac disk. */
 export function holdsFor(held: Held, weight: GrantWeight): HostHold[] {
   const all = held.holds ?? [];
-  return weight === "light" ? all.filter((what) => what !== "swap_out") : [...all];
+  return weight === "light" ? all.filter((what) => !HEAVY_ONLY_HOLDS.includes(what)) : [...all];
 }
 
 /** Why a grant of `weight` waits on `held`: its whole reason, or for a light grant the problems of the holds it waits on. */
@@ -398,7 +453,7 @@ export function reasonFor(held: Held, weight: GrantWeight): string {
   return holds.length === 0 ? "ok" : holds.map((what) => problemOf(held, what)).join("; ");
 }
 
-/** The verdict as a grant of `weight` sees it: a light grant does not wait on swap-out. */
+/** The verdict as a grant of `weight` sees it: a light grant does not wait on swap-out or a low Mac disk. */
 export function verdictFor(verdict: HostVerdict, weight: GrantWeight): HostVerdict {
   const holds = holdsFor(verdict, weight);
   if (holds.length === (verdict.holds ?? []).length) return verdict;
@@ -408,7 +463,9 @@ export function verdictFor(verdict: HostVerdict, weight: GrantWeight): HostVerdi
 /** What the host check needs, for `flowryn capacity`, doctor and the wait reasons. */
 export function hostNeeds(cfg: HostCheckConfig): string {
   const base = `${cfg.min_free_mem_gb} GB free, load per core under ${cfg.max_load_per_core}`;
-  return cfg.pressure ? `${base}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%, swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s (heavy starts), Docker VM CPU pressure under ${VM_CPU_HOLD_PCT}%` : base;
+  if (!cfg.pressure) return base;
+  // Kept under the 200 characters a wait's unblock action shows (src/attention/explanations.ts).
+  return `${base}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%, Docker VM CPU under ${VM_CPU_HOLD_PCT}%; heavy starts: swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s, Mac disk over ${HOST_DISK_HOLD_GB} GB free`;
 }
 
 /** What `sample` read, for `flowryn capacity` and doctor: every reading it has, in the order the check judges them. */
@@ -422,6 +479,7 @@ export function hostReadings(sample: HostSample): string {
   }
   if (sample.vm_cpu?.some_avg60 != null) parts.push(`Docker VM CPU pressure ${sample.vm_cpu.some_avg60.toFixed(1)}%`);
   if (sample.vm_disk?.free_gb != null) parts.push(`Docker VM disk ${sample.vm_disk.free_gb.toFixed(1)} GB free`);
+  if (sample.disk?.free_gb != null) parts.push(`Mac disk ${sample.disk.free_gb.toFixed(1)} GB free`);
   return parts.join(", ");
 }
 

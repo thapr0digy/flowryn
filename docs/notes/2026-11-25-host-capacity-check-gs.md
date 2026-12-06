@@ -32,7 +32,7 @@ F3 of the gate speed-up scout (speed-up-signal-a3). On 2026-11-24 the host was 2
 `flowryn capacity`'s host line names the hold and the needs, and `host_readings` gives every reading, for example:
 
 ```
-host: blocked: swapping out 12.3 MB/s, over 5 MB/s (since 2m ago; needs 2 GB free, load per core under 1.25, system-wide memory free over 20%, swap-out under 5 MB/s (heavy starts), Docker VM CPU pressure under 30%)
+host: blocked: swapping out 12.3 MB/s, over 5 MB/s (since 2m ago; needs 2 GB free, load per core under 1.25, system-wide memory free over 20%, Docker VM CPU under 30%; heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free)
 host_readings: 7.9 GB available, load 0.28 per core, memory free 43%, swap-out 12.3 MB/s (9.2 GB swap used), Docker VM CPU pressure 12.3% (read 4s ago)
 ```
 
@@ -44,8 +44,8 @@ The host line shows the reason recorded when that hold began. The recorded host 
 
 Fixed limits, not keys: they are rules about the host, not preferences, and every new key is one more thing to tune wrongly. The one key is an off switch, because some homes must not be held by them:
 
-- `[capacity.host] pressure = false` turns these three readings off, and the Docker VM disk hold (docs/notes/2026-12-02-verify-and-qa-ve.md). The contract runner's scratch home sets it (its worker runs no Docker, and a busy fleet's pressure must not stall the suite), and so do test homes (`test/helpers/harness.ts`), so no test reads this machine's memory, swap or a real Colima.
-- A `[capacity.host] probe` replaces every reading. It may print `mem_free_pct`, `swap_out_mb_s`, `swap_used_gb`, `vm_cpu_some_avg60` and `vm_disk_free_gb` beside `free_mem_gb` and `load_per_core`; any it leaves out hold nothing.
+- `[capacity.host] pressure = false` turns these three readings off, the Docker VM disk hold (docs/notes/2026-12-02-verify-and-qa-ve.md) and the Mac disk hold (docs/notes/2026-12-06-host-check-holds-rd.md). The contract runner's scratch home sets it (its worker runs no Docker, and a busy fleet's pressure must not stall the suite), and so do test homes (`test/helpers/harness.ts`), so no test reads this machine's memory, swap or a real Colima.
+- A `[capacity.host] probe` replaces every reading. It may print `mem_free_pct`, `swap_out_mb_s`, `swap_used_gb`, `vm_cpu_some_avg60`, `vm_disk_free_gb` and `disk_free_gb` beside `free_mem_gb` and `load_per_core`; any it leaves out hold nothing.
 
 ## Tests
 

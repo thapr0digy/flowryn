@@ -581,7 +581,7 @@ async function hostCheckNow(config: FlowrynConfig): Promise<Check> {
   } catch {
     return { check: "host check", status: "info", detail: "not checked: the [capacity] config is invalid" };
   }
-  const verdict = await checkHost(host);
+  const verdict = await checkHost(host, null, { dataDir: config.data_dir });
   const pools = Object.entries(capacityConfig(config).pools).map(([pool, cap]) => `${pool} ${cap}`).join(", ");
   const now = verdict.sample ? hostReadings(verdict.sample) : verdict.reason;
   const unknown = verdict.sample?.notes.length ? `; not holding on: ${verdict.sample.notes.join("; ")}` : "";
