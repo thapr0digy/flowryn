@@ -18,8 +18,6 @@ export interface LoopState {
   session: string;
   /** When the last allowed ScheduleWakeup is due, or null. */
   due: number | null;
-  /** The turn that last allowed ScheduleWakeup ran in, or null. */
-  armedTurn: number | null;
   /** The leader called ScheduleWakeup with stop: true in this conversation. */
   stopped: boolean;
   /** The turn the Stop hook last asked for the loop in, or null. */
@@ -31,7 +29,7 @@ export function loopKey(session: string): string {
 }
 
 export function loopState(db: Db, session: string): LoopState {
-  return readSessionMeta<LoopState>(db, loopKey(session), session) ?? { session, due: null, armedTurn: null, stopped: false, nudged: null };
+  return readSessionMeta<LoopState>(db, loopKey(session), session) ?? { session, due: null, stopped: false, nudged: null };
 }
 
 function saveLoop(db: Db, state: LoopState, kind: string, payload: Record<string, unknown>, now: number): void {
@@ -39,12 +37,24 @@ function saveLoop(db: Db, state: LoopState, kind: string, payload: Record<string
 }
 
 /** The pre-tool hook allowed a ScheduleWakeup: record its due time, or the stop. Call inside the hook's transaction. */
-export function noteWake(db: Db, session: string, input: { delaySeconds?: unknown; stop?: unknown } | null | undefined, turn: number, now: number): void {
+export function noteWake(db: Db, session: string, input: { delaySeconds?: unknown; stop?: unknown } | null | undefined, now: number): void {
   const state = loopState(db, session);
-  if (input?.stop === true) return saveLoop(db, { ...state, due: null, armedTurn: null, stopped: true }, "leader.loop_stopped", {}, now);
+  if (input?.stop === true) return saveLoop(db, { ...state, due: null, stopped: true }, "leader.loop_stopped", {}, now);
   if (typeof input?.delaySeconds !== "number") return;
   const due = now + input.delaySeconds * 1000;
-  saveLoop(db, { ...state, due, armedTurn: turn, stopped: false }, "leader.loop_armed", { due, turn }, now);
+  saveLoop(db, { ...state, due, stopped: false }, "leader.loop_armed", { due }, now);
+}
+
+/**
+ * A new turn started: one that starts at or after the wake-up's due time is
+ * the wake firing, so the wake-up is spent and the turn must re-arm. A turn
+ * that started before the due time leaves it armed: the wake cannot fire
+ * until that turn ends. Call inside the hook's transaction.
+ */
+export function noteTurnStart(db: Db, session: string, now: number): void {
+  const state = loopState(db, session);
+  if (state.due === null || now < state.due) return;
+  saveLoop(db, { ...state, due: null }, "leader.loop_fired", { due: state.due }, now);
 }
 
 /** A new conversation began (not a compaction): no loop is armed in it yet. Call inside the hook's transaction. */
@@ -53,14 +63,9 @@ export function resetLoop(db: Db, session: string, source: string): void {
   db.query("DELETE FROM meta WHERE key = ?1").run(loopKey(session));
 }
 
-/**
- * Armed: a wake-up is due, or its due time passed while the turn that armed it
- * still runs (the wake cannot fire until that turn ends). Once a later turn
- * has started past the due time, the wake fired and must have been re-armed.
- */
-export function loopArmed(state: LoopState, now: number, turn: number): boolean {
-  if (state.due === null) return false;
-  return state.due > now || state.armedTurn === turn;
+/** Armed: an allowed wake-up has not fired yet (noteTurnStart spends it). */
+export function loopArmed(state: LoopState): boolean {
+  return state.due !== null;
 }
 
 /** The work a leader's loop follows, as its lens sees it. */
@@ -74,10 +79,10 @@ export interface LoopWork {
  * ready, no wake-up armed, no stop this conversation, and not asked already
  * this turn. Pure.
  */
-export function loopNudgeDue(state: LoopState, work: LoopWork, turn: number, now: number): boolean {
+export function loopNudgeDue(state: LoopState, work: LoopWork, turn: number): boolean {
   if (state.stopped || state.nudged === turn) return false;
   if (work.inFlight === 0 && work.ready === 0) return false;
-  return !loopArmed(state, now, turn);
+  return !loopArmed(state);
 }
 
 /** The Stop hook asked: record the turn so the next Stop of this turn passes. Call inside the hook's transaction. */

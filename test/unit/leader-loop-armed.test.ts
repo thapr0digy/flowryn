@@ -7,7 +7,7 @@ import { tx, type Db } from "../../src/db/db.ts";
 import { writeSnapshot } from "../../src/journal/snapshot.ts";
 import type { BacklogTask } from "../../src/journal/tasks-axi.ts";
 import { claim, closeSession, getSession, openSession } from "../../src/lease/lease.ts";
-import { preToolUse, sessionStart, stop, type LeaseCheck } from "../../src/leader/hooks.ts";
+import { preToolUse, prompt, sessionStart, stop, type LeaseCheck } from "../../src/leader/hooks.ts";
 import { loopKey, loopState } from "../../src/leader/loop-armed.ts";
 import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
 
@@ -66,7 +66,7 @@ function context(l: Leader): string | undefined {
 }
 
 function nextTurn(l: Leader): void {
-  db.query("UPDATE leader_sessions SET turn_no = turn_no + 1, continuations = 0 WHERE session_id = ?1").run(l.session);
+  tx(db, () => prompt(l.ctx, { prompt: "next" }, null));
 }
 
 describe("a leader with work and no loop armed is asked for the loop", () => {
@@ -95,17 +95,35 @@ describe("a leader with work and no loop armed is asked for the loop", () => {
     expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
   });
 
-  test("armed: silent while the wake-up is due; the wake turn that does not re-arm is asked", () => {
+  test("armed: the arming turn stays silent past the due time; its wake cannot fire until it ends", () => {
     const l = leader();
     queuedReady();
     expect(tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270, prompt: "/loop", reason: "cadence" }))).data).not.toHaveProperty("permission");
     expect(loopState(db, l.session).due).toBe(clock + 270_000);
     expect(context(l)).toBeUndefined();
-    clock += 269_000;
-    nextTurn(l);
+    clock += 3_600_000;
     expect(context(l)).toBeUndefined();
-    clock += 2_000;
+  });
+
+  test("a user turn that started before the due time and ends after it stays silent", () => {
+    const l = leader();
+    queuedReady();
+    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
+    clock += 10_000;
+    expect(context(l)).toBeUndefined();
+    clock += 190_000;
     nextTurn(l);
+    clock += 100_000;
+    expect(context(l)).toBeUndefined();
+  });
+
+  test("a turn started at the due time is the wake firing: without a re-arm its stop is asked", () => {
+    const l = leader();
+    queuedReady();
+    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
+    clock += 270_000;
+    nextTurn(l);
+    clock += 30_000;
     expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
   });
 
@@ -117,14 +135,6 @@ describe("a leader with work and no loop armed is asked for the loop", () => {
     nextTurn(l);
     tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
     clock += 30_000;
-    expect(context(l)).toBeUndefined();
-  });
-
-  test("a long arming turn past the due time stays silent: its wake cannot fire until it ends", () => {
-    const l = leader();
-    queuedReady();
-    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
-    clock += 3_600_000;
     expect(context(l)).toBeUndefined();
   });
 
@@ -173,14 +183,16 @@ describe("a leader with work and no loop armed is asked for the loop", () => {
     expect(db.query("SELECT 1 FROM meta WHERE key = ?1").get(loopKey(l.session))).toBeNull();
   });
 
-  test("events: armed, stopped and nudged", () => {
+  test("events: nudged, armed, fired and stopped", () => {
     const l = leader();
     queuedReady();
     context(l);
     tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
+    clock += 270_000;
+    nextTurn(l);
     tx(db, () => preToolUse(l.ctx, wake({ stop: true })));
     const kinds = (db.query("SELECT kind FROM events WHERE kind LIKE 'leader.loop_%' ORDER BY seq").all() as { kind: string }[]).map((e) => e.kind);
-    expect(kinds).toEqual(["leader.loop_nudged", "leader.loop_armed", "leader.loop_stopped"]);
+    expect(kinds).toEqual(["leader.loop_nudged", "leader.loop_armed", "leader.loop_fired", "leader.loop_stopped"]);
   });
 });
 

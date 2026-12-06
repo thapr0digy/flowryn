@@ -17,9 +17,9 @@ loop_prompt = "/loop follow ~/.flowryn/leader/loop.md"
 
 ## How it works
 
-All of it is in `src/leader/loop-armed.ts`. The state is in meta (`leader_loop:<session>`): the due time of the last allowed wake-up and the turn that armed it, whether the leader stopped the loop, and the turn it was last asked in.
+All of it is in `src/leader/loop-armed.ts`. The state is in meta (`leader_loop:<session>`): the due time of the last allowed wake-up that has not fired yet, whether the leader stopped the loop, and the turn it was last asked in.
 
-- **Armed.** When the leader's PreToolUse hook allows a `ScheduleWakeup` (`preToolUse` in `src/leader/hooks.ts`), it records the due time (now + delay) and appends `leader.loop_armed`. `stop: true` records the stop and appends `leader.loop_stopped`. A denied wake-up records nothing. A wake-up counts as armed while its due time is in the future, or while the turn that armed it still runs (the wake cannot fire until that turn ends). Once a later turn has started past the due time, the wake has fired: the wake turn must re-arm, or its Stop asks for the loop.
+- **Armed.** When the leader's PreToolUse hook allows a `ScheduleWakeup` (`preToolUse` in `src/leader/hooks.ts`), it records the due time (now + delay) and appends `leader.loop_armed`. `stop: true` records the stop and appends `leader.loop_stopped`. A denied wake-up records nothing. A wake-up counts as armed until it fires. A turn that starts at or after the due time (`startTurn`, not a prompt taken mid-turn) is the wake firing: it clears the due time and appends `leader.loop_fired`, so the wake turn must re-arm, or its Stop asks for the loop. The arming turn and any user turn that started before the due time leave it armed, since the wake cannot fire until that turn ends. Known edge: a user prompt in the instant between the due time and the wake firing counts as the wake, which costs one needless ask.
 - **Asked.** The Stop hook of a Claude leader that holds the lease, once nothing else rides that Stop (a P0, questions, relays, action items, a fresh-conversation ask), checks the work its lens sees. That is the briefing's numbers (`fleetWork` in `src/attention/briefing.ts`): live ship and scout runs, and queued tasks whose status is ready. If there is work, no armed wake-up and no stop this conversation, the hook continues the turn once with one line naming the loop prompt, and appends `leader.loop_nudged`.
 - **Once a turn.** The asked turn is recorded, so the next Stop of that turn passes (no wedge). The next turn asks again if the loop is still not armed. A reader (not the lease holder) and a Pi leader are never asked.
 - **Stop means stop.** After `ScheduleWakeup stop: true` the hook stays silent for the rest of the conversation. A new conversation (a /clear, a resume, a new session; not a compaction) starts over: `sessionStart` clears the state. The state also dies with the session (`closeSession`).
@@ -32,14 +32,14 @@ The daemon never starts the loop itself (out of scope). A daemon-typed `/clear` 
 
 - not armed with a run in flight, or with a ready queued task: blocks, naming the prompt
 - a second Stop in the same turn passes, and the next turn asks again
-- armed: silent while the wake-up is due; a wake turn that does not re-arm is asked, one that re-arms is not
-- a long arming turn past the due time stays silent
+- armed: the arming turn stays silent past the due time, and so does a user turn that started before it
+- a turn started at or after the due time is the wake: asked unless it re-arms
 - a denied wake-up arms nothing
 - after `stop: true`: silent, through a compaction too, until a /clear
 - nothing in flight or ready, or only a held task: silent
 - a reader is never asked
 - the state is deleted with the session
-- the events written
+- the events written (nudged, armed, fired, stopped)
 - the config key, which refuses the fixed-interval `/loop 5m ...` form
 
 Integration tests whose leader is not about the loop end it on purpose. `FakeClaudeLeader.leaveLoopOff()` does that in `away`, `leader-wakes` and `leader-relay`, and a `pre-tool` ScheduleWakeup stop does it in `mid-turn-prompts`. Without that, makeLeaderEnv's live worker run makes each turn's first Stop ask for the loop.
