@@ -53,6 +53,14 @@ async function claudeSession(e: LeaderEnv): Promise<{ token: string; session: st
   return { token: opened.token, session: opened.session, transcript };
 }
 
+/**
+ * makeLeaderEnv's worker run is in flight, so a Stop with no loop armed would continue the turn once to
+ * ask for the loop (src/leader/loop-armed.ts). Ending the loop on purpose keeps that out of these turns.
+ */
+async function leaveLoopOff(e: LeaderEnv, token: string): Promise<void> {
+  await hook(e, token, "pre-tool", { tool_name: "ScheduleWakeup", tool_input: { stop: true } });
+}
+
 describe("prompts taken into a running turn", () => {
   test(
     "a background notice mid-turn joins the turn: same turn number, the digest's carry is presented at Stop and not shown again",
@@ -63,6 +71,7 @@ describe("prompts taken into a running turn", () => {
       const first = await hook(env, s.token, "prompt", { prompt: "hi" });
       expect(String(first.context)).toContain("FLOWRYN-MARK-M1");
       const turn = turnNo(env, s.session);
+      await leaveLoopOff(env, s.token);
       await hook(env, s.token, "pre-tool", { tool_name: "Bash", tool_input: { command: "sleep 15" } });
       await hook(env, s.token, "post-tool", { tool_name: "Bash", tool_input: { command: "sleep 15" } });
 
@@ -108,6 +117,7 @@ describe("prompts taken into a running turn", () => {
       env = await makeLeaderEnv();
       const s = await claudeSession(env);
       await hook(env, s.token, "prompt", { prompt: "hi" });
+      await leaveLoopOff(env, s.token);
       await hook(env, s.token, "stop");
       const turn = turnNo(env, s.session);
       await hook(env, s.token, "prompt", { prompt: NOTICE });

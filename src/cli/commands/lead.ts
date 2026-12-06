@@ -13,7 +13,7 @@ import type { StaticLayers } from "../../policy/static.ts";
 import { homedir } from "node:os";
 import { writeLeaderFiles, type LeaderFiles } from "../../bridges/files.ts";
 import { loadConfig, resolveTool } from "../../config/config.ts";
-import { grantsConfig, leaderDisabledPlugins, leaderTiming } from "../../config/leader.ts";
+import { grantsConfig, leaderDisabledPlugins, leaderLoopPrompt, leaderTiming } from "../../config/leader.ts";
 import { styleBlock } from "../../config/workflows.ts";
 import { flowrynHome, socketPath } from "../../config/paths.ts";
 import { leaderStaticLayers } from "../../policy/static.ts";
@@ -141,6 +141,8 @@ const lead: VerbSpec = {
       account = leaderAccount(config, harness, stringArg(args, "account") ?? null, io.env);
       // Claude only; a Pi leader has no Claude plugins, but a bad list still fails here, not later.
       disabledPlugins = leaderDisabledPlugins(config);
+      // The Stop hook names it (src/leader/loop-armed.ts): a bad one fails here, not at a turn end.
+      leaderLoopPrompt(config);
     } catch (error) {
       if (error instanceof FlowrynError) return print(io, errorReply(error.toBody()));
       throw error;

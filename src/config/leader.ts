@@ -119,12 +119,29 @@ function positiveInts<T extends object>(raw: Record<string, unknown>, defaults: 
 /** The manifest name of Flowryn's own leader plugin (src/bridges/files.ts), loaded with --plugin-dir as `flowryn-leader@inline`. */
 export const LEADER_PLUGIN_NAME = "flowryn-leader";
 
+const LEADER_OTHER_KEYS = new Set(["disable_plugins", "loop_prompt"]);
+
 function leaderTable(config: FlowrynConfig): Record<string, unknown> {
   const raw = table(config.extra.leader, "[leader]");
   for (const key of Object.keys(raw)) {
-    if (!(key in DEFAULT_LEADER_TIMING) && key !== "disable_plugins") throw new FlowrynError("config_invalid", `[leader] ${key} is not a known setting`);
+    if (!(key in DEFAULT_LEADER_TIMING) && !LEADER_OTHER_KEYS.has(key)) throw new FlowrynError("config_invalid", `[leader] ${key} is not a known setting`);
   }
   return raw;
+}
+
+export const DEFAULT_LOOP_PROMPT = "/loop follow ~/.flowryn/leader/loop.md";
+
+/**
+ * [leader] loop_prompt: the line a leader with work in flight and no loop
+ * armed is told to start (src/leader/loop-armed.ts). It must be a `/loop` command.
+ */
+export function leaderLoopPrompt(config: FlowrynConfig): string {
+  const value = leaderTable(config).loop_prompt;
+  if (value === undefined) return DEFAULT_LOOP_PROMPT;
+  if (typeof value !== "string" || !/^\/loop(\s|$)/.test(value.trim()) || value.includes("\n")) {
+    throw new FlowrynError("config_invalid", `[leader] loop_prompt must be one /loop line, like "${DEFAULT_LOOP_PROMPT}"`);
+  }
+  return value.trim();
 }
 
 export function leaderTiming(config: FlowrynConfig): LeaderTiming {

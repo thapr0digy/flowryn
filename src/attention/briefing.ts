@@ -8,7 +8,7 @@ import { openDecisions } from "../lifecycle/decision-verbs.ts";
 import { DEADLINE_VIA, LEADER_AWAY_VIA, VALIDATOR_VIA } from "../lifecycle/decisions.ts";
 import { awayMergeLines, evidenceGateLines, taskLabel, validatorRoundLines } from "./validator-report.ts";
 import { todoViews } from "../lifecycle/todos.ts";
-import { queuedSummary, queuedWork } from "../lifecycle/queue-view.ts";
+import { queuedSummary, queuedWork, type QueuedTask } from "../lifecycle/queue-view.ts";
 import { isTerminal, taskTitle, type RunState } from "../lifecycle/runs.ts";
 import { heldLine, heldRuns } from "../lifecycle/hold.ts";
 import { heldBySharedFailure, sharedFailureLines } from "../reconcile/shared-failures.ts";
@@ -115,7 +115,8 @@ function leaderLine(db: Db, session: string | null): string | null {
   return `Leader: this session (${own?.harness ?? "unknown"}, lease ${lease?.epoch ?? 0}).`;
 }
 
-function fleetLine(db: Db, lens: ScopeLens): string {
+/** The live ships and scouts and the queued tasks a lens sees: the briefing's "In flight" and "Queued". */
+export function fleetWork(db: Db, lens: ScopeLens): { ships: number; scouts: number; queued: QueuedTask[] } {
   const kinds = db
     .query(
       `SELECT p.kind AS kind, r.task_id AS task_id FROM runs r JOIN task_policy p ON p.task_id = r.task_id
@@ -123,10 +124,17 @@ function fleetLine(db: Db, lens: ScopeLens): string {
     )
     .all() as { kind: string; task_id: string }[];
   const seen = kinds.filter((k) => lens.task(k.task_id));
-  const ships = seen.filter((k) => k.kind === "ship").length;
-  const scouts = seen.filter((k) => k.kind === "scout").length;
-  // The same set `flowryn fleet` lists under queued, so the count can be traced to a list.
-  return `In flight: ${plural(ships, "ship")}, ${plural(scouts, "scout")}. Queued: ${queuedSummary(queuedWork(db).filter((q) => lens.task(q.id)))}.`;
+  return {
+    ships: seen.filter((k) => k.kind === "ship").length,
+    scouts: seen.filter((k) => k.kind === "scout").length,
+    // The same set `flowryn fleet` lists under queued, so the count can be traced to a list.
+    queued: queuedWork(db).filter((q) => lens.task(q.id)),
+  };
+}
+
+function fleetLine(db: Db, lens: ScopeLens): string {
+  const { ships, scouts, queued } = fleetWork(db, lens);
+  return `In flight: ${plural(ships, "ship")}, ${plural(scouts, "scout")}. Queued: ${queuedSummary(queued)}.`;
 }
 
 interface TodoFacts {

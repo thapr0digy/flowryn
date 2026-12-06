@@ -178,11 +178,11 @@ export class FakeClaudeLeader implements BridgeDriver {
     this.busy = false;
   }
 
-  private async turn(prompt: string): Promise<void> {
+  private async turn(prompt: string, tool: { tool_name: string; tool_input: Record<string, unknown> } = { tool_name: "Bash", tool_input: { command: "true" } }): Promise<void> {
     this.busy = true;
     await this.fire("UserPromptSubmit", { prompt });
-    await this.fire("PreToolUse", { tool_name: "Bash", tool_input: { command: "true" } }, "Bash");
-    await this.fire("PostToolUse", { tool_name: "Bash", tool_input: { command: "true" } }, "Bash");
+    await this.fire("PreToolUse", tool, tool.tool_name);
+    await this.fire("PostToolUse", tool, tool.tool_name);
     await this.endTurn();
   }
 
@@ -381,6 +381,17 @@ export class FakeClaudeLeader implements BridgeDriver {
     const contexts = await this.fire("UserPromptSubmit", { prompt: text });
     appendFileSync(this.transcript, JSON.stringify({ type: "user", sessionId: this.sessionId, cwd: this.cwd, timestamp: isoNow(), origin: { kind: "human" }, message: { content: text } }) + "\n");
     return contexts;
+  }
+
+  /**
+   * A turn that ends the loop on purpose (ScheduleWakeup stop: true), as a leader that means to run without one. makeLeaderEnv's
+   * worker run is in flight, so otherwise each turn's first Stop continues it once to ask for the loop
+   * (src/leader/loop-armed.ts), and an item that arrives meanwhile rides that continuation instead of a wake.
+   */
+  async leaveLoopOff(): Promise<void> {
+    await this.turnChain;
+    this.turnChain = this.turn("leave the loop off", { tool_name: "ScheduleWakeup", tool_input: { stop: true } });
+    await this.turnChain;
   }
 
   /** Run a hook event directly, for race tests that need a precise order. */

@@ -1,7 +1,7 @@
 import { FlowrynError } from "../api/errors.ts";
 import type { HandlerCtx, HandlerResult } from "../api/verbs.ts";
 import { awaySuggestion, endAutoAway, expireAway, getAway, takePendingBrief } from "../attention/away.ts";
-import { composeBriefing, composeReturnBrief, readOnlyBanner } from "../attention/briefing.ts";
+import { composeBriefing, composeReturnBrief, fleetWork, readOnlyBanner } from "../attention/briefing.ts";
 import { acceptOffer, carry, confirmTurn, loseCarried, offer, releaseOffer, startedTurnsLastHour, type PresentationPath } from "../attention/presentations.ts";
 import { FOLLOW_UP_KINDS, isQuestionItem, QUESTION_KINDS, RELAY_KINDS, type ItemKind } from "../attention/items.ts";
 import {
@@ -23,7 +23,7 @@ import {
   type RankedItem,
 } from "../attention/router.ts";
 import { tx, type Db } from "../db/db.ts";
-import { awayConfig, leaderTiming } from "../config/leader.ts";
+import { awayConfig, leaderLoopPrompt, leaderTiming } from "../config/leader.ts";
 import { mergeConfig } from "../config/merge.ts";
 import { acceptedWithoutCi } from "../lifecycle/ci-wait.ts";
 import { localDate } from "../lifecycle/dates.ts";
@@ -57,6 +57,7 @@ import { learningsBlock } from "./learnings.ts";
 import { checkPreferences } from "./preferences.ts";
 import { leaderDir } from "../bridges/files.ts";
 import { contextTokens, freshAskLine, freshDue, freshState, noteAsked, noteConversationStart } from "./fresh.ts";
+import { loopNudgeDue, loopNudgeLine, loopState, noteNudged, noteWake, resetLoop } from "./loop-armed.ts";
 
 /**
  * The leader side of the hook verbs (design sections 5, 9 and 10). The
@@ -434,6 +435,7 @@ export function sessionStart(ctx: HandlerCtx, input: LeaderHookInput, prepared: 
     loseCarried(ctx.db, s.session_id, null, now);
     s.busy = 0;
     noteConversationStart(ctx.db, s, source, now);
+    resetLoop(ctx.db, s.session_id, source);
   }
   const loginProblem = checkLogin(ctx, s, input, login, now);
   let claimed: Claimed | null = null;
@@ -934,7 +936,9 @@ export function preToolUse(ctx: HandlerCtx, input: LeaderHookInput, denied: Tool
   }
   if (input.tool_name === "ScheduleWakeup") {
     const deny = wakeDeny(input.tool_input, leaderTiming(ctx.config()).wake_seconds);
-    return deny ? { data: { permission: "deny", reason: deny } } : result;
+    if (deny) return { data: { permission: "deny", reason: deny } };
+    noteWake(ctx.db, s.session_id, input.tool_input, now);
+    return result;
   }
   if (input.tool_name !== "Bash") return result;
   const command = typeof input.tool_input?.command === "string" ? input.tool_input.command : "";
@@ -1025,7 +1029,9 @@ export async function prepareStop(ctx: HandlerCtx): Promise<StopFacts> {
  * Stop asks once, and a P0 that arrives after goes to the waiter. Otherwise
  * worker questions and items to relay (RELAY_KINDS) not yet shown to the
  * session continue it once each, together. With none of those, a session due
- * a fresh conversation is asked for one (src/leader/fresh.ts).
+ * a fresh conversation is asked for one (src/leader/fresh.ts); else one with
+ * work in flight or ready and no loop armed is asked, once a turn, to start
+ * its loop (src/leader/loop-armed.ts).
  */
 export function stop(ctx: HandlerCtx, prepared: StopFacts | null = null): HandlerResult {
   const s = leaderSession(ctx);
@@ -1082,6 +1088,15 @@ export function stop(ctx: HandlerCtx, prepared: StopFacts | null = null): Handle
       continueAtStop(ctx, s, now);
       noteAsked(ctx.db, fresh, reason, now);
       return { data: { context: freshAskLine(reason), presented } };
+    }
+    // Work goes on but no loop wake-up is armed in this conversation: ask for the loop, once a turn (src/leader/loop-armed.ts).
+    const loop = loopState(ctx.db, s.session_id);
+    const { ships, scouts, queued } = fleetWork(ctx.db, visible);
+    const work = { inFlight: ships + scouts, ready: queued.filter((q) => q.status === "ready").length };
+    if (loopNudgeDue(loop, work, s.turn_no, now, leaderTiming(ctx.config()).wake_seconds)) {
+      continueAtStop(ctx, s, now);
+      noteNudged(ctx.db, loop, work, s.turn_no, now);
+      return { data: { context: loopNudgeLine(work, leaderLoopPrompt(ctx.config())), presented } };
     }
   }
   markIdle(ctx, s, now, "stop");

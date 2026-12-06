@@ -1,0 +1,182 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import type { HandlerCtx } from "../../src/api/verbs.ts";
+import { inertAttention } from "../../src/attention/services.ts";
+import { loadConfig, parseConfig } from "../../src/config/config.ts";
+import { DEFAULT_LOOP_PROMPT, leaderLoopPrompt } from "../../src/config/leader.ts";
+import { tx, type Db } from "../../src/db/db.ts";
+import { writeSnapshot } from "../../src/journal/snapshot.ts";
+import type { BacklogTask } from "../../src/journal/tasks-axi.ts";
+import { claim, closeSession, getSession, openSession } from "../../src/lease/lease.ts";
+import { preToolUse, sessionStart, stop, type LeaseCheck } from "../../src/leader/hooks.ts";
+import { LOOP_DUE_MARGIN_MS, loopKey, loopState } from "../../src/leader/loop-armed.ts";
+import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
+
+/**
+ * A leader that ends a turn with work in flight and no loop armed is told to
+ * start the loop (docs/notes/2026-12-06-a-leader-that-r5.md). The AGENTS.md
+ * law "A leader with work and no loop armed is asked for the loop" runs this file.
+ */
+
+let h: TestHome;
+let db: Db;
+let clock = 1_800_000_000_000;
+
+afterEach(() => {
+  db?.close();
+  h?.cleanup();
+});
+
+interface Leader {
+  ctx: HandlerCtx;
+  session: string;
+}
+
+/** A lease-holding Claude leader; `holder: false` makes it a reader of the same scope. */
+function leader(options: { extraConfig?: string; holder?: boolean } = {}): Leader {
+  h = makeHome({ extraConfig: options.extraConfig ?? "" });
+  db = h.db();
+  const session = tx(db, () => {
+    const opened = openSession(db, { harness: "claude", pane: "w1:p1", cwd: null, now: clock }).session;
+    if (options.holder !== false) claim(db, opened, "vacant", clock);
+    return opened;
+  });
+  const ctx = { db, now: () => clock, config: () => loadConfig(h.home).config, caller: { runId: null, taskId: null, role: "leader", session }, attention: inertAttention() } as unknown as HandlerCtx;
+  return { ctx, session };
+}
+
+function queuedReady(id = "web-next-q1"): void {
+  const task: BacklogTask = { id, title: id, state: "queued", kind: "ship", repo: "web", priority: null, body: "", created: null, closed: null, deps: [], hold: null, links: [] };
+  tx(db, () => writeSnapshot(db, "backlog", "h", [task], clock));
+}
+
+function inFlight(): void {
+  db.close();
+  seedRun(h);
+  db = h.db();
+}
+
+function rebind(l: Leader): Leader {
+  return { ...l, ctx: { ...l.ctx, db } as HandlerCtx };
+}
+
+const wake = (tool_input: Record<string, unknown>) => ({ tool_name: "ScheduleWakeup", tool_use_id: "t1", tool_input });
+
+function context(l: Leader): string | undefined {
+  return tx(db, () => stop(l.ctx)).data.context as string | undefined;
+}
+
+function nextTurn(l: Leader): void {
+  db.query("UPDATE leader_sessions SET turn_no = turn_no + 1, continuations = 0 WHERE session_id = ?1").run(l.session);
+}
+
+describe("a leader with work and no loop armed is asked for the loop", () => {
+  test("not armed, a run in flight: the stop is blocked once, naming the loop prompt", () => {
+    let l = leader();
+    inFlight();
+    l = rebind(l);
+    const line = context(l);
+    expect(line).toContain(DEFAULT_LOOP_PROMPT);
+    expect(line).toContain("1 run(s) in flight");
+    expect(getSession(db, l.session)!.continuations).toBe(1);
+  });
+
+  test("not armed, a ready queued task: blocked", () => {
+    const l = leader();
+    queuedReady();
+    expect(context(l)).toContain("1 ready queued task(s)");
+  });
+
+  test("a second stop in the same turn is allowed; the next turn asks again", () => {
+    const l = leader();
+    queuedReady();
+    expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
+    expect(context(l)).toBeUndefined();
+    nextTurn(l);
+    expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
+  });
+
+  test("armed: silent, until the wake-up is past due by more than wake_seconds and the margin", () => {
+    const l = leader();
+    queuedReady();
+    expect(tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270, prompt: "/loop", reason: "cadence" }))).data).not.toHaveProperty("permission");
+    expect(loopState(db, l.session).due).toBe(clock + 270_000);
+    expect(context(l)).toBeUndefined();
+    clock += 270_000 + 270_000 + LOOP_DUE_MARGIN_MS;
+    nextTurn(l);
+    expect(context(l)).toBeUndefined();
+    clock += 1;
+    nextTurn(l);
+    expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
+  });
+
+  test("a denied wake-up arms nothing", () => {
+    const l = leader();
+    queuedReady();
+    expect(tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 3600 }))).data).toMatchObject({ permission: "deny" });
+    expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
+  });
+
+  test("stop: true: silent for the rest of the conversation; a /clear starts over, a compaction does not", () => {
+    const l = leader();
+    queuedReady();
+    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
+    tx(db, () => preToolUse(l.ctx, wake({ stop: true })));
+    clock += 3_600_000;
+    expect(context(l)).toBeUndefined();
+    const prepared: LeaseCheck = { state: "held", epoch: 1, dead: [] };
+    tx(db, () => sessionStart(l.ctx, { source: "compact" }, prepared));
+    nextTurn(l);
+    expect(context(l)).toBeUndefined();
+    tx(db, () => sessionStart(l.ctx, { source: "clear" }, prepared));
+    expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
+  });
+
+  test("nothing in flight or ready: silent", () => {
+    const l = leader();
+    expect(context(l)).toBeUndefined();
+    const held: BacklogTask = { id: "web-held-q2", title: "held", state: "queued", kind: "ship", repo: "web", priority: null, body: "", created: null, closed: null, deps: [], hold: { kind: null, reason: "parked", until: null }, links: [] };
+    tx(db, () => writeSnapshot(db, "backlog", "h", [held], clock));
+    nextTurn(l);
+    expect(context(l)).toBeUndefined();
+  });
+
+  test("never for a reader", () => {
+    const l = leader({ holder: false });
+    queuedReady();
+    expect(context(l)).toBeUndefined();
+  });
+
+  test("the state dies with the session", () => {
+    const l = leader();
+    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
+    expect(db.query("SELECT 1 FROM meta WHERE key = ?1").get(loopKey(l.session))).not.toBeNull();
+    tx(db, () => closeSession(db, l.session, "test", clock));
+    expect(db.query("SELECT 1 FROM meta WHERE key = ?1").get(loopKey(l.session))).toBeNull();
+  });
+
+  test("events: armed, stopped and nudged", () => {
+    const l = leader();
+    queuedReady();
+    context(l);
+    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
+    tx(db, () => preToolUse(l.ctx, wake({ stop: true })));
+    const kinds = (db.query("SELECT kind FROM events WHERE kind LIKE 'leader.loop_%' ORDER BY seq").all() as { kind: string }[]).map((e) => e.kind);
+    expect(kinds).toEqual(["leader.loop_nudged", "leader.loop_armed", "leader.loop_stopped"]);
+  });
+});
+
+describe("[leader] loop_prompt config", () => {
+  test("defaults to the loop.md loop; a /loop line is taken; anything else is refused", () => {
+    h = makeHome();
+    expect(leaderLoopPrompt(parseConfig("", h.home))).toBe(DEFAULT_LOOP_PROMPT);
+    expect(leaderLoopPrompt(parseConfig('[leader]\nloop_prompt = "/loop follow ~/x.md"\n', h.home))).toBe("/loop follow ~/x.md");
+    expect(() => leaderLoopPrompt(parseConfig('[leader]\nloop_prompt = "follow ~/x.md"\n', h.home))).toThrow("one /loop line");
+    expect(() => leaderLoopPrompt(parseConfig("[leader]\nloop_prompt = 3\n", h.home))).toThrow("one /loop line");
+  });
+
+  test("the configured prompt is the one the Stop hook names", () => {
+    const l = leader({ extraConfig: '[leader]\nloop_prompt = "/loop follow ~/custom.md"\n' });
+    queuedReady();
+    expect(context(l)).toContain("/loop follow ~/custom.md");
+  });
+});
