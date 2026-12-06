@@ -43,4 +43,4 @@ The daemon never starts the loop itself (out of scope). A daemon-typed `/clear` 
 - the events written (nudged, armed, fired, stopped)
 - the config key, which refuses the fixed-interval `/loop 5m ...` form
 
-Integration tests whose leader is not about the loop end it on purpose. `FakeClaudeLeader.leaveLoopOff()` does that in `away`, `leader-wakes` and `leader-relay`, and a `pre-tool` ScheduleWakeup stop does it in `mid-turn-prompts`. Without that, makeLeaderEnv's live worker run makes each turn's first Stop ask for the loop.
+Integration tests whose leader is not about the loop end it on purpose. `FakeClaudeLeader.leaveLoopOff()` does that in `away`, `leader-wakes` and `leader-relay`, and a `pre-tool` ScheduleWakeup stop does it in `mid-turn-prompts` and the race 3 test in `races`. Without that, makeLeaderEnv's live worker run makes each turn's first Stop ask for the loop.
