@@ -95,7 +95,7 @@ describe("the leader's action items wake it", () => {
       env = await makeLeaderEnv({ extraConfig: `${QUICK}[notify]\nmax_triggered_turns_per_hour = 1\n` });
       const lead = await env.claude();
       await lead.start();
-      await lead.prompt("first");
+      await lead.leaveLoopOff();
       await lead.goInactive();
       const ids: string[] = [];
       for (const mark of ["FLOWRYN-MARK-RW1", "FLOWRYN-MARK-RW2"]) {

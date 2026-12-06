@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { clockLabel, getAway } from "../attention/away.ts";
-import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
-import { appendEvent } from "../db/events.ts";
+import { setMeta, tx, type Db } from "../db/db.ts";
+import { readSessionMeta, saveSessionMeta } from "./session-meta.ts";
 import { getSession, type LeaderSessionRow } from "../lease/lease.ts";
 import { messageText, tailLines } from "../policy/grants.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
@@ -65,22 +65,14 @@ function freshKey(session: string): string {
 
 /** The stored state; a new one, dated from the session's start, when none is stored. */
 export function freshState(db: Db, s: Pick<LeaderSessionRow, "session_id" | "started_at">): FreshState {
-  const raw = getMeta(db, freshKey(s.session_id));
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as FreshState;
-      if (parsed.session === s.session_id && typeof parsed.since === "number") return parsed;
-    } catch {
-      // A malformed row reads as new: the next write replaces it.
-    }
-  }
+  const stored = readSessionMeta<FreshState>(db, freshKey(s.session_id), s.session_id);
+  if (stored && typeof stored.since === "number") return stored;
   return { session: s.session_id, since: s.started_at ?? 0, asked: null, ready: null, cleared: null, restarted: null, loop: null };
 }
 
 /** Store the state with one event of `kind`. Call inside a transaction. */
 function saveFresh(db: Db, state: FreshState, kind: string, payload: Record<string, unknown>, now: number): void {
-  setMeta(db, freshKey(state.session), JSON.stringify(state));
-  appendEvent(db, { source: "daemon", kind, payload: { session: state.session, ...payload }, ts: now });
+  saveSessionMeta(db, freshKey(state.session), state, { source: "daemon", kind, payload }, now);
 }
 
 /** The context a Claude transcript's last main-agent response read, in tokens, or null when none is found. */

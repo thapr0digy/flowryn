@@ -111,6 +111,8 @@ describe("design section 9 races", () => {
       const opened = await env.openSession("claude");
       await hook(env, opened.token, "session-start", { source: "startup" });
       await hook(env, opened.token, "prompt", { prompt: "hi" });
+      // makeLeaderEnv's worker run is in flight: end the loop on purpose, so no Stop here asks for it (src/leader/loop-armed.ts).
+      await hook(env, opened.token, "pre-tool", { tool_name: "ScheduleWakeup", tool_input: { stop: true } });
       await hook(env, opened.token, "stop");
       await hook(env, opened.token, "notify", { notification_type: "idle_prompt" });
       const item = await env.openP0("FLOWRYN-MARK-R3 cannot finish");

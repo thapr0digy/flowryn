@@ -66,7 +66,7 @@ describe("away mode", () => {
       env = await makeLeaderEnv({ extraConfig: QUICK });
       const lead = await env.claude();
       await lead.start();
-      await lead.prompt("first");
+      await lead.leaveLoopOff();
       await lead.goInactive();
       // Inactive, not away: the gate wakes the idle leader, as an action item (not a P0).
       const before = openGate(env, "FLOWRYN-MARK-AW0");
@@ -107,7 +107,7 @@ describe("away mode", () => {
       env = await makeLeaderEnv({ extraConfig: `${QUICK}[away]\nmax_wakes_per_hour = 1\n` });
       const lead = await env.claude();
       await lead.start();
-      await lead.prompt("first");
+      await lead.leaveLoopOff();
       expect((await env.call("away", {}, null)).ok).toBe(true);
       const first = openGate(env, "FLOWRYN-MARK-CAP1");
       await waitFor("the first wake to be presented", 15_000, () => presentedByWaiter(env!, first));

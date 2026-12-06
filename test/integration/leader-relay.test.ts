@@ -107,6 +107,7 @@ describe("the leader's turn end carries items to relay", () => {
       env = await makeLeaderEnv({ extraConfig: CONFIG });
       const lead = await env.claude();
       await lead.start();
+      await lead.leaveLoopOff();
       await lead.promptBusy("busy");
       await env.openP1("FLOWRYN-MARK-RELAYQ keep the old flag?");
       await report(env, "blocked", "FLOWRYN-MARK-RELAYR cannot push");

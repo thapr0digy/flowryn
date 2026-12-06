@@ -1,4 +1,5 @@
-import { getMeta, setMeta, type Db } from "../db/db.ts";
+import { setMeta, type Db } from "../db/db.ts";
+import { readSessionMeta } from "./session-meta.ts";
 import { clockLabel } from "../attention/away.ts";
 import { allLeases, getLease, getSession, UNCONFIRMED_SCOPE } from "../lease/lease.ts";
 
@@ -36,15 +37,8 @@ const HOUR_MS = 3_600_000;
 
 /** The stored state for `session`; a fresh one when the store names another session or nothing. */
 export function rewakeState(db: Db, session: string): RewakeState {
-  const raw = getMeta(db, key(session));
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as RewakeState;
-      if (parsed.session === session) return { ...parsed, typed: Array.isArray(parsed.typed) ? parsed.typed.filter((r) => typeof r?.at === "number") : [] };
-    } catch {
-      // A malformed row reads as empty: the next write replaces it.
-    }
-  }
+  const stored = readSessionMeta<RewakeState>(db, key(session), session);
+  if (stored) return { ...stored, typed: Array.isArray(stored.typed) ? stored.typed.filter((r) => typeof r?.at === "number") : [] };
   return { session, typed: [], reason: null, since: null };
 }
 
