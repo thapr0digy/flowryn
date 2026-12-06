@@ -177,6 +177,26 @@ describe("a red check two PRs share", () => {
     expect(openItems("checks_red").map((i) => i.task_id)).toContain("b2");
   });
 
+  test("a hold the leader lifted is no longer a shared-failure hold: a later green read passes and the PR is not listed held", () => {
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    tx(db, () => releaseRun(db, getRunWithPolicy(db, "r-b2")!, "carry on", "leader", clock));
+    expect(sharedFailureLines(db, ALL)[0]).toEndWith("held: a1");
+    expect(() => observe("b2", [], [])).not.toThrow();
+    expect(getRun(db, "r-b2")!.held_at).toBeNull();
+    expect(eventCount("run.released")).toBe(1);
+  });
+
+  test("a PR's signature from an old head no longer counts once that check is red at a new head without one", () => {
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("a1", [UI], [], head("a1", 2));
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(sharedRows()).toEqual([]);
+    expect(getRun(db, "r-b2")!.held_at).toBeNull();
+    expect(openItems("checks_red").map((i) => i.task_id)).toContain("b2");
+  });
+
   test("a held PR read green again is released with nothing to redo", () => {
     observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
     observe("b2", [UI], [failure(UI, POSTURE_LOG)]);

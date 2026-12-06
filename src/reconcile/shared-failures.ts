@@ -185,7 +185,8 @@ function holdReason(failures: readonly SharedFailureRow[]): string {
 
 /** Whether the run is held by the daemon (never the leader's own hold) for shared failures still open on it. */
 export function heldBySharedFailure(db: Db, runId: string): boolean {
-  return heldBy(db, runId) === SHARED_HOLD_BY && holdsOf(db, runId).length > 0;
+  const run = db.query("SELECT held_at FROM runs WHERE id = ?1").get(runId) as { held_at: number | null } | null;
+  return run?.held_at != null && heldBy(db, runId) === SHARED_HOLD_BY && holdsOf(db, runId).length > 0;
 }
 
 /** Re-word a run's shared-failure hold to what it now waits for. */
@@ -200,8 +201,13 @@ function rewordSharedHold(db: Db, runId: string, now: number): void {
  * this PR's diff touches, is never shared for it. Call inside a transaction.
  */
 export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head: string, red: readonly string[], failures: readonly RedCheckFailure[], now: number): Map<string, SharedFailureRow> {
-  const { changes } = db.query(`DELETE FROM check_failures WHERE source = ?1 AND check_name NOT IN (${red.map((_, i) => `?${i + 2}`).join(", ") || "''"})`).run(prUrl, ...red);
   const ofRed = failures.filter((f) => red.includes(f.check));
+  const signed = ofRed.map((f) => f.check);
+  const { changes } = db
+    .query(
+      `DELETE FROM check_failures WHERE source = ?1 AND (check_name NOT IN (SELECT value FROM json_each(?2)) OR (head_sha != ?3 AND check_name NOT IN (SELECT value FROM json_each(?4))))`,
+    )
+    .run(prUrl, JSON.stringify(red), head, JSON.stringify(signed));
   const changed = ofRed.filter((f) => upsertFailure(db, prUrl, run.project_id, run.id, head, f, now));
   if (changes > 0 || changed.length > 0) {
     const recorded = ofRed.map((f) => ({ check: f.check, key: f.key, touched: f.touched }));
@@ -267,7 +273,6 @@ function liftedByOthers(db: Db, runId: string, head: string): boolean {
 /** A held PR read green again (a re-run): its shared-failure hold lifts with nothing to redo. Call inside a transaction. */
 export function releaseOnGreen(db: Db, run: RunWithPolicy, now: number): void {
   if (!heldBySharedFailure(db, run.id)) return;
-  db.query("UPDATE shared_failure_holds SET released_at = ?2 WHERE run_id = ?1 AND released_at IS NULL").run(run.id, now);
   releaseRun(db, run, "the PR's checks read green again; carry on", SHARED_HOLD_BY, now, { steer: false });
   resolveRunItems(db, run.id, ["checks_held"], "checks green", now);
 }

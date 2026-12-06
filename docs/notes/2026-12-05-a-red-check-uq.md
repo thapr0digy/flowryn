@@ -19,7 +19,7 @@ The log is untrusted: only its last 512 KiB is kept (a log over 32 MiB is not re
 
 ## Shared detection
 
-`src/reconcile/shared-failures.ts`, table `check_failures` (one row per PR or `main` and check) and `shared_failures` (migration 80). A signature is shared when it is also on main's latest red read, or on two open PRs whose diffs do not touch a path its lines name (`pulls/{n}/files`, read only when a line names a path; an unreadable list counts as touched). It is recorded once while open, as `sf<N>`, with its first sighting, and opens one `shared_failure` item (P1): file one fix ship and link it with
+`src/reconcile/shared-failures.ts`, table `check_failures` (one row per PR or `main` and check) and `shared_failures` (migration 80). A signature is shared when it is also on main's latest red read, or on two open PRs whose diffs do not touch a path its lines name (`pulls/{n}/files`, read only when a line names a path; an unreadable list counts as touched). A PR's row is dropped when its check reads green, or reads red at a new head with no signature, so an old head's failure never counts. It is recorded once while open, as `sf<N>`, with its first sighting, and opens one `shared_failure` item (P1): file one fix ship and link it with
 
 ```sh
 flowryn shared-failure link sf3 <task>
@@ -29,7 +29,7 @@ Linking closes the item; it never opens again for that failure. A red main also 
 
 ## Hold instead of send-back
 
-A delivered PR whose every red check is a shared failure is held by the daemon (`held_by` daemon in its `run.held` event, reason `resume when: task:<fix>` once a fix is linked) with one `checks_held` info item per head, and no `checks_red` item. A worker still in its slot is steered to stop; a retired one is not woken. A PR with a red check of its own as well opens `checks_red` as before, naming which of its checks are main's. A leader's own hold is never touched, and a hold the leader released is not put back at that head. Holding never merges anything; auto-merge already refuses red checks.
+A delivered PR whose every red check is a shared failure is held by the daemon (`held_by` daemon in its `run.held` event, reason `resume when: task:<fix>` once a fix is linked) with one `checks_held` info item per head, and no `checks_red` item. A worker still in its slot is steered to stop; a retired one is not woken. A PR with a red check of its own as well opens `checks_red` as before, naming which of its checks are main's. A leader's own hold is never touched, and a hold the leader released (`flowryn release`) is not put back at that head and no longer counts as held for the failure. Holding never merges anything; auto-merge already refuses red checks.
 
 ## Release
 
