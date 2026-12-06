@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import { parseConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
 import { MIGRATIONS } from "../../src/db/schema.ts";
 import { carriedValidations, restartGuards } from "../../src/daemon/restart.ts";
 import { summarize, type Annotation, type Check, type Forge, type PullRequest } from "../../src/forge/types.ts";
@@ -15,7 +16,7 @@ import { checkGate, NOT_STARTED_ANNOTATION, notStartedChecks, type ChoiceResult,
 import { verifyConfig, type VerifyItem } from "../../src/verify/config.ts";
 import { normalizeStep, verifyPolicyId } from "../../src/verify/policy.ts";
 import { insertRequest, markStarted, requeuedFrom } from "../../src/verify/queue.ts";
-import { absolutePath, attachableVerification, endUnownedVerifications, initialSteps, keepBinary, logName, OUTCOME_RETRY_MS, OUTCOME_UNRECORDED, pruneDirs, recoverVerifications, runVerification, slotPath, staleVerification, stepEnv, stopVerifications, type VerifyDeps, type VerifyPlan } from "../../src/verify/runner.ts";
+import { absolutePath, attachableVerification, initialSteps, keepBinary, logName, OUTCOME_RETRY_MS, OUTCOME_UNRECORDED, pruneDirs, reapVerifications, recoverVerifications, runVerification, slotPath, staleVerification, stepEnv, stopVerifications, type VerifyDeps, type VerifyPlan } from "../../src/verify/runner.ts";
 import { freeSlot } from "../../src/verify/start.ts";
 import { finishedAtHead, finishedAtHeadUnderOther, finishVerification, getVerification, insertVerification, recordSlotState, type Verification } from "../../src/verify/store.ts";
 import { countsLine, parseBunSummary } from "../../src/verify/summary.ts";
@@ -240,6 +241,35 @@ function leftRunning(f: Fixture, proc: ProcIdentity | null): Verification {
 }
 
 const LEFT = "left-by-the-step.txt";
+
+/**
+ * A task and one run of it: open (`running`), or ended at `endedAt` (a landed run, as landing leaves it: no ended_at,
+ * updated then). A landed or cleaned run has its run.landed event at `landedAt`, by default `endedAt`. Returns the run's id.
+ */
+function seedTaskRun(db: Db, taskId: string, state: "running" | "landed" | "cleaned" | "failed" | "cancelled", startedAt: number, endedAt: number | null = null, landedAt = endedAt): string {
+  const runId = `r-${taskId}-${startedAt}`;
+  tx(db, () => {
+    db.query("INSERT OR IGNORE INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', 'ship', 'direct-PR', 0, 'fix', ?2)").run(taskId, startedAt);
+    db.query(
+      `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, ended_at, updated_at)
+       VALUES (?1, ?2, 'claude', '1', ?3, ?4, 'fix', 'ship', '/tmp/wt', 'flowryn/t', 'abc', 'h', ?5, ?6, ?7)`,
+    ).run(runId, taskId, state, state === "running" ? "busy" : "dead", startedAt, state === "landed" ? null : endedAt, endedAt ?? startedAt);
+    if ((state === "landed" || state === "cleaned") && landedAt !== null) appendEvent(db, { source: "daemon", kind: "run.landed", runId, taskId, payload: {}, ts: landedAt });
+  });
+  return runId;
+}
+
+/** A request of PR `number` started as a running row with its slot, as admitRequest leaves them. */
+function admitted(f: Fixture, taskId: string | null, number: number, startedAt: number, steps = ["true"]): Verification {
+  const policy = verifyPolicyId({ steps, binary: null });
+  return tx(f.db, () => {
+    const request = insertRequest(f.db, { project_id: "web", pr_url: `https://github.com/acme/web/pull/${number}`, task_id: taskId, head_sha: f.head, policy_id: policy, pr_number: number, head_ref: "flowryn/t", worktree: null, source: "cli", path: null, now: startedAt });
+    const row = insertVerification(f.db, { project_id: "web", pr_url: request.pr_url, task_id: taskId, head_sha: f.head, steps: initialSteps(steps), policy_id: policy, dir: (id) => join(f.root, id), worktree: (id) => join(f.root, id, "wt"), project_path: f.repo, source: "cli", now: startedAt });
+    grantJobLease(f.db, { kind: "verify", id: row.id, taskId }, "validation", { validation: 5 }, startedAt);
+    markStarted(f.db, request, row.id, startedAt);
+    return row;
+  });
+}
 
 describe("a verification job", () => {
   test(
@@ -502,14 +532,7 @@ describe("a verification job", () => {
     const f = fixture();
     // A daemon whose startup recovery has not run (or threw): its own job's held outcome is stale all the same.
     stopVerifications();
-    const policy = verifyPolicyId({ steps: ["true"], binary: null });
-    const v = tx(f.db, () => {
-      const request = insertRequest(f.db, { project_id: "web", pr_url: "https://github.com/acme/web/pull/1", task_id: null, head_sha: f.head, policy_id: policy, pr_number: 1, head_ref: "flowryn/t", worktree: null, source: "cli", path: null, now: Date.now() });
-      const row = insertVerification(f.db, { project_id: "web", pr_url: request.pr_url, task_id: null, head_sha: f.head, steps: initialSteps(["true"]), policy_id: policy, dir: (id) => join(f.root, id), worktree: (id) => join(f.root, id, "wt"), project_path: f.repo, source: "cli", now: Date.now() });
-      grantJobLease(f.db, { kind: "verify", id: row.id, taskId: null }, "validation", { validation: 5 }, Date.now());
-      markStarted(f.db, request, row.id, Date.now());
-      return row;
-    });
+    const v = admitted(f, null, 1, Date.now());
     // The disk filled: every write that ends a verification fails as SQLite reports it.
     f.db.exec("CREATE TRIGGER disk_full BEFORE UPDATE OF state ON verifications WHEN NEW.state <> 'running' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
     const waits: number[] = [];
@@ -518,19 +541,19 @@ describe("a verification job", () => {
     expect(waits).toEqual(OUTCOME_RETRY_MS);
     expect(getVerification(f.db, v.id)!.state).toBe("running");
     expect(liveJobLeases(f.db)).toEqual([]);
-    expect(staleVerification(getVerification(f.db, v.id)!, Date.now())).toBe(`${OUTCOME_UNRECORDED} (database or disk is full); it ended passed`);
+    expect(staleVerification(f.db, getVerification(f.db, v.id)!, Date.now())).toBe(`${OUTCOME_UNRECORDED} (database or disk is full); it ended passed`);
     expect(restartGuards(f.db, { mergesInFlight: [], cleanups: [], launching: [], challenges: [] }, Date.now())).toEqual([]);
     expect(carriedValidations(f.db, Date.now()).map((g) => g.detail)).toEqual([`flowryn verify ${v.id} of ${v.pr_url} is stale: ${OUTCOME_UNRECORDED} (database or disk is full); it ended passed`]);
     // A pass while the disk is still full records nothing and keeps it stale.
-    expect(endUnownedVerifications(f.deps)).toBe(0);
+    expect(reapVerifications(f.deps)).toBe(0);
     f.db.exec("DROP TRIGGER disk_full");
-    expect(endUnownedVerifications(f.deps)).toBe(1);
+    expect(reapVerifications(f.deps)).toBe(1);
     const after = getVerification(f.db, v.id)!;
     expect(after).toMatchObject({ state: "error", detail: `${OUTCOME_UNRECORDED} (database or disk is full); it ended passed` });
     expect(after.steps.map((s) => s.state)).toEqual(["passed"]);
     expect(requeuedFrom(f.db, v.id)).toMatchObject({ state: "queued", source: "recovered" });
     expect(events(f.db, "pr.verified").map((e) => e.state)).toEqual(["error"]);
-    expect(endUnownedVerifications(f.deps)).toBe(0);
+    expect(reapVerifications(f.deps)).toBe(0);
   });
 
   test("an outcome write that fails once is recorded on its first retry", async () => {
@@ -567,6 +590,75 @@ describe("a verification job", () => {
     expect(restartGuards(f.db, guards, now).map((g) => g.kind)).toEqual(["verifying"]);
   });
 
+  test("assumption: a row whose task ended (cleaned or landed) while it ran (v2128: no step ever started) is ended at the next pass, its slot freed, not requeued; rows of an open task or one that ended before they started stay", async () => {
+    const f = fixture();
+    await recoverVerifications(f.deps);
+    const now = Date.now();
+    const startedAt = now - 5 * 60_000;
+    const goneRun = seedTaskRun(f.db, "gone-a1", "cleaned", startedAt - 60_000, now - 60_000);
+    seedTaskRun(f.db, "live-b2", "running", startedAt - 60_000);
+    seedTaskRun(f.db, "old-c3", "cancelled", startedAt - 120_000, startedAt - 60_000);
+    const landedRun = seedTaskRun(f.db, "landed-f6", "landed", startedAt - 60_000, now - 30_000);
+    // Landed before its re-verify started, cleaned after: the cleanup's write is not when its work ended.
+    seedTaskRun(f.db, "reverify-g7", "cleaned", startedAt - 120_000, now - 30_000, startedAt - 60_000);
+    const gone = admitted(f, "gone-a1", 1, startedAt);
+    const live = admitted(f, "live-b2", 2, startedAt);
+    const old = admitted(f, "old-c3", 3, startedAt);
+    const landed = admitted(f, "landed-f6", 6, startedAt);
+    const reverify = admitted(f, "reverify-g7", 7, startedAt);
+    const why = `no runner owns it and its task gone-a1 ended while it ran (run ${goneRun} is cleaned)`;
+    const guards = { mergesInFlight: [], cleanups: [], launching: [], challenges: [] };
+    // Quiet for 5 min only, well inside its 30 min deadline: the ended task alone makes it stale.
+    expect(restartGuards(f.db, guards, now).map((g) => g.task)).toEqual(["live-b2", "old-c3", "reverify-g7"]);
+    expect(carriedValidations(f.db, now).map((g) => g.detail)).toEqual([
+      `flowryn verify ${gone.id} of ${gone.pr_url} is stale: ${why}`,
+      `flowryn verify ${landed.id} of ${landed.pr_url} is stale: no runner owns it and its task landed-f6 ended while it ran (run ${landedRun} is landed)`,
+    ]);
+    expect(reapVerifications(f.deps)).toBe(2);
+    const after = getVerification(f.db, gone.id)!;
+    expect(after).toMatchObject({ state: "error", detail: why });
+    expect(after.steps.map((s) => s.state)).toEqual(["waiting"]);
+    expect(getVerification(f.db, landed.id)!.state).toBe("error");
+    expect(liveJobLeases(f.db).map((l) => l.job_id).toSorted()).toEqual([live.id, old.id, reverify.id].toSorted());
+    expect(requeuedFrom(f.db, gone.id)).toBeNull();
+    expect(requeuedFrom(f.db, landed.id)).toBeNull();
+    expect(events(f.db, "verify.not_requeued").map((e) => e.reason)).toEqual([`its task gone-a1 ended while it ran (run ${goneRun} is cleaned)`, `its task landed-f6 ended while it ran (run ${landedRun} is landed)`]);
+    expect(events(f.db, "pr.verified").map((e) => e.state)).toEqual(["error", "error"]);
+    expect(reapVerifications(f.deps)).toBe(0);
+  });
+
+  test("startup recovery ends a row the last daemon left whose task ended since, without requeueing it", async () => {
+    const f = fixture();
+    stopVerifications();
+    const startedAt = Date.now() - 60_000;
+    const runId = seedTaskRun(f.db, "gone-e5", "cleaned", startedAt - 60_000, Date.now());
+    const v = admitted(f, "gone-e5", 5, startedAt);
+    expect(await recoverVerifications(f.deps)).toBe(1);
+    expect(getVerification(f.db, v.id)).toMatchObject({ state: "error", detail: "the daemon stopped mid-run" });
+    expect(liveJobLeases(f.db)).toEqual([]);
+    expect(requeuedFrom(f.db, v.id)).toBeNull();
+    expect(events(f.db, "verify.not_requeued").map((e) => e.reason)).toEqual([`its task gone-e5 ended while it ran (run ${runId} is cleaned)`]);
+  });
+
+  test("a running job whose task ends is halted at the next pass: its step killed, an error with the reason, its slot freed, not requeued", async () => {
+    const f = fixture();
+    await recoverVerifications(f.deps);
+    const runId = seedTaskRun(f.db, "halt-d4", "running", Date.now() - 1_000);
+    const v = admitted(f, "halt-d4", 4, Date.now(), ["sleep 30"]);
+    const job = runVerification(f.deps, v, { prNumber: 4, headRef: "flowryn/t", binary: null, timeoutMs: 60_000, path: null });
+    await waitFor(async () => getVerification(f.db, v.id)!.steps[0]!.state === "running");
+    expect(reapVerifications(f.deps)).toBe(0);
+    tx(f.db, () => f.db.query("UPDATE runs SET state = 'cleaned', liveness = 'dead', ended_at = ?2, updated_at = ?2 WHERE id = ?1").run(runId, Date.now()));
+    const halted = Date.now();
+    expect(reapVerifications(f.deps)).toBe(1);
+    await job;
+    expect(Date.now() - halted).toBeLessThan(10_000);
+    expect(getVerification(f.db, v.id)).toMatchObject({ state: "error", detail: `its task halt-d4 ended while it ran (run ${runId} is cleaned)` });
+    expect(liveJobLeases(f.db)).toEqual([]);
+    expect(requeuedFrom(f.db, v.id)).toBeNull();
+    expect(reapVerifications(f.deps)).toBe(0);
+  });
+
   test("before startup recovery no row is stale: a queue pass leaves the last daemon's quiet row and its slot to recovery, which ends its step", async () => {
     const f = fixture();
     stopVerifications();
@@ -574,8 +666,8 @@ describe("a verification job", () => {
     const v = leftRunning(f, proc);
     const later = Date.now() + 65 * 60_000;
     f.deps.now = () => later;
-    expect(staleVerification(getVerification(f.db, v.id)!, later)).toBeNull();
-    expect(endUnownedVerifications(f.deps)).toBe(0);
+    expect(staleVerification(f.db, getVerification(f.db, v.id)!, later)).toBeNull();
+    expect(reapVerifications(f.deps)).toBe(0);
     expect(tx(f.db, () => attachableVerification(f.db, v.pr_url, f.head, v.policy_id!, later))?.id).toBe(v.id);
     expect(liveJobLeases(f.db).map((l) => l.job_id)).toEqual([v.id]);
     const ended: number[] = [];

@@ -33,7 +33,7 @@ Everything here is plain code: a queue table, a per-delivery state machine, the 
 
 - **Validations are carried across a restart, not waited on.** The `validation` guard leaves `restartGuards`, and the guard reply lists them as "carried: validation t1 (...)". This removes the only cause of every `restart_dropped` so far.
 - **Verifies are drained.** A parked restart (automatic or `--when-idle`) still waits on the `verifying` guard, and the scheduler starts no queued verify while it is parked, for at most `RESTART_HOLDS_VERIFIES_MS` (10 min since docs/notes/2026-11-07-faster-landing-test-q7.md), so a restart stuck on another guard cannot hold verifies back forever.
-- **An interrupted verify is resumed.** Startup recovery still records the interrupted row as `error` (`the daemon stopped mid-run`), then queues the same PR, head and policy at the front (`source = recovered`), once per verification. A rerun interrupted again is not requeued: it records a `verify.not_requeued` event (no item in phase 1).
+- **An interrupted verify is resumed.** Startup recovery still records the interrupted row as `error` (`the daemon stopped mid-run`), then queues the same PR, head and policy at the front (`source = recovered`), once per verification. A rerun interrupted again, or one whose task ended while it ran (2026-12-06-a-verify-whose-qa.md), is not requeued: it records a `verify.not_requeued` event (no item in phase 1).
 
 ## Phase 2: yolo auto-merge (built)
 
