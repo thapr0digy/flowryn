@@ -3,7 +3,7 @@ import { appendEvent } from "../db/events.ts";
 import { recordPlan, type PlanPhase } from "../lifecycle/plans.ts";
 import { isDropped } from "../lifecycle/drop.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
-import { TERMINAL_STATES, type RunState } from "../lifecycle/runs.ts";
+import { TASK_ENDED } from "../lifecycle/runs.ts";
 import { CHECKS_HEADING, CORRECT_SKILL_NAME, STALE_HEADING } from "../skills/correct.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
@@ -252,9 +252,6 @@ export function wordsOverlap(a: ReadonlySet<string>, b: ReadonlySet<string>): bo
   const shared = [...a].filter((w) => b.has(w)).length;
   return shared >= CLASS_SHARED_MIN && shared >= CLASS_SHARE_MIN * Math.min(a.size, b.size);
 }
-
-/** A task's work has ended once its run has landed (a scout's report delivered, a ship merged) or stopped. */
-export const TASK_ENDED: readonly RunState[] = ["landed", ...TERMINAL_STATES];
 
 /** The latest scout of a project, filed by `filer`, that has not ended, or null. */
 export function openScout(db: Db, project: string, filer: string = CORRECTIONS_FILER): string | null {

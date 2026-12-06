@@ -6,9 +6,9 @@ import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { signatureLabel, type FailureSignature } from "../forge/failure-signature.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
-import { holdRun, releaseRun, withResumeNote } from "../lifecycle/hold.ts";
+import { heldBy, holdRun, releaseRun, rewordHold, storedHoldReason, withResumeNote } from "../lifecycle/hold.ts";
 import { hasLanded, takenIds } from "../lifecycle/plans.ts";
-import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { getRunWithPolicy, isTerminal, TASK_ENDED, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import type { ScopeLens } from "../leader/scope.ts";
 import { holdsLease } from "../sched/pools.ts";
@@ -40,7 +40,7 @@ const HELD_EVENT = "pr.checks_shared";
 const FAILURES_EVENT = "pr.check_failures";
 const RELEASED_EVENT = "run.shared_released";
 const MAIN = "main";
-const OPEN_RUN = "r.state NOT IN ('landed','cleaned','failed','cancelled')";
+const OPEN_RUN = `r.state NOT IN (${TASK_ENDED.map((s) => `'${s}'`).join(",")})`;
 /** Fleet and briefing lines show at most this many shared failures. */
 const MAX_LINES = 5;
 
@@ -183,15 +183,15 @@ function holdReason(failures: readonly SharedFailureRow[]): string {
   return withResumeNote(why, until);
 }
 
-/** Whether the run's newest hold is the daemon's (the leader's own hold is never touched). */
-function heldByDaemon(db: Db, runId: string): boolean {
-  const row = db.query("SELECT json_extract(payload, '$.by') AS by FROM events WHERE run_id = ?1 AND kind = 'run.held' ORDER BY seq DESC LIMIT 1").get(runId) as { by: string | null } | null;
-  return row?.by === SHARED_HOLD_BY;
+/** Whether the run is held by the daemon (never the leader's own hold) for shared failures still open on it. */
+export function heldBySharedFailure(db: Db, runId: string): boolean {
+  return heldBy(db, runId) === SHARED_HOLD_BY && holdsOf(db, runId).length > 0;
 }
 
-/** Whether the run is held by the daemon for shared failures still open on it. */
-export function heldBySharedFailure(db: Db, runId: string): boolean {
-  return heldByDaemon(db, runId) && holdsOf(db, runId).length > 0;
+/** Re-word a run's shared-failure hold to what it now waits for. */
+function rewordSharedHold(db: Db, runId: string, now: number): void {
+  const run = getRunWithPolicy(db, runId);
+  if (run) rewordHold(db, run, holdReason(holdsOf(db, runId)), now);
 }
 
 /**
@@ -235,12 +235,12 @@ export function holdForShared(db: Db, run: RunWithPolicy, prUrl: string, head: s
   const reason = holdReason(holdsOf(db, run.id));
   const open = findOpenRunItem(db, "checks_held", run.id);
   const newHead = !open?.line.includes(head.slice(0, 8));
-  if (fresh.held_at !== null && added.length === 0 && fresh.held_reason === reason && !newHead) return true;
+  if (fresh.held_at !== null && added.length === 0 && fresh.held_reason === storedHoldReason(reason) && !newHead) return true;
   const event = appendEvent(db, { source: "github", kind: HELD_EVENT, runId: run.id, taskId: run.task_id, payload: { pr: prUrl, head, failures: failures.map((f) => f.id), added: added.map((f) => f.id) }, ts: now });
   if (fresh.held_at === null) {
     const live = fresh.liveness !== "dead" && holdsLease(db, run.id, WORKER_POOL);
     holdRun(db, fresh, reason, SHARED_HOLD_BY, now, { steer: live });
-  } else if (fresh.held_reason !== reason) db.query("UPDATE runs SET held_reason = ?2, updated_at = ?3 WHERE id = ?1").run(run.id, reason, now);
+  } else rewordHold(db, fresh, reason, now);
   resolveRunItems(db, run.id, ["checks_red"], "held for a shared failure", now);
   if (!newHead) return true;
   if (open) resolveItem(db, open.id, "new head", now);
@@ -295,10 +295,9 @@ function fixShared(db: Db, failure: SharedFailureRow, fixedBy: string, now: numb
   const released: string[] = [];
   for (const { run_id } of held) {
     const run = getRunWithPolicy(db, run_id);
-    if (!run || isTerminal(run.state) || run.held_at === null || !heldByDaemon(db, run.id)) continue;
-    const still = holdsOf(db, run.id);
-    if (still.length > 0) {
-      db.query("UPDATE runs SET held_reason = ?2, updated_at = ?3 WHERE id = ?1").run(run.id, holdReason(still), now);
+    if (!run || isTerminal(run.state) || run.held_at === null || heldBy(db, run.id) !== SHARED_HOLD_BY) continue;
+    if (holdsOf(db, run.id).length > 0) {
+      rewordSharedHold(db, run.id, now);
       continue;
     }
     const checks = (db.query("SELECT check_name FROM check_failures WHERE run_id = ?1 ORDER BY check_name").all(run.id) as { check_name: string }[]).map((c) => c.check_name).join(", ") || failure.check_name;
@@ -360,7 +359,7 @@ export function linkFix(db: Db, failureId: number, task: string, by: string, now
   for (const item of fixItems(db, failureId)) resolveItem(db, item, LINKED_EVENT, now);
   const held = db.query("SELECT run_id FROM shared_failure_holds WHERE failure_id = ?1 AND released_at IS NULL").all(failureId) as { run_id: string }[];
   for (const { run_id } of held) {
-    if (heldBySharedFailure(db, run_id)) db.query("UPDATE runs SET held_reason = ?2, updated_at = ?3 WHERE id = ?1").run(run_id, holdReason(holdsOf(db, run_id)), now);
+    if (heldBySharedFailure(db, run_id)) rewordSharedHold(db, run_id, now);
   }
   return getShared(db, failureId)!;
 }

@@ -7,7 +7,8 @@ import { readSnapshot } from "../journal/snapshot.ts";
 import { recordPlan, type PlanPhase } from "../lifecycle/plans.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
-import { contentWords, CORRECTIONS_PASS_KIND, openScout, sectionEntries, TASK_ENDED, wordsOverlap, type FiledChecks } from "./corrections.ts";
+import { contentWords, CORRECTIONS_PASS_KIND, openScout, sectionEntries, wordsOverlap, type FiledChecks } from "./corrections.ts";
+import { TASK_ENDED } from "../lifecycle/runs.ts";
 
 /**
  * The weekly maintainability scout (docs/notes/2026-12-01-a-weekly-maintainability-45.md). It rides
