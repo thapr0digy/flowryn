@@ -11,7 +11,6 @@ import {
   MAX_LOG_BYTES,
   MAX_LOG_TAIL_BYTES,
   MAX_PR_COMMITS,
-  MAX_PR_FILES,
   type Forge,
   type IssueComment,
   type MergeResult,
@@ -56,6 +55,8 @@ interface Cached {
 const MAX_CACHE = 500;
 const MAX_PAGES = 5;
 const PER_PAGE = 100;
+/** The most items list() reads. */
+const MAX_LISTED = MAX_PAGES * PER_PAGE;
 const GH_TOKEN_TIMEOUT_MS = 5_000;
 /** A failed `gh auth token` is asked again after this long, never sooner. */
 export const GH_TOKEN_RETRY_MS = 5 * 60_000;
@@ -187,24 +188,25 @@ export class GitHubForge implements Forge {
     return headers;
   }
 
-  private async request(method: string, path: string, body?: unknown, url = `${this.opts.apiUrl}${path}`, fresh = false): Promise<{ status: number; body: unknown; headers: Headers }> {
-    const cached = method === "GET" && !fresh ? this.cache.get(url) : undefined;
-    const headers = await this.headers(cached ? { "If-None-Match": cached.etag } : body === undefined ? {} : { "Content-Type": "application/json" });
+  /** One fetch, accounted for: the request count, the spend tally and its rate-limit remaining; a failed fetch is `unreachable`. */
+  private async send(url: string, init: RequestInit, what: string): Promise<{ response: Response; tally: ReturnType<SpendLog["sent"]> }> {
     this.stats.requests++;
     const tally = this.spend.sent(forgeCaller());
     let response: Response;
     try {
-      response = await this.fetcher(url, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000),
-      });
+      response = await this.fetcher(url, init);
     } catch (error) {
-      throw new ForgeError("unreachable", `${method} ${path}: ${(error as Error).message}`);
+      throw new ForgeError("unreachable", `${what}: ${(error as Error).message}`);
     }
     const remaining = Number(response.headers.get("x-ratelimit-remaining") ?? "");
     if (response.headers.has("x-ratelimit-remaining") && Number.isFinite(remaining)) tally.remaining = remaining;
+    return { response, tally };
+  }
+
+  private async request(method: string, path: string, body?: unknown, url = `${this.opts.apiUrl}${path}`, fresh = false): Promise<{ status: number; body: unknown; headers: Headers }> {
+    const cached = method === "GET" && !fresh ? this.cache.get(url) : undefined;
+    const headers = await this.headers(cached ? { "If-None-Match": cached.etag } : body === undefined ? {} : { "Content-Type": "application/json" });
+    const { response, tally } = await this.send(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000) }, `${method} ${path}`);
     // The deadline covers the body too: a stalled body is a failed request, never a raw AbortError.
     let text: string;
     try {
@@ -403,7 +405,8 @@ export class GitHubForge implements Forge {
 
   async pullFiles(ref: PrRef): Promise<string[]> {
     const items = await this.list(`/repos/${enc(ref.owner)}/${enc(ref.repo)}/pulls/${ref.number}/files`, "a pull request's file list");
-    if (items.length >= MAX_PR_FILES) throw new ForgeError("refused", `${ref.owner}/${ref.repo}#${ref.number} changes ${MAX_PR_FILES} or more files, more than are read`);
+    // A list as long as list() reads at most may have been cut off: never pass a partial list.
+    if (items.length >= MAX_LISTED) throw new ForgeError("refused", `${ref.owner}/${ref.repo}#${ref.number} changes ${MAX_LISTED} or more files, more than are read`);
     return items.map((item) => str(item.filename)).filter((f) => f.length > 0);
   }
 
@@ -414,15 +417,7 @@ export class GitHubForge implements Forge {
   async jobLogTail(repo: RepoRef, jobId: number): Promise<string | null> {
     const path = `/repos/${enc(repo.owner)}/${enc(repo.repo)}/actions/jobs/${jobId}/logs`;
     const signal = AbortSignal.timeout(this.opts.timeoutMs ?? 15_000);
-    const fetchOnce = async (url: string, headers: Record<string, string>): Promise<Response> => {
-      this.stats.requests++;
-      this.spend.sent(forgeCaller());
-      try {
-        return await this.fetcher(url, { method: "GET", headers, redirect: "manual", signal });
-      } catch (error) {
-        throw new ForgeError("unreachable", `GET ${path}: ${(error as Error).message}`);
-      }
-    };
+    const fetchOnce = async (url: string, headers: Record<string, string>): Promise<Response> => (await this.send(url, { method: "GET", headers, redirect: "manual", signal }, `GET ${path}`)).response;
     let response = await fetchOnce(`${this.opts.apiUrl}${path}`, await this.headers());
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();

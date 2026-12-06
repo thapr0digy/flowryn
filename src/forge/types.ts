@@ -188,7 +188,7 @@ export interface Forge {
    * signature (src/forge/failure-signature.ts); null when GitHub no longer keeps it or it is longer than is read.
    */
   jobLogTail(repo: RepoRef, jobId: number): Promise<string | null>;
-  /** The paths a PR changes; a PR with more than GitHub lists in MAX_PR_FILES throws a `refused` error, never a partial list. */
+  /** The paths a PR changes; a PR with more files than the forge reads throws a `refused` error, never a partial list. */
   pullFiles(ref: PrRef): Promise<string[]>;
 }
 
@@ -196,8 +196,6 @@ export interface Forge {
 export const MAX_LOG_TAIL_BYTES = 512 * 1024;
 /** A job log longer than this is not read at all. */
 export const MAX_LOG_BYTES = 32 * 1024 * 1024;
-/** The most files of a PR read (five pages of 100). */
-export const MAX_PR_FILES = 500;
 
 /** Summarise checks: red if any is red, else pending if any is pending, else green, or none. */
 export function summarize(checks: Check[]): ChecksSummary {
