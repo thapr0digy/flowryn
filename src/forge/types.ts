@@ -183,7 +183,21 @@ export interface Forge {
   feedback(ref: PrRef): Promise<PrFeedback>;
   /** A PR's inline review threads and whether each is resolved: only GitHub's GraphQL API says. */
   reviewThreads(ref: PrRef): Promise<ReviewThread[]>;
+  /**
+   * The tail of an Actions job's log (a check run's id is its job's), at most MAX_LOG_TAIL_BYTES, for its failure
+   * signature (src/forge/failure-signature.ts); null when GitHub no longer keeps it or it is longer than is read.
+   */
+  jobLogTail(repo: RepoRef, jobId: number): Promise<string | null>;
+  /** The paths a PR changes; a PR with more than GitHub lists in MAX_PR_FILES throws a `refused` error, never a partial list. */
+  pullFiles(ref: PrRef): Promise<string[]>;
 }
+
+/** The most of a job log's tail kept: the failing lines a test runner prints come last. */
+export const MAX_LOG_TAIL_BYTES = 512 * 1024;
+/** A job log longer than this is not read at all. */
+export const MAX_LOG_BYTES = 32 * 1024 * 1024;
+/** The most files of a PR read (five pages of 100). */
+export const MAX_PR_FILES = 500;
 
 /** Summarise checks: red if any is red, else pending if any is pending, else green, or none. */
 export function summarize(checks: Check[]): ChecksSummary {

@@ -1,0 +1,299 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { composeBriefing } from "../../src/attention/briefing.ts";
+import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
+import { failureSignature } from "../../src/forge/failure-signature.ts";
+import { GitHubForge } from "../../src/forge/github.ts";
+import type { ChecksSummary, PullRequest } from "../../src/forge/types.ts";
+import { recordDelivery } from "../../src/lifecycle/delivery.ts";
+import { releaseRun } from "../../src/lifecycle/hold.ts";
+import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { applyPrObservation } from "../../src/reconcile/delivery.ts";
+import { linkFix, settleSharedFailures, sharedFailureLines, type RedCheckFailure } from "../../src/reconcile/shared-failures.ts";
+import { DeliveryWatcher } from "../../src/watch/delivery.ts";
+import { recordMainCi } from "../../src/watch/main-ci.ts";
+import { FakeGitHub } from "../helpers/fake-github.ts";
+
+/**
+ * A red check that is main's, not the PR's (docs/notes/2026-12-05-a-red-check-uq.md): two PRs red on the same
+ * ui-check line neither touches make one shared failure and one fix item, and both are held instead of sent back;
+ * when the fix lands both are sent back to merge origin/main. A PR with a red check of its own is sent back as before.
+ */
+
+const UI = "ui browser 1/8";
+const POSTURE_LOG = "ui-check: 1 failure(s) over 40 screens:\n  /posture L13: heading overflows at 1440 (took 412ms)\n";
+const OWN_LOG = "(fail) web/src/login.test.ts > signs in [3.10ms]\n";
+const ALL = { project: () => true, task: () => true };
+
+let dir: string;
+let db: Db;
+let clock: number;
+
+function failure(check: string, log: string, touched = false): RedCheckFailure {
+  return { ...failureSignature(check, log)!, touched };
+}
+
+function head(task: string, n = 1): string {
+  return `${task}${String(n)}`.padEnd(40, "a").replace(/[^0-9a-f]/g, "b");
+}
+
+/** One poll of a delivered PR: red on `red`, with the signatures its logs gave. */
+function observe(task: string, red: string[], failures: RedCheckFailure[], sha = head(task)): void {
+  const run = getRunWithPolicy(db, `r-${task}`)!;
+  const url = `https://github.com/acme/web/pull/${task}`;
+  const pr: PullRequest = { number: 1, url, title: `work ${task}`, state: "open", draft: false, headSha: sha, headRef: task, headRepo: "acme/web", baseRef: "main", mergeSha: null, mergedAt: null, mergeable: true };
+  const checks: ChecksSummary = { state: red.length > 0 ? "red" : "green", checks: [...red.map((name) => ({ name, state: "red" as const, detail: "failure" })), { name: "lint", state: "green", detail: "success" }] };
+  tx(db, () => applyPrObservation(db, run, { kind: "pr", ref: url, head: sha, at: clock - 60_000 }, { pr, checks, failures }, new Set(), clock, { nudgeConflicts: false }));
+  clock += 1_000;
+}
+
+function openItems(kind: string): { task_id: string | null; line: string }[] {
+  return db.query("SELECT task_id, line FROM items WHERE kind = ?1 AND state IN ('open','presented') ORDER BY opened_at, id").all(kind) as { task_id: string | null; line: string }[];
+}
+
+function sharedRows(): { id: number; state: string; fix_task: string | null; on_main: number }[] {
+  return db.query("SELECT id, state, fix_task, on_main FROM shared_failures ORDER BY id").all() as { id: number; state: string; fix_task: string | null; on_main: number }[];
+}
+
+function eventCount(kind: string): number {
+  return (db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(kind) as { n: number }).n;
+}
+
+function seedTask(task: string, state: string, stage: string): void {
+  db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', 'ship', 'direct-PR', 1, 'fix', ?2)").run(task, clock);
+  db.query(
+    `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+     VALUES (?1, ?2, 'claude', 'v', ?3, 'idle', 'fix', ?4, '/w', ?2, 's', ?1, ?5, ?5)`,
+  ).run(`r-${task}`, task, state, stage, clock);
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "fw-shared-failures-"));
+  db = openDb(join(dir, "flowryn.db"));
+  migrate(db);
+  clock = 50_000_000;
+  tx(db, () => {
+    db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES ('web', 'u', '/p', 'main', 'direct-PR')").run();
+    for (const task of ["a1", "b2", "c3"]) seedTask(task, "ready", "ship");
+    seedTask("fix9", "running", "build");
+  });
+});
+
+afterEach(() => {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("a red check two PRs share", () => {
+  test("holds both PRs instead of sending them back, with one shared failure and one fix item; the fix landing sends both back to merge origin/main", () => {
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    // One PR alone is not evidence: it is red as any PR is.
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["a1"]);
+    expect(sharedRows()).toEqual([]);
+
+    observe("b2", [UI], [failure(UI, POSTURE_LOG.replace("412ms", "388ms"))]);
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(sharedRows()).toEqual([{ id: 1, state: "open", fix_task: null, on_main: 0 }]);
+    expect(openItems("shared_failure")).toHaveLength(1);
+    expect(openItems("shared_failure")[0]!.line).toContain("flowryn shared-failure link sf1 <task>");
+    expect(openItems("checks_red")).toEqual([]);
+    expect(openItems("checks_held").map((i) => i.task_id)).toEqual(["b2", "a1"]);
+    for (const task of ["a1", "b2"]) {
+      const run = getRun(db, `r-${task}`)!;
+      expect(run.state).toBe("ready");
+      expect(run.held_at).not.toBeNull();
+      expect(run.held_reason).toContain("a fix for sf1 lands");
+    }
+
+    // Polling again changes nothing and opens nothing.
+    const events = (db.query("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n;
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect((db.query("SELECT COUNT(*) AS n FROM events").get() as { n: number }).n).toBe(events);
+    expect(openItems("shared_failure")).toHaveLength(1);
+
+    tx(db, () => linkFix(db, 1, "fix9", "leader", clock));
+    expect(openItems("shared_failure")).toEqual([]);
+    expect(getRun(db, "r-a1")!.held_reason).toContain("resume when: task:fix9");
+    expect(sharedFailureLines(db, ALL)).toEqual([`sf1 (web) ${UI}: /posture L13: heading overflows at 1440 (took <time>) · fix fix9 · held: b2, a1`]);
+    const briefing = composeBriefing(db, { now: clock, ageMs: 0, session: null, morningHour: 8, markMorning: false }).text;
+    expect(briefing).toContain("Shared red checks (1):");
+    expect(briefing).not.toContain("Held by the leader");
+
+    // Not landed yet: nothing is released.
+    expect(tx(db, () => settleSharedFailures(db, [], clock))).toEqual([]);
+    tx(db, () => db.query("UPDATE runs SET state = 'cleaned' WHERE id = 'r-fix9'").run());
+    expect(tx(db, () => settleSharedFailures(db, [], clock)).toSorted()).toEqual(["r-a1", "r-b2"]);
+    expect(sharedRows()[0]!.state).toBe("fixed");
+    for (const task of ["a1", "b2"]) {
+      const run = getRun(db, `r-${task}`)!;
+      expect(run.held_at).toBeNull();
+      expect(run.state).toBe("running");
+      expect(run.stage_note).toContain("git merge origin/main");
+      expect(run.stage_note).toContain(`let the failed checks (${UI}) run again`);
+      expect(run.stage_note).toContain("Never rebase or force-push");
+    }
+    expect(eventCount("run.shared_released")).toBe(2);
+    expect(openItems("checks_held")).toEqual([]);
+    expect(sharedFailureLines(db, ALL)).toEqual([]);
+  });
+
+  test("a PR with a red check of its own besides the shared one is sent back as before", () => {
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("c3", [UI, "unit"], [failure(UI, POSTURE_LOG), failure("unit", OWN_LOG)]);
+    expect(getRun(db, "r-c3")!.held_at).toBeNull();
+    const red = openItems("checks_red").filter((i) => i.task_id === "c3");
+    expect(red).toHaveLength(1);
+    expect(red[0]!.line).toContain(`${UI} as main's sf1`);
+    expect(openItems("shared_failure")).toHaveLength(1);
+  });
+
+  test("a red check with no readable signature is the PR's own", () => {
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("c3", [UI, "build"], [failure(UI, POSTURE_LOG)]);
+    expect(getRun(db, "r-c3")!.held_at).toBeNull();
+    expect(openItems("checks_red").map((i) => i.task_id)).toContain("c3");
+  });
+
+  test("PRs whose diffs touch the failing path never make it shared", () => {
+    const log = "(fail) web/tests/posture.spec.ts > overflows\n";
+    observe("a1", ["e2e"], [failure("e2e", log, true)]);
+    observe("b2", ["e2e"], [failure("e2e", log, true)]);
+    expect(sharedRows()).toEqual([]);
+    expect(openItems("checks_red")).toHaveLength(2);
+  });
+
+  test("a hold the leader lifted is not put back at the same head", () => {
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(getRun(db, "r-b2")!.held_at).not.toBeNull();
+    tx(db, () => releaseRun(db, getRunWithPolicy(db, "r-b2")!, "send it back anyway", "leader", clock));
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(getRun(db, "r-b2")!.held_at).toBeNull();
+    expect(openItems("checks_red").map((i) => i.task_id)).toContain("b2");
+  });
+
+  test("a held PR read green again is released with nothing to redo", () => {
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [], []);
+    const run = getRun(db, "r-b2")!;
+    expect(run.held_at).toBeNull();
+    expect(run.state).toBe("ready");
+    expect(openItems("checks_held").map((i) => i.task_id)).toEqual(["a1"]);
+  });
+});
+
+describe("through the delivery watcher and a fake GitHub", () => {
+  const MIN = 60_000;
+  let fake: FakeGitHub;
+  let forge: GitHubForge;
+
+  beforeEach(async () => {
+    fake = await FakeGitHub.start();
+    fake.addRepo("acme", "web");
+    forge = new GitHubForge({ apiUrl: fake.apiUrl, webUrl: fake.webUrl, token: async () => "t0ken" });
+    for (const [n, task, extra] of [[1, "a1", null], [2, "b2", null], [3, "c3", "unit"]] as const) {
+      const sha = head(task);
+      fake.addPr("acme/web", { number: n, headRef: task, headSha: sha, files: [`src/${task}.ts`] });
+      fake.setChecks("acme/web", sha, [
+        { name: UI, state: "red", log: `2026-12-05T10:00:0${n}.1Z ${POSTURE_LOG.replace("412ms", `${400 + n}ms`).replace("\n  ", `\n2026-12-05T10:00:0${n}.2Z   `)}` },
+        ...(extra ? [{ name: extra, state: "red" as const, log: OWN_LOG }] : []),
+        { name: "lint", state: "green" as const },
+      ]);
+      tx(db, () => db.query("UPDATE runs SET state = 'running', stage_state = 'done' WHERE task_id = ?1").run(task));
+      const pr = await forge.pull({ owner: "acme", repo: "web", number: n });
+      tx(db, () => recordDelivery(db, getRunWithPolicy(db, `r-${task}`)!, { kind: "pr", pr, checks: null, url: fake.prUrl("acme/web", n) }, "socket", clock));
+    }
+  });
+
+  afterEach(async () => {
+    await fake.stop();
+  });
+
+  function watcher(): DeliveryWatcher {
+    return new DeliveryWatcher({
+      db,
+      forge: () => forge,
+      webUrl: () => fake.webUrl,
+      git: async () => ({ code: 0, stdout: "", stderr: "" }),
+      noMistakes: () => null,
+      nmTimeoutMs: () => 5_000,
+      validationStuckMs: () => 30 * MIN,
+      pollMs: () => MIN,
+      ciWaitAlertMin: () => 0,
+      inFlight: new Set(),
+      cleanup: () => {},
+      nudgeConflicts: () => false,
+      kickScheduler: () => {},
+      steerReviews: () => true,
+      log: () => {},
+      now: () => clock,
+    });
+  }
+
+  test("two PRs red on the same ui-check line are held, a third with its own failure is sent back; the fix landing releases the two", async () => {
+    const w = watcher();
+    await w.pass();
+    clock += MIN;
+    await w.pass();
+    expect(sharedRows()).toEqual([{ id: 1, state: "open", fix_task: null, on_main: 0 }]);
+    expect(openItems("shared_failure")).toHaveLength(1);
+    expect(openItems("checks_held").map((i) => i.task_id).toSorted()).toEqual(["a1", "b2"]);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["c3"]);
+    expect(getRun(db, "r-c3")!.held_at).toBeNull();
+    // The token went to the API only: no signed log URL was read with it.
+    expect(fake.logReads.length).toBeGreaterThanOrEqual(4);
+    expect(fake.logReads.every((r) => r.authorization === null)).toBe(true);
+
+    tx(db, () => linkFix(db, 1, "fix9", "leader", clock));
+    tx(db, () => db.query("UPDATE runs SET state = 'cleaned' WHERE id = 'r-fix9'").run());
+    clock += MIN;
+    await w.pass();
+    expect(sharedRows()[0]!.state).toBe("fixed");
+    for (const task of ["a1", "b2"]) {
+      const run = getRun(db, `r-${task}`)!;
+      expect(run.held_at).toBeNull();
+      expect(run.state).toBe("running");
+      expect(run.stage_note).toContain("git merge origin/main");
+    }
+    // Holding and releasing never merged anything.
+    expect(fake.count("PUT", "/merge")).toBe(0);
+  });
+});
+
+/** One settled read of web's main at `at`, red on the posture line or green. */
+function readMain(state: "red" | "green", at: string): void {
+  const summary: ChecksSummary = { state, headSha: at, checks: [{ name: UI, state, detail: state === "red" ? "failure" : "success", id: at.charCodeAt(0) }] };
+  tx(db, () => recordMainCi(db, { id: "web", default_branch: "main" }, summary, clock, state === "red" ? [failureSignature(UI, POSTURE_LOG)!] : []));
+  clock += 1_000;
+}
+
+describe("a red check on main", () => {
+  const sha = "d".repeat(40);
+
+  test("one PR red the same way is held at once; main reading green again releases it", () => {
+    readMain("red", sha);
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(sharedRows()).toEqual([{ id: 1, state: "open", fix_task: null, on_main: 1 }]);
+    expect(getRun(db, "r-a1")!.held_at).not.toBeNull();
+    expect(openItems("checks_red")).toEqual([]);
+    expect(openItems("shared_failure")[0]!.line).toContain("on web main");
+
+    readMain("green", "e".repeat(40));
+    expect(tx(db, () => settleSharedFailures(db, [], clock))).toEqual(["r-a1"]);
+    expect(getRun(db, "r-a1")!.stage_note).toContain("main read green at eeeeeeee");
+  });
+
+  test("a PR red in another way than main is sent back", () => {
+    readMain("red", sha);
+    observe("a1", ["unit"], [failure("unit", OWN_LOG)]);
+    expect(getRun(db, "r-a1")!.held_at).toBeNull();
+    expect(sharedRows()).toEqual([]);
+  });
+});

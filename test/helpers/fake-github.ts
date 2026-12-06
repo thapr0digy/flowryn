@@ -30,6 +30,8 @@ export interface FakeCheck {
   notStarted?: boolean;
   /** A red check run that was cancelled (conclusion cancelled, not failure). */
   cancelled?: boolean;
+  /** The job's log, served as GitHub does: actions/jobs/{id}/logs redirects to a signed URL on another path. */
+  log?: string;
 }
 
 /** GitHub's annotation on a job it never started, verbatim from a real PR whose Actions minutes ran out. */
@@ -64,6 +66,8 @@ export interface FakePr {
   body?: string | null;
   /** The PR's commits for static data; with a bare origin they are read from base..head there. */
   commits?: FakeCommit[];
+  /** The files the PR changes, as pulls/{n}/files lists them; none by default. */
+  files?: string[];
   reviews: FakeReview[];
   reviewComments: FakeComment[];
   issueComments: FakeComment[];
@@ -158,6 +162,8 @@ export class FakeGitHub {
   private nextFeedbackId = 1000;
   /** Check runs served so far, by id, for their annotations. */
   private readonly checkRuns = new Map<number, FakeCheck>();
+  /** Each read of a signed log URL, with the Authorization header it carried (none is the only right answer). */
+  readonly logReads: { jobId: number; authorization: string | null }[] = [];
 
   constructor(webUrl = "https://github.com") {
     this.webUrl = webUrl;
@@ -225,6 +231,7 @@ export class FakeGitHub {
       ...(pr.author ? { author: pr.author } : {}),
       ...(pr.body !== undefined ? { body: pr.body } : {}),
       ...(pr.commits ? { commits: pr.commits } : {}),
+      ...(pr.files ? { files: pr.files } : {}),
       reviews: [],
       reviewComments: [],
       issueComments: [],
@@ -455,6 +462,13 @@ export class FakeGitHub {
       }
       return this.graphql(req, path, query);
     }
+    const blob = /^\/_signed\/job-logs\/(\d+)$/.exec(url.pathname);
+    if (req.method === "GET" && blob) {
+      const jobId = Number(blob[1]);
+      this.logReads.push({ jobId, authorization: req.headers.get("authorization") });
+      this.requests.push({ method: req.method, path, status: 200 });
+      return new Response(this.checkRuns.get(jobId)?.log ?? "", { status: 200, headers: { "Content-Type": "text/plain" } });
+    }
     const match = /^\/repos\/([^/]+)\/([^/]+)\/(.*)$/.exec(url.pathname);
     const repo = match ? this.repos.get(`${decodeURIComponent(match[1]!)}/${decodeURIComponent(match[2]!)}`) : undefined;
     if (!match || !repo) return this.json(req, path, 404, { message: "Not Found" });
@@ -503,6 +517,19 @@ export class FakeGitHub {
       const pr = repo.prs.find((p) => p.number === Number(commits[1]));
       if (!pr) return this.json(req, path, 404, { message: "Not Found" });
       return this.json(req, path, 200, this.page(url, this.commitsOf(repo, pr).map((c) => this.commitJson(c))));
+    }
+    const files = /^pulls\/(\d+)\/files$/.exec(rest);
+    if (req.method === "GET" && files) {
+      const pr = repo.prs.find((p) => p.number === Number(files[1]));
+      if (!pr) return this.json(req, path, 404, { message: "Not Found" });
+      return this.json(req, path, 200, this.page(url, (pr.files ?? []).map((filename) => ({ filename, status: "modified" }))));
+    }
+    const jobLog = /^actions\/jobs\/(\d+)\/logs$/.exec(rest);
+    if (req.method === "GET" && jobLog) {
+      const check = this.checkRuns.get(Number(jobLog[1]));
+      if (!check || check.log === undefined) return this.json(req, path, 404, { message: "Not Found" });
+      this.requests.push({ method: req.method, path, status: 302 });
+      return new Response(null, { status: 302, headers: { Location: `${this.apiUrl}/_signed/job-logs/${jobLog[1]}` } });
     }
     const feedback = /^(pulls|issues)\/(\d+)\/(reviews|comments)$/.exec(rest);
     if (req.method === "GET" && feedback && !(feedback[1] === "issues" && feedback[3] === "reviews")) {

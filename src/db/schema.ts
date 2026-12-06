@@ -1455,6 +1455,49 @@ CREATE TABLE chat_pending (
   session_id TEXT PRIMARY KEY, item TEXT NOT NULL, question_hash TEXT NOT NULL, created_at INTEGER NOT NULL);
 `;
 
+/**
+ * Migration 80, shared red checks (docs/notes/2026-12-05-a-red-check-uq.md): `check_failures` keeps each red
+ * check's failure signature, one row per PR (its URL) or project main ('main') and check, replaced as it is read
+ * again; `shared_failures` is a signature seen on main or on two PRs that do not touch it, once while it is open,
+ * with its fix task; `shared_failure_holds` the runs held for one until its fix lands.
+ */
+const SHARED_FAILURES_SQL = /* sql */ `
+CREATE TABLE check_failures (
+  source TEXT NOT NULL,
+  check_name TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  run_id TEXT,
+  head_sha TEXT NOT NULL,
+  failure_key TEXT NOT NULL,
+  lines TEXT NOT NULL,
+  touched INTEGER NOT NULL DEFAULT 0,
+  seen_at INTEGER NOT NULL,
+  PRIMARY KEY (source, check_name)
+);
+CREATE INDEX check_failures_key ON check_failures (project_id, failure_key);
+CREATE TABLE shared_failures (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  check_name TEXT NOT NULL,
+  failure_key TEXT NOT NULL,
+  lines TEXT NOT NULL,
+  first_seen INTEGER NOT NULL,
+  fix_task TEXT,
+  on_main INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','fixed')),
+  fixed_at INTEGER,
+  fixed_by TEXT
+);
+CREATE UNIQUE INDEX shared_failures_open ON shared_failures (project_id, failure_key) WHERE state = 'open';
+CREATE TABLE shared_failure_holds (
+  failure_id INTEGER NOT NULL REFERENCES shared_failures(id),
+  run_id TEXT NOT NULL,
+  held_at INTEGER NOT NULL,
+  released_at INTEGER,
+  PRIMARY KEY (failure_id, run_id)
+);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1535,6 +1578,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 77, name: "verify-build", sql: VERIFY_BUILD_SQL },
   { version: 78, name: "gate-deferred", sql: GATE_DEFERRED_SQL },
   { version: 79, name: "chat-pending", sql: CHAT_PENDING_SQL },
+  { version: 80, name: "shared-failures", sql: SHARED_FAILURES_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

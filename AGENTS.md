@@ -108,6 +108,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | No Lavish page opens while the user is away (`flowryn away` on): use a private claude.ai artifact | hook: review-page-away; test/unit/toolkit.test.ts; test/integration/toolkit.test.ts | fails at 9d74aea, passes at HEAD |
 | A leader cannot mark a yolo project's task sensitive | test/unit/policy.test.ts | fails at 9d74aea, passes at HEAD |
 | The built-in `fix` workflow reviews before ship: a send-back maintainability panel; a major finding goes back to build | test/unit/workflows.test.ts; test/unit/panel.test.ts | fails at fc1d4ad, passes at HEAD |
+| A PR whose only red checks are main's shared failure is held until the fix lands, not sent back | test/unit/shared-failures.test.ts | fails at 4f6ec90, passes at HEAD |
 | A leader's loop wake-up (ScheduleWakeup) is exactly `[leader] wake_seconds` (default 270); `stop: true` is always allowed | test/unit/leader-wake-cadence.test.ts | fails at f96b886, passes at HEAD |
 
 ## Maintaining this file

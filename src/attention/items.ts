@@ -82,6 +82,10 @@ export type ItemClass = "actionable" | "info";
  * a delivered ship sent back to merge main's policy change (informational);
  * policy_behind, a ship delivered again still behind a policy change it was
  * already told to merge (informational).
+ * Shared red checks (src/reconcile/shared-failures.ts): shared_failure, a red
+ * check failing the same way on main or on two PRs with no fix task linked yet,
+ * once per failure; checks_held, a delivered PR whose only red checks are shared
+ * failures, held until the fix lands instead of sent back (informational).
  * review_channel: a review page's Lavish poll has failed for a while, so answers
  * sent on the page are not reaching Flowryn (src/lavish/channel.ts).
  * lavish_broken: the shared Lavish server broke again within ten minutes of
@@ -181,6 +185,7 @@ export const LANE_TABLE = {
   landing_batch_held: { lane: "P1", class: "actionable" },
   landing_push_held: { lane: "P1", class: "actionable" },
   main_ci: { lane: "P1", class: "actionable" },
+  shared_failure: { lane: "P1", class: "actionable" },
   phase_started: { lane: "P1", class: "actionable" },
   wait_expired: { lane: "P1", class: "actionable" },
   autonomy_parked: { lane: "P1", class: "actionable" },
@@ -198,6 +203,7 @@ export const LANE_TABLE = {
   conflict_nudged: { lane: "P1", class: "info" },
   review_steered: { lane: "P1", class: "info" },
   policy_sent_back: { lane: "P1", class: "info" },
+  checks_held: { lane: "P1", class: "info" },
   safeguard_moved: { lane: "P1", class: "info" },
   policy_behind: { lane: "P1", class: "info" },
   auto_resumed: { lane: "P1", class: "info" },
@@ -314,6 +320,8 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   landing_push_held: "act",
   // The routine wakes (docs/notes/2026-12-02-the-leader-wakes-xn.md): what the leader's loop used to poll for on a timer.
   main_ci: "act",
+  // One fix for a red check that is main's, not a PR's (src/reconcile/shared-failures.ts).
+  shared_failure: "act",
   phase_started: "act",
   wait_expired: "act",
   autonomy_parked: "user",
@@ -333,6 +341,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   conflict_nudged: "info",
   review_steered: "info",
   policy_sent_back: "info",
+  checks_held: "info",
   safeguard_moved: "info",
   policy_behind: "info",
   auto_resumed: "info",

@@ -11,6 +11,7 @@ import { todoViews } from "../lifecycle/todos.ts";
 import { queuedSummary, queuedWork } from "../lifecycle/queue-view.ts";
 import { isTerminal, taskTitle, type RunState } from "../lifecycle/runs.ts";
 import { heldLine, heldRuns } from "../lifecycle/hold.ts";
+import { heldBySharedFailure, sharedFailureLines } from "../reconcile/shared-failures.ts";
 import { allLeases, describeSession, getLease, getSession, UNCONFIRMED_SCOPE } from "../lease/lease.ts";
 import { otherScopeCounts, SEES_ALL, sessionLens, type ScopeLens } from "../leader/scope.ts";
 import { wakeLineFor } from "../leader/wake-state.ts";
@@ -233,12 +234,18 @@ function waitingLines(db: Db, lens: ScopeLens): string[] {
 
 /** Tasks the leader holds (`flowryn hold`), each with its reason and how to release it; no section when none is held. */
 function heldLines(db: Db, lens: ScopeLens): string[] {
-  const held = heldRuns(db).filter((r) => lens.task(r.task_id));
+  const held = heldRuns(db).filter((r) => lens.task(r.task_id) && !heldBySharedFailure(db, r.id));
   if (held.length === 0) return [];
   const lines = [`Held by the leader (${held.length}):`];
   for (const r of held.slice(0, MAX_WAITING_LINES)) lines.push(`- [${r.task_id}] ${heldLine(r, 100)} · next: flowryn release ${r.task_id} --body-file -`);
   if (held.length > MAX_WAITING_LINES) lines.push(`+${held.length - MAX_WAITING_LINES} more: flowryn fleet`);
   return lines;
+}
+
+/** Red checks that are main's, not a PR's: each with its fix and the PRs held behind it; no section when none is open. */
+function sharedFailureSection(db: Db, lens: ScopeLens): string[] {
+  const lines = sharedFailureLines(db, lens);
+  return lines.length === 0 ? [] : [`Shared red checks (${lines.length}):`, ...lines.map((l) => `- ${l}`)];
 }
 
 /** Reserved decisions waiting on you, and what the leader decided since the last briefing (cutover C1). */
@@ -378,6 +385,7 @@ export function composeBriefing(db: Db, input: BriefingInput): Briefing {
   lines.push(...otherScopeLines(db, input.config, lens));
   lines.push(...waitingLines(db, lens));
   lines.push(...heldLines(db, lens));
+  lines.push(...sharedFailureSection(db, lens));
   // Before decisionLines, which moves last_briefing_at on.
   lines.push(...restartLines(db));
   lines.push(...lavishLines(db, lens));

@@ -54,6 +54,7 @@ import { getProject } from "./projects.ts";
 import { getOperation, heldByEscalation, latestOperation, launchKind, openOperation, operationLine, requestCancel, requestOperation } from "./operations.ts";
 import { channelView } from "../lavish/channel.ts";
 import { closeReadItems, type ReportRead } from "../attention/read-close.ts";
+import { sharedFailureLines } from "../reconcile/shared-failures.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import type { Db } from "../db/db.ts";
 
@@ -561,6 +562,9 @@ const fleet: VerbSpec = {
       shown.push({ task: w.task_id ?? "-", waiting: sanitizeLine(`${w.what}: ${w.cause}`, 80), next: sanitizeLine(w.fix, 60), ...timing(w) });
     }
     if (shown.length > 0) data.waiting = shown;
+    // Red checks that are main's, not a PR's: each with its fix and the PRs held behind it (src/reconcile/shared-failures.ts).
+    const shared = sharedFailureLines(ctx.db, lens);
+    if (shared.length > 0) data.shared_failures = shared;
     // Asks (src/ask/) still queued or running: one line each, since an ask has no run to list.
     const asks = askLines(ctx.db, ctx.now, (projectId) => lens.project(projectId));
     if (asks.length > 0) data.asks = asks;

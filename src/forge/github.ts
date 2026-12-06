@@ -8,7 +8,10 @@ import {
   type ChecksSummary,
   type CommitInfo,
   type FeedbackAuthor,
+  MAX_LOG_BYTES,
+  MAX_LOG_TAIL_BYTES,
   MAX_PR_COMMITS,
+  MAX_PR_FILES,
   type Forge,
   type IssueComment,
   type MergeResult,
@@ -398,6 +401,56 @@ export class GitHubForge implements Forge {
     };
   }
 
+  async pullFiles(ref: PrRef): Promise<string[]> {
+    const items = await this.list(`/repos/${enc(ref.owner)}/${enc(ref.repo)}/pulls/${ref.number}/files`, "a pull request's file list");
+    if (items.length >= MAX_PR_FILES) throw new ForgeError("refused", `${ref.owner}/${ref.repo}#${ref.number} changes ${MAX_PR_FILES} or more files, more than are read`);
+    return items.map((item) => str(item.filename)).filter((f) => f.length > 0);
+  }
+
+  /**
+   * GitHub answers a job's log with a redirect to short-lived signed storage on another host: the token goes only to
+   * the API (the first request, redirect not followed), and the signed URL is read with no credential at all.
+   */
+  async jobLogTail(repo: RepoRef, jobId: number): Promise<string | null> {
+    const path = `/repos/${enc(repo.owner)}/${enc(repo.repo)}/actions/jobs/${jobId}/logs`;
+    const signal = AbortSignal.timeout(this.opts.timeoutMs ?? 15_000);
+    const fetchOnce = async (url: string, headers: Record<string, string>): Promise<Response> => {
+      this.stats.requests++;
+      this.spend.sent(forgeCaller());
+      try {
+        return await this.fetcher(url, { method: "GET", headers, redirect: "manual", signal });
+      } catch (error) {
+        throw new ForgeError("unreachable", `GET ${path}: ${(error as Error).message}`);
+      }
+    };
+    let response = await fetchOnce(`${this.opts.apiUrl}${path}`, await this.headers());
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel();
+      const location = response.headers.get("location") ?? "";
+      if (!this.signedLogUrl(location)) throw new ForgeError("protocol", `GET ${path}: the log redirect is not an https URL`);
+      response = await fetchOnce(location, { "User-Agent": "flowryn" });
+    }
+    if (response.status === 404 || response.status === 410) {
+      await response.body?.cancel();
+      return null;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw this.errorFor("GET", path, response, null);
+    }
+    return readTail(response, MAX_LOG_TAIL_BYTES, MAX_LOG_BYTES, path);
+  }
+
+  /** Where a log redirect may point: https anywhere (GitHub's signed storage), or the API's own origin (a fake forge). */
+  private signedLogUrl(location: string): boolean {
+    try {
+      const url = new URL(location);
+      return url.protocol === "https:" || url.origin === new URL(this.opts.apiUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+
   async reviewThreads(ref: PrRef): Promise<ReviewThread[]> {
     const threads: ReviewThread[] = [];
     let after: string | null = null;
@@ -424,6 +477,41 @@ export class GitHubForge implements Forge {
 
 function enc(part: string): string {
   return encodeURIComponent(part);
+}
+
+/**
+ * The last `keep` bytes of a body, read as it streams; null once it passes `max` (the read stops there). The text
+ * may start mid-line, and a cut multi-byte character decodes as a replacement character, never an error.
+ */
+async function readTail(response: Response, keep: number, max: number, path: string): Promise<string | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let kept = 0;
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > max) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+      kept += value.byteLength;
+      while (chunks.length > 1 && kept - chunks[0]!.byteLength >= keep) kept -= chunks.shift()!.byteLength;
+    }
+  } catch (error) {
+    throw new ForgeError("unreachable", `GET ${path}: reading the log: ${(error as Error).message}`, response.status);
+  }
+  const joined = new Uint8Array(kept);
+  let at = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder().decode(joined.subarray(Math.max(0, kept - keep)));
 }
 
 /** A token is only ever sent to GitHub's own API: api.github.com, or an Enterprise API on the web host. */
