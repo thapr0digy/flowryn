@@ -12,6 +12,8 @@ import type { OpenChallenge } from "../policy/approvals.ts";
 import { oldestStep, type NmActiveStep } from "../policy/nomistakes.ts";
 import { sha256Hex } from "../util/hash.ts";
 import { failureLine, type RestartFailure } from "../service/restart-failure.ts";
+import { staleVerification } from "../verify/runner.ts";
+import { runningVerifications } from "../verify/store.ts";
 
 /**
  * `flowryn daemon restart` (leader-safe restart): the leader, or you, applies
@@ -114,12 +116,11 @@ export function restartGuards(db: Db, work: InMemoryWork, now: number): Guard[] 
   for (const runId of work.launching) guards.push({ kind: "launching", task: taskOfRun(db, runId), detail: "its worker is being launched" });
   for (const c of work.challenges) guards.push({ kind: "approval", task: c.task, detail: c.action === "repin" ? "flowryn leader repin is waiting for its code" : c.action === "autonomy" ? "flowryn away --autonomous is waiting for its code" : "flowryn approve is waiting for its code" });
   for (const c of work.contractChecks ?? []) guards.push({ kind: "contract_check", task: null, detail: `automatic contract check ${c.harness} ${c.version} running for ${ago(now - c.startedAt)}` });
-  const verifying = db.query("SELECT id, task_id, pr_url, started_at FROM verifications WHERE state = 'running' ORDER BY started_at").all() as { id: string; task_id: string | null; pr_url: string; started_at: number }[];
-  for (const v of verifying) guards.push({ kind: "verifying", task: v.task_id, detail: `flowryn verify ${v.id} of ${v.pr_url} has run for ${ago(now - v.started_at)}` });
-  for (const g of guards) {
-    const title = g.task ? taskTitle(db, g.task) : null;
-    if (title && title !== g.task) g.title = title;
+  // A stale one (no runner owns it) is not waited on: carriedValidations lists it, and startup recovery reruns it.
+  for (const v of runningVerifications(db)) {
+    if (staleVerification(v, now) === null) guards.push({ kind: "verifying", task: v.task_id, detail: `flowryn verify ${v.id} of ${v.pr_url} has run for ${ago(now - v.started_at)}` });
   }
+  withTitles(db, guards);
   for (const b of work.builds ?? []) guards.push({ kind: "build", task: null, detail: `building ${b.commit.slice(0, 8)} after a merge for ${ago(now - b.startedAt)}` });
   return guards;
 }
@@ -130,8 +131,30 @@ export function restartGuards(db: Db, work: InMemoryWork, now: number): Guard[] 
  * runs in no-mistakes' own daemon, which a flowrynd restart does not stop;
  * the slot, `validating` and the stage are rows, and the next daemon reads
  * the status again. Listed so the restart's reply and event say what it carried.
+ * A stale verification (src/verify/runner.ts staleVerification) is listed too:
+ * no runner owns it, so nothing is lost, and startup recovery reruns it.
  */
 export function carriedValidations(db: Db, now: number): Guard[] {
+  return withTitles(db, [...carriedPipelines(db, now), ...staleVerifies(db, now)]);
+}
+
+/** Give each guard its task's title, when the backlog has one other than its id. */
+function withTitles(db: Db, guards: Guard[]): Guard[] {
+  for (const g of guards) {
+    const title = g.task ? taskTitle(db, g.task) : null;
+    if (title && title !== g.task) g.title = title;
+  }
+  return guards;
+}
+
+function staleVerifies(db: Db, now: number): Guard[] {
+  return runningVerifications(db).flatMap((v) => {
+    const stale = staleVerification(v, now);
+    return stale === null ? [] : [{ kind: "verifying" as const, task: v.task_id, detail: `flowryn verify ${v.id} of ${v.pr_url} is stale: ${stale}` }];
+  });
+}
+
+function carriedPipelines(db: Db, now: number): Guard[] {
   const validating = db
     .query(
       `SELECT r.task_id, r.branch, l.granted_at, e.value AS status, e.observed_at FROM pool_leases l JOIN runs r ON r.id = l.run_id
@@ -139,10 +162,7 @@ export function carriedValidations(db: Db, now: number): Guard[] {
        WHERE l.pool = ?1 AND l.released_at IS NULL ORDER BY l.granted_at`,
     )
     .all(VALIDATION_POOL) as ValidationRow[];
-  return validating.map((v) => {
-    const title = taskTitle(db, v.task_id);
-    return { kind: "validation" as const, task: v.task_id, ...(title && title !== v.task_id ? { title } : {}), detail: validationDetail(v, freshStatus(v, now), now) };
-  });
+  return validating.map((v) => ({ kind: "validation" as const, task: v.task_id, detail: validationDetail(v, freshStatus(v, now), now) }));
 }
 
 interface ValidationRow {

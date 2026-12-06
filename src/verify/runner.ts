@@ -16,7 +16,7 @@ import { failedReleases, projectRelease, runRelease } from "../lifecycle/release
 import type { FlowrynConfig } from "../config/config.ts";
 import { globalLawsPath } from "../config/paths.ts";
 import { anyMatches, baseKey, changedSinceBase, commitTree, type ChangedFiles } from "./changed.ts";
-import { LAWS_STEP, REVIEW_STEP, type ReviewConfig, type VerifyItem } from "./config.ts";
+import { DEFAULT_VERIFY_TIMEOUT_MIN, LAWS_STEP, REVIEW_STEP, type ReviewConfig, type VerifyItem } from "./config.ts";
 import { checkLaws, lawsSummary, readGlobalLaws, type LawResult, type LawsOutcome } from "./laws.ts";
 import { deadlineLine, duration, stepDeadlines, type StepDeadline } from "./deadline.ts";
 import { reviewLog, runReview, type ReviewInput } from "./review.ts";
@@ -62,6 +62,8 @@ export interface VerifyDeps {
   reviewCall?: ReviewInput["call"];
   /** The Flowryn build running the steps (verifyBuild): a pass is reused only by the same build. Absent: no pass is keyed or reused. */
   build?: string;
+  /** Tests: the wait before an outcome write is retried (default: Bun.sleep). */
+  sleep?(ms: number): Promise<void>;
 }
 
 export interface VerifyPlan {
@@ -104,6 +106,104 @@ const active = new Map<string, Job>();
 
 export function isVerifying(id: string): boolean {
   return active.has(id);
+}
+
+/** The waits before each retry of an outcome write that failed (a full disk, a locked database). */
+export const OUTCOME_RETRY_MS = [1_000, 4_000, 16_000];
+/** What a verification whose outcome could not be written is recorded as: never judged, so it runs again. */
+export const OUTCOME_UNRECORDED = "its outcome could not be recorded";
+
+/**
+ * Verifications that ended but whose outcome no write could record: an error in memory, with the steps
+ * as they ended, until the next successful write records it (endUnownedVerifications).
+ */
+const unrecorded = new Map<string, { steps: VerifyStep[]; detail: string }>();
+
+/**
+ * Whether this daemon's startup recovery has run. Until it has, a quiet running row may be the last daemon's, with
+ * step processes only recovery ends, so it is not stale. An outcome held in `unrecorded` is always this daemon's own.
+ */
+let startupRecovered = false;
+
+/** The newest moment a running row shows work: its start, or the start of a step's latest attempt. */
+function lastActivity(v: Verification): number {
+  return Math.max(v.started_at, ...v.steps.map((s) => s.started_at ?? 0));
+}
+
+/** How long a running row may show no work before it is judged unowned: the default run deadline, or its longest step deadline. */
+function staleAfterMs(v: Verification): number {
+  return Math.max(DEFAULT_VERIFY_TIMEOUT_MIN * 60_000, ...v.steps.map((s) => s.deadline_ms ?? 0));
+}
+
+/**
+ * Why a running verification is stale, or null: no runner of this daemon owns it, and either its outcome could not
+ * be written or (once startup recovery has run) nothing ran for longer than its deadline. A stale row blocks no restart, is
+ * never attached to, and is ended as an error by the next queue pass.
+ */
+export function staleVerification(v: Verification, now: number): string | null {
+  if (v.state !== "running" || active.has(v.id)) return null;
+  const lost = unrecorded.get(v.id);
+  if (lost) return lost.detail;
+  if (!startupRecovered) return null;
+  const quiet = now - lastActivity(v);
+  const deadline = staleAfterMs(v);
+  return quiet > deadline ? `no runner owns it and nothing ran for ${duration(quiet)}, past its ${duration(deadline)} deadline` : null;
+}
+
+/**
+ * Record a verification no runner will finish as an error, its steps as given: startup recovery's and a stale row's
+ * one way to end it. With `requeue` it runs again from the front of the queue (requeueInterrupted), so an auto-merge
+ * waiting on it follows the rerun. Its slot is the caller's to release. Call inside a transaction; false when the
+ * row had already ended.
+ */
+function endUnfinished(db: Db, v: Verification, steps: VerifyStep[], detail: string, now: number, requeue: boolean): boolean {
+  if (!finishVerification(db, v, { state: "error", steps, tests: lastTests(steps), detail, binary: null }, now)) return false;
+  if (requeue) requeueInterrupted(db, v, now);
+  return true;
+}
+
+/** End a stale verification as an error (endUnfinished), its steps as they ended, and release its slot. Call inside a transaction. */
+export function endStaleVerification(db: Db, v: Verification, detail: string, now: number, requeue: boolean): boolean {
+  if (!endUnfinished(db, v, unrecorded.get(v.id)?.steps ?? v.steps, detail, now, requeue)) return false;
+  releaseJobLeases(db, jobOf(v), `verification ${v.id} ended: ${detail}`, now);
+  return true;
+}
+
+/**
+ * The running verification of this ref, head and policy that `flowryn verify` attaches to, or null. A stale one is
+ * ended as an error instead (not requeued: the caller starts a new one). Call inside a transaction.
+ */
+export function attachableVerification(db: Db, ref: string, head: string, policy: string, now: number): Verification | null {
+  const same = runningVerifications(db).find((v) => v.pr_url === ref && v.head_sha === head && v.policy_id === policy);
+  if (!same) return null;
+  const stale = staleVerification(same, now);
+  if (stale === null) return same;
+  endStaleVerification(db, same, stale, now, false);
+  return null;
+}
+
+/**
+ * The next write after a failed one: end every stale running verification as an error, requeued, its slot
+ * released (for the queue pass that calls it to fill). A row that still cannot be written stays stale for the
+ * next pass. Returns how many it ended.
+ */
+export function endUnownedVerifications(deps: Pick<VerifyDeps, "db" | "now" | "log">): number {
+  const running = runningVerifications(deps.db);
+  // Outcomes held in memory whose row another write has ended since (verify.start ends a stale one it would attach to).
+  for (const id of unrecorded.keys()) if (!running.some((v) => v.id === id)) unrecorded.delete(id);
+  let ended = 0;
+  for (const v of running) {
+    const stale = staleVerification(v, deps.now());
+    if (stale === null) continue;
+    try {
+      if (tx(deps.db, () => endStaleVerification(deps.db, v, stale, deps.now(), true))) ended++;
+      unrecorded.delete(v.id);
+      deps.log(`verify ${v.id}: ended as an error: ${stale}`);
+    } catch (error) {
+      deps.log(`verify ${v.id}: still cannot record it as an error: ${(error as Error).message}`);
+    }
+  }
+  return ended;
 }
 
 /** A caller's PATH, absolute entries only, so nothing resolves inside the worktree under test. */
@@ -874,14 +974,19 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
   active.set(v.id, job);
   const runDeadline = Date.now() + plan.timeoutMs;
   const steps = v.steps.map((s) => ({ ...s }));
+  // An outcome whose first write failed: retried with backoff once the job's cleanup is done.
+  let unwritten = null as { outcome: Omit<VerificationOutcome, "steps" | "tests">; stopped: boolean; error: string } | null;
+  const write = (outcome: Omit<VerificationOutcome, "steps" | "tests">, stopped: boolean) =>
+    tx(deps.db, () => {
+      // Stopped with the daemon: it runs again from the front of the queue once the next daemon is up.
+      if (finishVerification(deps.db, v, { ...outcome, steps, tests: lastTests(steps) }, deps.now()) && stopped) requeueInterrupted(deps.db, v, deps.now());
+    });
   const finish = (outcome: Omit<VerificationOutcome, "steps" | "tests">, stopped = false) => {
     try {
-      tx(deps.db, () => {
-        // Stopped with the daemon: it runs again from the front of the queue once the next daemon is up.
-        if (finishVerification(deps.db, v, { ...outcome, steps, tests: lastTests(steps) }, deps.now()) && stopped) requeueInterrupted(deps, v);
-      });
+      write(outcome, stopped);
     } catch (error) {
-      deps.log(`verify ${v.id}: could not record the outcome: ${(error as Error).message}`);
+      unwritten = { outcome, stopped, error: (error as Error).message };
+      deps.log(`verify ${v.id}: could not record the outcome: ${unwritten.error}`);
     }
   };
   const record = (changed: VerifyStep) => tx(deps.db, () => recordSteps(deps.db, v, steps, changed, deps.now()));
@@ -1040,6 +1145,8 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
     } catch (error) {
       deps.log(`verify ${v.id}: cleanup failed: ${(error as Error).message}`);
     }
+    // A daemon stopping under it leaves the row to startup recovery; otherwise the write is retried, then held in memory.
+    if (unwritten) await retryOutcome(deps, v, steps, unwritten, () => write(unwritten!.outcome, unwritten!.stopped), () => job.aborted);
     // After the steps' groups are killed (runStep) and the checkout is cleaned or gone: a failure is logged above,
     // and the slot still freed, since nothing of the job runs any more.
     releaseSlot(deps, v, `verification ${v.id} ended`);
@@ -1047,8 +1154,34 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
   }
 }
 
-/** Daemon shutdown: stop every running step; each job records itself as stopped. */
+/**
+ * Retry an outcome write that failed, after each wait of OUTCOME_RETRY_MS. When every retry fails the verification
+ * is an error in memory (staleVerification), which the next successful write records (endUnownedVerifications).
+ * A daemon stopping before a retry leaves the row to startup recovery.
+ */
+async function retryOutcome(deps: VerifyDeps, v: Verification, steps: VerifyStep[], unwritten: { outcome: Pick<VerificationOutcome, "state">; error: string }, write: () => void, aborted: () => boolean): Promise<void> {
+  const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
+  let last = unwritten.error;
+  for (const [i, ms] of OUTCOME_RETRY_MS.entries()) {
+    if (aborted()) return;
+    await sleep(ms);
+    if (aborted()) return;
+    try {
+      write();
+      deps.log(`verify ${v.id}: recorded the outcome on retry ${i + 1}`);
+      return;
+    } catch (error) {
+      last = (error as Error).message;
+    }
+  }
+  const detail = `${OUTCOME_UNRECORDED} (${last}); it ended ${unwritten.outcome.state}`;
+  unrecorded.set(v.id, { steps: steps.map((s) => ({ ...s })), detail });
+  deps.log(`verify ${v.id}: ${detail} after ${OUTCOME_RETRY_MS.length} retries; held as an error until a write succeeds`);
+}
+
+/** Daemon shutdown: stop every running step; each job records itself as stopped. The next daemon recovers before any row is stale. */
 export function stopVerifications(): void {
+  startupRecovered = false;
   for (const job of active.values()) {
     job.aborted = true;
     for (const child of job.children) killGroup(child, "SIGKILL");
@@ -1071,15 +1204,14 @@ function killLeftovers(pgid: number): void {
  * a verification started before the queue existed has no request to copy.
  * Call inside a transaction.
  */
-function requeueInterrupted(deps: VerifyDeps, v: Verification): void {
-  const request = requestOf(deps.db, v.id);
-  if (!request || requeuedFrom(deps.db, v.id)) return;
-  const now = deps.now();
+function requeueInterrupted(db: Db, v: Verification, now: number): void {
+  const request = requestOf(db, v.id);
+  if (!request || requeuedFrom(db, v.id)) return;
   if (request.source === "recovered") {
-    appendEvent(deps.db, { source: "daemon", kind: "verify.not_requeued", taskId: v.task_id, payload: { verification: v.id, request: request.id, reason: `${v.id} was already a rerun of ${request.recovered_from ?? "an interrupted verification"}` }, ts: now });
+    appendEvent(db, { source: "daemon", kind: "verify.not_requeued", taskId: v.task_id, payload: { verification: v.id, request: request.id, reason: `${v.id} was already a rerun of ${request.recovered_from ?? "an interrupted verification"}` }, ts: now });
     return;
   }
-  insertRequest(deps.db, {
+  insertRequest(db, {
     project_id: request.project_id,
     pr_url: request.pr_url,
     task_id: request.task_id,
@@ -1114,11 +1246,7 @@ async function recoverOne(deps: VerifyDeps, end: NonNullable<VerifyDeps["termina
   let recorded = false;
   if (v && v.state === "running") {
     const detail = stepGone ? STOPPED_MID_RUN : `${STOPPED_MID_RUN}; its step${left.length > 1 ? "s" : ""} (pid ${left.join(", ")}) did not exit`;
-    recorded = tx(deps.db, () => {
-      const finished = finishVerification(deps.db, v, { state: "error", steps: v.steps, tests: lastTests(v.steps), detail, binary: null }, deps.now());
-      if (finished) requeueInterrupted(deps, v);
-      return finished;
-    });
+    recorded = tx(deps.db, () => endUnfinished(deps.db, v, v.steps, detail, deps.now(), true));
   }
   if (!stepGone) return recorded;
   if (v && !leavesSlot(deps, v, recorded)) await endCheckout(deps, v).catch((error: unknown) => deps.log(`verify ${id}: cleanup failed: ${(error as Error).message}`));
@@ -1152,11 +1280,12 @@ export async function recoverVerifications(deps: VerifyDeps): Promise<number> {
       deps.log(`verify ${id}: recovery failed: ${message}`);
       try {
         const v = getVerification(deps.db, id);
-        if (v && v.state === "running" && tx(deps.db, () => finishVerification(deps.db, v, { state: "error", steps: v.steps, tests: lastTests(v.steps), detail: `the daemon stopped mid-run; recovering it failed (${message})`, binary: null }, deps.now()))) recorded++;
+        if (v && v.state === "running" && tx(deps.db, () => endUnfinished(deps.db, v, v.steps, `the daemon stopped mid-run; recovering it failed (${message})`, deps.now(), false))) recorded++;
       } catch (recordError) {
         deps.log(`verify ${id}: recording the failed recovery failed: ${(recordError as Error).message}`);
       }
     }
   }
+  startupRecovered = true;
   return recorded;
 }
