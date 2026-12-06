@@ -108,6 +108,11 @@ interface Job {
 
 const active = new Map<string, Job>();
 
+/** Whether the job was told to stop: the daemon's shutdown or a cancel. */
+function isHalted(job: Job): boolean {
+  return job.aborted || job.cancelled !== null;
+}
+
 /** End a job's step process groups and model calls; the job then records why it stopped (aborted or cancelled). */
 function haltJob(job: Job): void {
   for (const child of job.children) killGroup(child, "SIGKILL");
@@ -223,7 +228,7 @@ export function reapVerifications(deps: Pick<VerifyDeps, "db" | "now" | "log">):
   for (const v of running) {
     const job = active.get(v.id);
     if (job) {
-      const gone = job.aborted || job.cancelled !== null ? null : taskEndedUnder(deps.db, v);
+      const gone = isHalted(job) ? null : taskEndedUnder(deps.db, v);
       if (gone === null) continue;
       job.cancelled = gone;
       haltJob(job);
@@ -1030,7 +1035,7 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
   const record = (changed: VerifyStep) => tx(deps.db, () => recordSteps(deps.db, v, steps, changed, deps.now()));
   // Its worktree stays for a resume (src/verify/start.ts resumableFrom): the steps that passed keep what they built.
   let interrupted = false;
-  const halted = () => job.aborted || job.cancelled !== null;
+  const halted = () => isHalted(job);
   // A daemon stop wins over a cancel: the next daemon's queue reruns it unless its task ended (requeueInterrupted).
   const halt = () => {
     if (!job.aborted) return finish({ state: "error", detail: job.cancelled, binary: null });
