@@ -18,6 +18,8 @@ export interface LoopState {
   session: string;
   /** When the last allowed ScheduleWakeup is due, or null. */
   due: number | null;
+  /** The prompt the last allowed ScheduleWakeup fires with (trimmed), or null. */
+  prompt: string | null;
   /** The leader called ScheduleWakeup with stop: true in this conversation. */
   stopped: boolean;
   /** The turn the Stop hook last asked for the loop in, or null. */
@@ -29,7 +31,7 @@ export function loopKey(session: string): string {
 }
 
 export function loopState(db: Db, session: string): LoopState {
-  return readSessionMeta<LoopState>(db, loopKey(session), session) ?? { session, due: null, stopped: false, nudged: null };
+  return readSessionMeta<LoopState>(db, loopKey(session), session) ?? { session, due: null, prompt: null, stopped: false, nudged: null };
 }
 
 function saveLoop(db: Db, state: LoopState, kind: string, payload: Record<string, unknown>, now: number): void {
@@ -37,24 +39,27 @@ function saveLoop(db: Db, state: LoopState, kind: string, payload: Record<string
 }
 
 /** The pre-tool hook allowed a ScheduleWakeup: record its due time, or the stop. Call inside the hook's transaction. */
-export function noteWake(db: Db, session: string, input: { delaySeconds?: unknown; stop?: unknown } | null | undefined, now: number): void {
+export function noteWake(db: Db, session: string, input: { delaySeconds?: unknown; stop?: unknown; prompt?: unknown } | null | undefined, now: number): void {
   const state = loopState(db, session);
-  if (input?.stop === true) return saveLoop(db, { ...state, due: null, stopped: true }, "leader.loop_stopped", {}, now);
+  if (input?.stop === true) return saveLoop(db, { ...state, due: null, prompt: null, stopped: true }, "leader.loop_stopped", {}, now);
   if (typeof input?.delaySeconds !== "number") return;
   const due = now + input.delaySeconds * 1000;
-  saveLoop(db, { ...state, due, stopped: false }, "leader.loop_armed", { due }, now);
+  const prompt = typeof input.prompt === "string" ? input.prompt.trim() : null;
+  saveLoop(db, { ...state, due, prompt, stopped: false }, "leader.loop_armed", { due }, now);
 }
 
 /**
- * A new turn started: one that starts at or after the wake-up's due time is
- * the wake firing, so the wake-up is spent and the turn must re-arm. A turn
- * that started before the due time leaves it armed: the wake cannot fire
- * until that turn ends. Call inside the hook's transaction.
+ * A prompt arrived at or after the wake-up's due time: when it starts a new
+ * turn, or is taken into the running turn with exactly the wake-up's prompt,
+ * the wake fired, so the wake-up is spent and that turn must re-arm. A turn
+ * that started before the due time, or a typed message taken mid-turn, leaves
+ * it armed. Call inside the hook's transaction.
  */
-export function noteTurnStart(db: Db, session: string, now: number): void {
+export function notePrompt(db: Db, session: string, now: number, prompt: unknown, midTurn: boolean): void {
   const state = loopState(db, session);
   if (state.due === null || now < state.due) return;
-  saveLoop(db, { ...state, due: null }, "leader.loop_fired", { due: state.due }, now);
+  if (midTurn && (typeof prompt !== "string" || state.prompt == null || prompt.trim() !== state.prompt)) return;
+  saveLoop(db, { ...state, due: null, prompt: null }, "leader.loop_fired", { due: state.due, mid_turn: midTurn }, now);
 }
 
 /** A new conversation began (not a compaction): no loop is armed in it yet. Call inside the hook's transaction. */
@@ -63,7 +68,7 @@ export function resetLoop(db: Db, session: string, source: string): void {
   db.query("DELETE FROM meta WHERE key = ?1").run(loopKey(session));
 }
 
-/** Armed: an allowed wake-up has not fired yet (noteTurnStart spends it). */
+/** Armed: an allowed wake-up has not fired yet (notePrompt spends it). */
 export function loopArmed(state: LoopState): boolean {
   return state.due !== null;
 }

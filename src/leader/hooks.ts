@@ -57,7 +57,7 @@ import { learningsBlock } from "./learnings.ts";
 import { checkPreferences } from "./preferences.ts";
 import { leaderDir } from "../bridges/files.ts";
 import { contextTokens, freshAskLine, freshDue, freshState, noteAsked, noteConversationStart } from "./fresh.ts";
-import { loopNudgeDue, loopNudgeLine, loopState, noteNudged, noteTurnStart, noteWake, resetLoop } from "./loop-armed.ts";
+import { loopNudgeDue, loopNudgeLine, loopState, noteNudged, notePrompt, noteWake, resetLoop } from "./loop-armed.ts";
 
 /**
  * The leader side of the hook verbs (design sections 5, 9 and 10). The
@@ -138,7 +138,6 @@ function startTurn(ctx: HandlerCtx, s: LeaderSessionRow, now: number, source: st
   const turn = s.turn_no + 1;
   setSession(ctx.db, s.session_id, { turn_no: turn, busy: 1, busy_until: now + ctx.attention.timing().busy_lease_ms, continuations: 0, last_event_at: now });
   const lost = loseCarried(ctx.db, s.session_id, turn, now);
-  noteTurnStart(ctx.db, s.session_id, now);
   appendEvent(ctx.db, { source: "hook", kind: "leader.turn_started", payload: { session: s.session_id, turn, source, lost }, ts: now });
   s.turn_no = turn;
   s.busy = 1;
@@ -524,6 +523,7 @@ export function prompt(ctx: HandlerCtx, input: LeaderHookInput, deadline: number
   const source = input.source ?? "prompt";
   const continues = takenMidTurn(ctx, s, now);
   const turn = continues ? continueTurn(ctx, s, now, source) : startTurn(ctx, s, now, source);
+  notePrompt(ctx.db, s.session_id, now, input.prompt, continues);
   if (!isWakePrompt(input.prompt) && !notice) {
     if (s.user_inactive_since !== null) {
       setSession(ctx.db, s.session_id, { user_inactive_since: null });

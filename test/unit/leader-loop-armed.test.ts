@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { HandlerCtx } from "../../src/api/verbs.ts";
 import { inertAttention } from "../../src/attention/services.ts";
 import { loadConfig, parseConfig } from "../../src/config/config.ts";
@@ -65,8 +67,14 @@ function context(l: Leader): string | undefined {
   return tx(db, () => stop(l.ctx)).data.context as string | undefined;
 }
 
-function nextTurn(l: Leader): void {
-  tx(db, () => prompt(l.ctx, { prompt: "next" }, null));
+function nextTurn(l: Leader, text = "next"): void {
+  tx(db, () => prompt(l.ctx, { prompt: text }, null));
+}
+
+function withTranscript(l: Leader): void {
+  const path = join(h.home, "transcript.jsonl");
+  writeFileSync(path, "{}\n");
+  db.query("UPDATE leader_sessions SET transcript_path = ?2 WHERE session_id = ?1").run(l.session, path);
 }
 
 describe("a leader with work and no loop armed is asked for the loop", () => {
@@ -125,6 +133,32 @@ describe("a leader with work and no loop armed is asked for the loop", () => {
     nextTurn(l);
     clock += 30_000;
     expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
+  });
+
+  test("the wake taken into a running turn spends the wake-up: without a re-arm that turn's stop is asked", () => {
+    const l = leader();
+    queuedReady();
+    withTranscript(l);
+    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270, prompt: " follow ~/.flowryn/leader/loop.md " })));
+    clock += 200_000;
+    nextTurn(l);
+    clock += 70_000;
+    nextTurn(l, "follow ~/.flowryn/leader/loop.md");
+    expect(loopState(db, l.session).due).toBeNull();
+    expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
+  });
+
+  test("a typed message taken into a running turn after the due time leaves the wake-up armed", () => {
+    const l = leader();
+    queuedReady();
+    withTranscript(l);
+    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270, prompt: "follow ~/.flowryn/leader/loop.md" })));
+    clock += 200_000;
+    nextTurn(l);
+    clock += 70_000;
+    nextTurn(l, "also check the web PR");
+    expect(loopState(db, l.session).due).not.toBeNull();
+    expect(context(l)).toBeUndefined();
   });
 
   test("a wake turn that re-arms stays silent", () => {
