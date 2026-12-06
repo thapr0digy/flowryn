@@ -28,7 +28,7 @@ Both are mutations for the leader and your terminal (`scope: ref`). Code: `src/l
 
 - `flowryn fleet`: the task's `needs` cell reads `held: <reason>` (first, before any other need).
 - `flowryn show <task>`: a `held` line with its age and the release command.
-- The briefing: a "Held by the leader (N)" section, each task whose latest run is held, with its reason and `next: flowryn release <task> --body-file -`. A hold on a run that a newer run of the task replaced does not show.
+- The briefing: a "Held by the leader (N)" section, each task whose latest run is held, with its reason and `next: flowryn release <task> --body-file -`. A hold on a run that a newer run of the task replaced does not show. A daemon hold for a shared red check shows under "Shared red checks" instead (docs/notes/2026-12-05-a-red-check-uq.md).
 
 ## Choices
 

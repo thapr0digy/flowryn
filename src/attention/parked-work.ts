@@ -3,7 +3,7 @@ import { appendEvent } from "../db/events.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { isDropped } from "../lifecycle/drop.ts";
-import { heldRuns, resumeNoteOf, resumeTaskOf } from "../lifecycle/hold.ts";
+import { heldBy, heldRuns, resumeNoteOf, resumeTaskOf } from "../lifecycle/hold.ts";
 import { blockersOf, hasLanded } from "../lifecycle/plans.ts";
 import { cancelledResume, queuedWork } from "../lifecycle/queue-view.ts";
 import { isTerminal, taskTitle } from "../lifecycle/runs.ts";
@@ -47,14 +47,6 @@ function cancelledBy(db: Db, runId: string): string | null {
     requested_by: string;
   } | null;
   return row?.requested_by ?? null;
-}
-
-/** Who held the run, from its newest run.held event; an event without `by` counts as nobody's. */
-function heldBy(db: Db, runId: string): string | null {
-  const row = db.query("SELECT json_extract(payload, '$.by') AS by FROM events WHERE run_id = ?1 AND kind = 'run.held' ORDER BY seq DESC LIMIT 1").get(runId) as {
-    by: string | null;
-  } | null;
-  return row?.by ?? null;
 }
 
 function leaderCancelled(db: Db): Park[] {

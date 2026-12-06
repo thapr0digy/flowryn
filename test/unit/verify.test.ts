@@ -807,6 +807,8 @@ function forge(annotations: Record<number, Annotation[]>): Forge & { asked: numb
     pull: async () => pr(),
     pullsForBranch: async () => [],
     checks: async () => summarize([]),
+    jobLogTail: async () => null,
+    pullFiles: async () => [],
     merge: async () => ({ merged: false, sha: null, message: "" }),
     feedback: async () => ({ reviews: [], reviewComments: [], issueComments: [] }),
     reviewThreads: async () => [],

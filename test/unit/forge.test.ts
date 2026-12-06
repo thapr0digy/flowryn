@@ -101,6 +101,48 @@ describe("GitHub forge client", () => {
     await expect(forge.annotations({ owner: "acme", repo: "web" }, 1)).rejects.toMatchObject({ kind: "not_found" });
   });
 
+  test("a job's log is read through GitHub's redirect with no token on the signed URL; a missing log is null (docs/notes/2026-12-05-a-red-check-uq.md)", async () => {
+    await openPr();
+    const head = git(clone, ["rev-parse", "HEAD"]);
+    fake.setChecks("acme/web", head, [{ name: "ui", state: "red", log: "ui-check: 1 failure(s) over 9 screens:\n  /posture L13: overflow\n" }, { name: "lint", state: "red" }]);
+    const summary = await forge.checks({ owner: "acme", repo: "web" }, head);
+    const ui = summary.checks.find((c) => c.name === "ui")!;
+    expect(await forge.jobLogTail({ owner: "acme", repo: "web" }, ui.id!)).toContain("/posture L13");
+    expect(fake.logReads).toEqual([{ jobId: ui.id!, authorization: null }]);
+    expect(await forge.jobLogTail({ owner: "acme", repo: "web" }, summary.checks.find((c) => c.name === "lint")!.id!)).toBeNull();
+  });
+
+  test("a job log redirect to plain http off the API's origin is refused before it is fetched", async () => {
+    const fetched: string[] = [];
+    const fetcher = (async (url: string | URL | Request) => {
+      fetched.push(String(url));
+      return new Response(null, { status: 302, headers: { Location: "http://evil.example/log" } });
+    }) as typeof fetch;
+    const strict = new GitHubForge({ apiUrl: fake.apiUrl, webUrl: fake.webUrl, token: async () => "t0ken", fetch: fetcher });
+    await expect(strict.jobLogTail({ owner: "acme", repo: "web" }, 7)).rejects.toMatchObject({ kind: "protocol" });
+    expect(fetched).toEqual([`${fake.apiUrl}/repos/acme/web/actions/jobs/7/logs`]);
+  });
+
+  test("a long job log keeps only its tail", async () => {
+    await openPr();
+    const head = git(clone, ["rev-parse", "HEAD"]);
+    const filler = `${"x".repeat(1023)}\n`.repeat(1024);
+    fake.setChecks("acme/web", head, [{ name: "ui", state: "red", log: `FIRST\n${filler}LAST\n` }]);
+    const id = (await forge.checks({ owner: "acme", repo: "web" }, head)).checks[0]!.id!;
+    const tail = (await forge.jobLogTail({ owner: "acme", repo: "web" }, id))!;
+    expect(tail).toEndWith("LAST\n");
+    expect(tail).not.toContain("FIRST");
+    expect(tail.length).toBeLessThanOrEqual(512 * 1024 + 64 * 1024);
+  });
+
+  test("a PR's changed files read back; 500 or more refuse", async () => {
+    fake.addRepo("acme", "files", { bare: null });
+    const small = fake.addPr("acme/files", { headRef: "s", headSha: "1".repeat(40), files: ["src/a.ts", "tests/ui/check.mjs"] });
+    expect(await forge.pullFiles({ owner: "acme", repo: "files", number: small.number })).toEqual(["src/a.ts", "tests/ui/check.mjs"]);
+    const big = fake.addPr("acme/files", { headRef: "b", headSha: "2".repeat(40), files: Array.from({ length: 500 }, (_, i) => `f${i}.ts`) });
+    await expect(forge.pullFiles({ owner: "acme", repo: "files", number: big.number })).rejects.toMatchObject({ kind: "refused" });
+  });
+
   test("an unchanged read is a 304 from the ETag cache", async () => {
     const number = await openPr();
     await forge.pull({ owner: "acme", repo: "web", number });

@@ -23,6 +23,18 @@ import { feedbackItems } from "../forge/feedback.ts";
 import { asForgeCaller } from "../forge/spend.ts";
 import type { AutoMergeDelivery } from "../verify/auto-merge.ts";
 import { watchMainCi } from "./main-ci.ts";
+import { redCheckSignatures, touchesFailure } from "../forge/failure-signature.ts";
+import { readSnapshot } from "../journal/snapshot.ts";
+import { settleSharedFailures, type RedCheckFailure } from "../reconcile/shared-failures.ts";
+
+/** The ids of a summary's red checks: a re-run gives a red check a new id, and its log must be read again. */
+function redIds(checks: ChecksSummary): string {
+  return checks.checks
+    .filter((c) => c.state === "red")
+    .map((c) => `${c.name}:${c.id ?? "-"}`)
+    .toSorted()
+    .join(",");
+}
 
 /**
  * The delivery watchers (design section 4, src/watch): GitHub PR state, head
@@ -129,7 +141,7 @@ export class DeliveryWatcher {
   /** When each PR's reviews and comments were last read. */
   private readonly feedbackReadAt = new Map<string, number>();
   /** Each PR's last check summary, the head it is for and when it was read: a settled one is not read again for the same head. */
-  private readonly lastChecks = new Map<string, { headSha: string; checks: ChecksSummary; notStarted: number[]; at: number }>();
+  private readonly lastChecks = new Map<string, { headSha: string; checks: ChecksSummary; notStarted: number[]; failures: RedCheckFailure[] | null; at: number }>();
   /** When the projects' main CI was last read: every QUIET_READ_POLLS polls. */
   private mainCiReadAt = Number.NEGATIVE_INFINITY;
   /** The pass's PR reads, by PR URL: one `pull` per PR per pass, shared by every watcher. */
@@ -197,6 +209,7 @@ export class DeliveryWatcher {
       this.resumeCleanups();
       await asForgeCaller("watch.after", () => this.settleWatches());
       await asForgeCaller("watch.main-ci", () => this.watchMainCi());
+      this.settleSharedFailures();
     } catch (error) {
       this.deps.log(`delivery watcher: ${(error as Error).stack ?? String(error)}`);
     }
@@ -223,14 +236,33 @@ export class DeliveryWatcher {
    * still pending, or it was read QUIET_READ_POLLS polls ago: a settled green
    * or red can still change on the same head (a late check, a re-run).
    */
-  private async checksOf(forge: Forge, ref: PrRef, pr: PullRequest, run: RunWithPolicy, url: string): Promise<{ checks: ChecksSummary; notStarted: number[] }> {
+  private async checksOf(forge: Forge, ref: PrRef, pr: PullRequest, run: RunWithPolicy, url: string): Promise<{ checks: ChecksSummary; notStarted: number[]; failures: RedCheckFailure[] }> {
     const last = this.lastChecks.get(url);
     const settled = last && last.headSha === pr.headSha && (last.checks.state === "green" || last.checks.state === "red") && this.deps.now() - last.at < this.quietGapMs();
-    if (settled) return last;
+    if (settled) return { ...last, failures: last.failures ?? [] };
     const checks = await forge.checks(ref, pr.headSha);
     const notStarted = checks.state === "red" ? await this.notStartedOf(forge, ref, checks, run.project_id, url) : [];
-    this.lastChecks.set(url, { headSha: pr.headSha, checks, notStarted, at: this.deps.now() });
-    return { checks, notStarted };
+    // A head's failed logs do not change: read once per head and set of red checks, and only for a delivered ship.
+    const known = last && last.headSha === pr.headSha && redIds(last.checks) === redIds(checks) ? last.failures : null;
+    const failures = checks.state !== "red" || run.state !== "ready" ? null : (known ?? (await this.failuresOf(forge, ref, checks)));
+    this.lastChecks.set(url, { headSha: pr.headSha, checks, notStarted, failures, at: this.deps.now() });
+    return { checks, notStarted, failures: failures ?? [] };
+  }
+
+  /**
+   * The red checks' failure signatures (src/forge/failure-signature.ts), each marked touched when the PR changes a
+   * path it names; the PR's files are read only when a failure names a path, and an unreadable list counts as touched.
+   */
+  private async failuresOf(forge: Forge, ref: PrRef, checks: ChecksSummary): Promise<RedCheckFailure[]> {
+    const signatures = await redCheckSignatures(forge, ref, checks, this.deps.log);
+    let changed: string[] | null = [];
+    if (signatures.some((s) => s.paths.length > 0)) {
+      changed = await forge.pullFiles(ref).catch((error: unknown) => {
+        this.deps.log(`delivery watcher: cannot list the files of ${ref.owner}/${ref.repo}#${ref.number} (${(error as Error).message}); its failures count as its own`);
+        return null;
+      });
+    }
+    return signatures.map((s) => ({ ...s, touched: s.paths.length > 0 && (changed === null || touchesFailure(s, changed)) }));
   }
 
   private quietGapMs(): number {
@@ -276,7 +308,7 @@ export class DeliveryWatcher {
       if (!ref) continue;
       try {
         const pr = await this.pullOf(forge, ref, delivered.ref);
-        const { checks, notStarted } = pr.state === "open" ? await this.checksOf(forge, ref, pr, run, delivered.ref) : { checks: null, notStarted: [] };
+        const { checks, notStarted, failures } = pr.state === "open" ? await this.checksOf(forge, ref, pr, run, delivered.ref) : { checks: null, notStarted: [], failures: [] };
         const history = await this.headHistoryOf(run, delivered.head, pr.headSha, pr.state === "open", ref.number);
         const autoMerge = this.deps.autoMerge;
         const carry =
@@ -290,7 +322,7 @@ export class DeliveryWatcher {
         tx(db, () => noteForgeUp(db, "github", now()));
         const mergeSha = pr.state === "merged" ? pr.mergeSha : null;
         const observed = deliveryTransition(db, seen, mergeSha ? MERGED_PARTS : PR_PARTS, "pr_observation", "github", now(), (current) =>
-          applyPrObservation(db, current, delivered, { pr, checks, notStarted }, this.deps.inFlight, now(), { nudgeConflicts: this.deps.nudgeConflicts(), history, ...(carry ? { carry } : {}) }),
+          applyPrObservation(db, current, delivered, { pr, checks, notStarted, failures }, this.deps.inFlight, now(), { nudgeConflicts: this.deps.nudgeConflicts(), history, ...(carry ? { carry } : {}) }),
         );
         if (!observed.applied && mergeSha && !observed.changed.delivered) this.keepLateMerge(run.id, delivered, mergeSha, "github");
         const applied = observed.applied ? observed.value : { landed: false, nudged: false };
@@ -478,6 +510,19 @@ export class DeliveryWatcher {
       if (error instanceof ForgeError && error.kind === "not_found") this.deps.log(`delivery watcher: main CI: ${(error as Error).message}`);
       else this.forgeFailed(error);
     }
+  }
+
+  /**
+   * Shared red checks whose fix landed, or that main read green past (src/reconcile/shared-failures.ts): the PRs held
+   * for them are released and sent back to merge origin/main; the scheduler grants their stages.
+   */
+  private settleSharedFailures(): void {
+    const { db, now } = this.deps;
+    const released = tx(db, () => settleSharedFailures(db, readSnapshot(db, "backlog")?.tasks ?? null, now()));
+    if (released.length === 0) return;
+    this.deps.log(`delivery watcher: shared red check fixed; released ${released.join(", ")}`);
+    for (const runId of released) this.deps.notifySteer?.(runId);
+    this.deps.kickScheduler();
   }
 
   /** GitHub failed: back off (to a rate limit's own end when it names one), never retrying in a tight loop. */

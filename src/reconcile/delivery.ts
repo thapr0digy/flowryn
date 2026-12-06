@@ -15,6 +15,7 @@ import type { CleanMerge } from "../policy/clean-merge.ts";
 import type { HeadHistory } from "../policy/head-history.ts";
 import { closeDivergence, openDivergence, type DivergenceRow } from "./divergence.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
+import { clearPrFailures, holdForShared, releaseOnGreen, sharedName, sharedRedChecks, type RedCheckFailure } from "./shared-failures.ts";
 
 /**
  * What the delivery watchers saw, applied to the runs (design section 6: the
@@ -32,6 +33,8 @@ export interface PrObservation {
   checks: ChecksSummary | null;
   /** The ids of the red check runs GitHub never started. */
   notStarted?: number[];
+  /** The red checks' failure signatures the watcher could read (src/reconcile/shared-failures.ts); absent: none. */
+  failures?: RedCheckFailure[];
 }
 
 export interface Applied {
@@ -278,7 +281,13 @@ export function applyPrObservation(
   }
   if (checks?.state === "red") {
     const red = checks.checks.filter((c) => c.state === "red").map((c) => c.name);
-    const line = `PR checks failed at ${pr.headSha.slice(0, 8)}: ${title} (${run.project_id}): ${red.join(", ")}`;
+    // A red check that is main's, not this PR's, holds the PR until its fix lands instead of sending it back.
+    const shared = sharedRedChecks(db, run, pr.url, pr.headSha, red, obs.failures ?? [], now);
+    if (shared.size === red.length && holdForShared(db, run, pr.url, pr.headSha, [...new Map([...shared.values()].map((s) => [s.id, s])).values()], title, now)) {
+      return carried ? { landed: false, carried: true } : { landed: false };
+    }
+    const mains = [...shared.entries()].map(([check, s]) => `${check} as main's ${sharedName(s.id)}`);
+    const line = `PR checks failed at ${pr.headSha.slice(0, 8)}: ${title} (${run.project_id}): ${red.join(", ")}${mains.length > 0 ? ` (${mains.join(", ")})` : ""}`;
     const open = findOpenRunItem(db, "checks_red", run.id);
     if (!open || !open.line.includes(pr.headSha.slice(0, 8))) {
       if (open) resolveRunItems(db, run.id, ["checks_red"], "new head", now);
@@ -287,6 +296,8 @@ export function applyPrObservation(
     }
   } else if (checks?.state === "green" || checks?.state === "none") {
     resolveRunItems(db, run.id, ["checks_red"], "checks green", now);
+    clearPrFailures(db, run, pr.url, now);
+    releaseOnGreen(db, run, now);
   }
   return carried ? { landed: false, carried: true } : { landed: false };
 }

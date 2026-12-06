@@ -13,6 +13,7 @@ import { GATE_VERBS } from "../policy/gates.ts";
 import { SCHED_VERBS } from "../sched/verbs.ts";
 import { LEADER_RUN_VERBS } from "../lifecycle/leader-verbs.ts";
 import { HOLD_VERBS } from "../lifecycle/hold.ts";
+import { SHARED_FAILURE_VERBS } from "../reconcile/shared-failures.ts";
 import { DECISION_VERBS } from "../lifecycle/decision-verbs.ts";
 import { DIVERGENCE_VERBS } from "../lifecycle/divergences.ts";
 import { DROP_VERBS } from "../lifecycle/drop.ts";
@@ -46,6 +47,7 @@ export const SERVER_VERBS: readonly VerbSpec[] = [
   ...SCHED_VERBS,
   ...LEADER_RUN_VERBS,
   ...HOLD_VERBS,
+  ...SHARED_FAILURE_VERBS,
   ...DECISION_VERBS,
   ...DIVERGENCE_VERBS,
   ...DROP_VERBS,

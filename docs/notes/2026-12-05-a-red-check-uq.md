@@ -1,0 +1,46 @@
+# Shared red checks: main's failure holds the PRs it blocks
+
+- Status: done
+- Open: not yet run live against a real GitHub job log redirect; a dropped fix task is not unlinked by itself (link another with `flowryn shared-failure link`)
+
+A red check that is main's, not the PR's, used to send every PR it hit back to its worker, each opening a "PR checks failed" item, and each worker tried to fix a failure that was not its own. Now the daemon recognises the failure, asks for one fix, holds the PRs it blocks and releases them when the fix lands. All of it is plain code (patterns, hashes, a table); no model decides anything.
+
+## Signature
+
+`src/forge/failure-signature.ts`. For each red GitHub Actions check of a delivered PR (and of main, when the main CI watcher reads a new red result) the delivery watcher reads the job's log tail (`GET /repos/{o}/{r}/actions/jobs/{id}/logs`, at most 6 checks per head, read once per head and set of red checks) and keeps the failing lines it names:
+
+- a block after a summary line such as `ui-check: 2 failure(s) over 40 screens:` (its indented lines, e.g. `/posture L13: overflow`);
+- `##[error]` lines, except the runner's own `Process completed with exit code N`;
+- one fixed pattern per test runner: Go `--- FAIL:`, bun `(fail)`, jest/vitest `✕`, TAP `not ok N -`, pytest `FAILED`, Playwright `N) [project] › …`.
+
+Each line is normalised: GitHub's timestamp prefix, escape sequences, ISO times, `localhost:<port>`, uuids, shas, temp paths, durations and `file.ext:line:col` line numbers become fixed words. The signature's key is a hash of the check name and the sorted lines (at most 20 kept, the rest counted). A check whose log names no failing line has no signature and is always the PR's own.
+
+The log is untrusted: only its last 512 KiB is kept (a log over 32 MiB is not read), it is matched line by line with fixed patterns, never run or put in a shell, and only the normalised lines are stored. The token goes only to `[github] api_url`: GitHub answers with a redirect to signed storage, which is read with no credential (and only when it is https, or the API's own origin for the fake forge).
+
+## Shared detection
+
+`src/reconcile/shared-failures.ts`, table `check_failures` (one row per PR or `main` and check) and `shared_failures` (migration 80). A signature is shared when it is also on main's latest red read, or on two open PRs whose diffs do not touch a path its lines name (`pulls/{n}/files`, read only when a line names a path; an unreadable list counts as touched). A PR's row is dropped when its check reads green, or reads red at a new head with no signature, so an old head's failure never counts. It is recorded once while open, as `sf<N>`, with its first sighting, and opens one `shared_failure` item (P1): file one fix ship and link it with
+
+```sh
+flowryn shared-failure link sf3 <task>
+```
+
+Linking closes the item; it never opens again for that failure. A red main also opens its `main_ci` item as before (one per main result, not per failure): one fix ship, linked here, answers both.
+
+## Hold instead of send-back
+
+A delivered PR whose every red check is a shared failure is held by the daemon (`held_by` daemon in its `run.held` event, reason `resume when: task:<fix>` once a fix is linked) with one `checks_held` info item per head, and no `checks_red` item. A worker still in its slot is steered to stop; a retired one is not woken. A PR with a red check of its own as well opens `checks_red` as before, naming which of its checks are main's. A leader's own hold is never touched, and a hold the leader released (`flowryn release`) is not put back at that head and no longer counts as held for the failure. Holding never merges anything; auto-merge already refuses red checks.
+
+## Release
+
+When the linked fix task lands (its run cleaned, its watch fired or its backlog task done), or main reads green again after the failure was seen there, each PR held only for that failure is released: a delivered one is sent back (`run.shared_released`) with the instruction to merge origin/main with a new commit, push and let its failed checks run again, then deliver again; never rebase or force-push. Its green redelivery auto-merges as any delivery does. A PR read green again while held (a re-run) is released with nothing to redo.
+
+## Visible
+
+`flowryn fleet` shows `shared_failures`, and the briefing a "Shared red checks" section: each open failure, its fix (or the link command) and the tasks held behind it. Held-for-shared tasks are not listed under "Held by the leader".
+
+## Tests
+
+- `test/unit/failure-signature.test.ts`: parsing, normalising, the key and path touches.
+- `test/unit/shared-failures.test.ts`: two PRs red on the same ui-check line make one shared failure and one fix item and are both held, never sent back; linking and landing the fix sends both back to merge origin/main; a PR with its own extra failure is sent back; main red plus one PR; a lifted hold; through the delivery watcher and the fake GitHub, with no token on the signed log URL.
+- `test/unit/forge.test.ts`: job log redirect, tail cap and refused redirect; a PR's file list.

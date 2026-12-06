@@ -143,20 +143,50 @@ function releaseSteer(instruction: string): string {
   return `Flowryn release: the leader lifted the hold on this task. Act on its instruction now:\n${instruction}`;
 }
 
-/** Hold the run and steer its worker to stop, in the caller's transaction. */
-export function holdRun(db: Db, run: RunRow, reasonText: string, by: string, now: number): { steer: string; reason: string } {
-  if (isTerminal(run.state)) throw new FlowrynError("run_not_active", `the run for ${run.task_id} is ${run.state}`);
-  if (isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is already ${heldLine(run)}`, `flowryn release ${run.task_id} --body-file -`);
-  const reason = sanitizeBlock(reasonText).trim().slice(0, MAX_REASON_CHARS) || DEFAULT_REASON;
-  db.query("UPDATE runs SET held_at = ?2, held_reason = ?3, updated_at = ?2 WHERE id = ?1").run(run.id, now, reason);
-  const steer = createSteer(db, run, holdSteer(reason), now, null, false, true, by, "hold");
-  resolveRunItems(db, run.id, IDLE_ITEMS, "run.held", now);
-  appendEvent(db, { source: "cli", kind: "run.held", runId: run.id, taskId: run.task_id, payload: { by, steer: steer.id, reason: sanitizeLine(reason, 200) }, ts: now });
-  return { steer: steer.id, reason };
+/** How a hold or release reaches the worker: `steer: false` records it with no steer (the caller tells the worker its own way). */
+export interface HoldOptions {
+  steer?: boolean;
 }
 
-/** Lift the hold and steer the worker with the instruction (none when its run has ended), in the caller's transaction. */
-export function releaseRun(db: Db, run: RunRow, instructionText: string, by: string, now: number): { steer: string | null } {
+/** A hold reason as `runs.held_reason` keeps it: sanitised and cut, so a caller can tell whether it would change. */
+export function storedHoldReason(reasonText: string): string {
+  return sanitizeBlock(reasonText).trim().slice(0, MAX_REASON_CHARS) || DEFAULT_REASON;
+}
+
+/** Hold the run and steer its worker to stop (unless `opts.steer` is false), in the caller's transaction. */
+export function holdRun(db: Db, run: RunRow, reasonText: string, by: string, now: number, opts: HoldOptions = {}): { steer: string | null; reason: string } {
+  if (isTerminal(run.state)) throw new FlowrynError("run_not_active", `the run for ${run.task_id} is ${run.state}`);
+  if (isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is already ${heldLine(run)}`, `flowryn release ${run.task_id} --body-file -`);
+  const reason = storedHoldReason(reasonText);
+  db.query("UPDATE runs SET held_at = ?2, held_reason = ?3, updated_at = ?2 WHERE id = ?1").run(run.id, now, reason);
+  const steer = opts.steer === false ? null : createSteer(db, run, holdSteer(reason), now, null, false, true, by, "hold").id;
+  resolveRunItems(db, run.id, IDLE_ITEMS, "run.held", now);
+  appendEvent(db, { source: "cli", kind: "run.held", runId: run.id, taskId: run.task_id, payload: { by, steer, reason: sanitizeLine(reason, 200) }, ts: now });
+  return { steer, reason };
+}
+
+/** Who held the run, from its newest run.held event; an event without `by` counts as nobody's. */
+export function heldBy(db: Db, runId: string): string | null {
+  const row = db.query("SELECT json_extract(payload, '$.by') AS by FROM events WHERE run_id = ?1 AND kind = 'run.held' ORDER BY seq DESC LIMIT 1").get(runId) as {
+    by: string | null;
+  } | null;
+  return row?.by ?? null;
+}
+
+/**
+ * Re-word a held run's reason (the hold stays, no steer): for its holder when what it waits for changes. Returns whether
+ * it changed. The caller appends the event that says why, in the same transaction.
+ */
+export function rewordHold(db: Db, run: Pick<RunRow, "id" | "held_at" | "held_reason">, reasonText: string, now: number): boolean {
+  if (run.held_at === null) return false;
+  const reason = storedHoldReason(reasonText);
+  if (reason === run.held_reason) return false;
+  db.query("UPDATE runs SET held_reason = ?2, updated_at = ?3 WHERE id = ?1").run(run.id, reason, now);
+  return true;
+}
+
+/** Lift the hold and steer the worker with the instruction (none when its run has ended, or `opts.steer` is false), in the caller's transaction. */
+export function releaseRun(db: Db, run: RunRow, instructionText: string, by: string, now: number, opts: HoldOptions = {}): { steer: string | null } {
   if (!isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is not held`, `flowryn show ${run.task_id}`);
   const instruction = sanitizeBlock(instructionText).trim();
   if (instruction.length === 0) throw new FlowrynError("bad_args", "the instruction for the worker goes in --body-file -");
@@ -167,7 +197,8 @@ export function releaseRun(db: Db, run: RunRow, instructionText: string, by: str
     `UPDATE runs SET held_at = NULL, held_reason = NULL, pending_launch = CASE WHEN ?3 = 1 THEN 'relaunch' ELSE pending_launch END,
        waiting_since = CASE WHEN ?3 = 1 THEN ?2 WHEN waiting_since IS NULL THEN NULL ELSE ?2 END, updated_at = ?2 WHERE id = ?1`,
   ).run(run.id, now, regrant ? 1 : 0);
-  const reaches = regrant || (!isTerminal(run.state) && run.liveness !== "dead");
+  db.query("UPDATE shared_failure_holds SET released_at = ?2 WHERE run_id = ?1 AND released_at IS NULL").run(run.id, now);
+  const reaches = opts.steer !== false && (regrant || (!isTerminal(run.state) && run.liveness !== "dead"));
   const steer = reaches ? createSteer(db, run, releaseSteer(instruction), now, null, false, false, by, "release").id : null;
   appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length, ...(regrant ? { launch: "relaunch" } : {}) }, ts: now });
   return { steer };
@@ -193,7 +224,7 @@ const hold: VerbSpec = {
     const until = stringArg(args, "until");
     const held = holdRun(ctx.db, run, resumeReason(ctx.db, stringArg(args, "body") ?? "", until), ctx.caller.role, ctx.now());
     return {
-      data: { task: run.task_id, run: run.id, held: sanitizeLine(held.reason, 120), steer: held.steer },
+      data: { task: run.task_id, run: run.id, held: sanitizeLine(held.reason, 120), steer: held.steer! },
       hints: [`flowryn release ${run.task_id} --body-file - (the instruction it goes on with)`, ...stopHint(ctx.caller.role, until)],
     };
   },

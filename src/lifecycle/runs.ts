@@ -15,6 +15,8 @@ import { choiceLine } from "../config/model-choice.ts";
 export const RUN_STATES = ["launching", "running", "validating", "ready", "merging", "landed", "cleaned", "failed", "cancelled"] as const;
 export type RunState = (typeof RUN_STATES)[number];
 export const TERMINAL_STATES: readonly RunState[] = ["cleaned", "failed", "cancelled"];
+/** A task's work has ended once its run has landed (a scout's report delivered, a ship merged) or stopped. */
+export const TASK_ENDED: readonly RunState[] = ["landed", ...TERMINAL_STATES];
 
 /** Design section 6: runs.liveness, owned by the reconciler. */
 export const LIVENESS = ["starting", "busy", "idle", "blocked_dialog", "dead", "orphaned", "unknown"] as const;

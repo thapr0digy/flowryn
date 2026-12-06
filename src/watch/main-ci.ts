@@ -2,7 +2,9 @@ import { openItem, resolveItem } from "../attention/items.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { repoOf } from "../forge/github.ts";
+import { redCheckSignatures, type FailureSignature } from "../forge/failure-signature.ts";
 import { checksLine, type ChecksSummary, type Forge } from "../forge/types.ts";
+import { recordMainFailures } from "../reconcile/shared-failures.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
@@ -61,8 +63,16 @@ export async function watchMainCi(deps: MainCiDeps): Promise<void> {
     }
     // A branch name is a ref GitHub reads its head's checks by; the answer names the commit.
     const summary = await deps.forge().checks(repo, project.default_branch);
-    tx(deps.db, () => recordMainCi(deps.db, project, summary, deps.now()));
+    // A new red result's logs say which tests failed: a PR red the same way is red on main's failure, not its own.
+    const failures = summary.state === "red" && isNewMainResult(deps.db, project.id, summary) ? await redCheckSignatures(deps.forge(), repo, summary, deps.log) : [];
+    tx(deps.db, () => recordMainCi(deps.db, project, summary, deps.now(), failures));
   }
+}
+
+/** Whether a read of main is a settled result not recorded yet: only then are its red checks' logs worth reading. */
+function isNewMainResult(db: Db, projectId: string, summary: ChecksSummary): boolean {
+  if ((summary.state !== "green" && summary.state !== "red") || !summary.headSha) return false;
+  return getMeta(db, metaKey(projectId)) !== signature(summary);
 }
 
 /** What identifies one result: the commit and each finished check (a re-run or a scheduled run adds new ids). */
@@ -88,15 +98,21 @@ function openMainCiItem(db: Db, projectId: string): string | null {
  * event and, unless it is a green baseline, opens the main_ci item (resolving
  * the older one). Returns the item opened, or null. Call inside a transaction.
  */
-export function recordMainCi(db: Db, project: Pick<ProjectRow, "id" | "default_branch">, summary: ChecksSummary, now: number): string | null {
-  if ((summary.state !== "green" && summary.state !== "red") || !summary.headSha) return null;
+export function recordMainCi(db: Db, project: Pick<ProjectRow, "id" | "default_branch">, summary: ChecksSummary, now: number, failures: readonly FailureSignature[] = []): string | null {
+  if (!isNewMainResult(db, project.id, summary)) return null;
   const key = metaKey(project.id);
   const last = getMeta(db, key);
-  const current = signature(summary);
-  if (last === current) return null;
-  setMeta(db, key, current);
-  const short = summary.headSha.slice(0, 8);
-  const event = appendEvent(db, { source: "github", kind: MAIN_CI_EVENT, payload: { project: project.id, branch: project.default_branch, sha: summary.headSha, state: summary.state, checks: summary.checks.length }, ts: now });
+  setMeta(db, key, signature(summary));
+  const sha = summary.headSha!;
+  const short = sha.slice(0, 8);
+  const event = appendEvent(db, {
+    source: "github",
+    kind: MAIN_CI_EVENT,
+    payload: { project: project.id, branch: project.default_branch, sha, state: summary.state, checks: summary.checks.length, failures: failures.map((f) => ({ check: f.check, key: f.key })) },
+    ts: now,
+  });
+  // Main's red checks' signatures, for the shared red checks (src/reconcile/shared-failures.ts).
+  recordMainFailures(db, project.id, sha, summary.state === "red" ? failures : [], now);
   if (last === null && summary.state === "green") return null;
   const older = openMainCiItem(db, project.id);
   if (older) resolveItem(db, older, MAIN_CI_EVENT, now);

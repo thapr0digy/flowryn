@@ -101,6 +101,8 @@ function fixture(steps: string[] = ["true"], caps = "validation = 5"): Fixture {
     pullsForBranch: async () => [],
     checks: async () => ({ state: "none", checks: [] }),
     annotations: async () => [],
+    jobLogTail: async () => null,
+    pullFiles: async () => [],
     merge: async () => {
       throw new Error("no merges here");
     },
