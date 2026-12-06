@@ -12,6 +12,7 @@ import { withRepoLock } from "../runtime/repo-lock.ts";
 import { leaseProcesses, liveJobLeases, recordJobProcess, releaseJobLeases, type JobRef } from "../sched/pools.ts";
 import { appendEvent } from "../db/events.ts";
 import { PROJECT_ID } from "../lifecycle/projects.ts";
+import { TASK_ENDED, type RunState } from "../lifecycle/runs.ts";
 import { failedReleases, projectRelease, runRelease } from "../lifecycle/release.ts";
 import type { FlowrynConfig } from "../config/config.ts";
 import { globalLawsPath } from "../config/paths.ts";
@@ -145,16 +146,17 @@ function staleAfterMs(v: Verification): number {
 }
 
 /**
- * Why a verification's work is gone, or null: its task's newest run ended (cleaned, failed or cancelled) after the
- * verification started, so nothing waits on its outcome. A verification of no task, of a task with no run, or of
- * one whose newest run is still open keeps running.
+ * Why a verification's work is gone, or null: its task's newest run ended (TASK_ENDED: landed, cleaned, failed or
+ * cancelled) after the verification started, so nothing waits on its outcome. A verification of no task, of a task
+ * with no run, or of one whose newest run is still at work keeps running.
  */
 export function taskEndedUnder(db: Db, v: Pick<Verification, "task_id" | "started_at">): string | null {
   if (!v.task_id) return null;
+  // A landed run has no ended_at yet: its updated_at is when it landed, or later.
   const run = db
     .query("SELECT id, state, COALESCE(ended_at, updated_at) AS ended FROM runs WHERE task_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1")
-    .get(v.task_id) as { id: string; state: string; ended: number } | null;
-  if (!run || !["cleaned", "failed", "cancelled"].includes(run.state) || run.ended < v.started_at) return null;
+    .get(v.task_id) as { id: string; state: RunState; ended: number } | null;
+  if (!run || !TASK_ENDED.includes(run.state) || run.ended < v.started_at) return null;
   return `its task ${v.task_id} ended while it ran (run ${run.id} is ${run.state})`;
 }
 

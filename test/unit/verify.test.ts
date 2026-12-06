@@ -241,15 +241,15 @@ function leftRunning(f: Fixture, proc: ProcIdentity | null): Verification {
 
 const LEFT = "left-by-the-step.txt";
 
-/** A task and one run of it: open (`running`), or ended at `endedAt`. Returns the run's id. */
-function seedTaskRun(db: Db, taskId: string, state: "running" | "cleaned" | "failed" | "cancelled", startedAt: number, endedAt: number | null = null): string {
+/** A task and one run of it: open (`running`), or ended at `endedAt` (a landed run, as landing leaves it: no ended_at, updated then). Returns the run's id. */
+function seedTaskRun(db: Db, taskId: string, state: "running" | "landed" | "cleaned" | "failed" | "cancelled", startedAt: number, endedAt: number | null = null): string {
   const runId = `r-${taskId}-${startedAt}`;
   tx(db, () => {
     db.query("INSERT OR IGNORE INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', 'ship', 'direct-PR', 0, 'fix', ?2)").run(taskId, startedAt);
     db.query(
       `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, ended_at, updated_at)
        VALUES (?1, ?2, 'claude', '1', ?3, ?4, 'fix', 'ship', '/tmp/wt', 'flowryn/t', 'abc', 'h', ?5, ?6, ?7)`,
-    ).run(runId, taskId, state, state === "running" ? "busy" : "dead", startedAt, endedAt, endedAt ?? startedAt);
+    ).run(runId, taskId, state, state === "running" ? "busy" : "dead", startedAt, state === "landed" ? null : endedAt, endedAt ?? startedAt);
   });
   return runId;
 }
@@ -585,7 +585,7 @@ describe("a verification job", () => {
     expect(restartGuards(f.db, guards, now).map((g) => g.kind)).toEqual(["verifying"]);
   });
 
-  test("assumption: a row whose task ended while it ran (v2128: no step ever started) is ended at the next pass, its slot freed, not requeued; rows of an open task or one that ended before they started stay", async () => {
+  test("assumption: a row whose task ended (cleaned or landed) while it ran (v2128: no step ever started) is ended at the next pass, its slot freed, not requeued; rows of an open task or one that ended before they started stay", async () => {
     const f = fixture();
     await recoverVerifications(f.deps);
     const now = Date.now();
@@ -593,22 +593,29 @@ describe("a verification job", () => {
     const goneRun = seedTaskRun(f.db, "gone-a1", "cleaned", startedAt - 60_000, now - 60_000);
     seedTaskRun(f.db, "live-b2", "running", startedAt - 60_000);
     seedTaskRun(f.db, "old-c3", "cancelled", startedAt - 120_000, startedAt - 60_000);
+    const landedRun = seedTaskRun(f.db, "landed-f6", "landed", startedAt - 60_000, now - 30_000);
     const gone = admitted(f, "gone-a1", 1, startedAt);
     const live = admitted(f, "live-b2", 2, startedAt);
     const old = admitted(f, "old-c3", 3, startedAt);
+    const landed = admitted(f, "landed-f6", 6, startedAt);
     const why = `no runner owns it and its task gone-a1 ended while it ran (run ${goneRun} is cleaned)`;
     const guards = { mergesInFlight: [], cleanups: [], launching: [], challenges: [] };
     // Quiet for 5 min only, well inside its 30 min deadline: the ended task alone makes it stale.
     expect(restartGuards(f.db, guards, now).map((g) => g.task)).toEqual(["live-b2", "old-c3"]);
-    expect(carriedValidations(f.db, now).map((g) => g.detail)).toEqual([`flowryn verify ${gone.id} of ${gone.pr_url} is stale: ${why}`]);
-    expect(reapVerifications(f.deps)).toBe(1);
+    expect(carriedValidations(f.db, now).map((g) => g.detail)).toEqual([
+      `flowryn verify ${gone.id} of ${gone.pr_url} is stale: ${why}`,
+      `flowryn verify ${landed.id} of ${landed.pr_url} is stale: no runner owns it and its task landed-f6 ended while it ran (run ${landedRun} is landed)`,
+    ]);
+    expect(reapVerifications(f.deps)).toBe(2);
     const after = getVerification(f.db, gone.id)!;
     expect(after).toMatchObject({ state: "error", detail: why });
     expect(after.steps.map((s) => s.state)).toEqual(["waiting"]);
+    expect(getVerification(f.db, landed.id)!.state).toBe("error");
     expect(liveJobLeases(f.db).map((l) => l.job_id).toSorted()).toEqual([live.id, old.id].toSorted());
     expect(requeuedFrom(f.db, gone.id)).toBeNull();
-    expect(events(f.db, "verify.not_requeued")).toEqual([expect.objectContaining({ verification: gone.id, reason: `its task gone-a1 ended while it ran (run ${goneRun} is cleaned)` })]);
-    expect(events(f.db, "pr.verified").map((e) => e.state)).toEqual(["error"]);
+    expect(requeuedFrom(f.db, landed.id)).toBeNull();
+    expect(events(f.db, "verify.not_requeued").map((e) => e.reason)).toEqual([`its task gone-a1 ended while it ran (run ${goneRun} is cleaned)`, `its task landed-f6 ended while it ran (run ${landedRun} is landed)`]);
+    expect(events(f.db, "pr.verified").map((e) => e.state)).toEqual(["error", "error"]);
     expect(reapVerifications(f.deps)).toBe(0);
   });
 
