@@ -120,10 +120,7 @@ export function restartGuards(db: Db, work: InMemoryWork, now: number): Guard[] 
   for (const v of runningVerifications(db)) {
     if (staleVerification(v, now) === null) guards.push({ kind: "verifying", task: v.task_id, detail: `flowryn verify ${v.id} of ${v.pr_url} has run for ${ago(now - v.started_at)}` });
   }
-  for (const g of guards) {
-    const title = g.task ? taskTitle(db, g.task) : null;
-    if (title && title !== g.task) g.title = title;
-  }
+  withTitles(db, guards);
   for (const b of work.builds ?? []) guards.push({ kind: "build", task: null, detail: `building ${b.commit.slice(0, 8)} after a merge for ${ago(now - b.startedAt)}` });
   return guards;
 }
@@ -138,15 +135,22 @@ export function restartGuards(db: Db, work: InMemoryWork, now: number): Guard[] 
  * no runner owns it, so nothing is lost, and startup recovery reruns it.
  */
 export function carriedValidations(db: Db, now: number): Guard[] {
-  return [...carriedPipelines(db, now), ...staleVerifies(db, now)];
+  return withTitles(db, [...carriedPipelines(db, now), ...staleVerifies(db, now)]);
+}
+
+/** Give each guard its task's title, when the backlog has one other than its id. */
+function withTitles(db: Db, guards: Guard[]): Guard[] {
+  for (const g of guards) {
+    const title = g.task ? taskTitle(db, g.task) : null;
+    if (title && title !== g.task) g.title = title;
+  }
+  return guards;
 }
 
 function staleVerifies(db: Db, now: number): Guard[] {
   return runningVerifications(db).flatMap((v) => {
     const stale = staleVerification(v, now);
-    if (stale === null) return [];
-    const title = v.task_id ? taskTitle(db, v.task_id) : null;
-    return [{ kind: "verifying" as const, task: v.task_id, ...(title && title !== v.task_id ? { title } : {}), detail: `flowryn verify ${v.id} of ${v.pr_url} is stale: ${stale}` }];
+    return stale === null ? [] : [{ kind: "verifying" as const, task: v.task_id, detail: `flowryn verify ${v.id} of ${v.pr_url} is stale: ${stale}` }];
   });
 }
 
@@ -158,10 +162,7 @@ function carriedPipelines(db: Db, now: number): Guard[] {
        WHERE l.pool = ?1 AND l.released_at IS NULL ORDER BY l.granted_at`,
     )
     .all(VALIDATION_POOL) as ValidationRow[];
-  return validating.map((v) => {
-    const title = taskTitle(db, v.task_id);
-    return { kind: "validation" as const, task: v.task_id, ...(title && title !== v.task_id ? { title } : {}), detail: validationDetail(v, freshStatus(v, now), now) };
-  });
+  return validating.map((v) => ({ kind: "validation" as const, task: v.task_id, detail: validationDetail(v, freshStatus(v, now), now) }));
 }
 
 interface ValidationRow {
