@@ -132,7 +132,7 @@ export function leaderAwayGrant(db: Db, config: FlowrynConfig, run: DesignGateRu
 }
 
 /** A design review the user keeps passes only on their word, or the leader's while they are away; any pass the leader judged needs its grant still in force (leaderAwayGrant). */
-export function requireUserForDesign(db: Db, run: RunWithPolicy, gate: GateRow, approval: GateApproval, now: number): void {
+export function requireUserOrLeaderAway(db: Db, run: RunWithPolicy, gate: GateRow, approval: GateApproval, now: number): void {
   if (HUMAN_CHANNELS.includes(approval.channel)) return;
   // A pass the leader judged while the user is away, checked again in the pass's own transaction: the grant named must still be the one in force.
   if ("config" in approval && approval.leaderAway !== undefined) {
@@ -154,7 +154,7 @@ export function recordGatePass(db: Db, run: RunWithPolicy, gate: GateRow, approv
   // The user answered "refuse" (q3): a gate with an open question of its own never passes.
   requireGateAnswered(db, gate);
   requireNotHeld(run, approval.channel);
-  requireUserForDesign(db, run, gate, approval, now);
+  requireUserOrLeaderAway(db, run, gate, approval, now);
   requireDraftPageShown(run, gate);
   requireDesignPinned(run, gate);
   const row = insertApproval(db, { task: run.task_id, ref: gateRef(gate), head: approval.head, channel: approval.channel, actor: approval.actor, action: "gate", now });
