@@ -17,7 +17,7 @@ import { getRunWithPolicy, holdReason, isTerminal, taskTitle, type RunWithPolicy
 import { isHeld } from "../lifecycle/hold.ts";
 import { DESIGN_SKILL, openGate, stageSkill, type GateRow } from "../lifecycle/stages.ts";
 import { AUTONOMOUS_CHANNEL, autonomyActor, autonomyForRun, getAutonomy, liveAutonomy, startedUnderAutonomy, projectsOf, type AutonomyRow } from "../policy/autonomy.ts";
-import { designGateIsUsers, leaderAwayGrant, recordGatePass } from "../policy/gates.ts";
+import { designGateIsUsers, leaderAwayGrant, recordGatePass, verifierEscalated } from "../policy/gates.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { createAutoMerge, supersedeAutoMerge } from "../verify/auto-merge.ts";
 import { landingQueued, verifyConfig } from "../verify/config.ts";
@@ -46,7 +46,7 @@ import { exemptFinding } from "./real-actions.ts";
  *   takes it itself (src/verify/landing-queue.ts).
  *
  * Nothing here can be reached by a worker's or a leader's call. The one leader write on the
- * channel is `flowryn gate pass` on a user-kept design review while the user is away (leaderAwayGrant).
+ * channel is `flowryn gate pass` on a user-kept design review or a verifier's escalation while the user is away (leaderAwayGrant).
  * Plain code: rule checks and existing state machines; no model.
  */
 
@@ -132,16 +132,27 @@ export interface GateFacts {
   designStage: boolean;
   /** A design review the user keeps (designGateIsUsers): never passed by the daemon. */
   usersDesign: boolean;
-  /** The user is away, so that review is the leader's to judge (leaderAwayGrant). */
+  /** A verifier's escalated gate (verifierEscalated): never passed by the daemon. */
+  escalated: boolean;
+  /** The user is away, so that review or escalation is the leader's to judge (leaderAwayGrant). */
   leaderJudges: boolean;
+}
+
+/** Why a gate the leader judges only while the user is away is parked for the user. */
+function usersGateWhy(facts: Pick<GateFacts, "usersDesign">): string {
+  return facts.usersDesign ? USERS_DESIGN_WHY : ESCALATED_WHY;
 }
 
 /** Why a user-kept design review is parked while the user is not away: the item tells the leader to show the user the page. */
 export const USERS_DESIGN_WHY = "the user's design review (design_gate): show the user the page (a private artifact while away); only they pass it";
 /** Why it is parked while the user is away: the leader judges it (docs/notes/2026-11-23-phase-gates-pass-8f.md). */
 export const USERS_DESIGN_AWAY_WHY = "the user is away: judge the design after a second pass; publish the page as a private artifact for the record";
+/** Why a verifier's escalated gate (verifierEscalated) is parked while the user is not away: it has no page; its claims are in show. */
+export const ESCALATED_WHY = "the verifier escalated it: read its claims (flowryn show), then pass it or send it back to build";
+/** Why it is parked while the user is away: the leader judges it, as it does a user-kept design review. */
+export const ESCALATED_AWAY_WHY = "the user is away: judge the verifier's claims after a second pass (flowryn show)";
 
-/** The leader's next step on a user-kept design review it judges while the user is away. */
+/** The leader's next step on a gate it judges while the user is away (a user-kept design review, a verifier's escalation). */
 export function leaderJudgesNext(task: string, gate: string): string {
   return `the leader judges it: flowryn gate pass ${task} --gate-id ${gate}, or flowryn gate changes ${task}`;
 }
@@ -153,8 +164,8 @@ export type GateVerdict = { action: "pass" } | { action: "park"; why: string; ne
 export function autonomyGateVerdict(run: RunWithPolicy, gate: GateRow, facts: GateFacts): GateVerdict {
   if (!facts.current) return { action: "skip", why: "its run started before unattended mode existed" };
   // Judgement is needed either way: the daemon never passes it.
-  if (facts.usersDesign && facts.leaderJudges) return { action: "park", why: USERS_DESIGN_AWAY_WHY, next: leaderJudgesNext(run.task_id, gate.id) };
-  if (facts.usersDesign) return { action: "park", why: USERS_DESIGN_WHY };
+  if (facts.leaderJudges) return { action: "park", why: facts.usersDesign ? USERS_DESIGN_AWAY_WHY : ESCALATED_AWAY_WHY, next: leaderJudgesNext(run.task_id, gate.id) };
+  if (facts.usersDesign || facts.escalated) return { action: "park", why: usersGateWhy(facts) };
   if (!facts.briefOk) return { action: "park", why: "its task was dispatched without a full brief" };
   if (!gate.review_url && !gate.page_path) return { action: "park", why: "the review has no page" };
   if (facts.designStage && !gate.spec_digest) return { action: "park", why: "the design review pinned no build spec" };
@@ -278,6 +289,7 @@ function gateFacts(db: Db, config: FlowrynConfig, run: RunWithPolicy, gate: Gate
     current: startedUnderAutonomy(db, run.started_at),
     designStage: stageSkill(db, run, gate.stage) === DESIGN_SKILL,
     usersDesign: designGateIsUsers(db, config, run, gate),
+    escalated: verifierEscalated(db, run, gate),
     leaderJudges: leaderAwayGrant(db, config, run, gate, now) !== null,
   };
 }
@@ -381,7 +393,7 @@ function returnLeaderParks(db: Db, config: FlowrynConfig, now: number, out: Auto
     const run = getRunWithPolicy(db, gate.run_id);
     const grant = getAutonomy(db, mark.slice(0, -LEADER_JUDGES_MARK.length));
     if (!run || isTerminal(run.state) || !grant || leaderAwayGrant(db, config, run, gate, now)) continue;
-    park(db, grant, run, { gate }, USERS_DESIGN_WHY, null, now);
+    park(db, grant, run, { gate }, usersGateWhy({ usersDesign: designGateIsUsers(db, config, run, gate) }), null, now);
     out.parked.push(gate.id);
   }
 }
