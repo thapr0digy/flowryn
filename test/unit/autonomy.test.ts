@@ -4,7 +4,7 @@ import { MERGE_DEFAULTS } from "../../src/config/merge.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
-import { autonomyGateVerdict, autonomyVerdict, PARKING_CLASSES, USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY } from "../../src/attention/autonomy-pass.ts";
+import { autonomyGateVerdict, autonomyVerdict, ESCALATED_AWAY_WHY, ESCALATED_WHY, PARKING_CLASSES, USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY } from "../../src/attention/autonomy-pass.ts";
 import { autonomyLines, renewLine } from "../../src/attention/autonomy-report.ts";
 import { findOpenRunItem, openItem, resolveDecisionItems } from "../../src/attention/items.ts";
 import { decisionsConfig, RESERVED_CLASSES } from "../../src/attention/decisions-policy.ts";
@@ -374,7 +374,7 @@ function pinned(): GateRow {
 describe("which review gates autonomy passes", () => {
   const run = { id: "r1", task_id: "t" } as unknown as RunWithPolicy;
 
-  const good = { briefOk: true, current: true, designStage: true, usersDesign: false, leaderJudges: false };
+  const good = { briefOk: true, current: true, designStage: true, usersDesign: false, escalated: false, leaderJudges: false };
 
   test("a design review with its pins unchanged and a full brief passes", () => {
     expect(autonomyGateVerdict(run, pinned(), good)).toEqual({ action: "pass" });
@@ -389,6 +389,14 @@ describe("which review gates autonomy passes", () => {
     expect(verdict).toEqual({ action: "park", why: USERS_DESIGN_AWAY_WHY, next: "the leader judges it: flowryn gate pass t --gate-id g1, or flowryn gate changes t" });
     expect(USERS_DESIGN_AWAY_WHY).not.toContain("only they pass it");
     expect(USERS_DESIGN_AWAY_WHY.length).toBeLessThanOrEqual(120);
+  });
+
+  test("a verifier's escalated gate parks for the user, and while the user is away for the leader to judge", () => {
+    const escalated = { ...good, designStage: false, escalated: true };
+    expect(autonomyGateVerdict(run, pinned(), escalated)).toEqual({ action: "park", why: ESCALATED_WHY });
+    expect(autonomyGateVerdict(run, pinned(), { ...escalated, leaderJudges: true })).toEqual({ action: "park", why: ESCALATED_AWAY_WHY, next: "the leader judges it: flowryn gate pass t --gate-id g1, or flowryn gate changes t" });
+    expect(ESCALATED_WHY.length).toBeLessThanOrEqual(120);
+    expect(ESCALATED_AWAY_WHY.length).toBeLessThanOrEqual(120);
   });
 
   test("assumption: a changed spec or page, a missing pin, a loose brief or no page parks it", () => {

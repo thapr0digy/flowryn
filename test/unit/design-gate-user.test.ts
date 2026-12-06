@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import type { Args, HandlerCtx } from "../../src/api/verbs.ts";
-import { USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY, autonomyPass } from "../../src/attention/autonomy-pass.ts";
+import { ESCALATED_AWAY_WHY, ESCALATED_WHY, USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY, autonomyPass } from "../../src/attention/autonomy-pass.ts";
 import { endAway, startAway } from "../../src/attention/away.ts";
 import { inertAttention } from "../../src/attention/services.ts";
 import { ATTENTION_VERBS } from "../../src/attention/verbs.ts";
@@ -19,6 +19,7 @@ import { autonomyLines } from "../../src/attention/autonomy-report.ts";
 import { SEES_ALL } from "../../src/leader/scope.ts";
 import { followUpBatch } from "../../src/attention/router.ts";
 import { loadConfig, parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
+import { VERIFIER_SKILL, type StageDef, type WorkflowDef } from "../../src/config/workflows.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
 import { cancelRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
@@ -71,6 +72,17 @@ function setup(extra: string, stage = "design", openedAt = Date.now() - 4 * HOUR
   const page = join(dir, `${stage}.html`);
   writeFileSync(page, designPage());
   db.query("INSERT INTO gates (id, run_id, stage, kind, review_url, page_path, state, opened_at, pass_head) VALUES ('g1', ?1, ?2, 'review', 'http://127.0.0.1:4387/session/x', ?3, 'open', ?4, ?5)").run(runId, stage, page, openedAt, HEAD);
+}
+
+/** A run at the review gate its verifier stage escalated (openVerifierGate): no page, no design stage, no design_gate. */
+function setupVerify(): void {
+  h = makeHome({ extraConfig: PLAIN });
+  ({ runId, taskId } = seedRun(h));
+  db = h.db();
+  const stage = (id: string, extra: Partial<StageDef> = {}): StageDef => ({ id, skill: null, gate: "none", pools: [], fresh: false, ...extra });
+  const wf: WorkflowDef = { id: "v", stages: [stage("build", { skill: "flowryn-build-test" }), stage("verify", { skill: VERIFIER_SKILL, fresh: true, verifier: true }), stage("ship", { pools: ["validation"], gate: "merge" })] };
+  db.query("UPDATE runs SET workflow = 'v', workflow_def = ?2, stage = 'verify', stage_state = 'review' WHERE id = ?1").run(runId, JSON.stringify(wf));
+  db.query("INSERT INTO gates (id, run_id, stage, kind, review_url, state, opened_at, open_state, open_detail) VALUES ('g1', ?1, 'verify', 'review', NULL, 'open', ?2, 'off', 'the verifier failed 3 rounds in a row')").run(runId, Date.now() - 4 * HOUR);
 }
 
 const config = (): FlowrynConfig => loadConfig(h.home).config;
@@ -234,9 +246,10 @@ describe("the daemon's passes leave a user-kept design review open", () => {
 
 describe("while the user is away, a user-kept design review is the leader's to decide (docs/notes/2026-11-23-phase-gates-pass-8f.md)", () => {
   const verb = GATE_VERBS.find((v) => v.name === "gate pass")!;
-  /** A live grant on web (the run started after the autonomy migration), and, unless `away` is false, an away the user started. */
-  function covered(opts: { away?: boolean; awayBy?: string; expiresIn?: number } = {}): void {
-    setup(USERS);
+  /** A live grant on web (the run started after the autonomy migration), and, unless `away` is false, an away the user started. `verify`: the gate is a verifier's escalation, not a design review. */
+  function covered(opts: { away?: boolean; awayBy?: string; expiresIn?: number; verify?: boolean } = {}): void {
+    if (opts.verify) setupVerify();
+    else setup(USERS);
     tx(db, () => {
       db.query("UPDATE schema_migrations SET applied_at = 0 WHERE name = 'autonomy'").run();
       db.query("INSERT INTO autonomy_grants (id, channel, actor, projects, terms_hash, started_at, expires_at) VALUES ('u1', 'cli-tty', 'you', '[\"web\"]', 'h', 0, ?1)").run(Date.now() + (opts.expiresIn ?? 8 * HOUR));
@@ -406,6 +419,62 @@ describe("while the user is away, a user-kept design review is the leader's to d
     expect(thrown(() => pass({ channel: "autonomous", actor: "daemon", head: HEAD, config: config(), leaderAway: "u1" })).code).toBe("approval_required");
     tx(db, () => startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: "human", now: Date.now() }));
     expect(thrown(() => pass({ channel: "autonomous", actor: "daemon", head: HEAD, config: config(), leaderAway: "u9" })).code).toBe("approval_required");
+    expect(approvals()).toBe(0);
+  });
+
+  test("a verifier's escalated gate is the leader's too: parked with the leader's step, not prompted, passed under the grant as the leader's", async () => {
+    covered({ verify: true });
+    expect(await daemonPass()).toMatchObject({ passed: [], parked: ["g1"] });
+    const parked = db.query("SELECT payload FROM events WHERE kind = 'autonomy.parked'").get() as { payload: string };
+    expect(JSON.parse(parked.payload)).toMatchObject({ gate: "g1", why: ESCALATED_AWAY_WHY, leader: true });
+    const item = findOpenRunItem(db, "autonomy_parked", runId)!;
+    expect(item.line).toContain(`flowryn gate pass ${taskId} --gate-id g1`);
+    expect(`${item.line}\n${item.full_line ?? ""}`).not.toContain("flowryn approve");
+    const session = leader();
+    const input = { tool_name: "Bash", tool_use_id: "t1", tool_input: { command: `flowryn gate pass ${taskId} --gate-id g1` } };
+    expect(preToolUse(ctxAs({ role: "leader", session }), input).data).not.toHaveProperty("permission");
+    expect(passAs({ role: "leader", session }).data).toMatchObject({ gate: "g1", stage: "verify", channel: "autonomous", next: "ship" });
+    expect(gate().state).toBe("passed");
+    const approval = db.query("SELECT channel, actor FROM approvals").get() as { channel: string; actor: string };
+    expect(approval.channel).toBe("autonomous");
+    expect(approval.actor).toContain(`judged by leader ${session}`);
+    expect(JSON.parse((db.query("SELECT payload FROM events WHERE kind = 'autonomy.gate_passed'").get() as { payload: string }).payload)).toMatchObject({ autonomy: "u1", by: "leader", gate: "g1", stage: "verify" });
+  });
+
+  test("a verifier's escalated gate is refused, with nothing recorded, under the leader's own away, without one, or once the user is back; back hands its park to the user", async () => {
+    const refusedFor = () => {
+      expect(thrown(() => passAs({ role: "leader", session: leader() })).code).toBe("approval_required");
+      expect(approvals()).toBe(0);
+      expect(gate().state).toBe("open");
+    };
+    const done = () => {
+      db.close();
+      h.cleanup();
+    };
+    covered({ verify: true, awayBy: "leader" });
+    refusedFor();
+    done();
+    covered({ verify: true, away: false });
+    refusedFor();
+    done();
+    covered({ verify: true });
+    await daemonPass();
+    tx(db, () => endAway(db, "back", Date.now()));
+    refusedFor();
+    expect(await daemonPass()).toMatchObject({ parked: ["g1"] });
+    const open = db.query("SELECT line FROM items WHERE kind = 'autonomy_parked' AND state IN ('open','presented')").all() as { line: string }[];
+    expect(open).toHaveLength(1);
+    expect(open[0]!.line).toContain(ESCALATED_WHY);
+    expect(open[0]!.line).not.toContain("gate pass");
+    expect(thrown(() => pass({ channel: "autonomous", actor: "daemon", head: HEAD, config: config(), leaderAway: "u1" })).code).toBe("approval_required");
+    expect(approvals()).toBe(0);
+  });
+
+  test("the leader sends a verifier's escalated gate back to build with gate changes", () => {
+    covered({ verify: true });
+    const changes = GATE_VERBS.find((v) => v.name === "gate changes")!;
+    const out = tx(db, () => changes.apply!(ctxAs({ role: "leader", session: leader() }), { task: taskId, body: "Claim c1 still fails: fix the empty-name check." }, { grant: null, revival: null }));
+    expect(out.data).toMatchObject({ gate: "g1", state: "changes", to: "build" });
     expect(approvals()).toBe(0);
   });
 });

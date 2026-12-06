@@ -864,7 +864,7 @@ function chatGrantedMerge(ctx: HandlerCtx, session: string, ref: string, now: nu
   );
 }
 
-/** The task's open review gate is a design review the leader judges while the user is away (leaderAwayGrant): no prompt and no attempt. */
+/** The task's open review gate is one the leader judges while the user is away (leaderAwayGrant): no prompt and no attempt. */
 function leaderAwayGate(ctx: HandlerCtx, ref: string, now: number): boolean {
   const found = findRun(ctx.db, ref);
   const run = found ? getRunWithPolicy(ctx.db, found.id) : null;
