@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   admitsDocker,
   checkHost,
+  diskReading,
   dockerHoldFor,
   hostNeeds,
   hostReadings,
@@ -30,8 +31,9 @@ import {
 import { grantWeight, type StagePos } from "../../src/lifecycle/stages.ts";
 
 // The memory free level, the swap-out rate and Docker VM CPU pressure in the host check
-// (docs/notes/2026-11-25-host-capacity-check-gs.md), and the Docker VM disk hold (docs/notes/2026-12-02-verify-and-qa-ve.md).
-// Nothing here reads this machine's memory or a real Colima: samples are built by hand, and colima and the probe are stand-in scripts.
+// (docs/notes/2026-11-25-host-capacity-check-gs.md), the Docker VM disk hold (docs/notes/2026-12-02-verify-and-qa-ve.md) and the
+// Mac disk hold (docs/notes/2026-12-06-host-check-holds-rd.md). Nothing here reads this machine's memory or a real Colima: samples are
+// built by hand, and colima and the probe are stand-in scripts. diskReading statfs-es only this file's temp dir.
 
 const dir = mkdtempSync(join(tmpdir(), "fw-host-check-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -46,7 +48,7 @@ function script(name: string, body: string): string {
 const HOST = { min_free_mem_gb: 8, max_load_per_core: 1.5, probe: null, pressure: true };
 
 function sample(over: Partial<HostSample> = {}): HostSample {
-  return { free_mem_gb: 20, load_per_core: 0.3, source: "probe", mem_free_pct: null, swap: null, vm_cpu: null, vm_disk: null, notes: [], ...over };
+  return { free_mem_gb: 20, load_per_core: 0.3, source: "probe", mem_free_pct: null, swap: null, vm_cpu: null, vm_disk: null, disk: null, notes: [], ...over };
 }
 
 const memFree = (mem_free_pct: number) => sample({ mem_free_pct });
@@ -55,6 +57,7 @@ const swapOut = (out_mb_s: number | null, used_gb: number | null = 15, over_wind
   sample({ swap: { out_bytes: null, at: 0, out_mb_s, used_gb, over_windows } });
 const vm = (some_avg60: number | null, note: string | null = null) => sample({ vm_cpu: { some_avg60, at: 0, note } });
 const disk = (free_gb: number | null, note: string | null = null) => sample({ vm_disk: { free_gb, at: 0, note } });
+const macDisk = (free_gb: number | null, note: string | null = null) => sample({ disk: { free_gb, path: free_gb === null ? null : "/Users/me", note } });
 
 describe("readings", () => {
   test("sysctl kern.memorystatus_level is a percentage", () => {
@@ -268,6 +271,46 @@ describe("Docker VM disk", () => {
   });
 });
 
+describe("Mac disk", () => {
+  const CULPRITS = "usually the Go build cache (`go clean -cache`) or the Docker VM image (~/.colima)";
+
+  test("under 15 GB free holds heavy starts, naming the free GB and the usual culprits; a light grant still starts", () => {
+    const verdict = judgeHost(macDisk(12.04), HOST);
+    expect(verdict).toMatchObject({ ok: false, holds: ["disk"], reason: `Mac disk 12.0 GB free (/Users/me), under 15 GB; ${CULPRITS}` });
+    expect(verdictFor(verdict, "heavy").ok).toBe(false);
+    expect(verdictFor(verdict, "light")).toMatchObject({ ok: true, reason: "ok", holds: [] });
+    expect(judgeHost(macDisk(400), HOST)).toMatchObject({ ok: true, holds: [] });
+  });
+
+  test("between 15 and 20 GB it keeps its last state; over 20 GB releases", () => {
+    const held = judgeHost(macDisk(10), HOST);
+    expect(judgeHost(macDisk(17.5), HOST, held)).toMatchObject({ ok: false, reason: `Mac disk 17.5 GB free (/Users/me), not yet over 20 GB; ${CULPRITS}` });
+    expect(judgeHost(macDisk(17.5), HOST, null).ok).toBe(true);
+    expect(judgeHost(macDisk(20.5), HOST, held)).toMatchObject({ ok: true, holds: [] });
+  });
+
+  test("pressure = false reads and holds nothing on the Mac disk", async () => {
+    expect(judgeHost(macDisk(1), { ...HOST, pressure: false }).ok).toBe(true);
+    expect((await sampleHost({ probe: null, pressure: false }, { colima: null })).disk).toBeNull();
+  });
+
+  test("the tightest readable volume is the reading; a path that cannot be read is a note and holds nothing", async () => {
+    const reading = await diskReading([dir, join(dir, "missing")]);
+    expect(reading.path).toBe(dir);
+    expect(reading.free_gb).toBeGreaterThan(0);
+    expect(reading.note).toStartWith(`Mac disk not read (${join(dir, "missing")}: `);
+    expect(await diskReading([join(dir, "missing")])).toMatchObject({ free_gb: null, path: null });
+    expect(judgeHost(macDisk(null, "Mac disk not read (x)"), HOST)).toMatchObject({ ok: true, holds: [] });
+  });
+
+  test("a probe may report it; the readings name it", async () => {
+    const low = script("probe-mac-disk", `echo '{"free_mem_gb": 20, "load_per_core": 0.2, "disk_free_gb": 8}'`);
+    expect(await checkHost({ ...HOST, probe: low })).toMatchObject({ ok: false, holds: ["disk"], reason: `Mac disk 8.0 GB free, under 15 GB; ${CULPRITS}` });
+    expect((await checkHost({ ...HOST, probe: low, pressure: false })).ok).toBe(true);
+    expect(hostReadings(macDisk(37.54))).toBe("20.0 GB available, load 0.30 per core, Mac disk 37.5 GB free");
+  });
+});
+
 describe("the probe and the stated needs", () => {
   test("a probe may report the memory free level and VM pressure; without them they hold nothing", async () => {
     const full = script("probe-full", `echo '{"free_mem_gb": 20, "load_per_core": 0.2, "mem_free_pct": 12, "vm_cpu_some_avg60": 40}'`);
@@ -286,8 +329,8 @@ describe("the probe and the stated needs", () => {
     expect((await checkHost({ ...HOST, probe: band }, null)).ok).toBe(true);
   });
 
-  test("the needs name the memory free level, swap-out and VM pressure only while pressure is on", () => {
-    expect(hostNeeds(HOST)).toBe("8 GB free, load per core under 1.5, system-wide memory free over 20%, swap-out under 5 MB/s (heavy starts), Docker VM CPU pressure under 30%");
+  test("the needs name the memory free level, swap-out, VM pressure and the Mac disk only while pressure is on", () => {
+    expect(hostNeeds(HOST)).toBe("8 GB free, load per core under 1.5, system-wide memory free over 20%, Docker VM CPU under 30%; heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free");
     expect(hostNeeds({ ...HOST, pressure: false })).toBe("8 GB free, load per core under 1.5");
   });
 
