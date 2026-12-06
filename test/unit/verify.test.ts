@@ -500,7 +500,8 @@ describe("a verification job", () => {
 
   test("a verification whose outcome write keeps failing is an error with its slot released, blocks no restart, and the next queue pass records and requeues it", async () => {
     const f = fixture();
-    await recoverVerifications(f.deps);
+    // A daemon whose startup recovery has not run (or threw): its own job's held outcome is stale all the same.
+    stopVerifications();
     const policy = verifyPolicyId({ steps: ["true"], binary: null });
     const v = tx(f.db, () => {
       const request = insertRequest(f.db, { project_id: "web", pr_url: "https://github.com/acme/web/pull/1", task_id: null, head_sha: f.head, policy_id: policy, pr_number: 1, head_ref: "flowryn/t", worktree: null, source: "cli", path: null, now: Date.now() });

@@ -120,8 +120,8 @@ export const OUTCOME_UNRECORDED = "its outcome could not be recorded";
 const unrecorded = new Map<string, { steps: VerifyStep[]; detail: string }>();
 
 /**
- * Whether this daemon's startup recovery has run. Until it has, a running row may be the last daemon's, with step
- * processes only recovery ends, so no row is stale.
+ * Whether this daemon's startup recovery has run. Until it has, a quiet running row may be the last daemon's, with
+ * step processes only recovery ends, so it is not stale. An outcome held in `unrecorded` is always this daemon's own.
  */
 let startupRecovered = false;
 
@@ -136,14 +136,15 @@ function staleAfterMs(v: Verification): number {
 }
 
 /**
- * Why a running verification is stale, or null: startup recovery has run, no runner of this daemon owns it, and
- * either its outcome could not be written or nothing ran for longer than its deadline. A stale row blocks no restart, is
+ * Why a running verification is stale, or null: no runner of this daemon owns it, and either its outcome could not
+ * be written or (once startup recovery has run) nothing ran for longer than its deadline. A stale row blocks no restart, is
  * never attached to, and is ended as an error by the next queue pass.
  */
 export function staleVerification(v: Verification, now: number): string | null {
-  if (!startupRecovered || v.state !== "running" || active.has(v.id)) return null;
+  if (v.state !== "running" || active.has(v.id)) return null;
   const lost = unrecorded.get(v.id);
   if (lost) return lost.detail;
+  if (!startupRecovered) return null;
   const quiet = now - lastActivity(v);
   const deadline = staleAfterMs(v);
   return quiet > deadline ? `no runner owns it and nothing ran for ${duration(quiet)}, past its ${duration(deadline)} deadline` : null;
