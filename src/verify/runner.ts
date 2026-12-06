@@ -144,14 +144,20 @@ export function staleVerification(v: Verification, now: number): string | null {
 }
 
 /**
- * End a stale verification as an error, its steps as they ended, and release its slot. With `requeue` it runs
- * again from the front of the queue (requeueInterrupted), so an auto-merge waiting on it follows the rerun.
- * Call inside a transaction; false when the row had already ended.
+ * Record a verification no runner will finish as an error, its steps as given: startup recovery's and a stale row's
+ * one way to end it. With `requeue` it runs again from the front of the queue (requeueInterrupted), so an auto-merge
+ * waiting on it follows the rerun. Its slot is the caller's to release. Call inside a transaction; false when the
+ * row had already ended.
  */
-export function endStaleVerification(db: Db, v: Verification, detail: string, now: number, requeue: boolean): boolean {
-  const steps = unrecorded.get(v.id)?.steps ?? v.steps;
+function endUnfinished(db: Db, v: Verification, steps: VerifyStep[], detail: string, now: number, requeue: boolean): boolean {
   if (!finishVerification(db, v, { state: "error", steps, tests: lastTests(steps), detail, binary: null }, now)) return false;
   if (requeue) requeueInterrupted(db, v, now);
+  return true;
+}
+
+/** End a stale verification as an error (endUnfinished), its steps as they ended, and release its slot. Call inside a transaction. */
+export function endStaleVerification(db: Db, v: Verification, detail: string, now: number, requeue: boolean): boolean {
+  if (!endUnfinished(db, v, unrecorded.get(v.id)?.steps ?? v.steps, detail, now, requeue)) return false;
   releaseJobLeases(db, jobOf(v), `verification ${v.id} ended: ${detail}`, now);
   return true;
 }
@@ -1229,11 +1235,7 @@ async function recoverOne(deps: VerifyDeps, end: NonNullable<VerifyDeps["termina
   let recorded = false;
   if (v && v.state === "running") {
     const detail = stepGone ? STOPPED_MID_RUN : `${STOPPED_MID_RUN}; its step${left.length > 1 ? "s" : ""} (pid ${left.join(", ")}) did not exit`;
-    recorded = tx(deps.db, () => {
-      const finished = finishVerification(deps.db, v, { state: "error", steps: v.steps, tests: lastTests(v.steps), detail, binary: null }, deps.now());
-      if (finished) requeueInterrupted(deps.db, v, deps.now());
-      return finished;
-    });
+    recorded = tx(deps.db, () => endUnfinished(deps.db, v, v.steps, detail, deps.now(), true));
   }
   if (!stepGone) return recorded;
   if (v && !leavesSlot(deps, v, recorded)) await endCheckout(deps, v).catch((error: unknown) => deps.log(`verify ${id}: cleanup failed: ${(error as Error).message}`));
@@ -1267,7 +1269,7 @@ export async function recoverVerifications(deps: VerifyDeps): Promise<number> {
       deps.log(`verify ${id}: recovery failed: ${message}`);
       try {
         const v = getVerification(deps.db, id);
-        if (v && v.state === "running" && tx(deps.db, () => finishVerification(deps.db, v, { state: "error", steps: v.steps, tests: lastTests(v.steps), detail: `the daemon stopped mid-run; recovering it failed (${message})`, binary: null }, deps.now()))) recorded++;
+        if (v && v.state === "running" && tx(deps.db, () => endUnfinished(deps.db, v, v.steps, `the daemon stopped mid-run; recovering it failed (${message})`, deps.now(), false))) recorded++;
       } catch (recordError) {
         deps.log(`verify ${id}: recording the failed recovery failed: ${(recordError as Error).message}`);
       }
