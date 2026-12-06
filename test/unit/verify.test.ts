@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import { parseConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
 import { MIGRATIONS } from "../../src/db/schema.ts";
 import { carriedValidations, restartGuards } from "../../src/daemon/restart.ts";
 import { summarize, type Annotation, type Check, type Forge, type PullRequest } from "../../src/forge/types.ts";
@@ -241,8 +242,11 @@ function leftRunning(f: Fixture, proc: ProcIdentity | null): Verification {
 
 const LEFT = "left-by-the-step.txt";
 
-/** A task and one run of it: open (`running`), or ended at `endedAt` (a landed run, as landing leaves it: no ended_at, updated then). Returns the run's id. */
-function seedTaskRun(db: Db, taskId: string, state: "running" | "landed" | "cleaned" | "failed" | "cancelled", startedAt: number, endedAt: number | null = null): string {
+/**
+ * A task and one run of it: open (`running`), or ended at `endedAt` (a landed run, as landing leaves it: no ended_at,
+ * updated then). A landed or cleaned run has its run.landed event at `landedAt`, by default `endedAt`. Returns the run's id.
+ */
+function seedTaskRun(db: Db, taskId: string, state: "running" | "landed" | "cleaned" | "failed" | "cancelled", startedAt: number, endedAt: number | null = null, landedAt = endedAt): string {
   const runId = `r-${taskId}-${startedAt}`;
   tx(db, () => {
     db.query("INSERT OR IGNORE INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', 'ship', 'direct-PR', 0, 'fix', ?2)").run(taskId, startedAt);
@@ -250,6 +254,7 @@ function seedTaskRun(db: Db, taskId: string, state: "running" | "landed" | "clea
       `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, ended_at, updated_at)
        VALUES (?1, ?2, 'claude', '1', ?3, ?4, 'fix', 'ship', '/tmp/wt', 'flowryn/t', 'abc', 'h', ?5, ?6, ?7)`,
     ).run(runId, taskId, state, state === "running" ? "busy" : "dead", startedAt, state === "landed" ? null : endedAt, endedAt ?? startedAt);
+    if ((state === "landed" || state === "cleaned") && landedAt !== null) appendEvent(db, { source: "daemon", kind: "run.landed", runId, taskId, payload: {}, ts: landedAt });
   });
   return runId;
 }
@@ -594,14 +599,17 @@ describe("a verification job", () => {
     seedTaskRun(f.db, "live-b2", "running", startedAt - 60_000);
     seedTaskRun(f.db, "old-c3", "cancelled", startedAt - 120_000, startedAt - 60_000);
     const landedRun = seedTaskRun(f.db, "landed-f6", "landed", startedAt - 60_000, now - 30_000);
+    // Landed before its re-verify started, cleaned after: the cleanup's write is not when its work ended.
+    seedTaskRun(f.db, "reverify-g7", "cleaned", startedAt - 120_000, now - 30_000, startedAt - 60_000);
     const gone = admitted(f, "gone-a1", 1, startedAt);
     const live = admitted(f, "live-b2", 2, startedAt);
     const old = admitted(f, "old-c3", 3, startedAt);
     const landed = admitted(f, "landed-f6", 6, startedAt);
+    const reverify = admitted(f, "reverify-g7", 7, startedAt);
     const why = `no runner owns it and its task gone-a1 ended while it ran (run ${goneRun} is cleaned)`;
     const guards = { mergesInFlight: [], cleanups: [], launching: [], challenges: [] };
     // Quiet for 5 min only, well inside its 30 min deadline: the ended task alone makes it stale.
-    expect(restartGuards(f.db, guards, now).map((g) => g.task)).toEqual(["live-b2", "old-c3"]);
+    expect(restartGuards(f.db, guards, now).map((g) => g.task)).toEqual(["live-b2", "old-c3", "reverify-g7"]);
     expect(carriedValidations(f.db, now).map((g) => g.detail)).toEqual([
       `flowryn verify ${gone.id} of ${gone.pr_url} is stale: ${why}`,
       `flowryn verify ${landed.id} of ${landed.pr_url} is stale: no runner owns it and its task landed-f6 ended while it ran (run ${landedRun} is landed)`,
@@ -611,7 +619,7 @@ describe("a verification job", () => {
     expect(after).toMatchObject({ state: "error", detail: why });
     expect(after.steps.map((s) => s.state)).toEqual(["waiting"]);
     expect(getVerification(f.db, landed.id)!.state).toBe("error");
-    expect(liveJobLeases(f.db).map((l) => l.job_id).toSorted()).toEqual([live.id, old.id].toSorted());
+    expect(liveJobLeases(f.db).map((l) => l.job_id).toSorted()).toEqual([live.id, old.id, reverify.id].toSorted());
     expect(requeuedFrom(f.db, gone.id)).toBeNull();
     expect(requeuedFrom(f.db, landed.id)).toBeNull();
     expect(events(f.db, "verify.not_requeued").map((e) => e.reason)).toEqual([`its task gone-a1 ended while it ran (run ${goneRun} is cleaned)`, `its task landed-f6 ended while it ran (run ${landedRun} is landed)`]);

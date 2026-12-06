@@ -152,14 +152,17 @@ function staleAfterMs(v: Verification): number {
 
 /**
  * Why a verification's work is gone, or null: its task's newest run ended (TASK_ENDED: landed, cleaned, failed or
- * cancelled) after the verification started, so nothing waits on its outcome. A verification of no task, of a task
+ * cancelled; a landed or cleaned run at its run.landed event) after the verification started, so nothing waits on its outcome. A verification of no task, of a task
  * with no run, or of one whose newest run is still at work keeps running.
  */
 export function taskEndedUnder(db: Db, v: Pick<Verification, "task_id" | "started_at">): string | null {
   if (!v.task_id) return null;
-  // A landed run has no ended_at yet: its updated_at is when it landed, or later.
+  // A landed or cleaned run's work ended when it landed: later writes (its worker retired, its cleanup) move updated_at and ended_at.
   const run = db
-    .query("SELECT id, state, COALESCE(ended_at, updated_at) AS ended FROM runs WHERE task_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1")
+    .query(
+      `SELECT r.id, r.state, COALESCE((SELECT MIN(e.ts) FROM events e WHERE e.run_id = r.id AND e.kind = 'run.landed'), r.ended_at, r.updated_at) AS ended
+       FROM runs r WHERE r.task_id = ?1 ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1`,
+    )
     .get(v.task_id) as { id: string; state: RunState; ended: number } | null;
   if (!run || !TASK_ENDED.includes(run.state) || run.ended < v.started_at) return null;
   return `its task ${v.task_id} ended while it ran (run ${run.id} is ${run.state})`;
