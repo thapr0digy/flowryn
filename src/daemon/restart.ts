@@ -116,9 +116,9 @@ export function restartGuards(db: Db, work: InMemoryWork, now: number): Guard[] 
   for (const runId of work.launching) guards.push({ kind: "launching", task: taskOfRun(db, runId), detail: "its worker is being launched" });
   for (const c of work.challenges) guards.push({ kind: "approval", task: c.task, detail: c.action === "repin" ? "flowryn leader repin is waiting for its code" : c.action === "autonomy" ? "flowryn away --autonomous is waiting for its code" : "flowryn approve is waiting for its code" });
   for (const c of work.contractChecks ?? []) guards.push({ kind: "contract_check", task: null, detail: `automatic contract check ${c.harness} ${c.version} running for ${ago(now - c.startedAt)}` });
-  // A stale one (no runner owns it) is not waited on: carriedValidations lists it, and startup recovery reruns it.
+  // A stale one (no runner owns it) is not waited on: carriedValidations lists it, and startup recovery reruns it unless its task ended.
   for (const v of runningVerifications(db)) {
-    if (staleVerification(v, now) === null) guards.push({ kind: "verifying", task: v.task_id, detail: `flowryn verify ${v.id} of ${v.pr_url} has run for ${ago(now - v.started_at)}` });
+    if (staleVerification(db, v, now) === null) guards.push({ kind: "verifying", task: v.task_id, detail: `flowryn verify ${v.id} of ${v.pr_url} has run for ${ago(now - v.started_at)}` });
   }
   withTitles(db, guards);
   for (const b of work.builds ?? []) guards.push({ kind: "build", task: null, detail: `building ${b.commit.slice(0, 8)} after a merge for ${ago(now - b.startedAt)}` });
@@ -149,7 +149,7 @@ function withTitles(db: Db, guards: Guard[]): Guard[] {
 
 function staleVerifies(db: Db, now: number): Guard[] {
   return runningVerifications(db).flatMap((v) => {
-    const stale = staleVerification(v, now);
+    const stale = staleVerification(db, v, now);
     return stale === null ? [] : [{ kind: "verifying" as const, task: v.task_id, detail: `flowryn verify ${v.id} of ${v.pr_url} is stale: ${stale}` }];
   });
 }
