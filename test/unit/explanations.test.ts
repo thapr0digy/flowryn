@@ -337,7 +337,7 @@ describe("capacity: a scheduler wait", () => {
     blocked.stop();
     const open = openExplanations(db, "r2");
     expect(open.map((r) => [r.rule, r.reason])).toEqual([["capacity.host_check", "the host check fails: free memory 1 GB under 8 GB"]]);
-    expect(JSON.parse(open[0]!.unblock)).toEqual([{ by: "flowryn", action: "grants once the host check passes (2 GB free, load per core under 1.25, system-wide memory free over 20%, swap-out under 5 MB/s (heavy starts), Docker VM CPU pressure under 30%)" }]);
+    expect(JSON.parse(open[0]!.unblock)).toEqual([{ by: "flowryn", action: "grants once the host check passes (2 GB free, load per core under 1.25, system-wide memory free over 20%, Docker VM CPU under 30%; heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free)" }]);
   });
 
   test("swap-out holds a heavy stage start but not a direct ship stage; a light grant's wait names only the holds it waits on", async () => {
@@ -399,7 +399,7 @@ describe("capacity: a scheduler wait", () => {
   test("the scheduler keeps its last host sample for flowryn capacity, without sampling again", async () => {
     let clock = 4_500_000;
     let checks = 0;
-    const sample = { free_mem_gb: 20, load_per_core: 0.3, source: "probe" as const, mem_free_pct: 43, swap: { out_bytes: null, at: clock, out_mb_s: 0, used_gb: 15, over_windows: 0 }, vm_cpu: null, vm_disk: null, notes: [] };
+    const sample = { free_mem_gb: 20, load_per_core: 0.3, source: "probe" as const, mem_free_pct: 43, swap: { out_bytes: null, at: clock, out_mb_s: 0, used_gb: 15, over_windows: 0 }, vm_cpu: null, vm_disk: null, disk: null, notes: [] };
     const s = scheduler({ now: () => clock, host: () => (checks++, { ok: true, sample, reason: "ok", holds: [] }) });
     expect(s.lastHostSample()).toBeNull();
     await s.hostCheck();
@@ -434,6 +434,26 @@ describe("capacity: a scheduler wait", () => {
     expect(hostState(db)!.holds).toEqual(["vm_cpu"]);
   });
 
+  test("a low Mac disk opens one leader item when its hold starts, none while it lasts, and resolves it when it ends", async () => {
+    let clock = 4_200_000;
+    const sequence: HostVerdict[] = [
+      diskHeld("12.0", "under 15 GB"),
+      diskHeld("17.0", "not yet over 20 GB"),
+      diskHeld("16.0", "not yet over 20 GB", ["load"]),
+      { ok: true, sample: null, reason: "ok", holds: [] },
+    ];
+    let pass = 0;
+    const s = scheduler({ now: () => clock, host: () => sequence[pass++]! });
+    for (let i = 0; i < sequence.length - 1; i++) {
+      await s.hostCheck();
+      clock += 60_000;
+    }
+    expect(diskItems()).toEqual([{ line: `${diskProblem("12.0", "under 15 GB")}: heavy starts wait until it is over 20 GB free; flowryn capacity`, state: "open", resolved_by: null }]);
+    await s.hostCheck();
+    s.stop();
+    expect(diskItems()).toMatchObject([{ state: "resolved", resolved_by: "the Mac disk has room again" }]);
+  });
+
   test("a waiting run whose worker dies with no launch pending is no scheduler candidate, so its capacity row is swept", async () => {
     const clock = 3_500_000;
     waitForGpu("r3", clock);
@@ -464,6 +484,22 @@ describe("capacity: a scheduler wait", () => {
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'run.explanations_closed'").get()).toEqual({ n: 1 });
   });
 });
+
+/** r2: a new Claude run waiting for its first launch. */
+/** A Mac disk hold's problem as judgeHost words it, for `free` GB on /Users/me. */
+function diskProblem(free: string, tail: string): string {
+  return `Mac disk ${free} GB free (/Users/me), ${tail}; usually the Go build cache (\`go clean -cache\`) or the Docker VM image (~/.colima)`;
+}
+
+/** A verdict held on the Mac disk, and on load too when `extra` names it. */
+function diskHeld(free: string, tail: string, extra: HostVerdict["holds"] = []): HostVerdict {
+  const problems = { disk: diskProblem(free, tail), ...(extra.length > 0 ? { load: "load 2.00 per core, over 1.5" } : {}) };
+  return { ok: false, sample: null, reason: Object.values(problems).join("; "), holds: ["disk", ...extra], problems };
+}
+
+function diskItems(): { line: string; state: string; resolved_by: string | null }[] {
+  return db.query("SELECT line, state, resolved_by FROM items WHERE kind = 'host_disk_low'").all() as { line: string; state: string; resolved_by: string | null }[];
+}
 
 /** r2: a new Claude run waiting for its first launch. */
 function freshLaunch(at: number): void {

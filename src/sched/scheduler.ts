@@ -23,7 +23,7 @@ import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../
 import { activateStage, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
-import { checkHost, dockerHoldFor, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
+import { checkHost, dockerHoldFor, HOST_DISK_RELEASE_GB, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
 import { freeHeldWorkers, fullPools, liveCounts, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
@@ -64,7 +64,7 @@ export interface SchedulerDeps {
   startDeps: StartDeps;
   kickJournal(): void;
   /** `previous` is the last verdict: the memory free level and VM CPU pressure release past the level they hold at. */
-  host?(cfg: HostCheckConfig, previous: HostVerdict | null): Promise<HostVerdict>;
+  host?(cfg: HostCheckConfig, previous: HostVerdict | null, options: { dataDir: string }): Promise<HostVerdict>;
   /** One quota-axi reading for an account (tests); by default the configured quota-axi runs for its login. */
   quota?(account: Account): Promise<QuotaReading>;
   /** Start queued verifies while slots are free (src/verify/start.ts): first in each grant, since a verify is the step closest to shipping. */
@@ -111,6 +111,23 @@ export const EXIT_BACKOFF_MAX_MS = 5 * 60_000;
 export function hostState(db: Db): HostState | null {
   const raw = getMeta(db, HOST_KEY);
   return raw ? (JSON.parse(raw) as HostState) : null;
+}
+
+/** The item kind that tells the leader the Mac's disk is low: one per hold, closed when the hold ends. */
+const DISK_ITEM = "host_disk_low";
+
+/**
+ * Open the leader's one item when the Mac disk hold starts (it was not among `heldBefore`), and resolve it when
+ * the hold ends. Called only when the recorded holds change, so a hold that lasts opens nothing more. Call inside
+ * the transaction of the host event at `eventSeq`.
+ */
+function noteDiskHold(db: Db, heldBefore: readonly HostHold[], state: HostState, eventSeq: number, now: number): void {
+  const heldNow = state.holds?.includes("disk") ?? false;
+  if (heldNow && !heldBefore.includes("disk") && !findOpenItem(db, DISK_ITEM, null)) {
+    const problem = state.problems?.disk ?? "Mac disk low";
+    openItem(db, { kind: DISK_ITEM, eventSeq, line: `${problem}: heavy starts wait until it is over ${HOST_DISK_RELEASE_GB} GB free; flowryn capacity`, now });
+  }
+  if (!heldNow) resolveItems(db, DISK_ITEM, null, "the Mac disk has room again", now);
 }
 
 export class Scheduler {
@@ -293,7 +310,7 @@ export class Scheduler {
     const now = this.deps.now();
     const ttl = schedTiming(this.deps.config()).host_cache_ms;
     if (this.hostCache && now - this.hostCache.at < ttl) return this.hostCache.verdict;
-    const verdict = await (this.deps.host ?? checkHost)(cfg, this.hostCache?.verdict ?? null);
+    const verdict = await (this.deps.host ?? checkHost)(cfg, this.hostCache?.verdict ?? null, { dataDir: this.deps.config().data_dir });
     this.hostCache = { at: now, verdict };
     this.logHostNotes(verdict);
     this.recordHost(verdict, now);
@@ -324,7 +341,10 @@ export class Scheduler {
     const state: HostState = { ok: verdict.ok, reason: verdict.reason, since, free_mem_gb: verdict.sample?.free_mem_gb ?? null, load_per_core: verdict.sample?.load_per_core ?? null, holds, problems: verdict.problems, docker_hold };
     tx(db, () => {
       setMeta(db, HOST_KEY, JSON.stringify(state));
-      if (!hostSame) appendEvent(db, { source: "daemon", kind: verdict.ok ? "sched.host_ok" : "sched.host_blocked", payload: state, ts: now });
+      if (!hostSame) {
+        const event = appendEvent(db, { source: "daemon", kind: verdict.ok ? "sched.host_ok" : "sched.host_blocked", payload: state, ts: now });
+        noteDiskHold(db, previous?.holds ?? [], state, event.seq, now);
+      }
       if (!dockerSame) appendEvent(db, { source: "daemon", kind: docker_hold ? "sched.docker_disk_held" : "sched.docker_disk_ok", payload: state, ts: now });
     });
     if (!hostSame) this.deps.log(`sched: host check ${verdict.ok ? "passes" : `fails: ${verdict.reason}`}`);
