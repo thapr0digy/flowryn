@@ -937,7 +937,7 @@ export function preToolUse(ctx: HandlerCtx, input: LeaderHookInput, denied: Tool
   if (input.tool_name === "ScheduleWakeup") {
     const deny = wakeDeny(input.tool_input, leaderTiming(ctx.config()).wake_seconds);
     if (deny) return { data: { permission: "deny", reason: deny } };
-    noteWake(ctx.db, s.session_id, input.tool_input, now);
+    noteWake(ctx.db, s.session_id, input.tool_input, s.turn_no, now);
     return result;
   }
   if (input.tool_name !== "Bash") return result;
@@ -1093,7 +1093,7 @@ export function stop(ctx: HandlerCtx, prepared: StopFacts | null = null): Handle
     const loop = loopState(ctx.db, s.session_id);
     const { ships, scouts, queued } = fleetWork(ctx.db, visible);
     const work = { inFlight: ships + scouts, ready: queued.filter((q) => q.status === "ready").length };
-    if (loopNudgeDue(loop, work, s.turn_no, now, leaderTiming(ctx.config()).wake_seconds)) {
+    if (loopNudgeDue(loop, work, s.turn_no, now)) {
       continueAtStop(ctx, s, now);
       noteNudged(ctx.db, loop, work, s.turn_no, now);
       return { data: { context: loopNudgeLine(work, leaderLoopPrompt(ctx.config())), presented } };

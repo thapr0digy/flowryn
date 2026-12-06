@@ -133,13 +133,15 @@ export const DEFAULT_LOOP_PROMPT = "/loop follow ~/.flowryn/leader/loop.md";
 
 /**
  * [leader] loop_prompt: the line a leader with work in flight and no loop
- * armed is told to start (src/leader/loop-armed.ts). It must be a `/loop` command.
+ * armed is told to start (src/leader/loop-armed.ts). It must be a self-paced
+ * `/loop` command: a leading interval (`/loop 5m ...`) runs on a schedule and
+ * never calls ScheduleWakeup, so it would never count as armed.
  */
 export function leaderLoopPrompt(config: FlowrynConfig): string {
   const value = leaderTable(config).loop_prompt;
   if (value === undefined) return DEFAULT_LOOP_PROMPT;
-  if (typeof value !== "string" || !/^\/loop(\s|$)/.test(value.trim()) || value.includes("\n")) {
-    throw new FlowrynError("config_invalid", `[leader] loop_prompt must be one /loop line, like "${DEFAULT_LOOP_PROMPT}"`);
+  if (typeof value !== "string" || !/^\/loop(\s|$)/.test(value.trim()) || /^\/loop\s+\d+[smhd]\b/i.test(value.trim()) || value.includes("\n")) {
+    throw new FlowrynError("config_invalid", `[leader] loop_prompt must be one self-paced /loop line (no interval), like "${DEFAULT_LOOP_PROMPT}"`);
   }
   return value.trim();
 }

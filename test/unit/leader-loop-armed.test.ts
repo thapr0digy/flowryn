@@ -8,7 +8,7 @@ import { writeSnapshot } from "../../src/journal/snapshot.ts";
 import type { BacklogTask } from "../../src/journal/tasks-axi.ts";
 import { claim, closeSession, getSession, openSession } from "../../src/lease/lease.ts";
 import { preToolUse, sessionStart, stop, type LeaseCheck } from "../../src/leader/hooks.ts";
-import { LOOP_DUE_MARGIN_MS, loopKey, loopState } from "../../src/leader/loop-armed.ts";
+import { loopKey, loopState } from "../../src/leader/loop-armed.ts";
 import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
 
 /**
@@ -95,18 +95,37 @@ describe("a leader with work and no loop armed is asked for the loop", () => {
     expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
   });
 
-  test("armed: silent, until the wake-up is past due by more than wake_seconds and the margin", () => {
+  test("armed: silent while the wake-up is due; the wake turn that does not re-arm is asked", () => {
     const l = leader();
     queuedReady();
     expect(tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270, prompt: "/loop", reason: "cadence" }))).data).not.toHaveProperty("permission");
     expect(loopState(db, l.session).due).toBe(clock + 270_000);
     expect(context(l)).toBeUndefined();
-    clock += 270_000 + 270_000 + LOOP_DUE_MARGIN_MS;
+    clock += 269_000;
     nextTurn(l);
     expect(context(l)).toBeUndefined();
-    clock += 1;
+    clock += 2_000;
     nextTurn(l);
     expect(context(l)).toContain(DEFAULT_LOOP_PROMPT);
+  });
+
+  test("a wake turn that re-arms stays silent", () => {
+    const l = leader();
+    queuedReady();
+    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
+    clock += 271_000;
+    nextTurn(l);
+    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
+    clock += 30_000;
+    expect(context(l)).toBeUndefined();
+  });
+
+  test("a long arming turn past the due time stays silent: its wake cannot fire until it ends", () => {
+    const l = leader();
+    queuedReady();
+    tx(db, () => preToolUse(l.ctx, wake({ delaySeconds: 270 })));
+    clock += 3_600_000;
+    expect(context(l)).toBeUndefined();
   });
 
   test("a denied wake-up arms nothing", () => {
@@ -166,12 +185,16 @@ describe("a leader with work and no loop armed is asked for the loop", () => {
 });
 
 describe("[leader] loop_prompt config", () => {
-  test("defaults to the loop.md loop; a /loop line is taken; anything else is refused", () => {
+  test("defaults to the loop.md loop; a self-paced /loop line is taken; anything else is refused", () => {
     h = makeHome();
     expect(leaderLoopPrompt(parseConfig("", h.home))).toBe(DEFAULT_LOOP_PROMPT);
     expect(leaderLoopPrompt(parseConfig('[leader]\nloop_prompt = "/loop follow ~/x.md"\n', h.home))).toBe("/loop follow ~/x.md");
-    expect(() => leaderLoopPrompt(parseConfig('[leader]\nloop_prompt = "follow ~/x.md"\n', h.home))).toThrow("one /loop line");
-    expect(() => leaderLoopPrompt(parseConfig("[leader]\nloop_prompt = 3\n", h.home))).toThrow("one /loop line");
+    expect(leaderLoopPrompt(parseConfig('[leader]\nloop_prompt = "/loop"\n', h.home))).toBe("/loop");
+    expect(() => leaderLoopPrompt(parseConfig('[leader]\nloop_prompt = "follow ~/x.md"\n', h.home))).toThrow("self-paced /loop line");
+    expect(() => leaderLoopPrompt(parseConfig("[leader]\nloop_prompt = 3\n", h.home))).toThrow("self-paced /loop line");
+    for (const interval of ["5m", "1h", "30s"]) {
+      expect(() => leaderLoopPrompt(parseConfig(`[leader]\nloop_prompt = "/loop ${interval} follow ~/x.md"\n`, h.home))).toThrow("self-paced /loop line");
+    }
   });
 
   test("the configured prompt is the one the Stop hook names", () => {

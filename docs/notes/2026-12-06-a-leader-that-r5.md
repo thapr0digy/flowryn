@@ -8,7 +8,7 @@ The user, 2026-12-06: "You forgot to run the loop after clearing. Make sure that
 
 ## The setting
 
-`[leader] loop_prompt` (default `"/loop follow ~/.flowryn/leader/loop.md"`): the line the leader is told to start. It must be one `/loop` line; anything else is `config_invalid` when the Stop hook reads it. It is a config key because the preference that names the loop is free text, and a hook should not parse it.
+`[leader] loop_prompt` (default `"/loop follow ~/.flowryn/leader/loop.md"`): the line the leader is told to start. It must be one self-paced `/loop` line (`/loop <prompt>` or bare `/loop`); anything else, including the fixed-interval form (`/loop 5m ...`), is `config_invalid` when the Stop hook reads it. The interval form runs on a schedule and never calls `ScheduleWakeup`, so it would never count as armed. It is a config key because the preference that names the loop is free text, and a hook should not parse it.
 
 ```toml
 [leader]
@@ -17,9 +17,9 @@ loop_prompt = "/loop follow ~/.flowryn/leader/loop.md"
 
 ## How it works
 
-All of it is in `src/leader/loop-armed.ts`. The state is in meta (`leader_loop:<session>`): the due time of the last allowed wake-up, whether the leader stopped the loop, and the turn it was last asked in.
+All of it is in `src/leader/loop-armed.ts`. The state is in meta (`leader_loop:<session>`): the due time of the last allowed wake-up and the turn that armed it, whether the leader stopped the loop, and the turn it was last asked in.
 
-- **Armed.** When the leader's PreToolUse hook allows a `ScheduleWakeup` (`preToolUse` in `src/leader/hooks.ts`), it records the due time (now + delay) and appends `leader.loop_armed`. `stop: true` records the stop and appends `leader.loop_stopped`. A denied wake-up records nothing. A wake-up counts as armed until its due time has passed by more than one more `wake_seconds` plus 60 s (`LOOP_DUE_MARGIN_MS`). That covers the wake turn itself, which re-arms before it ends.
+- **Armed.** When the leader's PreToolUse hook allows a `ScheduleWakeup` (`preToolUse` in `src/leader/hooks.ts`), it records the due time (now + delay) and appends `leader.loop_armed`. `stop: true` records the stop and appends `leader.loop_stopped`. A denied wake-up records nothing. A wake-up counts as armed while its due time is in the future, or while the turn that armed it still runs (the wake cannot fire until that turn ends). Once a later turn has started past the due time, the wake has fired: the wake turn must re-arm, or its Stop asks for the loop.
 - **Asked.** The Stop hook of a Claude leader that holds the lease, once nothing else rides that Stop (a P0, questions, relays, action items, a fresh-conversation ask), checks the work its lens sees. That is the briefing's numbers (`fleetWork` in `src/attention/briefing.ts`): live ship and scout runs, and queued tasks whose status is ready. If there is work, no armed wake-up and no stop this conversation, the hook continues the turn once with one line naming the loop prompt, and appends `leader.loop_nudged`.
 - **Once a turn.** The asked turn is recorded, so the next Stop of that turn passes (no wedge). The next turn asks again if the loop is still not armed. A reader (not the lease holder) and a Pi leader are never asked.
 - **Stop means stop.** After `ScheduleWakeup stop: true` the hook stays silent for the rest of the conversation. A new conversation (a /clear, a resume, a new session; not a compaction) starts over: `sessionStart` clears the state. The state also dies with the session (`closeSession`).
@@ -32,13 +32,14 @@ The daemon never starts the loop itself (out of scope). A daemon-typed `/clear` 
 
 - not armed with a run in flight, or with a ready queued task: blocks, naming the prompt
 - a second Stop in the same turn passes, and the next turn asks again
-- armed: silent, until the due time has passed by more than `wake_seconds` plus the margin
+- armed: silent while the wake-up is due; a wake turn that does not re-arm is asked, one that re-arms is not
+- a long arming turn past the due time stays silent
 - a denied wake-up arms nothing
 - after `stop: true`: silent, through a compaction too, until a /clear
 - nothing in flight or ready, or only a held task: silent
 - a reader is never asked
 - the state is deleted with the session
 - the events written
-- the config key
+- the config key, which refuses the fixed-interval `/loop 5m ...` form
 
 Integration tests whose leader is not about the loop end it on purpose. `FakeClaudeLeader.leaveLoopOff()` does that in `away`, `leader-wakes` and `leader-relay`, and a `pre-tool` ScheduleWakeup stop does it in `mid-turn-prompts`. Without that, makeLeaderEnv's live worker run makes each turn's first Stop ask for the loop.
