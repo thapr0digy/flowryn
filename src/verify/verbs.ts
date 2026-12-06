@@ -19,10 +19,10 @@ import { LandingBatches } from "./landing-batch.ts";
 import { lineOps } from "./landing-queue.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { findQueued, getRequest, insertRequest, positionOf, queuedRequests, rememberVerifyPath, requeuedFrom, type VerifyRequest } from "./queue.ts";
-import { isVerifying, readTail, verifyBuild, type VerifyDeps } from "./runner.ts";
+import { attachableVerification, isVerifying, readTail, verifyBuild, type VerifyDeps } from "./runner.ts";
 import { admitRequest, launchVerification, planOf, queueHold, verifyRoot as rootOf, VERIFY_POOL, waitingOn } from "./start.ts";
 import { BUILT_IN, LAWS_FILE, LAWS_HEADING, notRecorded, parseLaws, readGlobalLaws, ruleKey, type Law } from "./laws.ts";
-import { getVerification, lastLawsCheck, runningVerifications, type Verification } from "./store.ts";
+import { getVerification, lastLawsCheck, type Verification } from "./store.ts";
 import { countsLine } from "./summary.ts";
 
 /**
@@ -196,8 +196,8 @@ const verifyStart: VerbSpec = {
   apply(ctx, args, prepared) {
     const { target, pr, config, policy, host } = prepared as StartPrepared;
     const now = ctx.now();
-    const running = runningVerifications(ctx.db);
-    const same = running.find((v) => v.pr_url === target.url && v.head_sha === pr.headSha && v.policy_id === policy);
+    // A stale one (no runner owns it) is ended as an error, not attached to: this call starts a new one.
+    const same = attachableVerification(ctx.db, target.url, pr.headSha, policy, now);
     if (same) return { data: { ...verificationView(same, now), attached: true } };
     const caps = capacityConfig(ctx.config()).pools;
     const joined = findQueued(ctx.db, target.url, pr.headSha, policy);

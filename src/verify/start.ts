@@ -16,7 +16,7 @@ import { lightVerifyConfig, verifyConfig, type VerifyConfig } from "./config.ts"
 import { pendingFlakeFor, withRerun } from "./flake.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { cancelRequest, clearWaiting, getRequest, markStarted, markWaiting, positionOf, queuedRequests, type OwnWait, type VerifyRequest } from "./queue.ts";
-import { initialSteps, isSlotPath, runVerification, slotPath, type VerifyDeps, type VerifyPlan } from "./runner.ts";
+import { endUnownedVerifications, initialSteps, isSlotPath, runVerification, slotPath, type VerifyDeps, type VerifyPlan } from "./runner.ts";
 import { insertVerification, interruptedByStop, parseVerification, runningVerifications, slotState, type Verification, type VerificationRow, type VerifyStep } from "./store.ts";
 
 /**
@@ -391,6 +391,8 @@ function followRunning(db: Db, requestId: string, policy: string | null, now: nu
 export async function drainVerifyQueue(deps: QueueDeps): Promise<number> {
   const { db } = deps;
   let started = 0;
+  // A verification no runner owns (its outcome write failed, say) ends as an error and is requeued; its slot comes free for this pass.
+  endUnownedVerifications(deps);
   tx(db, () => clearDisprovedStaleReads(db, deps.now()));
   // Requests that must wait on their own PR (GitHub lagging, unreadable, a bad project config): the ones behind go first.
   const waiting = new Set<string>();
