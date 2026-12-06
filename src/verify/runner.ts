@@ -119,6 +119,12 @@ export const OUTCOME_UNRECORDED = "its outcome could not be recorded";
  */
 const unrecorded = new Map<string, { steps: VerifyStep[]; detail: string }>();
 
+/**
+ * Whether this daemon's startup recovery has run. Until it has, a running row may be the last daemon's, with step
+ * processes only recovery ends, so no row is stale.
+ */
+let startupRecovered = false;
+
 /** The newest moment a running row shows work: its start, or the start of a step's latest attempt. */
 function lastActivity(v: Verification): number {
   return Math.max(v.started_at, ...v.steps.map((s) => s.started_at ?? 0));
@@ -130,12 +136,12 @@ function staleAfterMs(v: Verification): number {
 }
 
 /**
- * Why a running verification is stale, or null: no runner of this daemon owns it, and either its outcome
- * could not be written or nothing ran for longer than its deadline. A stale row blocks no restart, is
+ * Why a running verification is stale, or null: startup recovery has run, no runner of this daemon owns it, and
+ * either its outcome could not be written or nothing ran for longer than its deadline. A stale row blocks no restart, is
  * never attached to, and is ended as an error by the next queue pass.
  */
 export function staleVerification(v: Verification, now: number): string | null {
-  if (v.state !== "running" || active.has(v.id)) return null;
+  if (!startupRecovered || v.state !== "running" || active.has(v.id)) return null;
   const lost = unrecorded.get(v.id);
   if (lost) return lost.detail;
   const quiet = now - lastActivity(v);
@@ -1139,7 +1145,7 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
       deps.log(`verify ${v.id}: cleanup failed: ${(error as Error).message}`);
     }
     // A daemon stopping under it leaves the row to startup recovery; otherwise the write is retried, then held in memory.
-    if (unwritten && !job.aborted) await retryOutcome(deps, v, steps, unwritten, () => write(unwritten!.outcome, unwritten!.stopped));
+    if (unwritten) await retryOutcome(deps, v, steps, unwritten, () => write(unwritten!.outcome, unwritten!.stopped), () => job.aborted);
     // After the steps' groups are killed (runStep) and the checkout is cleaned or gone: a failure is logged above,
     // and the slot still freed, since nothing of the job runs any more.
     releaseSlot(deps, v, `verification ${v.id} ended`);
@@ -1150,12 +1156,15 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
 /**
  * Retry an outcome write that failed, after each wait of OUTCOME_RETRY_MS. When every retry fails the verification
  * is an error in memory (staleVerification), which the next successful write records (endUnownedVerifications).
+ * A daemon stopping before a retry leaves the row to startup recovery.
  */
-async function retryOutcome(deps: VerifyDeps, v: Verification, steps: VerifyStep[], unwritten: { outcome: Pick<VerificationOutcome, "state">; error: string }, write: () => void): Promise<void> {
+async function retryOutcome(deps: VerifyDeps, v: Verification, steps: VerifyStep[], unwritten: { outcome: Pick<VerificationOutcome, "state">; error: string }, write: () => void, aborted: () => boolean): Promise<void> {
   const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
   let last = unwritten.error;
   for (const [i, ms] of OUTCOME_RETRY_MS.entries()) {
+    if (aborted()) return;
     await sleep(ms);
+    if (aborted()) return;
     try {
       write();
       deps.log(`verify ${v.id}: recorded the outcome on retry ${i + 1}`);
@@ -1169,8 +1178,9 @@ async function retryOutcome(deps: VerifyDeps, v: Verification, steps: VerifyStep
   deps.log(`verify ${v.id}: ${detail} after ${OUTCOME_RETRY_MS.length} retries; held as an error until a write succeeds`);
 }
 
-/** Daemon shutdown: stop every running step; each job records itself as stopped. */
+/** Daemon shutdown: stop every running step; each job records itself as stopped. The next daemon recovers before any row is stale. */
 export function stopVerifications(): void {
+  startupRecovered = false;
   for (const job of active.values()) {
     job.aborted = true;
     for (const child of job.children) killGroup(child, "SIGKILL");
@@ -1275,5 +1285,6 @@ export async function recoverVerifications(deps: VerifyDeps): Promise<number> {
       }
     }
   }
+  startupRecovered = true;
   return recorded;
 }

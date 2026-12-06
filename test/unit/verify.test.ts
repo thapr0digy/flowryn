@@ -15,7 +15,7 @@ import { checkGate, NOT_STARTED_ANNOTATION, notStartedChecks, type ChoiceResult,
 import { verifyConfig, type VerifyItem } from "../../src/verify/config.ts";
 import { normalizeStep, verifyPolicyId } from "../../src/verify/policy.ts";
 import { insertRequest, markStarted, requeuedFrom } from "../../src/verify/queue.ts";
-import { absolutePath, attachableVerification, endUnownedVerifications, initialSteps, keepBinary, logName, OUTCOME_RETRY_MS, OUTCOME_UNRECORDED, pruneDirs, recoverVerifications, runVerification, slotPath, staleVerification, stepEnv, type VerifyDeps, type VerifyPlan } from "../../src/verify/runner.ts";
+import { absolutePath, attachableVerification, endUnownedVerifications, initialSteps, keepBinary, logName, OUTCOME_RETRY_MS, OUTCOME_UNRECORDED, pruneDirs, recoverVerifications, runVerification, slotPath, staleVerification, stepEnv, stopVerifications, type VerifyDeps, type VerifyPlan } from "../../src/verify/runner.ts";
 import { freeSlot } from "../../src/verify/start.ts";
 import { finishedAtHead, finishedAtHeadUnderOther, finishVerification, getVerification, insertVerification, recordSlotState, type Verification } from "../../src/verify/store.ts";
 import { countsLine, parseBunSummary } from "../../src/verify/summary.ts";
@@ -500,6 +500,7 @@ describe("a verification job", () => {
 
   test("a verification whose outcome write keeps failing is an error with its slot released, blocks no restart, and the next queue pass records and requeues it", async () => {
     const f = fixture();
+    await recoverVerifications(f.deps);
     const policy = verifyPolicyId({ steps: ["true"], binary: null });
     const v = tx(f.db, () => {
       const request = insertRequest(f.db, { project_id: "web", pr_url: "https://github.com/acme/web/pull/1", task_id: null, head_sha: f.head, policy_id: policy, pr_number: 1, head_ref: "flowryn/t", worktree: null, source: "cli", path: null, now: Date.now() });
@@ -542,8 +543,9 @@ describe("a verification job", () => {
     expect(liveJobLeases(f.db)).toEqual([]);
   });
 
-  test("a stale running row (no runner, quiet past its deadline) neither blocks a restart nor is attached to; a fresh one does both", () => {
+  test("a stale running row (no runner, quiet past its deadline) neither blocks a restart nor is attached to; a fresh one does both", async () => {
     const f = fixture();
+    await recoverVerifications(f.deps);
     const policy = verifyPolicyId({ steps: ["true"], binary: null });
     const seed = (number: number, startedAt: number) =>
       tx(f.db, () => {
@@ -562,6 +564,28 @@ describe("a verification job", () => {
     expect(getVerification(f.db, stale.id)).toMatchObject({ state: "error", detail: "no runner owns it and nothing ran for 65 min, past its 30 min deadline" });
     expect(liveJobLeases(f.db).map((l) => l.job_id)).toEqual([fresh.id]);
     expect(restartGuards(f.db, guards, now).map((g) => g.kind)).toEqual(["verifying"]);
+  });
+
+  test("before startup recovery no row is stale: a queue pass leaves the last daemon's quiet row and its slot to recovery, which ends its step", async () => {
+    const f = fixture();
+    stopVerifications();
+    const proc: ProcIdentity = { pid: 2_147_000_000, start: Date.now(), exe: "sleep" };
+    const v = leftRunning(f, proc);
+    const later = Date.now() + 65 * 60_000;
+    f.deps.now = () => later;
+    expect(staleVerification(getVerification(f.db, v.id)!, later)).toBeNull();
+    expect(endUnownedVerifications(f.deps)).toBe(0);
+    expect(tx(f.db, () => attachableVerification(f.db, v.pr_url, f.head, v.policy_id!, later))?.id).toBe(v.id);
+    expect(liveJobLeases(f.db).map((l) => l.job_id)).toEqual([v.id]);
+    const ended: number[] = [];
+    f.deps.terminate = async (p) => {
+      ended.push(p.pid);
+      return { ok: true, evidence: "absent", signal: "none" };
+    };
+    expect(await recoverVerifications(f.deps)).toBe(1);
+    expect(ended).toEqual([proc.pid]);
+    expect(getVerification(f.db, v.id)).toMatchObject({ state: "error", detail: "the daemon stopped mid-run" });
+    expect(liveJobLeases(f.db)).toEqual([]);
   });
 
   test("a slot whose verification already finished (the daemon died before releasing it) is freed at startup", async () => {
