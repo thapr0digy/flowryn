@@ -1,5 +1,5 @@
-import { getMeta, setMeta, type Db } from "../db/db.ts";
-import { appendEvent } from "../db/events.ts";
+import type { Db } from "../db/db.ts";
+import { readSessionMeta, saveSessionMeta } from "./session-meta.ts";
 
 /**
  * Whether a Claude leader's `/loop` is armed (task a-leader-that-r5). After a
@@ -32,21 +32,11 @@ export function loopKey(session: string): string {
 }
 
 export function loopState(db: Db, session: string): LoopState {
-  const raw = getMeta(db, loopKey(session));
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as LoopState;
-      if (parsed.session === session) return parsed;
-    } catch {
-      // A malformed row reads as new: the next write replaces it.
-    }
-  }
-  return { session, due: null, stopped: false, nudged: null };
+  return readSessionMeta<LoopState>(db, loopKey(session), session) ?? { session, due: null, stopped: false, nudged: null };
 }
 
 function saveLoop(db: Db, state: LoopState, kind: string, payload: Record<string, unknown>, now: number): void {
-  setMeta(db, loopKey(state.session), JSON.stringify(state));
-  appendEvent(db, { source: "hook", kind, payload: { session: state.session, ...payload }, ts: now });
+  saveSessionMeta(db, loopKey(state.session), state, { source: "hook", kind, payload }, now);
 }
 
 /** The pre-tool hook allowed a ScheduleWakeup: record its due time, or the stop. Call inside the hook's transaction. */
