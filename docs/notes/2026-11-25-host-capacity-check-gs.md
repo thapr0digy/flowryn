@@ -44,8 +44,8 @@ The host line shows the reason recorded when that hold began. The recorded host 
 
 Fixed limits, not keys: they are rules about the host, not preferences, and every new key is one more thing to tune wrongly. The one key is an off switch, because some homes must not be held by them:
 
-- `[capacity.host] pressure = false` turns these three readings off, and the Docker VM disk hold (docs/notes/2026-12-02-verify-and-qa-ve.md). The contract runner's scratch home sets it (its worker runs no Docker, and a busy fleet's pressure must not stall the suite), and so do test homes (`test/helpers/harness.ts`), so no test reads this machine's memory, swap or a real Colima.
-- A `[capacity.host] probe` replaces every reading. It may print `mem_free_pct`, `swap_out_mb_s`, `swap_used_gb`, `vm_cpu_some_avg60` and `vm_disk_free_gb` beside `free_mem_gb` and `load_per_core`; any it leaves out hold nothing.
+- `[capacity.host] pressure = false` turns these three readings off, the Docker VM disk hold (docs/notes/2026-12-02-verify-and-qa-ve.md) and the Mac disk hold (docs/notes/2026-12-06-host-check-holds-rd.md). The contract runner's scratch home sets it (its worker runs no Docker, and a busy fleet's pressure must not stall the suite), and so do test homes (`test/helpers/harness.ts`), so no test reads this machine's memory, swap or a real Colima.
+- A `[capacity.host] probe` replaces every reading. It may print `mem_free_pct`, `swap_out_mb_s`, `swap_used_gb`, `vm_cpu_some_avg60`, `vm_disk_free_gb` and `disk_free_gb` beside `free_mem_gb` and `load_per_core`; any it leaves out hold nothing.
 
 ## Tests
 
