@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, openSync, closeSync, readFileSync } from "node:fs";
 import net from "node:net";
 import { join, resolve } from "node:path";
+import { killGroup } from "./kill-group.ts";
 
 /**
  * A stand-in for Herdr's socket API (protocol 17) for tests that cannot reach
@@ -60,18 +61,10 @@ export interface FakeHerdrOptions {
   serverShellPrompt?: string;
 }
 
-/** Signal a harness and its process group (it leads one: spawned detached), or the harness alone if its group is gone. */
-function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+/** Signal a running harness and its process group (it leads one: spawned detached). */
+function signalHarness(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-  try {
-    process.kill(-child.pid, signal);
-  } catch {
-    try {
-      process.kill(child.pid, signal);
-    } catch {
-      // already gone
-    }
-  }
+  killGroup(child.pid, signal);
 }
 
 export class FakeHerdr {
@@ -142,7 +135,7 @@ export class FakeHerdr {
     this.heldStarts.splice(0);
     for (const pane of this.panes.values()) this.killChild(pane, "SIGKILL");
     // A pane started again keeps only its newest harness: an older one still running is ended here too.
-    for (const child of this.harnesses) killGroup(child, "SIGKILL");
+    for (const child of this.harnesses) signalHarness(child, "SIGKILL");
     // server.close waits for every open connection, so a client still holding one would stall the stop.
     for (const conn of this.connections) conn.destroy();
     await new Promise<void>((done) => this.server.close(() => done()));
@@ -216,7 +209,7 @@ export class FakeHerdr {
 
   private killChild(pane: FakePane, signal: NodeJS.Signals): void {
     const child = pane.child;
-    if (child && this.harnessPid(pane.paneId) !== null) killGroup(child, signal);
+    if (child && this.harnessPid(pane.paneId) !== null) signalHarness(child, signal);
   }
 
   private accept(conn: net.Socket): void {

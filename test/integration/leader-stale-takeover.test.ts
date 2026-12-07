@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { FakeClaudeLeader } from "../helpers/fake-claude-leader.ts";
-import { makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
+import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
@@ -18,7 +18,7 @@ const sleepers: ReturnType<typeof Bun.spawn>[] = [];
 
 afterEach(async () => {
   for (const proc of sleepers.splice(0)) proc.kill("SIGKILL");
-  await env?.cleanup();
+  await endLeaderEnvs();
 });
 
 interface Leader {
@@ -29,7 +29,7 @@ interface Leader {
 
 async function lead(pane: string): Promise<Leader> {
   const opened = await env.openSession("claude", pane);
-  const fake = new FakeClaudeLeader({ settingsPath: env.files.claudeSettings, env: opened.env, dir: env.h.home, cwd: join(env.h.home, "leader-cwd") });
+  const fake = env.adopt(new FakeClaudeLeader({ settingsPath: env.files.claudeSettings, env: opened.env, dir: env.h.home, cwd: join(env.h.home, "leader-cwd") }));
   return { fake, session: opened.session, token: opened.token };
 }
 

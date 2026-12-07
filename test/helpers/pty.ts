@@ -1,6 +1,7 @@
 import { closeSync, constants, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { killGroup } from "./kill-group.ts";
 
 /**
  * A command in a real pseudo-terminal, for the human-only verbs that insist
@@ -96,11 +97,7 @@ export class Pty {
   }
 
   kill(): void {
-    try {
-      process.kill(-this.proc.pid, "SIGKILL");
-    } catch {
-      // already gone
-    }
+    killGroup(this.proc.pid);
     if (this.fd !== null) closeSync(this.fd);
     this.fd = null;
     rmSync(this.dir, { recursive: true, force: true });
