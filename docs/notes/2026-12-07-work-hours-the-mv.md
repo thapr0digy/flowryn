@@ -1,0 +1,45 @@
+# Work hours: away and back on a schedule
+
+- Status: done
+- Config: `[away] work_hours`, `[away] work_days`
+
+`flowryn away` and `flowryn back` take only a human (your terminal) or the leader, so launchd or cron cannot run them. With work hours set, the daemon does it from your own config: away outside your hours, back at their start.
+
+```toml
+[away]
+work_hours = "09:00-17:00"   # HH:MM-HH:MM, local time, start before end
+work_days = "mon-fri"        # day names and forward ranges, comma separated: "mon,wed-fri", "sat-sun"
+```
+
+Set both or neither. Neither is today's behaviour. One alone, an hour past 23 or a minute past 59, a start not before the end (no overnight window), an unknown day, or a backward range such as `fri-mon` is a config error. The daemon refuses to start on it, and a reload keeps the last good config.
+
+## What it does
+
+The daemon checks on every attention tick, and once at startup before the expiry check (`scheduleAway`, src/attention/away.ts; the calendar maths is in src/attention/work-hours.ts).
+
+- **Work start**, once per boundary: an away that began before it ends the way `flowryn back` ends one, and so does any unattended-mode grant (`endAwayAsBack`). The return brief is the same `composeReturnBrief`, headed "work hours began". Nobody is at a terminal to print it, so it rides your next message, like an expiry's brief. The meta key `away_schedule` holds the last boundary seen, so a work start the daemon missed while it was down is applied once on the next pass, even one that lands in the off hours after it (down Friday to Monday evening): the missed start ends the away and unattended mode first, then the schedule's away begins and its brief covers both.
+- **Outside work hours**: away runs until the next work start (`by: "schedule"`), across weekends. If inactivity has already started an automatic away, the schedule takes it over and keeps its start, so a message from your phone at night no longer ends it.
+- **Your own choice holds until the next boundary.** After a `flowryn back` outside work hours, nothing restarts away until the next work start. Your own away is left as it is until it expires. A short one is then followed by the schedule's, and one still running at the next work start is ended there, even one set to last days. For a vacation, unset the two keys.
+- **Turned on mid-day**, nothing changes until the next boundary. Turned on outside work hours, away starts at once. Unsetting the keys clears `away_schedule`.
+
+## Status
+
+`flowryn fleet`, away or not, and the `away` and `back` replies carry `work_hours` ("09:00-17:00 mon-fri") and `next` ("away at 17:00", "back at Dec 14 09:00"). `back` with nothing on refuses with `not_away`, and its help names the schedule and next switch. The briefing's and `flowryn fleet`'s away line reads "Away (outside work hours) until …".
+
+## Events
+
+These use the existing kinds, attributed to the schedule:
+
+- `away.started` with `by: "schedule"`, source `daemon`
+- `away.ended` with `reason: "schedule"`, source `daemon`
+- `autonomy.ended` with `reason: "schedule"`, source `daemon`
+
+## Trust
+
+- The schedule never starts unattended mode. At a work start it can only end things.
+- A scheduled away is not an away you started: `schedule` is outside `USER_AWAY_BYS`. It delivers items and brings the brief, but decides nothing for you: no deadline defaults, no away merges, no leader-judged design gates. A leader can edit config.toml (the config-reload rule reloads the file, it does not refuse the edit), so counting the schedule as yours would let a leader grant itself those rights. To have them, run `flowryn away` yourself or answer the leader's chat question.
+- `away` and `back` keep their roles. There is no new verb, token or terminal bypass.
+
+## Not built
+
+Holidays, several windows a day, per-project schedules, renewing unattended mode, and keeping a long manual away past the next work start.

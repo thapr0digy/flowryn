@@ -12,7 +12,7 @@ import { autoMergeLine, latestAutoMerge } from "../verify/auto-merge.ts";
 import { getBatch } from "../verify/batch-store.ts";
 import { batchView } from "../verify/landing-batch.ts";
 import { landingCell, landingProgress, latestLanding, liveLanding } from "../verify/landing-queue.ts";
-import { awayLine, getAway } from "../attention/away.ts";
+import { awayLine, getAway, scheduleStatus } from "../attention/away.ts";
 import { waitedLabel } from "../attention/deadline-defaults.ts";
 import { getValidation, MERGE_STAGE, type ValidatorVerdict } from "../attention/validator-report.ts";
 import { boolArg, stringArg, type HandlerResult, type ReadCtx, type VerbSpec } from "../api/verbs.ts";
@@ -33,7 +33,7 @@ import { findRun, getRunWithPolicy, isTerminal, modelView, taskTitle, type RunRo
 import { heldLine, resumeReason, stopHint, UNTIL_FLAG } from "./hold.ts";
 import { createSteer, recentSteers, steerBrief, steerStatus } from "./steers.ts";
 import { openActionable } from "../attention/router.ts";
-import { leaderTiming } from "../config/leader.ts";
+import { awayConfig, leaderTiming } from "../config/leader.ts";
 import { approvalRef, deliveredOf, prEvidence } from "./delivery.ts";
 import { capacityConfig, WORKER_POOL } from "../config/workflows.ts";
 import { holdsLease, liveCounts, runLeases, workerFreedAtDelivery } from "../sched/pools.ts";
@@ -543,6 +543,7 @@ const fleet: VerbSpec = {
     if (rows.length > MAX_FLEET_ROWS) data.more = `${rows.length - MAX_FLEET_ROWS} older rows not shown`;
     const away = getAway(ctx.db, ctx.now);
     if (away) data.away = awayLine(away, ctx.now);
+    Object.assign(data, scheduleStatus(awayConfig(ctx.config).work_hours, ctx.now));
     const wake = wakeLineFor(ctx.db, ctx.caller.session ?? null, ctx.now);
     if (wake) data.wake = wake;
     const queued = queuedWork(ctx.db).filter((q) => lens.task(q.id));

@@ -2,7 +2,7 @@ import { FlowrynError } from "../api/errors.ts";
 import { boolArg, stringArg, type Args, type HandlerCtx, type VerbSpec } from "../api/verbs.ts";
 import type { Db } from "../db/db.ts";
 import { listProjects } from "../lifecycle/projects.ts";
-import { AUTONOMY_MAX_MS, autonomyRef, awayRef, canonicalTerms, checkTerms, endAutonomy, grantSpan, liveAutonomy, parseAutonomyRenewRef, projectsOf, renewableAutonomy, splitProjects, stampOf, startAutonomy, type AutonomyRow, type AutonomyTerms } from "../policy/autonomy.ts";
+import { AUTONOMY_MAX_MS, autonomyRef, awayRef, canonicalTerms, checkTerms, grantSpan, liveAutonomy, parseAutonomyRenewRef, projectsOf, renewableAutonomy, splitProjects, stampOf, startAutonomy, type AutonomyRow, type AutonomyTerms } from "../policy/autonomy.ts";
 import { AUTONOMY_SUMMARY, chatAsk, chatForm } from "../policy/chat-questions.ts";
 import { claudeLeaderSession, GRANT_ARG, grantActor, prepareCaptainGrant, recordPending, takeGrant } from "../policy/grants.ts";
 import { mergeConfig } from "../config/merge.ts";
@@ -15,7 +15,7 @@ import { getDecision, isDeferred, type DecisionRow } from "../lifecycle/decision
 import { getRun, isTerminal } from "../lifecycle/runs.ts";
 import { createSteer } from "../lifecycle/steers.ts";
 import { settleAutonomyParked } from "./items.ts";
-import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, endAway, expireAway, getAway, lastAway, parseUntil, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
+import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, endAwayAsBack, getAway, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
 import { composeBriefing, composeReturnBrief, readOnlyBanner } from "./briefing.ts";
 import type { CommandMessage, CommandOutcome } from "./notify.ts";
 import { lensFor, projectRefScope, requireInScope } from "../leader/scope.ts";
@@ -225,7 +225,7 @@ const away: VerbSpec = {
     // A leader's own away delivers items but decides nothing for the user; their chat answer makes it theirs.
     if (by === "leader" && ask?.data.autonomy === "none") hints.push(`nothing is decided for the user under a leader's away; to let Flowryn decide while they are away, ask: flowryn chat-question ${awayRef(posture.until)} (then flowryn grant use <grant>)`);
     return {
-      data: { away: extended ? "extended" : "started", since: clockLabel(posture.since, now), until: clockLabel(posture.until, now), words: posture.words ?? "-", by: posture.by, wake_ceiling_per_hour: leaderTiming(ctx.config()).wake_ceiling_per_hour, ...ask?.data },
+      data: { away: extended ? "extended" : "started", since: clockLabel(posture.since, now), until: clockLabel(posture.until, now), words: posture.words ?? "-", by: posture.by, wake_ceiling_per_hour: leaderTiming(ctx.config()).wake_ceiling_per_hour, ...scheduleStatus(cfg.work_hours, now), ...ask?.data },
       hints,
     };
   },
@@ -442,18 +442,18 @@ const back: VerbSpec = {
   scope: { kind: "list" },
   apply(ctx) {
     const now = ctx.now();
-    expireAway(ctx.db, now);
-    const autonomy = endAutonomy(ctx.db, now);
-    const endedNow = getAway(ctx.db, now) !== null;
-    const ended = endedNow ? endAway(ctx.db, "back", now) : lastAway(ctx.db);
+    const { ended: endedNow, autonomy } = endAwayAsBack(ctx.db, "back", now);
+    const ended = endedNow ?? lastAway(ctx.db);
+    const schedule = scheduleStatus(awayConfig(ctx.config()).work_hours, now);
     if (!ended || now - ended.ended_at > REPRINT_MS) {
-      if (autonomy) return { data: { away: "not away", autonomy: `${autonomy.id} ended (${autonomy.end_reason ?? "back"})` } };
-      throw new FlowrynError("not_away", "you are not away", "flowryn away [--until <time>]");
+      if (autonomy) return { data: { away: "not away", autonomy: `${autonomy.id} ended (${autonomy.end_reason ?? "back"})`, ...schedule } };
+      const hours = schedule ? `; work hours ${schedule.work_hours}, ${schedule.next}` : "";
+      throw new FlowrynError("not_away", "you are not away", `flowryn away [--until <time>]${hours}`);
     }
     // An expiry's brief printed here does not ride the next message as well.
     takePendingBrief(ctx.db, now);
     const text = composeReturnBrief(ctx.db, { since: ended.since, until: ended.ended_at, now, ageMs: leaderTiming(ctx.config()).age_ms, reason: ended.reason, lens: lensFor(ctx.db, ctx.config(), ctx.caller.scope) });
-    return { data: { away: endedNow ? "ended" : `already ended (${ended.reason})`, ...(autonomy ? { autonomy: `${autonomy.id} ended (${autonomy.end_reason ?? "back"})` } : {}), brief: text.split("\n") } };
+    return { data: { away: endedNow ? "ended" : `already ended (${ended.reason})`, ...(autonomy ? { autonomy: `${autonomy.id} ended (${autonomy.end_reason ?? "back"})` } : {}), ...schedule, brief: text.split("\n") } };
   },
 };
 

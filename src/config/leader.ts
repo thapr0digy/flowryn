@@ -1,4 +1,5 @@
 import { FlowrynError } from "../api/errors.ts";
+import { parseWorkHours, type WorkHours } from "../attention/work-hours.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { FlowrynConfig } from "./config.ts";
@@ -201,6 +202,8 @@ export interface AwayConfig {
   suggest_after_min: number;
   /** No input from you this long and away starts by itself; your next message ends it. 0 turns it off. */
   auto_after_min: number;
+  /** `work_hours` and `work_days`: away outside them, back at their start (scheduleAway); null with neither set. */
+  work_hours: WorkHours | null;
 }
 
 export const DEFAULT_AWAY: AwayConfig = {
@@ -208,12 +211,16 @@ export const DEFAULT_AWAY: AwayConfig = {
   default_hours: 12,
   suggest_after_min: 60,
   auto_after_min: 120,
+  work_hours: null,
 };
+
+/** `work_days` is read with `work_hours` into one schedule. */
+const AWAY_KEYS = new Set([...Object.keys(DEFAULT_AWAY), "work_days"]);
 
 export function awayConfig(config: FlowrynConfig): AwayConfig {
   const raw = table(config.extra.away, "[away]");
   for (const key of Object.keys(raw)) {
-    if (!(key in DEFAULT_AWAY)) throw new FlowrynError("config_invalid", `[away] ${key} is not a known setting`);
+    if (!AWAY_KEYS.has(key)) throw new FlowrynError("config_invalid", `[away] ${key} is not a known setting`);
   }
   const out = positiveInts(raw, DEFAULT_AWAY, "[away]", ["max_wakes_per_hour", "default_hours", "suggest_after_min"]);
   const auto = raw.auto_after_min;
@@ -221,6 +228,7 @@ export function awayConfig(config: FlowrynConfig): AwayConfig {
     if (typeof auto !== "number" || !Number.isInteger(auto) || auto < 0) throw new FlowrynError("config_invalid", "[away] auto_after_min must be a whole number of minutes (0 turns it off)");
     out.auto_after_min = auto;
   }
+  out.work_hours = parseWorkHours(raw.work_hours, raw.work_days);
   return out;
 }
 

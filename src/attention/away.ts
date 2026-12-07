@@ -2,8 +2,10 @@ import type { Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { allLeases, getSession } from "../lease/lease.ts";
+import { endAutonomy, type AutonomyRow } from "../policy/autonomy.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import type { ItemKind } from "./items.ts";
+import { workWindow, type WorkHours } from "./work-hours.ts";
 
 /**
  * Away mode (autonomy spec 2, ship B): `flowryn away` stores a posture, an
@@ -43,17 +45,19 @@ export interface AwayPosture {
   brief_since?: number;
 }
 
-/** back: `flowryn back`; expired: its expiry; returned: your own message ended an automatic away. */
-export type AwayEndReason = "back" | "expired" | "returned";
+/** back: `flowryn back`; expired: its expiry; returned: your own message ended an automatic away; schedule: work hours began (scheduleAway). */
+export type AwayEndReason = "back" | "expired" | "returned" | "schedule";
 
 /** The `by` of an away the daemon started after your inactivity (autoAway). */
 export const AUTO_AWAY_BY = "auto";
+/** The `by` of an away the daemon started outside `[away] work_hours` (scheduleAway). Not yours: a leader can edit the config. */
+export const SCHEDULE_AWAY_BY = "schedule";
 /** The `by` of an away the Claude leader started on your chat answer (a grant its own hooks minted). */
 export const CHAT_AWAY_BY = "captain-chat";
 /**
  * The `by` values of an away you started yourself: your terminal (the human role) or your chat
- * answer. Automatic away (`auto`) and a leader's own `away` (`leader`) never count
- * (docs/notes/2026-11-08-unattended-loops-answer-4y.md).
+ * answer. Automatic away (`auto`), the work-hours schedule's (`schedule`) and a leader's own
+ * `away` (`leader`) never count (docs/notes/2026-11-08-unattended-loops-answer-4y.md).
  */
 export const USER_AWAY_BYS: readonly string[] = ["human", CHAT_AWAY_BY];
 
@@ -157,14 +161,26 @@ function foldPendingBrief(db: Db, now: number): AwayEnded | null {
 export function endAway(db: Db, reason: AwayEndReason, now: number): AwayEnded | null {
   const away = storedAway(db);
   if (!away) return null;
-  const ended: AwayEnded = { since: away.brief_since ?? away.since, ended_at: reason === "expired" ? Math.min(away.until, now) : now, reason, brief_pending: reason !== "back" };
+  const ended: AwayEnded = { since: away.brief_since ?? away.since, ended_at: Math.min(away.until, now), reason, brief_pending: reason !== "back" };
   setMeta(db, AWAY_KEY, "");
   setMeta(db, LAST_KEY, JSON.stringify(ended));
   appendEvent(db, { source: END_SOURCE[reason], kind: "away.ended", payload: { since: ended.since, ended_at: ended.ended_at, reason }, ts: now });
   return ended;
 }
 
-const END_SOURCE: Record<AwayEndReason, "cli" | "daemon" | "hook"> = { back: "cli", expired: "daemon", returned: "hook" };
+const END_SOURCE: Record<AwayEndReason, "cli" | "daemon" | "hook"> = { back: "cli", expired: "daemon", returned: "hook", schedule: "daemon" };
+
+/**
+ * End away and unattended mode the way `flowryn back` does: `back` (the verb, which prints the
+ * brief at once) or `schedule` (the work-hours start, whose brief rides your next message).
+ * `ended` is null when no away was on. Call inside a transaction.
+ */
+export function endAwayAsBack(db: Db, reason: "back" | "schedule", now: number): { ended: AwayEnded | null; autonomy: AutonomyRow | null } {
+  expireAway(db, now);
+  const autonomy = endAutonomy(db, now, reason);
+  const ended = getAway(db, now) ? endAway(db, reason, now) : null;
+  return { ended, autonomy };
+}
 
 /**
  * Start away by itself once you have been inactive `afterMs` (`[away]
@@ -201,10 +217,58 @@ export function endAutoAway(db: Db, now: number): AwayEnded | null {
   return getAway(db, now)?.by === AUTO_AWAY_BY ? endAway(db, "returned", now) : null;
 }
 
-/** End away if its expiry has passed (the daemon's pass, and any away verb). Call inside a transaction. */
+/** End away if its expiry has passed (the daemon's pass, and any away verb). The schedule's own away runs to the work start, so it ends as `schedule`. Call inside a transaction. */
 export function expireAway(db: Db, now: number): AwayEnded | null {
   const away = storedAway(db);
-  return away && away.until <= now ? endAway(db, "expired", now) : null;
+  return away && away.until <= now ? endAway(db, away.by === SCHEDULE_AWAY_BY ? "schedule" : "expired", now) : null;
+}
+
+const SCHEDULE_KEY = "away_schedule";
+
+/**
+ * Work hours (`[away] work_hours`/`work_days`, docs/notes/2026-12-07-work-hours-the-mv.md), on
+ * the daemon's attention tick. At a work start, once (the meta key holds the last boundary
+ * seen, so the first pass after a missed one applies it, even in the off hours after it): an
+ * away begun before it ends as `flowryn back` ends one (endAwayAsBack), unattended mode too,
+ * its brief left for your next message. Outside work hours: unless you ran `back`
+ * since the last boundary, or an away that is not automatic is on, away runs to the next work
+ * start, by the schedule. So your own away or back holds until the next boundary. A schedule
+ * turned on mid-window acts from its next boundary; null clears the key. It never starts
+ * unattended mode. Call inside a transaction.
+ */
+export function scheduleAway(db: Db, input: { work: WorkHours | null; now: number }): "started" | "ended" | null {
+  const seen = getMeta(db, SCHEDULE_KEY);
+  if (input.work === null) {
+    if (seen) setMeta(db, SCHEDULE_KEY, "");
+    return null;
+  }
+  const window = workWindow(input.work, input.now);
+  if (seen !== String(window.since)) setMeta(db, SCHEDULE_KEY, String(window.since));
+  const workStart = window.working ? window.since : workWindow(input.work, window.since - 1).since;
+  const endedAtStart = seen && Number(seen) < workStart ? endAtWorkStart(db, workStart, input.now) : false;
+  const quiet = endedAtStart ? "ended" : null;
+  if (window.working) return quiet;
+  const last = lastAway(db);
+  if (last?.reason === "back" && last.ended_at >= window.since) return quiet;
+  const away = getAway(db, input.now);
+  if (away && away.by !== AUTO_AWAY_BY) return quiet;
+  startAway(db, { until: window.next, words: null, by: SCHEDULE_AWAY_BY, now: input.now, source: "daemon" });
+  return "started";
+}
+
+/** A work start: an away begun before it ends as `back` ends one, and unattended mode with it. True when anything was on. */
+function endAtWorkStart(db: Db, workStart: number, now: number): boolean {
+  const away = storedAway(db);
+  if (away && away.since >= workStart) return false;
+  const { ended, autonomy } = endAwayAsBack(db, "schedule", now);
+  return Boolean(ended || autonomy || away);
+}
+
+/** The schedule and its next switch, for the away and back replies and `fleet`; null with no schedule. */
+export function scheduleStatus(work: WorkHours | null, now: number): { work_hours: string; next: string } | null {
+  if (work === null) return null;
+  const window = workWindow(work, now);
+  return { work_hours: work.label, next: `${window.working ? "away" : "back"} at ${clockLabel(window.next, now)}` };
 }
 
 /** The expired away whose brief waits for your next message, taken once. Call inside a transaction. */
@@ -256,6 +320,7 @@ export function clockLabel(ts: number, now: number): string {
 export function awayLine(away: AwayPosture, now: number): string {
   if (away.by === AUTO_AWAY_BY)
     return `Away (automatic: no input from the user since ${clockLabel(away.since, now)}); the user's next message ends it. Items that need the user wake the leader; flowryn back ends it.`;
+  if (away.by === SCHEDULE_AWAY_BY) return `Away (outside work hours) until ${clockLabel(away.until, now)}. Items that need the user wake the leader; flowryn back ends it.`;
   const words = away.words ? `: "${sanitizeLine(away.words, 120)}"` : "";
   return `Away since ${clockLabel(away.since, now)} until ${clockLabel(away.until, now)}${words}. Items that need the user wake the leader; flowryn back ends it.`;
 }
