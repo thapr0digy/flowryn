@@ -11,7 +11,7 @@ import { appendEvent } from "../../src/db/events.ts";
 import { hashToken, mintToken } from "../../src/api/auth.ts";
 import { FakeClaudeLeader } from "../helpers/fake-claude-leader.ts";
 import { cliJson, daemonCall, realTasksAxi } from "../helpers/harness.ts";
-import { makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
+import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
@@ -106,7 +106,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
-  await env.cleanup();
+  await endLeaderEnvs();
   rmSync(root, { recursive: true, force: true });
 });
 

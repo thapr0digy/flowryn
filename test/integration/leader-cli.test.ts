@@ -11,7 +11,7 @@ import { STYLE_BLOCK } from "../../src/harness/contract-text.ts";
 import { TOOL_MAP } from "../../src/policy/toolkit.ts";
 import { localDate } from "../../src/lifecycle/dates.ts";
 import { cli, cliJson, readText, REPO_ROOT } from "../helpers/harness.ts";
-import { makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
+import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
 import { defaultConfig, loadConfig } from "../../src/config/config.ts";
 import { configStaticLayers } from "../../src/policy/static.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
@@ -24,7 +24,7 @@ const RULES = leaderRules(WAKE);
 let env: LeaderEnv | null = null;
 
 afterEach(async () => {
-  await env?.cleanup();
+  await endLeaderEnvs();
   env = null;
 });
 

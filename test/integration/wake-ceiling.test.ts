@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cliJson } from "../helpers/harness.ts";
-import { makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
+import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
@@ -15,7 +15,7 @@ useIntegrationTimeout();
 let env: LeaderEnv | null = null;
 
 afterEach(async () => {
-  await env?.cleanup();
+  await endLeaderEnvs();
   env = null;
 });
 

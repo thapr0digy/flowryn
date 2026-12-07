@@ -16,7 +16,6 @@ useIntegrationTimeout();
 
 let env: LeaderEnv | null = null;
 
-// endLeaderEnvs, not env?.cleanup(): a test that failed while building its env has none set here.
 afterEach(async () => {
   await endLeaderEnvs();
   env = null;

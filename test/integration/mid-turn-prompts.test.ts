@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { makeLeaderEnv, type LeaderEnv } from "../helpers/leader-env.ts";
+import { endLeaderEnvs, makeLeaderEnv, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
@@ -16,7 +16,7 @@ useIntegrationTimeout();
 let env: LeaderEnv | null = null;
 
 afterEach(async () => {
-  await env?.cleanup();
+  await endLeaderEnvs();
   env = null;
 });
 

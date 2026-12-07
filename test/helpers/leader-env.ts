@@ -58,8 +58,6 @@ export interface LeaderEnv {
   /** Kill the daemon and start a new one on the same home: its in-memory state (transcript offsets) is gone. */
   restartDaemon(): Promise<void>;
   bridgeEnv(harness: LeaderHarness, drivers: [BridgeDriver, BridgeDriver]): BridgeEnv;
-  /** endLeaderEnvs: ends this env and any other still live. */
-  cleanup(): Promise<void>;
 }
 
 /** The end of every leader env built in this process and not yet torn down. */
@@ -239,7 +237,6 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
         log: () => {},
       };
     },
-    cleanup: endLeaderEnvs,
   };
   let ending: Promise<void> | null = null;
   const end = (): Promise<void> =>

@@ -2,6 +2,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import type { BridgeDriver } from "../../src/contracts/bridge-suite.ts";
 import { claudeProjectSlug } from "../../src/policy/grants.ts";
+import { killGroup } from "./kill-group.ts";
 
 /**
  * A fake Claude Code leader for tests. It plays Claude only through the hooks
@@ -63,15 +64,6 @@ function isoNow(): string {
 }
 
 type HookProc = ReturnType<typeof Bun.spawn>;
-
-/** SIGKILL a hook and everything it started: it leads its own process group (spawned detached). */
-function killGroup(proc: HookProc): void {
-  try {
-    process.kill(-proc.pid, "SIGKILL");
-  } catch {
-    proc.kill("SIGKILL");
-  }
-}
 
 export class FakeClaudeLeader implements BridgeDriver {
   readonly harness = "claude" as const;
@@ -438,6 +430,6 @@ export class FakeClaudeLeader implements BridgeDriver {
   /** End every hook still running, waiters included, with their children, without the session ending (test cleanup). */
   kill(): void {
     this.quitting = true;
-    for (const proc of this.hookProcs) killGroup(proc);
+    for (const proc of this.hookProcs) killGroup(proc.pid);
   }
 }
