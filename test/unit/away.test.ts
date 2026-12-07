@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { HandlerCtx, ReadCtx } from "../../src/api/verbs.ts";
+import { FlowrynError } from "../../src/api/errors.ts";
+import { ATTENTION_VERBS } from "../../src/attention/verbs.ts";
+import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
 import { AUTO_AWAY_BY, autoAway, AWAY_MAX_MS, AWAY_WAKE_KINDS, awayLine, awaySuggestion, awayWakeSql, endAutoAway, endAway, endAwayAsBack, expireAway, getAway, lastAway, parseUntil, SCHEDULE_AWAY_BY, scheduleAway, scheduleStatus, startAway, storedAway, takePendingBrief, userStartedAway } from "../../src/attention/away.ts";
 import { parseWorkHours, workWindow, type WorkHours } from "../../src/attention/work-hours.ts";
 import { canonicalTerms, liveAutonomy, startAutonomy } from "../../src/policy/autonomy.ts";
@@ -536,6 +540,18 @@ describe("work hours ([away] work_hours, work_days)", () => {
     expect(pass(local(14,11, 1))).toBeNull();
   });
 
+  test("a work start missed across a whole down day: the next pass, in the off hours after it, ends a manual away and starts the schedule's", () => {
+    pass(local(11,16));
+    tx(db, () => startAway(db, { until: local(16,12), words: "long weekend", by: "human", now: local(11,16, 30) }));
+    tx(db, () => startAutonomy(db, { terms: canonicalTerms(["web"], local(16,9)), channel: "cli-tty", actor: "me (your terminal)", grantId: null, words: null, now: local(11,16, 30) }));
+    expect(pass(local(14,18))).toBe("started");
+    expect(eventsOf("away.ended").map((e) => JSON.parse(e.payload))).toEqual([{ since: local(11,16, 30), ended_at: local(14,18), reason: "schedule" }]);
+    expect(liveAutonomy(db, local(14,18))).toBeNull();
+    expect(getAway(db, local(14,18))).toMatchObject({ by: SCHEDULE_AWAY_BY, until: local(15,9), brief_since: local(11,16, 30) });
+    expect(pass(local(14,19))).toBeNull();
+    expect(eventsOf("away.ended")).toHaveLength(1);
+  });
+
   test("never unattended mode, and never an away the user started: it decides nothing for them", () => {
     pass(local(11,17));
     expect(userStartedAway(db, local(12,12))).toBeNull();
@@ -547,6 +563,28 @@ describe("work hours ([away] work_hours, work_days)", () => {
     expect(scheduleStatus(null, local(7,10))).toBeNull();
     expect(scheduleStatus(WORK, local(7,10))).toEqual({ work_hours: "09:00-17:00 mon-fri", next: "away at 17:00" });
     expect(scheduleStatus(WORK, local(11,18))).toEqual({ work_hours: "09:00-17:00 mon-fri", next: "back at Dec 14 09:00" });
+  });
+
+  test("status in fleet, away or not, and in back's refusal when nothing is on", () => {
+    const config = parseConfig('[away]\nwork_hours = "09:00-17:00"\nwork_days = "mon-fri"\n', h.home);
+    const fleet = LEADER_RUN_VERBS.find((v) => v.name === "fleet")!;
+    const fleetAt = (now: number, cfg = config) => fleet.read!({ db, config: cfg, now, caller: { role: "human", runId: null, taskId: null } } as ReadCtx, {}).data;
+    expect(fleetAt(local(7,10))).toMatchObject({ work_hours: "09:00-17:00 mon-fri", next: "away at 17:00" });
+    expect(fleetAt(local(7,10)).away).toBeUndefined();
+    pass(local(7,17));
+    expect(fleetAt(local(7,18))).toMatchObject({ work_hours: "09:00-17:00 mon-fri", next: "back at Dec 8 09:00", away: expect.stringContaining("Away (outside work hours)") });
+    expect(fleetAt(local(7,10), parseConfig("", h.home)).work_hours).toBeUndefined();
+    const back = ATTENTION_VERBS.find((v) => v.name === "back")!;
+    const refusal = (() => {
+      try {
+        tx(db, () => back.apply!({ db, now: () => local(9,10), config: () => config, caller: { role: "human" } } as unknown as HandlerCtx, {}, undefined));
+      } catch (error) {
+        return error as FlowrynError;
+      }
+      return null;
+    })();
+    expect(refusal?.code).toBe("not_away");
+    expect(refusal?.help).toContain("work hours 09:00-17:00 mon-fri, away at 17:00");
   });
 
   test("config: both or neither; a bad value is refused, never a silent off", () => {

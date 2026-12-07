@@ -444,10 +444,11 @@ const back: VerbSpec = {
     const now = ctx.now();
     const { ended: endedNow, autonomy } = endAwayAsBack(ctx.db, "back", now);
     const ended = endedNow ?? lastAway(ctx.db);
-    const schedule = scheduleStatus(awayConfig(ctx.config()).work_hours, now) ?? {};
+    const schedule = scheduleStatus(awayConfig(ctx.config()).work_hours, now);
     if (!ended || now - ended.ended_at > REPRINT_MS) {
       if (autonomy) return { data: { away: "not away", autonomy: `${autonomy.id} ended (${autonomy.end_reason ?? "back"})`, ...schedule } };
-      throw new FlowrynError("not_away", "you are not away", "flowryn away [--until <time>]");
+      const hours = schedule ? `; work hours ${schedule.work_hours}, ${schedule.next}` : "";
+      throw new FlowrynError("not_away", "you are not away", `flowryn away [--until <time>]${hours}`);
     }
     // An expiry's brief printed here does not ride the next message as well.
     takePendingBrief(ctx.db, now);

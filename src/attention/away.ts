@@ -228,8 +228,9 @@ const SCHEDULE_KEY = "away_schedule";
 /**
  * Work hours (`[away] work_hours`/`work_days`, docs/notes/2026-12-07-work-hours-the-mv.md), on
  * the daemon's attention tick. At a work start, once (the meta key holds the last boundary
- * seen): an away begun before it ends as `flowryn back` ends one (endAwayAsBack), unattended
- * mode too, its brief left for your next message. Outside work hours: unless you ran `back`
+ * seen, so the first pass after a missed one applies it, even in the off hours after it): an
+ * away begun before it ends as `flowryn back` ends one (endAwayAsBack), unattended mode too,
+ * its brief left for your next message. Outside work hours: unless you ran `back`
  * since the last boundary, or an away that is not automatic is on, away runs to the next work
  * start, by the schedule. So your own away or back holds until the next boundary. A schedule
  * turned on mid-window acts from its next boundary; null clears the key. It never starts
@@ -243,22 +244,27 @@ export function scheduleAway(db: Db, input: { work: WorkHours | null; now: numbe
   }
   const window = workWindow(input.work, input.now);
   if (seen !== String(window.since)) setMeta(db, SCHEDULE_KEY, String(window.since));
-  if (window.working) {
-    if (!seen || Number(seen) >= window.since) return null;
-    const away = storedAway(db);
-    if (away && away.since >= window.since) return null;
-    const { ended, autonomy } = endAwayAsBack(db, "schedule", input.now);
-    return ended || autonomy || away ? "ended" : null;
-  }
+  const workStart = window.working ? window.since : workWindow(input.work, window.since - 1).since;
+  const endedAtStart = seen && Number(seen) < workStart ? endAtWorkStart(db, workStart, input.now) : false;
+  const quiet = endedAtStart ? "ended" : null;
+  if (window.working) return quiet;
   const last = lastAway(db);
-  if (last?.reason === "back" && last.ended_at >= window.since) return null;
+  if (last?.reason === "back" && last.ended_at >= window.since) return quiet;
   const away = getAway(db, input.now);
-  if (away && away.by !== AUTO_AWAY_BY) return null;
+  if (away && away.by !== AUTO_AWAY_BY) return quiet;
   startAway(db, { until: window.next, words: null, by: SCHEDULE_AWAY_BY, now: input.now, source: "daemon" });
   return "started";
 }
 
-/** The schedule and its next switch, for the away and back replies; null with no schedule. */
+/** A work start: an away begun before it ends as `back` ends one, and unattended mode with it. True when anything was on. */
+function endAtWorkStart(db: Db, workStart: number, now: number): boolean {
+  const away = storedAway(db);
+  if (away && away.since >= workStart) return false;
+  const { ended, autonomy } = endAwayAsBack(db, "schedule", now);
+  return Boolean(ended || autonomy || away);
+}
+
+/** The schedule and its next switch, for the away and back replies and `fleet`; null with no schedule. */
 export function scheduleStatus(work: WorkHours | null, now: number): { work_hours: string; next: string } | null {
   if (work === null) return null;
   const window = workWindow(work, now);
