@@ -62,6 +62,17 @@ function isoNow(): string {
   return new Date().toISOString();
 }
 
+type HookProc = ReturnType<typeof Bun.spawn>;
+
+/** SIGKILL a hook and everything it started: it leads its own process group (spawned detached). */
+function killGroup(proc: HookProc): void {
+  try {
+    process.kill(-proc.pid, "SIGKILL");
+  } catch {
+    proc.kill("SIGKILL");
+  }
+}
+
 export class FakeClaudeLeader implements BridgeDriver {
   readonly harness = "claude" as const;
   readonly seen: { text: string; via: string }[] = [];
@@ -81,7 +92,9 @@ export class FakeClaudeLeader implements BridgeDriver {
   private readonly sessionId = crypto.randomUUID();
   /** The session's current directory: hook inputs and transcript entries name it; the transcript folder stays the startup one. */
   private cwd: string;
-  private readonly waiters = new Set<ReturnType<typeof Bun.spawn>>();
+  private readonly waiters = new Set<HookProc>();
+  /** Every hook process still running, waiters included: kill() ends them all. */
+  private readonly hookProcs = new Set<HookProc>();
   private sessionName = "";
   private busy = false;
   private quitting = false;
@@ -112,8 +125,21 @@ export class FakeClaudeLeader implements BridgeDriver {
     return (this.settings.hooks[event] ?? []).filter((g) => !g.matcher || matches(g.matcher)).flatMap((g) => g.hooks);
   }
 
-  /** Run the event's hooks the way Claude does; returns the additionalContext each synchronous hook printed. */
+  /** Start one hook command, tracked until it exits so kill() can end it with its children. */
+  private spawnHook(command: string, input: string, stdout: "pipe" | "ignore"): HookProc {
+    const proc = Bun.spawn(["sh", "-c", command], { env: this.opts.env, cwd: this.opts.cwd, stdin: new Blob([input]), stdout, stderr: "pipe", detached: true });
+    this.hookProcs.add(proc);
+    void proc.exited.then(() => this.hookProcs.delete(proc));
+    return proc;
+  }
+
+  /**
+   * Run the event's hooks the way Claude does; returns the additionalContext each synchronous hook printed.
+   * A killed session runs nothing and sees nothing: a turn still in flight at kill() ends quietly instead of
+   * starting hooks against a stopped daemon or writing a transcript its test has deleted.
+   */
   private async fire(event: string, extra: Record<string, unknown> = {}, matcher?: string): Promise<string[]> {
+    if (this.quitting) return [];
     const contexts: string[] = [];
     const input = this.input(event, extra);
     const sync: Promise<void>[] = [];
@@ -124,8 +150,8 @@ export class FakeClaudeLeader implements BridgeDriver {
       }
       sync.push(
         (async () => {
-          const proc = Bun.spawn(["sh", "-c", hook.command], { env: this.opts.env, cwd: this.opts.cwd, stdin: new Blob([input]), stdout: "pipe", stderr: "pipe" });
-          const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+          const proc = this.spawnHook(hook.command, input, "pipe");
+          const [out] = await Promise.all([new Response(proc.stdout as ReadableStream).text(), proc.exited]);
           const line = out.trim().split("\n").pop() ?? "";
           if (!line) return;
           try {
@@ -139,6 +165,7 @@ export class FakeClaudeLeader implements BridgeDriver {
       );
     }
     await Promise.all(sync);
+    if (this.quitting) return [];
     for (const context of contexts) this.see(context, event);
     return contexts;
   }
@@ -151,10 +178,10 @@ export class FakeClaudeLeader implements BridgeDriver {
   /** An asyncRewake hook: exit 2 wakes the session with stderr; anything else is silent. */
   private armWaiter(command: string, input: string): void {
     if (this.quitting) return;
-    const proc = Bun.spawn(["sh", "-c", command], { env: this.opts.env, cwd: this.opts.cwd, stdin: new Blob([input]), stdout: "ignore", stderr: "pipe" });
+    const proc = this.spawnHook(command, input, "ignore");
     this.waiters.add(proc);
     void (async () => {
-      const [err, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+      const [err, code] = await Promise.all([new Response(proc.stderr as ReadableStream).text(), proc.exited]);
       this.waiters.delete(proc);
       if (code !== 2 || this.quitting) return;
       const line = err.trim();
@@ -261,22 +288,7 @@ export class FakeClaudeLeader implements BridgeDriver {
   async runBash(command: string, answer: { approve: boolean }): Promise<{ denied: boolean; prompted: boolean; ran: boolean; code: number; stdout: string; stderr: string }> {
     const toolInput = { command };
     const toolUseId = `toolu_${crypto.randomUUID().slice(0, 12)}`;
-    const input = this.input("PreToolUse", { tool_name: "Bash", tool_input: toolInput, tool_use_id: toolUseId });
-    let decision: string | null = null;
-    let reason = "";
-    for (const hook of this.groups("PreToolUse", "Bash")) {
-      const proc = Bun.spawn(["sh", "-c", hook.command], { env: this.opts.env, cwd: this.opts.cwd, stdin: new Blob([input]), stdout: "pipe", stderr: "pipe" });
-      const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-      try {
-        const parsed = JSON.parse(out.trim().split("\n").pop() ?? "") as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
-        if (parsed.hookSpecificOutput?.permissionDecision) {
-          decision = parsed.hookSpecificOutput.permissionDecision;
-          reason = parsed.hookSpecificOutput.permissionDecisionReason ?? "";
-        }
-      } catch {
-        // no decision
-      }
-    }
+    let { decision, reason } = await this.preDecision("Bash", toolInput, toolUseId);
     if (this.hookDecisionsLost) {
       decision = null;
       reason = "";
@@ -305,8 +317,8 @@ export class FakeClaudeLeader implements BridgeDriver {
     let decision: string | null = null;
     let reason = "";
     for (const hook of this.groups("PreToolUse", tool)) {
-      const proc = Bun.spawn(["sh", "-c", hook.command], { env: this.opts.env, cwd: this.opts.cwd, stdin: new Blob([input]), stdout: "pipe", stderr: "pipe" });
-      const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+      const proc = this.spawnHook(hook.command, input, "pipe");
+      const [out] = await Promise.all([new Response(proc.stdout as ReadableStream).text(), proc.exited]);
       try {
         const parsed = JSON.parse(out.trim().split("\n").pop() ?? "") as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
         if (parsed.hookSpecificOutput?.permissionDecision) {
@@ -403,6 +415,15 @@ export class FakeClaudeLeader implements BridgeDriver {
     return this.busy;
   }
 
+  /**
+   * Resolves once the turn in progress, a woken one included, has ended, its Stop continuations too.
+   * A presentation is marked presented at the turn's first Stop, before a continuation (the loop
+   * nudge, src/leader/loop-armed.ts) runs: an item opened in between rides that continuation.
+   */
+  async turnEnded(): Promise<void> {
+    await this.turnChain;
+  }
+
   liveWaiters(): number {
     return this.waiters.size;
   }
@@ -410,14 +431,13 @@ export class FakeClaudeLeader implements BridgeDriver {
   async quit(): Promise<void> {
     await this.turnChain;
     await this.fire("SessionEnd", { reason: "prompt_input_exit" });
-    this.quitting = true;
-    for (const proc of this.waiters) proc.kill("SIGKILL");
+    this.kill();
     await this.opts.onQuit?.();
   }
 
-  /** Stop background waiters without the session ending (test cleanup). */
+  /** End every hook still running, waiters included, with their children, without the session ending (test cleanup). */
   kill(): void {
     this.quitting = true;
-    for (const proc of this.waiters) proc.kill("SIGKILL");
+    for (const proc of this.hookProcs) killGroup(proc);
   }
 }

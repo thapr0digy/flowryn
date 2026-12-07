@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { FOLLOW_UP_HEADER } from "../../src/attention/router.ts";
 import { cliJson } from "../helpers/harness.ts";
-import { makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
+import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
@@ -14,8 +14,9 @@ useIntegrationTimeout();
 
 let env: LeaderEnv | null = null;
 
+// endLeaderEnvs, not env?.cleanup(): a test that failed while building its env has none set here.
 afterEach(async () => {
-  await env?.cleanup();
+  await endLeaderEnvs();
   env = null;
 });
 
@@ -102,7 +103,8 @@ describe("the leader's action items wake it", () => {
         const id = await report(env, `${mark} the contract step fails`);
         ids.push(id);
         await waitFor(`the wake for ${mark}`, 15_000, () => followUpPushes(env!).some((p) => p.includes(id)));
-        await waitFor(`the woken turn for ${mark} to end`, 10_000, () => env!.withDb((db) => db.query("SELECT 1 FROM presentations WHERE item_id = ?1 AND state = 'presented'").get(id) !== null));
+        await waitFor(`the woken turn for ${mark} to present it`, 10_000, () => env!.withDb((db) => db.query("SELECT 1 FROM presentations WHERE item_id = ?1 AND state = 'presented'").get(id) !== null));
+        await lead.turnEnded();
       }
       expect(followUpPushes(env).flat()).toEqual(ids);
       const woken = lead.seen.filter((s) => s.text.includes(FOLLOW_UP_HEADER)).map((s) => s.text).join("\n");
