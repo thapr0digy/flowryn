@@ -479,7 +479,7 @@ function taskNames(db: Db, events: WindowEvent[], suffix: (e: WindowEvent) => st
  * the briefing's own sections and the event log, so it can be recomputed:
  * waiting on you; decided for you; settled by rule; autonomous; landed; failed; spend.
  */
-const RETURN_HOW: Record<AwayEndReason, string> = { back: "back", expired: "away expired", returned: "automatic away, the user returned" };
+const RETURN_HOW: Record<AwayEndReason, string> = { back: "back", expired: "away expired", returned: "automatic away, the user returned", schedule: "work hours began" };
 
 export function composeReturnBrief(db: Db, input: ReturnBriefInput): string {
   const { since, until } = input;

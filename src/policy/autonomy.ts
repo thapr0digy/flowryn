@@ -32,7 +32,8 @@ export const AUTONOMOUS_CHANNEL = "autonomous";
 export const AUTONOMY_WORDS_MAX = 500;
 
 export type AutonomyChannel = "cli-tty" | "claude-chat";
-export type AutonomyEndReason = "back" | "expired" | "superseded";
+/** schedule: the start of `[away] work_hours` ended it, as `flowryn back` would (scheduleAway). */
+export type AutonomyEndReason = "back" | "expired" | "superseded" | "schedule";
 
 export interface AutonomyRow {
   id: string;
@@ -314,11 +315,11 @@ function closeRow(db: Db, row: AutonomyRow, reason: AutonomyEndReason, now: numb
   return getAutonomy(db, row.id)!;
 }
 
-/** End the grant that is not yet ended (`flowryn back`): an expired one ends at its expiry. Call inside a transaction. */
-export function endAutonomy(db: Db, now: number): AutonomyRow | null {
+/** End the grant that is not yet ended (`flowryn back`, or the work-hours start): an expired one ends at its expiry. Call inside a transaction. */
+export function endAutonomy(db: Db, now: number, reason: "back" | "schedule" = "back"): AutonomyRow | null {
   const row = db.query("SELECT * FROM autonomy_grants WHERE ended_at IS NULL").get() as AutonomyRow | null;
   if (!row) return null;
-  return closeRow(db, row, row.expires_at <= now ? "expired" : "back", now, "cli");
+  return closeRow(db, row, row.expires_at <= now ? "expired" : reason, now, reason === "back" ? "cli" : "daemon");
 }
 
 /** End the grant if its expiry has passed (the daemon's tick, and any away verb). Call inside a transaction. */

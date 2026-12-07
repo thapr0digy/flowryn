@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { AUTO_AWAY_BY, autoAway, AWAY_MAX_MS, AWAY_WAKE_KINDS, awayLine, awaySuggestion, awayWakeSql, endAutoAway, endAway, expireAway, getAway, lastAway, parseUntil, startAway, storedAway, takePendingBrief } from "../../src/attention/away.ts";
+import { AUTO_AWAY_BY, autoAway, AWAY_MAX_MS, AWAY_WAKE_KINDS, awayLine, awaySuggestion, awayWakeSql, endAutoAway, endAway, endAwayAsBack, expireAway, getAway, lastAway, parseUntil, SCHEDULE_AWAY_BY, scheduleAway, scheduleStatus, startAway, storedAway, takePendingBrief, userStartedAway } from "../../src/attention/away.ts";
+import { parseWorkHours, workWindow, type WorkHours } from "../../src/attention/work-hours.ts";
+import { canonicalTerms, liveAutonomy, startAutonomy } from "../../src/policy/autonomy.ts";
 import { composeBriefing, composeReturnBrief } from "../../src/attention/briefing.ts";
 import { openItem, type ItemKind } from "../../src/attention/items.ts";
 import { followUpBatch, p0Candidate } from "../../src/attention/router.ts";
@@ -422,5 +424,139 @@ describe("automatic away", () => {
     const posture = auto(now)!;
     expect(awayLine(posture, now)).toContain("Away (automatic: no input from the user since");
     expect(awayLine(posture, now)).toContain("the user's next message ends it");
+  });
+});
+
+/** Local time, so the work-hours rows hold in any zone: December 7 2026 is a Monday, the 11th a Friday, the 14th the next Monday. */
+function local(day: number, hour: number, minute = 0): number {
+  return new Date(2026, 11, day, hour, minute).getTime();
+}
+
+function eventsOf(kind: string): { source: string; payload: string }[] {
+  return db.query("SELECT source, payload FROM events WHERE kind = ?1 ORDER BY seq").all(kind) as { source: string; payload: string }[];
+}
+
+describe("work hours ([away] work_hours, work_days)", () => {
+  const WORK: WorkHours = parseWorkHours("09:00-17:00", "mon-fri")!;
+  const pass = (now: number, work: WorkHours | null = WORK) => tx(db, () => scheduleAway(db, { work, now }));
+
+  test("the window: inside, before the start, after the end, a weekend, and a daylight-saving Monday keep their clock times", () => {
+    expect(workWindow(WORK, local(7,10))).toEqual({ working: true, since: local(7,9), next: local(7,17) });
+    expect(workWindow(WORK, local(7,9))).toEqual({ working: true, since: local(7,9), next: local(7,17) });
+    expect(workWindow(WORK, local(7,8))).toEqual({ working: false, since: local(4,17), next: local(7,9) });
+    expect(workWindow(WORK, local(11,18))).toEqual({ working: false, since: local(11,17), next: local(14,9) });
+    expect(workWindow(WORK, local(12,12))).toEqual({ working: false, since: local(11,17), next: local(14,9) });
+    expect(workWindow(WORK, new Date(2027, 2, 12, 18).getTime()).next).toBe(new Date(2027, 2, 15, 9).getTime());
+  });
+
+  test("boundary out: at the work end away starts until the next work start, by the schedule, from the daemon", () => {
+    expect(pass(local(7,16, 59))).toBeNull();
+    expect(pass(local(7,17))).toBe("started");
+    expect(getAway(db, local(7,17))).toMatchObject({ since: local(7,17), until: local(8,9), by: SCHEDULE_AWAY_BY, words: null });
+    expect(eventsOf("away.started").map((e) => [e.source, JSON.parse(e.payload).by])).toEqual([["daemon", SCHEDULE_AWAY_BY]]);
+    expect(pass(local(7,18))).toBeNull();
+    expect(awayLine(getAway(db, local(7,18))!, local(7,18))).toContain("Away (outside work hours) until Dec 8 09:00");
+  });
+
+  test("weekend span: Friday's work end runs away until Monday's work start", () => {
+    expect(pass(local(11,17, 1))).toBe("started");
+    expect(getAway(db, local(12,12))?.until).toBe(local(14,9));
+    expect(pass(local(13,12))).toBeNull();
+  });
+
+  test("boundary in: the work start ends away as back does, unattended mode too; the brief waits for the next message and says why", () => {
+    pass(local(11,17));
+    tx(db, () => startAutonomy(db, { terms: canonicalTerms(["web"], local(16,9)), channel: "cli-tty", actor: "me (your terminal)", grantId: null, words: null, now: local(12,10) }));
+    expect(pass(local(14,9, 0) + 5_000)).toBe("ended");
+    expect(getAway(db, local(14,9, 1))).toBeNull();
+    expect(lastAway(db)).toMatchObject({ since: local(11,17), ended_at: local(14,9), reason: "schedule", brief_pending: true });
+    expect(liveAutonomy(db, local(14,9, 1))).toBeNull();
+    const autonomyEnded = eventsOf("autonomy.ended");
+    expect(autonomyEnded.map((e) => [e.source, JSON.parse(e.payload).reason])).toEqual([["daemon", "schedule"]]);
+    expect(eventsOf("away.ended").map((e) => [e.source, JSON.parse(e.payload).reason])).toEqual([["daemon", "schedule"]]);
+    const brief = tx(db, () => takePendingBrief(db, local(14,10)))!;
+    expect(composeReturnBrief(db, { since: brief.since, until: brief.ended_at, now: local(14,10), ageMs: HOUR, reason: brief.reason })).toContain("work hours began");
+    // Once per work start.
+    expect(pass(local(14,11))).toBeNull();
+  });
+
+  test("a manual back outside work hours holds until the next boundary", () => {
+    pass(local(7,17));
+    tx(db, () => endAwayAsBack(db, "back", local(7,20)));
+    expect(pass(local(7,20, 1))).toBeNull();
+    expect(pass(local(8,8, 59))).toBeNull();
+    expect(getAway(db, local(8,8, 59))).toBeNull();
+    expect(pass(local(8,9))).toBeNull();
+    expect(pass(local(8,17))).toBe("started");
+  });
+
+  test("a manual away in work hours holds through the work end; the next work start ends it, even one set to last days", () => {
+    pass(local(8,9, 30));
+    tx(db, () => startAway(db, { until: local(11,10), words: "off-site", by: "human", now: local(8,10) }));
+    expect(pass(local(8,10, 1))).toBeNull();
+    expect(pass(local(8,17))).toBeNull();
+    expect(getAway(db, local(8,17))?.by).toBe("human");
+    expect(pass(local(9,9))).toBe("ended");
+    expect(lastAway(db)?.reason).toBe("schedule");
+    // One begun after the work start is the user's own: later passes leave it.
+    tx(db, () => startAway(db, { until: local(9,15), words: null, by: "human", now: local(9,11) }));
+    expect(pass(local(9,11, 1))).toBeNull();
+    expect(getAway(db, local(9,12))?.by).toBe("human");
+  });
+
+  test("a short manual away outside work hours is followed by the schedule's once it expires", () => {
+    pass(local(7,17));
+    tx(db, () => startAway(db, { until: local(7,22), words: null, by: "human", now: local(7,21) }));
+    expect(pass(local(7,21, 30))).toBeNull();
+    expect(pass(local(7,22, 1))).toBe("started");
+    expect(getAway(db, local(7,22, 1))).toMatchObject({ by: SCHEDULE_AWAY_BY, until: local(8,9) });
+  });
+
+  test("an automatic away at the work end becomes the schedule's, so the user's next message no longer ends it", () => {
+    tx(db, () => startAway(db, { until: local(7,16) + AWAY_MAX_MS, words: null, by: AUTO_AWAY_BY, now: local(7,16), source: "daemon" }));
+    expect(pass(local(7,17))).toBe("started");
+    expect(getAway(db, local(7,17))).toMatchObject({ since: local(7,16), until: local(8,9), by: SCHEDULE_AWAY_BY });
+    expect(tx(db, () => endAutoAway(db, local(7,20)))).toBeNull();
+    expect(getAway(db, local(7,20))).not.toBeNull();
+  });
+
+  test("turned on mid-day it flips nothing until the next boundary; unset, it forgets where it was", () => {
+    tx(db, () => startAway(db, { until: local(8,12), words: null, by: "human", now: local(7,8) }));
+    expect(pass(local(7,11))).toBeNull();
+    expect(getAway(db, local(7,11))?.by).toBe("human");
+    expect(pass(local(7,12), null)).toBeNull();
+    expect(pass(local(8,10))).toBeNull();
+    expect(getAway(db, local(8,10))?.by).toBe("human");
+  });
+
+  test("a work start missed while the daemon was down is applied once, on the next pass", () => {
+    pass(local(11,17));
+    expect(pass(local(14,11))).toBe("ended");
+    expect(lastAway(db)).toMatchObject({ reason: "schedule", ended_at: local(14,9) });
+    expect(pass(local(14,11, 1))).toBeNull();
+  });
+
+  test("never unattended mode, and never an away the user started: it decides nothing for them", () => {
+    pass(local(11,17));
+    expect(userStartedAway(db, local(12,12))).toBeNull();
+    expect(liveAutonomy(db, local(12,12))).toBeNull();
+    expect(db.query("SELECT COUNT(*) AS n FROM autonomy_grants").get()).toEqual({ n: 0 });
+  });
+
+  test("status: the schedule and its next switch", () => {
+    expect(scheduleStatus(null, local(7,10))).toBeNull();
+    expect(scheduleStatus(WORK, local(7,10))).toEqual({ work_hours: "09:00-17:00 mon-fri", next: "away at 17:00" });
+    expect(scheduleStatus(WORK, local(11,18))).toEqual({ work_hours: "09:00-17:00 mon-fri", next: "back at Dec 14 09:00" });
+  });
+
+  test("config: both or neither; a bad value is refused, never a silent off", () => {
+    const cfg = (toml: string) => awayConfig(parseConfig(`[away]\n${toml}\n`, h.home)).work_hours;
+    expect(awayConfig(parseConfig("", h.home)).work_hours).toBeNull();
+    expect(cfg('work_hours = "9:00-17:30"\nwork_days = "Mon, wed - FRI"')).toEqual({ start: 540, end: 1050, days: [false, true, false, true, true, true, false], label: "09:00-17:30 mon,wed-fri" });
+    expect(cfg('work_hours = "08:00-12:00"\nwork_days = "sat-sun"')?.days).toEqual([true, false, false, false, false, false, true]);
+    expect(() => cfg('work_hours = "09:00-17:00"')).toThrow("go together");
+    expect(() => cfg('work_days = "mon-fri"')).toThrow("go together");
+    for (const bad of ['"9-5"', '"17:00-09:00"', '"09:00-09:00"', '"24:00-25:00"', '"09:60-17:00"', "9"]) expect(() => cfg(`work_hours = ${bad}\nwork_days = "mon-fri"`)).toThrow("work_hours");
+    for (const bad of ['"fri-mon"', '"monday"', '""', '"mon-wed-fri"', '"mon,"', '["mon"]']) expect(() => cfg(`work_hours = "09:00-17:00"\nwork_days = ${bad}`)).toThrow("work_days");
   });
 });

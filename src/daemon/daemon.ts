@@ -62,7 +62,7 @@ import { deadlineDefaults } from "../attention/deadline-defaults.ts";
 import { autonomyPass } from "../attention/autonomy-pass.ts";
 import { expireAutonomy } from "../policy/autonomy.ts";
 import { awayConfig, leaderTiming, notificationsOff, notifyConfig, openerMode, recordingNotifierPath, reviewConfig } from "../config/leader.ts";
-import { autoAway, expireAway } from "../attention/away.ts";
+import { autoAway, expireAway, scheduleAway } from "../attention/away.ts";
 import type { AttentionServices } from "../attention/services.ts";
 import { lsofPath } from "../policy/locks.ts";
 import { NotifyPump, recordingNotify } from "../attention/notify.ts";
@@ -893,6 +893,22 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       }
     };
     syncTodos();
+    // Work hours ([away] work_hours/work_days), on every attention tick and once at startup, before
+    // the expiry and automatic away: away outside them, back at their start. A failing pass logs once until it recovers.
+    let scheduleFailing = false;
+    const scheduleAwayIfDue = () => {
+      try {
+        const changed = tx(database, () => scheduleAway(database, { work: awayConfig(config).work_hours, now: Date.now() }));
+        scheduleFailing = false;
+        if (!changed) return;
+        log(changed === "started" ? "away: started for the hours outside work" : "away: ended at the start of work hours; the return brief rides the next message");
+        attention.bus.notifyAll();
+      } catch (error) {
+        if (!scheduleFailing) log(`away: work-hours check failed: ${(error as Error).message}`);
+        scheduleFailing = true;
+      }
+    };
+    scheduleAwayIfDue();
     // Away mode: an expiry passed while the daemon was down, or since the last pass, ends it; its brief rides your next message.
     const expireAwayIfDue = () => {
       try {
@@ -1072,6 +1088,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         seenItem = latest;
         attention.bus.notifyAll();
       }
+      scheduleAwayIfDue();
       autoAwayIfDue();
       deadlineDefaultsIfDue();
       void inflight.track(validatorIfDue());
