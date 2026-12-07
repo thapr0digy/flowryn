@@ -29,7 +29,7 @@ interface Leader {
 
 async function lead(pane: string): Promise<Leader> {
   const opened = await env.openSession("claude", pane);
-  const fake = new FakeClaudeLeader({ settingsPath: env.files.claudeSettings, env: opened.env, dir: env.h.home, cwd: join(env.h.home, "leader-cwd") });
+  const fake = env.adopt(new FakeClaudeLeader({ settingsPath: env.files.claudeSettings, env: opened.env, dir: env.h.home, cwd: join(env.h.home, "leader-cwd") }));
   return { fake, session: opened.session, token: opened.token };
 }
 

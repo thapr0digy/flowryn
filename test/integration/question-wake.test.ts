@@ -131,7 +131,7 @@ describe("worker questions wake the leader", () => {
       await lead.goInactive();
       const first = await ask(env, "FLOWRYN-MARK-QCAP1 one?");
       await waitFor("the first wake", 10_000, async () => (await lead.saw("FLOWRYN-MARK-QCAP1")) > 0);
-      await waitFor("the woken turn to end", 10_000, () => presentations(env!, first).some((p) => p.state === "presented"));
+      await waitFor("the woken turn to present it", 10_000, () => presentations(env!, first).some((p) => p.state === "presented"));
       await lead.goInactive();
       const second = await ask(env, "FLOWRYN-MARK-QCAP2 two?");
       await waitFor("the second wake", 10_000, async () => (await lead.saw("FLOWRYN-MARK-QCAP2")) > 0);
@@ -142,7 +142,8 @@ describe("worker questions wake the leader", () => {
       await waitFor("the P0 wake", 10_000, async () => (await lead.saw("FLOWRYN-MARK-QCAPP0")) > 0);
       expect(presentations(env, p0)[0]?.path).toBe("waiter");
       // Let the woken turn end before cleanup, so none of its hooks outlives the home.
-      await waitFor("the P0's woken turn to end", 10_000, () => presentations(env!, p0).some((p) => p.state === "presented"));
+      await waitFor("the P0's woken turn to present it", 10_000, () => presentations(env!, p0).some((p) => p.state === "presented"));
+      await lead.turnEnded();
     },
     T,
   );

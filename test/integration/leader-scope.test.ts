@@ -68,7 +68,7 @@ async function lead(account: string, transcriptLogin = account): Promise<Leader>
   const { session, token } = reply.data as { session: string; token: string };
   const launched = leaderEnv({ ...env.h.env }, { token, session, files: env.files, inactiveMs: 400, account: accountById(config, account) });
   const loginDir = accountById(config, transcriptLogin).config_dir!;
-  const fake = new FakeClaudeLeader({ settingsPath: env.files.claudeSettings, env: launched, dir: env.h.home, cwd: join(env.h.home, "leader-cwd"), projectsDir: join(loginDir, "projects") });
+  const fake = env.adopt(new FakeClaudeLeader({ settingsPath: env.files.claudeSettings, env: launched, dir: env.h.home, cwd: join(env.h.home, "leader-cwd"), projectsDir: join(loginDir, "projects") }));
   return { fake, session, token, env: launched };
 }
 

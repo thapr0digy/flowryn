@@ -72,7 +72,8 @@ describe("your own actions wake the leader", () => {
       await lead.goInactive();
       await waitFor("the follow-up wake", 15_000, () => lead.seen.some((s) => s.via === "waiter"));
       expect(followUpPushes(env)).toEqual([[item]]);
-      await waitFor("the woken turn to end", 10_000, () => env!.withDb((db) => db.query("SELECT 1 FROM presentations WHERE item_id = ?1 AND state = 'presented'").get(item) !== null));
+      await waitFor("the woken turn to present it", 10_000, () => env!.withDb((db) => db.query("SELECT 1 FROM presentations WHERE item_id = ?1 AND state = 'presented'").get(item) !== null));
+      await lead.turnEnded();
     },
     T,
   );

@@ -50,6 +50,8 @@ export interface LeaderEnv {
   openSession(harness: LeaderHarness, pane?: string): Promise<OpenedSession>;
   claude(pane?: string): Promise<FakeClaudeLeader>;
   pi(): Promise<FakePiLeader>;
+  /** Hand a fake leader built outside the env to its teardown, which kills it. */
+  adopt<T extends { kill(): void }>(fake: T): T;
   openP0(text: string): Promise<string>;
   openP1(text: string): Promise<string>;
   /** A P1 that is not a question (a PR ready), so only a digest or a briefing carries it. */
@@ -166,23 +168,25 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
       await env.daemon.kill9();
       env.daemon = await startDaemon(h);
     },
-    async claude(pane) {
-      const opened = await openSession("claude", pane);
-      const fake = new FakeClaudeLeader({ settingsPath: files.claudeSettings, env: opened.env, dir: h.home, cwd, onQuit: closeWith(opened.token) });
+    adopt(fake) {
       fakes.push(fake);
       return fake;
     },
+    async claude(pane) {
+      const opened = await openSession("claude", pane);
+      return env.adopt(new FakeClaudeLeader({ settingsPath: files.claudeSettings, env: opened.env, dir: h.home, cwd, onQuit: closeWith(opened.token) }));
+    },
     async pi() {
       const opened = await openSession("pi");
-      const fake = new FakePiLeader({
-        extensionPath: files.piExtension,
-        env: opened.env,
-        cwd,
-        inactive: () => withDb((db) => (db.query("SELECT user_inactive_since FROM leader_sessions WHERE session_id = ?1").get(opened.session) as { user_inactive_since: number | null }).user_inactive_since !== null),
-        onQuit: closeWith(opened.token),
-      });
-      fakes.push(fake);
-      return fake;
+      return env.adopt(
+        new FakePiLeader({
+          extensionPath: files.piExtension,
+          env: opened.env,
+          cwd,
+          inactive: () => withDb((db) => (db.query("SELECT user_inactive_since FROM leader_sessions WHERE session_id = ?1").get(opened.session) as { user_inactive_since: number | null }).user_inactive_since !== null),
+          onQuit: closeWith(opened.token),
+        }),
+      );
     },
     async openP0(text) {
       const data = await workerCall(["fail", "--body-file", "-"], text);
