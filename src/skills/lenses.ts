@@ -71,9 +71,6 @@ const BUILT_IN: Record<string, string> = {
   ].join("\n"),
 };
 
-/** The built-in lens names with their own text. */
-export const BUILT_IN_LENSES = Object.keys(BUILT_IN);
-
 /**
  * The design panel's contract (docs/notes/2026-11-29-phase-a-design-9b.md): an adversarial read of a design before
  * a person reviews it. Same reply shape as a review lens, plus `check`: the automated check that would catch the
@@ -122,9 +119,6 @@ const DESIGN_BUILT_IN: Record<string, string> = {
     "Claims about the proposed design itself (what it will do) are not yours to judge.",
   ].join("\n"),
 };
-
-/** The design panel's built-in lens names with their own text. */
-export const DESIGN_BUILT_IN_LENSES = Object.keys(DESIGN_BUILT_IN);
 
 export type LensText = { ok: true; text: string } | { ok: false; reason: string };
 

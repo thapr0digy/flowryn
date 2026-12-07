@@ -18,9 +18,6 @@ export const QA_VIEWPORTS = [
   { name: "mobile", size: "390x844", primary: false },
 ] as const;
 
-/** The states each screen is driven into where reachable, as screenshot names carry them. */
-export const QA_STATES = ["default", "empty", "loading", "error", "overflow", "hover", "focus", "disabled"] as const;
-
 const [desktop, tablet, mobile] = QA_VIEWPORTS;
 
 export const QA_METHOD = `# Visual QA method

@@ -85,10 +85,6 @@ let stopping = false;
 const MAX_RULE_BYTES = 64 * 1024;
 const RULE_FILES = ["AGENTS.md", "CLAUDE.md", "DESIGN.md"] as const;
 
-export function activeLenses(): string[] {
-  return [...active.keys()];
-}
-
 /** Daemon stop: end every call; each records its end as a retry, so the next start queues it again once. */
 export async function stopPanels(): Promise<void> {
   stopping = true;
