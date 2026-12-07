@@ -14,6 +14,7 @@ import { holdsFor, PRESSURE_HOLDS, problemOf, reasonFor, type GrantWeight } from
 import { hostState } from "../sched/scheduler.ts";
 import type { HarnessId } from "../harness/types.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
+import { durationLabel } from "../util/age.ts";
 import { autoMergeProgress, CHECKS_WAIT_MS, checksPending, evidenceHead, HEAD_MOVED_WAIT_MS, headMovedSeenAt, liveAutoMerges, NO_CI_CHECKS_WAIT_MS, type AutoMergeRow } from "../verify/auto-merge.ts";
 import { verifyConfig } from "../verify/config.ts";
 import { getRequest, queuedRequests, type VerifyRequest } from "../verify/queue.ts";
@@ -201,7 +202,7 @@ function verifyWaitCause(db: Db, config: FlowrynConfig, first: VerifyRequest, ca
     return { cause: `the [projects.${first.project_id}] config is invalid: ${(error as Error).message}`, fix: `flowryn config; ${show}` };
   }
   const down = first.pr_number !== null ? forgeDownSince(db) : null;
-  if (down !== null) return { cause: `GitHub has not answered for ${shortDuration(now - down)}, so its PR cannot be read`, fix: show };
+  if (down !== null) return { cause: `GitHub has not answered for ${durationLabel(now - down)}, so its PR cannot be read`, fix: show };
   return { cause: waitingOn(db, first, caps, now), fix: show };
 }
 
@@ -535,24 +536,15 @@ export interface WaitPassResult {
   cleared: string[];
 }
 
-/** "12m", "2h": a short duration. */
-export function shortDuration(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 90) return `${s}s`;
-  if (s < 5400) return `${Math.round(s / 60)}m`;
-  if (s < 172_800) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86_400)}d`;
-}
-
 /** The deadline as `flowryn fleet` shows it: "in 8m", or "passed 2m ago". */
 export function deadlineLabel(w: Pick<Wait, "due">, now: number): string {
-  return w.due > now ? `in ${shortDuration(w.due - now)}` : `passed ${shortDuration(now - w.due)} ago`;
+  return w.due > now ? `in ${durationLabel(w.due - now)}` : `passed ${durationLabel(now - w.due)} ago`;
 }
 
 /** The wait_expired item's line: what waits and for how long, the fix, then why (the digest may cut the end; `show --full` has it whole). */
 export function waitLine(db: Db, w: Wait, now: number): string {
   const title = w.task_id ? ` (${sanitizeLine(taskTitle(db, w.task_id), 60)})` : "";
-  return `Waiting ${shortDuration(now - w.since)}, past its ${shortDuration(w.due - w.since)} deadline: ${w.what}${title}; ${w.fix}; why: ${w.cause}`;
+  return `Waiting ${durationLabel(now - w.since)}, past its ${durationLabel(w.due - w.since)} deadline: ${w.what}${title}; ${w.fix}; why: ${w.cause}`;
 }
 
 function resolveItem(db: Db, itemId: string, by: string, now: number): void {

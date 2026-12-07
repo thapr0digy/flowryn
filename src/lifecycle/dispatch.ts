@@ -18,7 +18,7 @@ import { HARNESS_IDS, type HarnessId } from "../harness/types.ts";
 import { recordIntent } from "../journal/journal.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
-import { shortDuration } from "../reconcile/waits.ts";
+import { durationLabel } from "../util/age.ts";
 import type { HerdrRuntime } from "../runtime/herdr/runtime.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { ulid } from "../util/ulid.ts";
@@ -768,7 +768,7 @@ const SHORT_REASON = 60;
 /** A dropped phase's line: when, and the reason's first line when it is short. */
 function droppedLine(drop: NonNullable<ReturnType<typeof dropRecord>>, now: number): string {
   const why = sanitizeLine(drop.reason.split("\n")[0] ?? "", SHORT_REASON + 1);
-  return `dropped · ${shortDuration(now - drop.dropped_at)} ago${why && why.length <= SHORT_REASON ? ` · ${why}` : ""}`;
+  return `dropped · ${durationLabel(now - drop.dropped_at)} ago${why && why.length <= SHORT_REASON ? ` · ${why}` : ""}`;
 }
 
 /** Run states that end a phase: it merged, was cleaned up after, or was cancelled. */

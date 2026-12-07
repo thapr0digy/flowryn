@@ -2,19 +2,12 @@ import type { HandlerResult, ReadCtx } from "../api/verbs.ts";
 import type { Db } from "../db/db.ts";
 import { ShowText } from "../lifecycle/show-text.ts";
 import { MAX_LINE_CHARS } from "../util/sanitize.ts";
+import { durationLabel as span } from "../util/age.ts";
 import { isOpenAsk, type AskRow } from "./store.ts";
 
 /** An answer in `show`, unless --full: its first lines, each cut. */
 const ANSWER_LINES = 60;
 const QUESTION_LINES = 12;
-
-function span(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 90) return `${s}s`;
-  if (s < 5400) return `${Math.round(s / 60)}m`;
-  if (s < 172_800) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86_400)}d`;
-}
 
 /** Dollars to four places, trailing zeros past the cents dropped: $1.00, $0.06, $0.0123. */
 export function usd(n: number | null): string {

@@ -10,6 +10,7 @@ import { freshLine, freshState, noteReady } from "../leader/fresh.ts";
 import { busyNow } from "../leader/hooks.ts";
 import { paneKeysBlocker } from "../leader/rewake.ts";
 import { accountById, defaultAccount } from "../config/accounts.ts";
+import { ageLabel } from "../util/age.ts";
 import { sessionProjectsDir } from "../leader/login.ts";
 
 /**
@@ -21,11 +22,7 @@ import { sessionProjectsDir } from "../leader/login.ts";
  */
 
 function age(now: number, since: number | null): string {
-  if (since === null) return "-";
-  const s = Math.max(0, Math.round((now - since) / 1000));
-  if (s < 90) return `${s}s`;
-  if (s < 5400) return `${Math.round(s / 60)}m`;
-  return `${Math.round(s / 3600)}h`;
+  return since === null ? "-" : ageLabel(now, since);
 }
 
 function sessionOfCaller(ctx: HandlerCtx): string {

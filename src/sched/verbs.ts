@@ -6,6 +6,7 @@ import { taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { unverifiedVersion } from "../lifecycle/harness-gate.ts";
 import { neededPools, positionOf, projectLimit } from "../lifecycle/stages.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
+import { ageLabel as age } from "../util/age.ts";
 import { fullPools, liveCounts, liveJobLeases, projectAtLimit, projectWorkerHolders } from "./pools.ts";
 import { hostState, type HostState } from "./scheduler.ts";
 import { dockerHoldFor, hostNeeds, hostReadings, type HostReadingAt } from "./host.ts";
@@ -19,13 +20,6 @@ import { waitingOn } from "../verify/start.ts";
 import { lensFor, type ScopeLens } from "../leader/scope.ts";
 
 const MAX_WAITING_ROWS = 20;
-
-function age(now: number, since: number): string {
-  const s = Math.max(0, Math.round((now - since) / 1000));
-  if (s < 90) return `${s}s`;
-  if (s < 5400) return `${Math.round(s / 60)}m`;
-  return `${Math.round(s / 3600)}h`;
-}
 
 /** Why a waiting run has no grant yet, as the scheduler would see it now. */
 function waitReason(ctx: CapacityFacts, run: RunWithPolicy, needs: string[], caps: Record<string, number>, host: HostState | null, signedOut: string[]): string {
