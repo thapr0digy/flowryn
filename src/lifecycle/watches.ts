@@ -91,10 +91,6 @@ export function watchById(db: Db, id: string): WatchRow | null {
   return db.query("SELECT * FROM watches WHERE id = ?1").get(id) as WatchRow | null;
 }
 
-export function watchesOfWaiter(db: Db, waiter: string): WatchRow[] {
-  return db.query("SELECT * FROM watches WHERE waiter_task = ?1 ORDER BY created_at, id").all(waiter) as WatchRow[];
-}
-
 /** A blocker id as the user reads it: a watch's description, else the task id. */
 export function blockerLabel(db: Db, taskId: string): string {
   const watch = watchOfTask(db, taskId);
