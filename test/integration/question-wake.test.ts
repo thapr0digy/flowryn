@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { askCosts, cliJson } from "../helpers/harness.ts";
-import { makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
+import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
@@ -17,7 +17,7 @@ useIntegrationTimeout();
 let env: LeaderEnv | null = null;
 
 afterEach(async () => {
-  await env?.cleanup();
+  await endLeaderEnvs();
   env = null;
 });
 
@@ -131,17 +131,19 @@ describe("worker questions wake the leader", () => {
       await lead.goInactive();
       const first = await ask(env, "FLOWRYN-MARK-QCAP1 one?");
       await waitFor("the first wake", 10_000, async () => (await lead.saw("FLOWRYN-MARK-QCAP1")) > 0);
-      await waitFor("the woken turn to end", 10_000, () => presentations(env!, first).some((p) => p.state === "presented"));
+      await waitFor("the woken turn to present it", 10_000, () => presentations(env!, first).some((p) => p.state === "presented"));
       await lead.goInactive();
       const second = await ask(env, "FLOWRYN-MARK-QCAP2 two?");
       await waitFor("the second wake", 10_000, async () => (await lead.saw("FLOWRYN-MARK-QCAP2")) > 0);
       expect(presentations(env, second)[0]?.path).toBe("waiter");
-      await waitFor("the second woken turn to end", 10_000, () => presentations(env!, second).some((p) => p.state === "presented"));
+      await waitFor("the second woken turn to present it", 10_000, () => presentations(env!, second).some((p) => p.state === "presented"));
+      await lead.turnEnded();
       const p0 = await env.openP0("FLOWRYN-MARK-QCAPP0 cannot finish");
       await waitFor("the P0 wake", 10_000, async () => (await lead.saw("FLOWRYN-MARK-QCAPP0")) > 0);
       expect(presentations(env, p0)[0]?.path).toBe("waiter");
       // Let the woken turn end before cleanup, so none of its hooks outlives the home.
-      await waitFor("the P0's woken turn to end", 10_000, () => presentations(env!, p0).some((p) => p.state === "presented"));
+      await waitFor("the P0's woken turn to present it", 10_000, () => presentations(env!, p0).some((p) => p.state === "presented"));
+      await lead.turnEnded();
     },
     T,
   );

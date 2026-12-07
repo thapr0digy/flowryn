@@ -52,11 +52,6 @@ const active = new Map<string, AbortController>();
 const finished = new Set<Promise<void>>();
 let stopping = false;
 
-/** Asks with a call in this process. */
-export function activeAsks(): string[] {
-  return [...active.keys()];
-}
-
 /** A drop: end the ask's call (its row is already cancelled). */
 export function abortAsk(id: string): boolean {
   const controller = active.get(id);

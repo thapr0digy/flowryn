@@ -27,7 +27,6 @@ import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { block, CLAUDE_REVIEW_TOOLS, cut, MAX_DIFF_BYTES, prDiff } from "../verify/review.ts";
 import { userStartedAway, type AwayPosture } from "./away.ts";
 import { designEvidence, EVIDENCE_CHANNEL, evidenceRefusal } from "./evidence-gate.ts";
-import { waitedLabel } from "./deadline-defaults.ts";
 import { DEADLINE_FLOOR, reservedReason, type DecisionsConfig } from "./decisions-policy.ts";
 import { openItem } from "./items.ts";
 import { getValidation, MERGE_STAGE, type ValidationRow, type ValidationState, type ValidatorFinding, type ValidatorQuestion, type ValidatorVerdict } from "./validator-report.ts";
@@ -651,11 +650,6 @@ export function writeReport(dir: string, result: CallResult): string | null {
   } catch {
     return null;
   }
-}
-
-/** `waited` for the brief: how long the gate had waited when the validator started. */
-export function validationWaited(row: Pick<ValidationRow, "waited_ms">): string {
-  return waitedLabel(row.waited_ms);
 }
 
 // --- the daemon's pass ---------------------------------------------------------------------------
