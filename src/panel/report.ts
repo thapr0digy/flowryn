@@ -1,5 +1,6 @@
 import { askedItems, byValidator, changedDesignGates } from "../claims/carried.ts";
 import type { Db } from "../db/db.ts";
+import { plural } from "../util/plural.ts";
 import { roundFindings, roundLenses, type RoundRow } from "./store.ts";
 
 /**
@@ -26,10 +27,6 @@ export interface DesignPanelReport {
   designs: string;
   lenses: LensTally[];
   gate: string;
-}
-
-function plural(n: number, word: string): string {
-  return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
 /** Settled design rounds of the project created at or after `since`, oldest first. */

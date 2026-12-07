@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "../db/db.ts";
 import { sha256Hex } from "../util/hash.ts";
+import { plural } from "../util/plural.ts";
 import { sanitizeBlock } from "../util/sanitize.ts";
 import { approvedSpec } from "./design-spec.ts";
 import { gateAnswersNote } from "./gate-questions.ts";
@@ -75,10 +76,6 @@ function readReport(path: string): string | null {
   } catch {
     return null;
   }
-}
-
-function plural(n: number, word: string): string {
-  return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
 function recordedChoices(db: Db, gateId: string): string | null {
