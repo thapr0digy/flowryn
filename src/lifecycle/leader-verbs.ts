@@ -17,7 +17,7 @@ import { waitedLabel } from "../attention/deadline-defaults.ts";
 import { getValidation, MERGE_STAGE, type ValidatorVerdict } from "../attention/validator-report.ts";
 import { boolArg, stringArg, type HandlerResult, type ReadCtx, type VerbSpec } from "../api/verbs.ts";
 import { resolveRunItems } from "../attention/items.ts";
-import { collectWaits, deadlineLabel, shortDuration, type Wait } from "../reconcile/waits.ts";
+import { collectWaits, deadlineLabel, type Wait } from "../reconcile/waits.ts";
 import { explanationDetail, openExplanations, taskExplanations, timelineEntry, waitingField, waitingPointer, waitingRuns } from "../attention/explanations.ts";
 import { appendEvent } from "../db/events.ts";
 import { recordIntent } from "../journal/journal.ts";
@@ -550,7 +550,7 @@ const fleet: VerbSpec = {
     const held = waitingRuns(ctx.db).filter((w) => lens.task(w.task_id));
     // Every wait's age and deadline from the wait registry (src/reconcile/waits.ts), so nobody has to guess when it acts.
     const waits = registryWaits(ctx).filter((w) => (w.task_id === null ? !lens.restricted : lens.task(w.task_id)));
-    const timing = (w: Wait) => ({ wait: w.kind, age: shortDuration(ctx.now - w.since), deadline: deadlineLabel(w, ctx.now) });
+    const timing = (w: Wait) => ({ wait: w.kind, age: age(ctx.now, w.since), deadline: deadlineLabel(w, ctx.now) });
     // A run's recorded explanation keeps its words; the registry adds the clock. Waits with no explanation get the registry's words.
     const runWait = (runId: string) => waits.find((w) => w.key === `run:${runId}`);
     const shown: Record<string, string>[] = held.map((h) => {

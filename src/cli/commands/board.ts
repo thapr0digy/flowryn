@@ -12,6 +12,7 @@ import { localDate } from "../../lifecycle/dates.ts";
 import { todoViews } from "../../lifecycle/todos.ts";
 import { queuedWork, waitsCell } from "../../lifecycle/queue-view.ts";
 import { sanitizeLine } from "../../util/sanitize.ts";
+import { ageLabel as age } from "../../util/age.ts";
 import { agentIdentity } from "../human.ts";
 import { exitCodeOf, renderReply } from "../render.ts";
 import { ping } from "./daemon.ts";
@@ -29,14 +30,6 @@ import { runApprovalFlow, type Tty } from "./approve.ts";
 
 const REFRESH_MS = 2_000;
 const MAX_ROWS = { needs: 12, fleet: 12, queued: 6, updates: 6, todos: 8 };
-
-function age(now: number, since: number): string {
-  const s = Math.max(0, Math.round((now - since) / 1000));
-  if (s < 90) return `${s}s`;
-  if (s < 5400) return `${Math.round(s / 60)}m`;
-  if (s < 172_800) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86_400)}d`;
-}
 
 function pad(text: string, width: number): string {
   return text.length >= width ? text.slice(0, width) : text + " ".repeat(width - text.length);

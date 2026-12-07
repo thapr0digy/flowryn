@@ -1,6 +1,7 @@
 import { tx, type Db } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
+import { ageLabel as age, durationLabel as duration } from "../util/age.ts";
 
 /**
  * Wait explanations (docs/notes/2026-10-12-next-steps-md-wz.md): when a rule
@@ -226,17 +227,6 @@ export function taskExplanations(db: Db, taskId: string): ExplanationRow[] {
 
 function clock(t: number, seconds = false): string {
   return new Date(t).toTimeString().slice(0, seconds ? 8 : 5);
-}
-
-function age(now: number, since: number): string {
-  return duration(now - since);
-}
-
-function duration(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 90) return `${s}s`;
-  if (s < 5400) return `${Math.round(s / 60)}m`;
-  return `${Math.round(s / 3600)}h`;
 }
 
 function factsOf(row: ExplanationRow): Fact[] {

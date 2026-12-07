@@ -1,5 +1,5 @@
 import type { Db } from "../db/db.ts";
-import { shortDuration as span } from "../reconcile/waits.ts";
+import { durationLabel as span } from "../util/age.ts";
 import { escapeHtml } from "../util/sanitize.ts";
 import { notReported, roundFindings, roundLenses, roundsOfTask, type FindingRow, type LensRow, type RoundRow } from "./store.ts";
 
