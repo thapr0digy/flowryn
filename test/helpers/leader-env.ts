@@ -50,6 +50,8 @@ export interface LeaderEnv {
   openSession(harness: LeaderHarness, pane?: string): Promise<OpenedSession>;
   claude(pane?: string): Promise<FakeClaudeLeader>;
   pi(): Promise<FakePiLeader>;
+  /** Hand a fake leader built outside the env to its teardown, which kills it. */
+  adopt<T extends { kill(): void }>(fake: T): T;
   openP0(text: string): Promise<string>;
   openP1(text: string): Promise<string>;
   /** A P1 that is not a question (a PR ready), so only a digest or a briefing carries it. */
@@ -58,12 +60,37 @@ export interface LeaderEnv {
   /** Kill the daemon and start a new one on the same home: its in-memory state (transcript offsets) is gone. */
   restartDaemon(): Promise<void>;
   bridgeEnv(harness: LeaderHarness, drivers: [BridgeDriver, BridgeDriver]): BridgeEnv;
-  cleanup(): Promise<void>;
 }
 
+/** The end of every leader env built in this process and not yet torn down. */
+const live = new Set<() => Promise<void>>();
+/** Counts teardowns as they start: a wait or a build begun before one belongs to a test that has ended. */
+let teardowns = 0;
+
+/**
+ * What an orphaned test body gets: a promise that never settles. Bun goes on to the next test when one
+ * fails or times out, but its body keeps running; this stops it before it touches a torn-down env.
+ */
+function abandoned<T>(): Promise<T> {
+  return new Promise<T>(() => {});
+}
+
+/**
+ * Tear down every leader env still live, a test's own and any an orphaned body built after its test ended,
+ * and stop every wait in progress. Call it in afterEach even when the test's env is unset: a test that failed
+ * while building its env leaves that build to finish after it, and this teardown then ends it too.
+ */
+export async function endLeaderEnvs(): Promise<void> {
+  teardowns++;
+  await Promise.all([...live].map((end) => end()));
+}
+
+/** Poll `check` until it yields a value. A teardown that starts meanwhile ends the wait: it never calls `check` again and never settles. */
 async function waitFor<T>(what: string, timeoutMs: number, check: () => T | null | undefined | false | Promise<T | null | undefined | false>): Promise<T> {
+  const begun = teardowns;
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    if (teardowns !== begun) return abandoned();
     const value = await check();
     if (value !== null && value !== undefined && value !== false) return value as T;
     if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
@@ -79,6 +106,7 @@ export interface LeaderEnvOptions {
 
 /** A daemon, the leader files `flowryn lead` writes, and a worker run to raise items with. */
 export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<LeaderEnv> {
+  const begun = teardowns;
   const extra = options.extraConfig ?? "";
   const h = makeHome({
     extraConfig: (home) => `${LEADER_TEST_CONFIG}\n${extra}${options.herdr ? `\n[herdr]\nsocket = ${JSON.stringify(join(home, "herdr.sock"))}` : ""}`,
@@ -140,23 +168,25 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
       await env.daemon.kill9();
       env.daemon = await startDaemon(h);
     },
-    async claude(pane) {
-      const opened = await openSession("claude", pane);
-      const fake = new FakeClaudeLeader({ settingsPath: files.claudeSettings, env: opened.env, dir: h.home, cwd, onQuit: closeWith(opened.token) });
+    adopt(fake) {
       fakes.push(fake);
       return fake;
     },
+    async claude(pane) {
+      const opened = await openSession("claude", pane);
+      return env.adopt(new FakeClaudeLeader({ settingsPath: files.claudeSettings, env: opened.env, dir: h.home, cwd, onQuit: closeWith(opened.token) }));
+    },
     async pi() {
       const opened = await openSession("pi");
-      const fake = new FakePiLeader({
-        extensionPath: files.piExtension,
-        env: opened.env,
-        cwd,
-        inactive: () => withDb((db) => (db.query("SELECT user_inactive_since FROM leader_sessions WHERE session_id = ?1").get(opened.session) as { user_inactive_since: number | null }).user_inactive_since !== null),
-        onQuit: closeWith(opened.token),
-      });
-      fakes.push(fake);
-      return fake;
+      return env.adopt(
+        new FakePiLeader({
+          extensionPath: files.piExtension,
+          env: opened.env,
+          cwd,
+          inactive: () => withDb((db) => (db.query("SELECT user_inactive_since FROM leader_sessions WHERE session_id = ?1").get(opened.session) as { user_inactive_since: number | null }).user_inactive_since !== null),
+          onQuit: closeWith(opened.token),
+        }),
+      );
     },
     async openP0(text) {
       const data = await workerCall(["fail", "--body-file", "-"], text);
@@ -211,7 +241,11 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
         log: () => {},
       };
     },
-    async cleanup() {
+  };
+  let ending: Promise<void> | null = null;
+  const end = (): Promise<void> =>
+    (ending ??= (async () => {
+      live.delete(end);
       for (const fake of fakes) fake.kill();
       await env.daemon.kill9().catch(() => {});
       try {
@@ -221,8 +255,12 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
         if (process.env.FLOWRYN_TEST_KEEP === "1") process.stderr.write(`kept test home: ${h.home}\n`);
         else h.cleanup();
       }
-    },
-  };
+    })());
+  live.add(end);
+  if (teardowns !== begun) {
+    await end();
+    return abandoned();
+  }
   return env;
 }
 

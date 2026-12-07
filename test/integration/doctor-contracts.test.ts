@@ -3,7 +3,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { stateFiles } from "../../src/config/paths.ts";
 import { cli } from "../helpers/harness.ts";
-import { makeLeaderEnv, type LeaderEnv } from "../helpers/leader-env.ts";
+import { endLeaderEnvs, makeLeaderEnv, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
@@ -18,7 +18,7 @@ useIntegrationTimeout();
 let env: LeaderEnv | null = null;
 
 afterEach(async () => {
-  await env?.cleanup();
+  await endLeaderEnvs();
   env = null;
 });
 

@@ -28,11 +28,8 @@ export const LIVE_BATCH_SQL = "state IN ('verifying','fixing','landing','held')"
 /** A batch's fix task: `open` until it is delivered onto the batch (`delivered`) or ended (`ended`). */
 export type FixState = "open" | "delivered" | "ended";
 
-/** The local branch a fix task starts from: the batch head, kept reachable until the fix's own branch holds it. */
+/** The prefix of the flowryn/batch/<id> branches older batches left for their fix tasks; landing deletes them. */
 export const FIX_BRANCH_PREFIX = "flowryn/batch/";
-export function fixBranch(batchId: string): string {
-  return `${FIX_BRANCH_PREFIX}${batchId}`;
-}
 
 const batchingKey = (projectId: string) => `landing_batched:${projectId}`;
 

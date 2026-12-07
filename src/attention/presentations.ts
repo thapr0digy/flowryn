@@ -18,9 +18,6 @@ import type { Db } from "../db/db.ts";
 
 export type PresentationPath = "briefing" | "digest" | "continuation" | "waiter" | "trigger";
 
-/** Paths that push a P0 by themselves; a P0 is leased to one of them at a time (unique index one_p0_path). */
-export const P0_PATHS: readonly PresentationPath[] = ["continuation", "waiter", "trigger"];
-
 /** Informational items are carried at most this many times before they drop to the board. */
 export const MAX_INFO_ATTEMPTS = 3;
 
@@ -137,16 +134,6 @@ export function loseCarried(db: Db, session: string, beforeTurn: number | null, 
     );
   }
   return ids;
-}
-
-/** Presentations of one item, newest first, for `show` and tests. */
-export function presentationsOf(db: Db, itemId: string): { session_id: string; turn_no: number; path: string; state: string }[] {
-  return db.query("SELECT session_id, turn_no, path, state FROM presentations WHERE item_id = ?1 ORDER BY carried_at DESC, turn_no DESC").all(itemId) as {
-    session_id: string;
-    turn_no: number;
-    path: string;
-    state: string;
-  }[];
 }
 
 /**

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cliJson } from "../helpers/harness.ts";
-import { makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
+import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
@@ -15,7 +15,7 @@ useIntegrationTimeout();
 let env: LeaderEnv | null = null;
 
 afterEach(async () => {
-  await env?.cleanup();
+  await endLeaderEnvs();
   env = null;
 });
 
@@ -45,7 +45,7 @@ describe("the leader wake runaway ceiling", () => {
       await lead.goInactive();
       const first = await report(env, "FLOWRYN-MARK-CEIL1 first finding");
       await waitFor("the first wake", 15_000, () => followUpPushes(env!).some((p) => p.includes(first)));
-      await waitFor("the woken turn to end", 10_000, () => env!.withDb((db) => db.query("SELECT 1 FROM presentations WHERE item_id = ?1 AND state = 'presented'").get(first) !== null));
+      await waitFor("the woken turn to present it", 10_000, () => env!.withDb((db) => db.query("SELECT 1 FROM presentations WHERE item_id = ?1 AND state = 'presented'").get(first) !== null));
       await lead.goInactive();
 
       const second = await report(env, "FLOWRYN-MARK-CEIL2 second finding");

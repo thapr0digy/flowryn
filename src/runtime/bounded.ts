@@ -108,10 +108,6 @@ export function gateDeadlines(gate: ((call: GatedCall) => Promise<void>) | null)
   deadlineGate = gate;
 }
 
-export function ownedLedgerDir(): string | null {
-  return owned?.dir ?? null;
-}
-
 interface LedgerEntry {
   pid: number;
   spawned_at: number;

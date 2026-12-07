@@ -54,9 +54,6 @@ const REPORT: SectionDef[] = [{ title: "Short answer" }];
 
 export const DOC_SECTIONS: Readonly<Record<DocKind, readonly SectionDef[]>> = { ship: SHIP, scout: SCOUT, handoff: HANDOFF, spec: SPEC, report: REPORT };
 
-/** A brief may also carry these, unchecked: the leader's build instructions (firstmate's "spec" half). */
-export const OPTIONAL_SHIP_SECTIONS = ["Spec"] as const;
-
 export interface Section {
   heading: string;
   body: string;
