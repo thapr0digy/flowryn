@@ -8,6 +8,7 @@ import { idleEpisodeStart } from "./idle-alert.ts";
 import { openRunItemOnce, taskTitle, type RunRow } from "./runs.ts";
 import { createSteer, dueSteers, type MessageRow } from "./steers.ts";
 import { OUTCOME_KINDS, pendingWait } from "./turn-end-guard.ts";
+import { plural } from "../util/plural.ts";
 
 /**
  * Idle-with-work nudges (task no-idle-workers-23, phase 2). A worker that sits
@@ -169,10 +170,6 @@ export function outstandingWork(db: Db, run: RunRow, facts: GitFacts, nudgeIds: 
     if (v && v.state === "failed" && !answered) out.push({ kind: "verify", verification: v.id });
   }
   return out;
-}
-
-function plural(n: number, word: string): string {
-  return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
 function describe(o: Outstanding): string {

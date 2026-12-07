@@ -5,6 +5,7 @@ import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { getRunWithPolicy, isTerminal } from "../lifecycle/runs.ts";
 import { positionOf, requestStage } from "../lifecycle/stages.ts";
+import { plural } from "../util/plural.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { getRound, notReported, roundFindings, roundLenses, type FindingRow, type RoundRow } from "./store.ts";
 import { findingLine } from "./view.ts";
@@ -15,8 +16,6 @@ import { findingLine } from "./view.ts";
  * otherwise it goes on to the next stage, carrying the minor findings for the PR body. A small change skips the
  * panel. Only the reading is a model's; the threshold, the routing and the cap are plain code.
  */
-
-const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const isMajor = (f: Pick<FindingRow, "severity">): boolean => f.severity === "blocker" || f.severity === "major";
 

@@ -15,6 +15,7 @@ import { heldBySharedFailure, sharedFailureLines } from "../reconcile/shared-fai
 import { allLeases, describeSession, getLease, getSession, UNCONFIRMED_SCOPE } from "../lease/lease.ts";
 import { otherScopeCounts, SEES_ALL, sessionLens, type ScopeLens } from "../leader/scope.ts";
 import { wakeLineFor } from "../leader/wake-state.ts";
+import { plural } from "../util/plural.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { AUTO_REQUESTER, restartsSince } from "../daemon/restart.ts";
 import { autoRecordLine, leaderRecordLine } from "../contracts/grant.ts";
@@ -63,10 +64,6 @@ export interface Briefing {
   /** Actionable items the briefing lists, so a session start can record them as carried. */
   listed: RankedItem[];
   morning: boolean;
-}
-
-function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`;
 }
 
 function shortDate(iso: string): string {
