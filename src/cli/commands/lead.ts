@@ -40,11 +40,6 @@ import { exitCodeOf, renderReply } from "../render.ts";
 
 type Harness = "claude" | "pi";
 
-export interface LeaderLaunch {
-  args: string[];
-  env: Record<string, string>;
-}
-
 export function claudeLeaderArgs(files: LeaderFiles, passthrough: string[]): string[] {
   // The leader always runs in auto mode: the approval channel needs it (design sections 7 and 18).
   const args = ["--settings", files.claudeSettings, "--permission-mode", "auto", "--plugin-dir", files.claudePlugin];
