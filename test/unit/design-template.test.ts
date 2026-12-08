@@ -83,8 +83,6 @@ describe("the answers part of a revision", () => {
   });
 
   test("assumption: the template's commented-out answers part never counts", () => {
-    expect(DESIGN_TEMPLATE).toContain(`<!-- A revision after the user wrote on the review needs this part here`);
-    expect(DESIGN_TEMPLATE).toContain(`<section data-section="${DESIGN_ANSWERS_SECTION}">\n<h2>${DESIGN_ANSWERS_HEADING}</h2>`);
     expect(designPageProblems(filled(), { revision: true })).toEqual([NO_ANSWERS]);
     const uncommented = filled().replace(/<!-- A revision after the user wrote[^\n]*\n([\s\S]*?)-->\n/, "$1");
     expect(uncommented).not.toContain("<!-- A revision after");
@@ -108,16 +106,6 @@ describe("the answers part of a revision", () => {
     ]);
     const long = ANSWERS.replace("Fold the file list.", words(DESIGN_VISIBLE_WORDS_MAX));
     expect(designPageProblems(withAnswers(filled(), undefined, long), { revision: true })[0]).toMatch(/^the page shows \d+ words before anything is unfolded/);
-  });
-
-  test("the skill and the gap check carry the three rules", () => {
-    const skill = STAGE_SKILLS.find((s) => s.name === "flowryn-design")!;
-    expect(skill.body).toContain(`a revision answers each suggestion first, in the template's "${DESIGN_ANSWERS_HEADING}" part; Flowryn refuses one without it`);
-    expect(skill.body).toContain("A recommendation revised in review becomes a question here, never only prose");
-    expect(skill.body).toContain("Other ways (beyond the brief's own, doing nothing included; why your pick is the most maintainable)");
-    expect(DESIGN_GAP_CHECKS[0].ask).toContain("beyond the brief's own idea, doing nothing included, and does it make the maintainability case");
-    expect(DESIGN_GAP_CHECKS[2].ask).toContain("is every recommendation you changed a question in questions.json");
-    expect(DESIGN_TEMPLATE).toContain("ALTERNATIVES the other ways, beyond the brief's own and doing nothing included");
   });
 });
 

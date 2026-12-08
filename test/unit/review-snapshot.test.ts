@@ -8,9 +8,10 @@ import { refreshSnapshot, reviewPageProblems, snapshotPathFor, takeSnapshot } fr
 import { WIDGET_FILE } from "../../src/lavish/widget.ts";
 import { renderDraftPage } from "../../src/lifecycle/draft.ts";
 import { specAsShown } from "../../src/lifecycle/design-spec.ts";
-import { addReviewMessage, userSpokeOnReview } from "../../src/lifecycle/review-chat.ts";
-import { revisionCheck } from "../../src/lifecycle/stages.ts";
+import { addReviewMessage } from "../../src/lifecycle/review-chat.ts";
+import { revisionCheck, userSpokeOnReview } from "../../src/lifecycle/stages.ts";
 import { tx } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
 import { QA_TEMPLATE } from "../../src/skills/qa-template.ts";
 import { filledDesignPage } from "../helpers/design-page.ts";
 import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
@@ -246,5 +247,27 @@ describe("the copy", () => {
     db.query("UPDATE gates SET stage = 'build' WHERE id = 'g1'").run();
     tx(db, () => addReviewMessage(db, gate, "user", "And this?", 8));
     expect(revisionCheck(db, "g1")).toBeNull();
+  });
+
+  /** A design review of this task sent back with words by `by`, as `gate changes` records it. */
+  function sentBack(gateId: string, by: string): void {
+    db.query("UPDATE runs SET workflow = 'feature', stage = 'design' WHERE id = ?1").run(runId);
+    db.query("INSERT INTO gates (id, run_id, stage, kind, state, feedback, opened_at, closed_at) VALUES (?1, ?2, 'design', 'review', 'changes', 'Use a list.', 1, 2)").run(gateId, runId);
+    tx(db, () => appendEvent(db, { source: "cli", kind: "gate.changes", runId, taskId, payload: { gate: gateId, stage: "design", to: "design", by }, ts: 2 }));
+  }
+
+  test("a person's send-back with words counts as the user writing; the validator's does not", () => {
+    sentBack("gv", "validator v1");
+    expect(userSpokeOnReview(db, taskId, "design")).toBe(false);
+    expect(revisionCheck(db, "gv")).toBeNull();
+    sentBack("gu", "user");
+    expect(userSpokeOnReview(db, taskId, "design")).toBe(true);
+    expect(userSpokeOnReview(db, taskId, "build")).toBe(false);
+    expect(revisionCheck(db, "gu")).not.toBeNull();
+  });
+
+  test("the leader relaying the user's send-back counts too", () => {
+    sentBack("gl", "leader");
+    expect(userSpokeOnReview(db, taskId, "design")).toBe(true);
   });
 });

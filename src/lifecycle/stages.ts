@@ -29,7 +29,7 @@ import { dispatchedBody, reportDirFor, rewriteTaskFile } from "./launcher.ts";
 import { approvePlan, discardPlansOfGate, fileWorkerPlan, parsePlan, unguardedHint } from "./plans.ts";
 import { getProject } from "./projects.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type PendingLaunch, type RunRow, type RunWithPolicy } from "./runs.ts";
-import { summarizeReview, userSpokeOnReview } from "./review-chat.ts";
+import { summarizeReview } from "./review-chat.ts";
 import { createSteer } from "./steers.ts";
 import { runTicket } from "./ticket.ts";
 import { checkDraftPage, DRAFT_SKILL, draftPageDigest, type DraftFile } from "./draft.ts";
@@ -57,7 +57,7 @@ import {
 import { sha256Hex } from "../util/hash.ts";
 import { cancelClaimRound, createClaimRound, failedRoundsInARow, FAILED_ROUNDS_LIMIT, getClaimRound, latestClaimRound, openClaimRound, parseClaimsFile, settleClaimRound, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { failedNote, gateDetail, passedNote, verifierInstructions } from "../claims/view.ts";
-import { carriedClaims, claimsCheckedBy } from "../claims/carried.ts";
+import { byValidator, carriedClaims, changedDesignGates, claimsCheckedBy } from "../claims/carried.ts";
 
 /**
  * Workflow stages and gates (design section 11). A run moves through its
@@ -1078,6 +1078,22 @@ export function checkDesignPage(page: string, opts: { widget: boolean; revision:
   if (problems.length > 0) {
     throw new FlowrynError("design_page_invalid", `${page}: ${problems.join("; ")}`, `start from ${DESIGN_TEMPLATE_FILE} beside the flowryn-design skill; fix the page, host it again, then run stage done`);
   }
+}
+
+/**
+ * Whether the user wrote on a design review of this task's stage, on any of its runs (a revived run carries the
+ * review on): their own page messages, or a person's words sending it back or reopening it (`changedDesignGates`).
+ * The worker's and Flowryn's messages, the validator's send-backs and a gate's machine feedback never count.
+ */
+export function userSpokeOnReview(db: Db, taskId: string, stage: string): boolean {
+  const onPage =
+    db
+      .query(
+        `SELECT 1 FROM review_messages m JOIN gates g ON g.id = m.gate_id JOIN runs r ON r.id = g.run_id
+         WHERE r.task_id = ?1 AND g.stage = ?2 AND g.kind = 'review' AND m.author = 'user' LIMIT 1`,
+      )
+      .get(taskId, stage) !== null;
+  return onPage || changedDesignGates(db, taskId).some((g) => g.stage === stage && !byValidator(g.by));
 }
 
 /**
