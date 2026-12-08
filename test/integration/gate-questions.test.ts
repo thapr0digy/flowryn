@@ -199,7 +199,9 @@ describe("a review gate's questions", () => {
       const e = ship;
       const f = e.fleet;
       expect((await f.json(["project", "set", "web", "--workflow", "feature"])).code).toBe(0);
+      // The revision after the user's changes answers their words (src/skills/design-template.ts answersProblems).
       const after = [
+        `FAKE: write design/design.html ${filledDesignPage({ widget: true, answers: true })}`,
         "FAKE: write design/bad.json {\"questions\": [{\"key\": \"x\", \"question\": \"Which?\", \"options\": [\"a\", \"b\"], \"recommend\": \"a\"}]}",
         "FAKE: stage-done --review lavish:design/design.html --page $FLOWRYN_REPORT_DIR/design/design.html --questions-file $FLOWRYN_REPORT_DIR/design/bad.json",
         "FAKE: stage-done --review lavish:design/design.html --page $FLOWRYN_REPORT_DIR/design/design.html --questions-file $FLOWRYN_REPORT_DIR/design/questions.json",

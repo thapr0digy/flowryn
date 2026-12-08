@@ -10,7 +10,7 @@ import { M4_SHIP_WORKFLOW } from "../../src/db/schema.ts";
 import { lavishSessionKey } from "../../src/lavish/session-key.ts";
 import { readIdentity, type ProcIdentity, type PsRunner } from "../../src/runtime/proc.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
-import { designFinish, QUIET_DESIGN_PANEL } from "../helpers/design-page.ts";
+import { designFinish, filledDesignPage, QUIET_DESIGN_PANEL } from "../helpers/design-page.ts";
 
 useIntegrationTimeout();
 
@@ -209,7 +209,9 @@ describe("workflow stages and review gates", () => {
       expect((await f.json(["project", "set", "web", "--workflow", "feature-ui"])).code).toBe(0);
       const leader = await e.claude();
       await leader.start();
-      const steps = ["Feature three", ...QUIET_DESIGN_PANEL, ...designFinish("FAKE: stage-done --review lavish:three/design-1.html"), ...designFinish("FAKE: stage-done --review lavish:three/design-2.html"), "FAKE: sleep 120000"].join("\n");
+      // The revision after the leader relays "Try again." answers those words (src/skills/design-template.ts answersProblems).
+      const revised = `FAKE: write three/design-2.html ${filledDesignPage({ answers: true })}`;
+      const steps = ["Feature three", ...QUIET_DESIGN_PANEL, ...designFinish("FAKE: stage-done --review lavish:three/design-1.html"), revised, ...designFinish("FAKE: stage-done --review lavish:three/design-2.html"), "FAKE: sleep 120000"].join("\n");
       const dispatched = await f.json(["dispatch", "web", "--kind", "ship", "--body-file", "-"], { env: { FLOWRYN_TOKEN: e.leaderToken() }, stdin: steps });
       const { task, run } = dispatched.reply.data as { task: string; run: string };
       await f.waitRun(run, (r) => r.stage_state === "review", "the first design review");
