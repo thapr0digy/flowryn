@@ -8,6 +8,10 @@ import { refreshSnapshot, reviewPageProblems, snapshotPathFor, takeSnapshot } fr
 import { WIDGET_FILE } from "../../src/lavish/widget.ts";
 import { renderDraftPage } from "../../src/lifecycle/draft.ts";
 import { specAsShown } from "../../src/lifecycle/design-spec.ts";
+import { addReviewMessage } from "../../src/lifecycle/review-chat.ts";
+import { revisionCheck, userSpokeOnReview } from "../../src/lifecycle/stages.ts";
+import { tx } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
 import { QA_TEMPLATE } from "../../src/skills/qa-template.ts";
 import { filledDesignPage } from "../helpers/design-page.ts";
 import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
@@ -19,7 +23,9 @@ import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
  */
 
 const MOUNT = `<section id="flowryn-questions"></section><script src="${WIDGET_FILE}"></script>`;
-const page = (body: string) => `<!doctype html><html data-lavish-live-reload-root><head><title>Design</title><style>body{color:#222}</style></head><body>${body}${MOUNT}</body></html>`;
+/** A filled design page saying `said`, with the answers part a revision needs when `answers`. */
+const design = (said: string, answers = false) => filledDesignPage({ widget: true, answers }).replace("Filled by the fake worker.", said);
+const page = (body: string) =>`<!doctype html><html data-lavish-live-reload-root><head><title>Design</title><style>body{color:#222}</style></head><body>${body}${MOUNT}</body></html>`;
 
 describe("the page check", () => {
   test("Flowryn's own review pages pass: the design and QA templates and a rendered draft", () => {
@@ -206,5 +212,62 @@ describe("the copy", () => {
     const steer = db.query("SELECT body FROM messages WHERE run_id = ?1").get(runId) as { body: string };
     expect(steer.body).toContain("was not shown to the user");
     expect(steer.body).toContain("onerror=");
+  });
+
+  test("assumption: once the user wrote on a design review, a revised page without its answers part is refused; an unchanged page and other gates are not checked", () => {
+    writeFileSync(source, design("First."));
+    const taken = takeSnapshot(source, snapshot);
+    if (!taken.ok) throw new Error(`the first copy was refused: ${taken.problems.join("; ")}`);
+    db.query("UPDATE runs SET workflow = 'feature', stage = 'design', stage_state = 'review' WHERE id = ?1").run(runId);
+    db.query("INSERT INTO gates (id, run_id, stage, kind, page_path, source_page, state, opened_at) VALUES ('g1', ?1, 'design', 'review', ?2, ?3, 'open', 1)").run(runId, taken.page, source);
+    const gate = { id: "g1", run_id: runId, task_id: taskId, page_path: taken.page, source_page: source };
+
+    // The worker's and Flowryn's own messages are not the user's words.
+    tx(db, () => addReviewMessage(db, gate, "worker", "Here is the design.", 2));
+    tx(db, () => addReviewMessage(db, gate, "flowryn", "Opened.", 3));
+    expect(userSpokeOnReview(db, taskId, "design")).toBe(false);
+    expect(revisionCheck(db, "g1")).toBeNull();
+    tx(db, () => addReviewMessage(db, gate, "user", "Why a table?", 4));
+    expect(userSpokeOnReview(db, taskId, "design")).toBe(true);
+    expect(userSpokeOnReview(db, taskId, "build")).toBe(false);
+    expect(userSpokeOnReview(db, "other-task", "design")).toBe(false);
+
+    // A reply that leaves the page as it was is never refused.
+    expect(refreshSnapshot(db, gate, 5, revisionCheck(db, "g1"))).toEqual({ outcome: "same" });
+    const good = readFileSync(taken.page, "utf8");
+    writeFileSync(source, design("Revised."));
+    const refused = refreshSnapshot(db, gate, 6, revisionCheck(db, "g1"));
+    expect(refused.outcome).toBe("refused");
+    if (refused.outcome === "refused") expect(refused.problems.join("; ")).toContain('answer each of their suggestions first, in <section data-section="answers">');
+    expect(readFileSync(taken.page, "utf8")).toBe(good);
+    writeFileSync(source, design("Revised.", true));
+    expect(refreshSnapshot(db, gate, 7, revisionCheck(db, "g1"))).toEqual({ outcome: "updated" });
+
+    // A gate of a stage that is not a design stage has no such check.
+    db.query("UPDATE gates SET stage = 'build' WHERE id = 'g1'").run();
+    tx(db, () => addReviewMessage(db, gate, "user", "And this?", 8));
+    expect(revisionCheck(db, "g1")).toBeNull();
+  });
+
+  /** A design review of this task sent back with words by `by`, as `gate changes` records it. */
+  function sentBack(gateId: string, by: string): void {
+    db.query("UPDATE runs SET workflow = 'feature', stage = 'design' WHERE id = ?1").run(runId);
+    db.query("INSERT INTO gates (id, run_id, stage, kind, state, feedback, opened_at, closed_at) VALUES (?1, ?2, 'design', 'review', 'changes', 'Use a list.', 1, 2)").run(gateId, runId);
+    tx(db, () => appendEvent(db, { source: "cli", kind: "gate.changes", runId, taskId, payload: { gate: gateId, stage: "design", to: "design", by }, ts: 2 }));
+  }
+
+  test("a person's send-back with words counts as the user writing; the validator's does not", () => {
+    sentBack("gv", "validator v1");
+    expect(userSpokeOnReview(db, taskId, "design")).toBe(false);
+    expect(revisionCheck(db, "gv")).toBeNull();
+    sentBack("gu", "user");
+    expect(userSpokeOnReview(db, taskId, "design")).toBe(true);
+    expect(userSpokeOnReview(db, taskId, "build")).toBe(false);
+    expect(revisionCheck(db, "gu")).not.toBeNull();
+  });
+
+  test("the leader relaying the user's send-back counts too", () => {
+    sentBack("gl", "leader");
+    expect(userSpokeOnReview(db, taskId, "design")).toBe(true);
   });
 });

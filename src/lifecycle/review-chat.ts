@@ -120,7 +120,7 @@ export function pageSteerText(gate: { id: string; stage: string; notes_path?: st
       ? "The user ended the page's session with these words, so there is no page to reply on: act on them if they ask for a change, then end your turn; your leader has the review's summary and brings the verdict."
       : gate.draft_blob
         ? "Answer them in the page: $FLOWRYN_BIN review reply --body-file - (it shows in the page's conversation). Leave the draft and its page as they are while the review is open: a changed page cannot pass, and a revision waits until the review sends changes back."
-        : "Answer them in the page: $FLOWRYN_BIN review reply --body-file - (it shows in the page's conversation). You may revise the page while the review is open; the review still passes only through the user.",
+        : "Answer them in the page: $FLOWRYN_BIN review reply --body-file - (it shows in the page's conversation). You may revise the page while the review is open; a revised design page answers their words first, in its 'Answers to your words' part. The review still passes only through the user.",
     boundary,
   ].join("\n");
   let quoted = [...said, ...answers].join("\n\n");

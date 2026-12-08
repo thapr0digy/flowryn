@@ -5,7 +5,7 @@ import { VERSION } from "../version.ts";
 import { CORRECT_BODY, CORRECT_DESCRIPTION, CORRECT_SKILL_NAME } from "./correct.ts";
 import { VERIFY_CLAIMS_BODY, VERIFY_CLAIMS_DESCRIPTION, VERIFY_CLAIMS_NAME } from "./verify-claims.ts";
 import { DESIGN_GAP_CHECK, DESIGN_GAP_CHECK_FILE } from "./design-gap-check.ts";
-import { DESIGN_TEMPLATE, DESIGN_TEMPLATE_FILE, DESIGN_TLDR_WORDS_MAX, DESIGN_VISIBLE_WORDS_MAX } from "./design-template.ts";
+import { DESIGN_ANSWERS_HEADING, DESIGN_TEMPLATE, DESIGN_TEMPLATE_FILE, DESIGN_TLDR_WORDS_MAX, DESIGN_VISIBLE_WORDS_MAX } from "./design-template.ts";
 import { QA_METHOD, QA_METHOD_FILE, QA_VIEWPORTS } from "./qa-method.ts";
 import { QA_PROBE, QA_PROBE_FILE } from "./qa-probe.ts";
 import { QA_CARD_WORDS_MAX, QA_CHECKLIST, QA_NOTHING_VISIBLE, QA_SEVERITIES, QA_TEMPLATE, QA_TEMPLATE_FILE } from "./qa-template.ts";
@@ -36,11 +36,12 @@ const DESIGN_BODY = `# Flowryn design stage
 Goal: a design the user approves in Lavish, plus a phase plan when the feature is bigger than one change. No product code.
 
 1. Read the task file and the project (AGENTS.md or CLAUDE.md, README, the code the task touches); note its constraints.
-2. The page, for an engineer who has not read the code and must judge it in two minutes: copy \`${DESIGN_TEMPLATE_FILE}\` (next to this SKILL.md) to \`$FLOWRYN_REPORT_DIR/design/design.html\` (outside your worktree) and fill every {{SLOT}}, in order: In short (problem and change, at most ${DESIGN_TLDR_WORDS_MAX} words); What I need from you (approve or send changes, and the two or three calls worth a look); What changes for you (before and after, as the user notices it); Goals and non-goals; How it works (a diagram, then a few steps); Other ways (doing nothing included); Risks, and how we'd know it's wrong. Folded: Gaps checked (step 5); last, files, APIs, data, identifiers, the assumptions the build must test, every choice and why, sources, what you could not check.
+2. The page, for an engineer who has not read the code and must judge it in two minutes: copy \`${DESIGN_TEMPLATE_FILE}\` (next to this SKILL.md) to \`$FLOWRYN_REPORT_DIR/design/design.html\` (outside your worktree) and fill every {{SLOT}}, in order: In short (problem and change, at most ${DESIGN_TLDR_WORDS_MAX} words); What I need from you (approve or send changes, and the two or three calls worth a look); What changes for you (before and after, as the user notices it); Goals and non-goals; How it works (a diagram, then a few steps); Other ways (beyond the brief's own, doing nothing included; why your pick is the most maintainable); Risks, and how we'd know it's wrong. Folded: Gaps checked (step 5); last, files, APIs, data, identifiers, the assumptions the build must test, every choice and why, sources, what you could not check.
    Above the fold, plain words (not the terse reply style): no code names (an underscore, an inner capital, a path, a --flag, a call()), no \`<code>\` or \`<pre>\`, no unexplained internal term (\`<dfn>\` on first use, \`<kbd>\` for what the user types); at most ${DESIGN_VISIBLE_WORDS_MAX} words, diagrams aside. \`stage done\` refuses a page that breaks them.
    A change on screen needs mockups: the proposed screens at 390 and 1280 px, as images in \`design/\` linked from the page (today's screenshots alone are not a design).
    The build spec, for later stages: \`$FLOWRYN_REPORT_DIR/design/spec.md\`, every section \`$FLOWRYN_BIN template spec\` prints. Link it from the folded detail (\`<a href="spec.md">\`). The review approves page and spec together as pinned; a revision during review counts once you answer on the page (\`review reply\`).
-3. Questions: only a real decision you cannot proceed without; decide and record the rest. Write \`$FLOWRYN_REPORT_DIR/design/questions.json\`:
+   After the user writes on the review, a revision answers each suggestion first, in the template's "${DESIGN_ANSWERS_HEADING}" part; Flowryn refuses one without it.
+3. Questions: only a real decision you cannot proceed without; decide and record the rest. A recommendation revised in review becomes a question here, never only prose. Write \`$FLOWRYN_REPORT_DIR/design/questions.json\`:
 
    {"questions": [{"key": "token-store", "kind": "single", "question": "Where do cached tokens live?",
      "options": [{"label": "db", "consequence": "survives restarts"}, {"label": "file", "consequence": "two daemons race"}],
