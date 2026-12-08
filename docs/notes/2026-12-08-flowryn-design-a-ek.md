@@ -23,9 +23,9 @@ appsec-signal's corrections scout found one design-page mistake three times in t
 
 ## Tests
 
-- `test/unit/design-template.test.ts` "the answers part of a revision": `fixtures/design-page/revision-no-answers.html` is refused as a revision and passes as a first page; empty, misplaced and commented-out parts; plain words and budget; the skill and gap-check texts.
-- `test/unit/review-snapshot.test.ts`: only the user's messages count; an unchanged page is not refused; a revised page without answers is refused and the copy kept; a non-design gate is not checked.
-- `test/integration/gate-questions.test.ts` "a review page whose run ended for good": the revived run carries the user's words, so its page needs the answers part (`filledDesignPage({ answers: true })`); without it, its stage done is refused.
+- `test/unit/design-template.test.ts` "the answers part of a revision": `fixtures/design-page/revision-no-answers.html` is refused as a revision and passes as a first page; empty, misplaced and commented-out parts; plain words and budget.
+- `test/unit/review-snapshot.test.ts`: only the user's messages count; a person's send-back with words counts (the user's or the leader relaying it), the validator's does not; an unchanged page is not refused; a revised page without answers is refused and the copy kept; a non-design gate is not checked.
+- `test/integration/gate-questions.test.ts` "a review page whose run ended for good": the revived run carries the user's words, so its page needs the answers part (`filledDesignPage({ answers: true })`); without it, its stage done is refused. `test/integration/workflows.test.ts` and `test/integration/chat-grants.test.ts`: a revision after a send-back with words carries the answers part.
 - The flowryn-design skill's size limit in `test/unit/prompts-that-keep.test.ts` rises from 4,200 to 4,500 characters for the three rules.
 
 Follow-up if token answers appear: count one answer per user message.
