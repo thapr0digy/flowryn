@@ -739,8 +739,9 @@ describe("a file:// review while lavish-axi is not installed", () => {
 });
 
 describe("a review page whose run ended for good", () => {
+  // The new run's page answers the words the user wrote on the old run's review (src/skills/design-template.ts answersProblems).
   const carried = (name: string) =>
-    [`Feature ${name}`, `FAKE: write design/design.html ${filledDesignPage()}`, "FAKE: stage-done --review lavish:design/design.html --page $FLOWRYN_REPORT_DIR/design/design.html", "FAKE: sleep 120000"].join("\n");
+    [`Feature ${name}`, `FAKE: write design/design.html ${filledDesignPage({ answers: true })}`, "FAKE: stage-done --review lavish:design/design.html --page $FLOWRYN_REPORT_DIR/design/design.html", "FAKE: sleep 120000"].join("\n");
 
   /**
    * The run at its review fails (as a resume whose launch failed does: failRun parks the task), then

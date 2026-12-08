@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  DESIGN_ANSWERS_HEADING,
+  DESIGN_ANSWERS_SECTION,
   DESIGN_PLACEHOLDERS,
   DESIGN_SECTIONS,
   DESIGN_TEMPLATE,
@@ -51,6 +53,71 @@ describe("the design page template", () => {
 
   test("the first page written to the standard passes it", () => {
     expect(designPageProblems(GOOD)).toEqual([]);
+  });
+});
+
+/** A revision page that skipped its answers part after the user commented (flowryn-design-a-ek). */
+const REVISION_NO_ANSWERS = readFileSync(join(import.meta.dir, "..", "..", "fixtures", "design-page", "revision-no-answers.html"), "utf8");
+const ANSWERS = `<section data-section="${DESIGN_ANSWERS_SECTION}">\n<h2>${DESIGN_ANSWERS_HEADING}</h2>\n<ul><li>“Fold the file list.” Done: it is in the folded detail.</li></ul>\n</section>\n`;
+const NO_ANSWERS = `this page revises a design the user commented on: answer each of their suggestions first, in <section data-section="answers"> headed "Answers to your words", right after "What I need from you" (the template carries it, commented out)`;
+
+/** The page with the answers part placed before the given part's opening tag. */
+function withAnswers(page: string, before = '<section data-section="change">', part = ANSWERS): string {
+  return page.replace(before, `${part}${before}`);
+}
+
+describe("the answers part of a revision", () => {
+  test("assumption: a revision page without its answers part is refused", () => {
+    expect(designPageProblems(REVISION_NO_ANSWERS, { revision: true })).toEqual([NO_ANSWERS]);
+    expect(designPageProblems(filled(), { revision: true })).toEqual([NO_ANSWERS]);
+  });
+
+  test("assumption: a first page, with no words from the user, needs no answers part", () => {
+    expect(designPageProblems(REVISION_NO_ANSWERS)).toEqual([]);
+    expect(designPageProblems(GOOD, { revision: false })).toEqual([]);
+  });
+
+  test("a revision that answers first passes", () => {
+    expect(designPageProblems(withAnswers(REVISION_NO_ANSWERS), { revision: true })).toEqual([]);
+    expect(designPageProblems(withAnswers(filled()), { revision: true })).toEqual([]);
+  });
+
+  test("assumption: the template's commented-out answers part never counts", () => {
+    expect(DESIGN_TEMPLATE).toContain(`<!-- A revision after the user wrote on the review needs this part here`);
+    expect(DESIGN_TEMPLATE).toContain(`<section data-section="${DESIGN_ANSWERS_SECTION}">\n<h2>${DESIGN_ANSWERS_HEADING}</h2>`);
+    expect(designPageProblems(filled(), { revision: true })).toEqual([NO_ANSWERS]);
+    const uncommented = filled().replace(/<!-- A revision after the user wrote[^\n]*\n([\s\S]*?)-->\n/, "$1");
+    expect(uncommented).not.toContain("<!-- A revision after");
+    expect(designPageProblems(uncommented, { revision: true })).toEqual([]);
+  });
+
+  test("an empty or misplaced answers part is named, revision or not", () => {
+    const empty = `<section data-section="${DESIGN_ANSWERS_SECTION}"><h2>${DESIGN_ANSWERS_HEADING}</h2><ul><li> </li></ul></section>`;
+    expect(designPageProblems(withAnswers(filled(), undefined, empty), { revision: true })).toEqual(['the "answers" part is empty; answer each of the user\'s suggestions in words']);
+    const misplaced = 'the "answers" part goes right after "What I need from you" and before "What changes for you"';
+    expect(designPageProblems(withAnswers(filled(), '<section data-section="how">'), { revision: true })).toEqual([misplaced]);
+    expect(designPageProblems(withAnswers(filled(), '<section data-section="ask">'))).toEqual([misplaced]);
+    const inside = filled().replace('<section id="flowryn-questions">', `${ANSWERS}<section id="flowryn-questions">`);
+    expect(designPageProblems(inside, { revision: true })).toEqual([misplaced]);
+  });
+
+  test("the answers part is above the fold: plain words and the word budget apply", () => {
+    const coded = ANSWERS.replace("Fold the file list.", "Rename pr_ready.");
+    expect(designPageProblems(withAnswers(filled(), undefined, coded), { revision: true })).toEqual([
+      'code names above the fold: "pr_ready"; say it in words, move it into the folded detail, or define it with <dfn>',
+    ]);
+    const long = ANSWERS.replace("Fold the file list.", words(DESIGN_VISIBLE_WORDS_MAX));
+    expect(designPageProblems(withAnswers(filled(), undefined, long), { revision: true })[0]).toMatch(/^the page shows \d+ words before anything is unfolded/);
+  });
+
+  test("the skill and the gap check carry the three rules", () => {
+    const skill = STAGE_SKILLS.find((s) => s.name === "flowryn-design")!;
+    expect(skill.body).toContain(`a revision answers each suggestion first, in the template's "${DESIGN_ANSWERS_HEADING}" part; Flowryn refuses one without it`);
+    expect(skill.body).toContain("A recommendation revised in review becomes a question here, never only prose");
+    expect(skill.body).toContain("Other ways (beyond the brief's own, doing nothing included; why your pick is the most maintainable)");
+    expect(DESIGN_GAP_CHECKS[0].ask).toContain("beyond the brief's own idea, doing nothing included, and does it make the maintainability case");
+    expect(DESIGN_GAP_CHECKS[2].ask).toContain("is every recommendation you changed a question in questions.json");
+    expect(DESIGN_TEMPLATE).toContain("ALTERNATIVES the other ways, beyond the brief's own and doing nothing included");
   });
 });
 

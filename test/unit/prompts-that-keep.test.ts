@@ -29,7 +29,8 @@ describe("rendered sizes stay under fixed limits", () => {
   const limits: [string, number][] = [
     // 3,600 -> 3,900: the questions.json example gives each option its consequence (docs/notes/2026-11-15-worker-questions-carry-gn.md).
     // 3,900 -> 4,200: the gap check step, its detail in design-gap-check.md (docs/notes/2026-11-18-design-stage-runs-ed.md).
-    ["flowryn-design", 4_200],
+    // 4,200 -> 4,500: a revision answers the user first, wider options, revised picks as questions (docs/notes/2026-12-08-flowryn-design-a-ek.md).
+    ["flowryn-design", 4_500],
     ["flowryn-build-test", 3_200],
     ["flowryn-visual-qa", 4_800],
     ["flowryn-draft", 2_400],

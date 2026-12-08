@@ -18,6 +18,7 @@ import { requirePageDir, writeWidget } from "./widget.ts";
 import { isServerError, isServerErrorFailure, type LavishRecovery } from "./recovery.ts";
 import { hostSnapshot, recordHostedUrl, REFUSAL_HINT, refreshSnapshot, refusalText, snapshotGates, sourceFingerprint } from "./snapshot.ts";
 import { getRun } from "../lifecycle/runs.ts";
+import { revisionCheck } from "../lifecycle/stages.ts";
 import { createSteer } from "../lifecycle/steers.ts";
 
 /**
@@ -263,7 +264,7 @@ export class LavishPoller {
       try {
         const result = tx(this.deps.db, () => {
           const now = this.deps.now();
-          const refreshed = refreshSnapshot(this.deps.db, gate, now);
+          const refreshed = refreshSnapshot(this.deps.db, gate, now, revisionCheck(this.deps.db, gate.id));
           const run = refreshed.outcome === "refused" ? getRun(this.deps.db, gate.run_id) : null;
           if (run && refreshed.outcome === "refused") {
             createSteer(this.deps.db, run, `Your revised review page (${gate.source_page}) was not shown to the user: ${refusalText(refreshed.problems)}. They still see the last good version. ${REFUSAL_HINT}. Fix the page, then end your turn.`, now);

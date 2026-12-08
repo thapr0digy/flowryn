@@ -15,7 +15,7 @@ import { appendEvent } from "../db/events.ts";
 import { deliveryLines, type ContractDelivery } from "../harness/contract-text.ts";
 import type { GrantWeight } from "../sched/host.ts";
 import { grantLeases, holdsLease, releaseLeases, runLeases, type ProjectLimit } from "../sched/pools.ts";
-import { DESIGN_TEMPLATE_FILE, designPageProblems } from "../skills/design-template.ts";
+import { answersProblems, DESIGN_TEMPLATE_FILE, designPageProblems } from "../skills/design-template.ts";
 import { QA_CHECKLIST, QA_CHECKLIST_MAX_BYTES, QA_PAGE_MAX_BYTES, QA_TEMPLATE_FILE, qaChecklistProblems, qaNothingVisible, qaPageProblems } from "../skills/qa-template.ts";
 import { skillPath } from "../skills/stages.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
@@ -29,7 +29,7 @@ import { dispatchedBody, reportDirFor, rewriteTaskFile } from "./launcher.ts";
 import { approvePlan, discardPlansOfGate, fileWorkerPlan, parsePlan, unguardedHint } from "./plans.ts";
 import { getProject } from "./projects.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type PendingLaunch, type RunRow, type RunWithPolicy } from "./runs.ts";
-import { summarizeReview } from "./review-chat.ts";
+import { summarizeReview, userSpokeOnReview } from "./review-chat.ts";
 import { createSteer } from "./steers.ts";
 import { runTicket } from "./ticket.ts";
 import { checkDraftPage, DRAFT_SKILL, draftPageDigest, type DraftFile } from "./draft.ts";
@@ -1070,13 +1070,29 @@ export { DESIGN_SKILL };
  * A design stage's review page must follow the design outline, budget and
  * plain-language rule (src/skills/design-template.ts). The page is the one
  * the review names, already checked to be a regular .html file under the
- * report directory; `widget`: it carries questions for the user.
+ * report directory; `widget`: it carries questions for the user; `revision`:
+ * the user wrote on this stage's review, so the page answers them first.
  */
-export function checkDesignPage(page: string, opts: { widget: boolean }): void {
+export function checkDesignPage(page: string, opts: { widget: boolean; revision: boolean }): void {
   const problems = designPageProblems(readFileSync(page, "utf8"), opts);
   if (problems.length > 0) {
     throw new FlowrynError("design_page_invalid", `${page}: ${problems.join("; ")}`, `start from ${DESIGN_TEMPLATE_FILE} beside the flowryn-design skill; fix the page, host it again, then run stage done`);
   }
+}
+
+/**
+ * The extra check a review page's revision passes while its gate is open (src/lavish/snapshot.ts refreshSnapshot):
+ * on a design gate the user wrote on, the answers part; null for any other gate.
+ */
+export function revisionCheck(db: Db, gateId: string): ((html: string) => string[]) | null {
+  const gate = db.query("SELECT g.stage, r.id, r.workflow, r.task_id FROM gates g JOIN runs r ON r.id = g.run_id WHERE g.id = ?1 AND g.kind = 'review'").get(gateId) as {
+    stage: string;
+    id: string;
+    workflow: string;
+    task_id: string;
+  } | null;
+  if (!gate || stageSkill(db, gate, gate.stage) !== DESIGN_SKILL || !userSpokeOnReview(db, gate.task_id, gate.stage)) return null;
+  return (html) => answersProblems(html, { required: true });
 }
 
 /** What the designer would have revised: the page, its spec and its folder's mockups, screenshots and stylesheets as they are now (a `fixed` answer needs this to differ from the panel's read). */
@@ -1298,7 +1314,7 @@ const stageDone: VerbSpec = {
       const lavish = resolveTool(ctx.config(), "lavish_axi");
       const checked = checkReviewUrl(review, { page: qaPage ?? pagePath, reportDir, lavishInstalled: lavish !== null && existsSync(lavish) });
       if (pos.stage.skill === DESIGN_SKILL) {
-        checkDesignPage(checked.page, { widget: true });
+        checkDesignPage(checked.page, { widget: true, revision: userSpokeOnReview(ctx.db, run.task_id, pos.stage.id) });
         spec = readDesignSpec(reportDir, { required: enforce });
         if (spec) requireSpecLinked(checked.page, spec);
       }

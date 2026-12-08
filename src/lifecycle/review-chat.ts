@@ -50,6 +50,21 @@ export function reviewMessages(db: Db, gateId: string): ReviewMessage[] {
   return db.query("SELECT * FROM review_messages WHERE gate_id = ?1 ORDER BY seq").all(gateId) as ReviewMessage[];
 }
 
+/**
+ * Whether the user wrote on a review of this task's stage, on any of its runs (a revived run carries the
+ * review on): only their own page messages count, never the worker's, Flowryn's or a gate's feedback text.
+ */
+export function userSpokeOnReview(db: Db, taskId: string, stage: string): boolean {
+  return (
+    db
+      .query(
+        `SELECT 1 FROM review_messages m JOIN gates g ON g.id = m.gate_id JOIN runs r ON r.id = g.run_id
+         WHERE r.task_id = ?1 AND g.stage = ?2 AND g.kind = 'review' AND m.author = 'user' LIMIT 1`,
+      )
+      .get(taskId, stage) !== null
+  );
+}
+
 /** Keep one message of a gate's conversation. Call inside a transaction. */
 export function addReviewMessage(db: Db, gate: { id: string; run_id: string }, author: ReviewAuthor, body: string, now: number, steerId: string | null = null): number {
   const next = (db.query("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM review_messages WHERE gate_id = ?1").get(gate.id) as { seq: number }).seq;
@@ -120,7 +135,7 @@ export function pageSteerText(gate: { id: string; stage: string; notes_path?: st
       ? "The user ended the page's session with these words, so there is no page to reply on: act on them if they ask for a change, then end your turn; your leader has the review's summary and brings the verdict."
       : gate.draft_blob
         ? "Answer them in the page: $FLOWRYN_BIN review reply --body-file - (it shows in the page's conversation). Leave the draft and its page as they are while the review is open: a changed page cannot pass, and a revision waits until the review sends changes back."
-        : "Answer them in the page: $FLOWRYN_BIN review reply --body-file - (it shows in the page's conversation). You may revise the page while the review is open; the review still passes only through the user.",
+        : "Answer them in the page: $FLOWRYN_BIN review reply --body-file - (it shows in the page's conversation). You may revise the page while the review is open; a revised design page answers their words first, in its 'Answers to your words' part. The review still passes only through the user.",
     boundary,
   ].join("\n");
   let quoted = [...said, ...answers].join("\n\n");

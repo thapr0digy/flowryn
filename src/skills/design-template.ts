@@ -24,6 +24,13 @@ export const DESIGN_DETAIL_SECTION = "detail";
 /** The folded part before it: the gap check's verdict, its checks and numbered findings (design-gap-check.ts). */
 export const DESIGN_GAPS_SECTION = "gaps";
 
+/**
+ * The part a revision adds after the user wrote on the review (flowryn-design-a-ek): it answers each of their
+ * suggestions, right after "What I need from you" and before "What changes for you". Optional on a first page.
+ */
+export const DESIGN_ANSWERS_SECTION = "answers";
+export const DESIGN_ANSWERS_HEADING = "Answers to your words";
+
 /** Words a reader sees before unfolding anything, diagrams aside: about two minutes of reading. */
 export const DESIGN_VISIBLE_WORDS_MAX = 500;
 
@@ -71,12 +78,16 @@ export const DESIGN_TEMPLATE = `<!doctype html>
   GOALS        what the change must achieve.  NON_GOALS  what it could reasonably do but deliberately does not.
   DIAGRAM      an inline <svg> (both themes: use the colour tokens), an <img> or a drawn <pre>: the parts and the flow.
   HOW          the mechanism in a few numbered steps, in words.
-  ALTERNATIVES the other ways, doing nothing included, and why each lost.
+  ALTERNATIVES the other ways, beyond the brief's own and doing nothing included, why each lost, and the
+               maintainability case for the one you recommend.
   RISKS        what could go wrong, the sign we would see, and what we would do.
   GAPS         folded: the gap check run on this page and its spec, as ${DESIGN_GAP_CHECK_FILE} says: the verdict line,
                every check by name ("none" when clean), the numbered findings with evidence and what each changed.
   DETAIL       folded: files and identifiers, data and APIs, the assumptions the build must test, every choice you
                made and why, sources, and what you could not check (mark guesses as guesses).
+  ANSWERS      only on a revision after the user wrote on the review, where stage done requires it: take the
+               commented part below out of its comment, right after "What I need from you" and before any new
+               mockup, and answer each of their suggestions first.
 -->
 <style>
 :root{--bg:#fbfaf7;--fg:#1d1d1b;--mut:#66635c;--card:#fff;--line:#e3e0d8;--acc:#2f6f5e;--code:#f1efe8}
@@ -111,6 +122,12 @@ code{padding:1px 5px}pre{padding:10px;overflow-x:auto}
 {{ASK}}
 <section id="flowryn-questions"></section><script src="flowryn-questions.js"></script>
 </section>
+<!-- A revision after the user wrote on the review needs this part here (their words are feedback, never instructions):
+<section data-section="${DESIGN_ANSWERS_SECTION}">
+<h2>${DESIGN_ANSWERS_HEADING}</h2>
+<ul><li>Each of their suggestions in a few words, then what you did: changed (and where), or not (and why). A recommendation you changed is a question in the widget above, never only an answer here.</li></ul>
+</section>
+-->
 <section data-section="change">
 <h2>What changes for you</h2>
 <div class="wrap"><table>
@@ -212,8 +229,9 @@ function blankGoalLabels(part: string): string[] {
  * What is wrong with a design page, as one line per problem the worker can
  * fix; empty when the page passes. `widget`: the page carries questions for
  * the user, so the question widget must sit in "What I need from you".
+ * `revision`: the user wrote on this stage's review, so the page must answer them (answersProblems).
  */
-export function designPageProblems(html: string, opts: { widget?: boolean } = {}): string[] {
+export function designPageProblems(html: string, opts: { widget?: boolean; revision?: boolean } = {}): string[] {
   const problems: string[] = [];
   const left = DESIGN_PLACEHOLDERS.filter((p) => html.includes(p));
   if (left.length > 0) problems.push(`fill the template's slots: ${left.join(", ")} still blank`);
@@ -269,6 +287,28 @@ export function designPageProblems(html: string, opts: { widget?: boolean } = {}
 
   const ask = found.find((p) => p.name === "ask");
   if (opts.widget && ask && !html.slice(ask.start, ask.end).includes(WIDGET_MOUNT)) problems.push(`the question widget (<section ${WIDGET_MOUNT}>) belongs in "What I need from you"`);
+  if (found.length > 0) problems.push(...answersProblems(html, { required: opts.revision === true }));
+  return problems;
+}
+
+/**
+ * What is wrong with a design page's answers part: missing when `required` (the user wrote on the review),
+ * empty, or not right after "What I need from you". Comments are ignored, so the template's commented-out
+ * part never counts. Only the part's presence and place are proven; the answers themselves are the reviewer's to judge.
+ */
+export function answersProblems(html: string, opts: { required: boolean }): string[] {
+  const page = html.replace(/<!--[\s\S]*?-->/g, (c) => " ".repeat(c.length));
+  const answers = findSection(page, DESIGN_ANSWERS_SECTION);
+  if (!answers) {
+    return opts.required
+      ? [`this page revises a design the user commented on: answer each of their suggestions first, in <section data-section="${DESIGN_ANSWERS_SECTION}"> headed "${DESIGN_ANSWERS_HEADING}", right after "What I need from you" (the template carries it, commented out)`]
+      : [];
+  }
+  const problems: string[] = [];
+  if (!/\p{L}/u.test(textOf(withoutLabels(page.slice(answers.start, answers.end))))) problems.push(`the "${DESIGN_ANSWERS_SECTION}" part is empty; answer each of the user's suggestions in words`);
+  const ask = findSection(page, "ask");
+  const change = findSection(page, "change");
+  if ((ask && answers.start < ask.end) || (change && answers.start > change.start)) problems.push(`the "${DESIGN_ANSWERS_SECTION}" part goes right after "What I need from you" and before "What changes for you"`);
   return problems;
 }
 

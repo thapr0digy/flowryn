@@ -324,11 +324,14 @@ function readRegular(path: string, max: number): Buffer | null {
   }
 }
 
+function sameBytes(path: string, bytes: Uint8Array): boolean {
+  if (!existsSync(path)) return false;
+  const before = readRegular(path, Number.MAX_SAFE_INTEGER);
+  return before !== null && Buffer.compare(before, bytes) === 0;
+}
+
 function writeIfChanged(path: string, bytes: Uint8Array): boolean {
-  if (existsSync(path)) {
-    const before = readRegular(path, Number.MAX_SAFE_INTEGER);
-    if (before && Buffer.compare(before, bytes) === 0) return false;
-  }
+  if (sameBytes(path, bytes)) return false;
   ensureDir(dirname(path), 0o700);
   writeFileAtomic(path, bytes, 0o644);
   return true;
@@ -361,6 +364,9 @@ export function assetsDigest(page: string): string {
 
 export type Snapshot = { ok: true; page: string; changed: boolean } | { ok: false; problems: string[] };
 
+/** A page's problems beyond the review page's own, checked only on a revision. */
+export type RevisionCheck = (html: string) => string[];
+
 /**
  * Check the worker's page and copy it, with its assets, to `dest`: all of
  * them or none (a folder past the caps is refused), and an asset gone from
@@ -369,15 +375,18 @@ export type Snapshot = { ok: true; page: string; changed: boolean } | { ok: fals
  * good copy (if any) stays. Only what changed is written, so Lavish reloads
  * the tab only for a real revision. `appendix` is the daemon's own markup
  * (a design panel's findings, src/panel/view.ts), added to the copy after the
- * check, before the page's closing body tag.
+ * check, before the page's closing body tag. `revision` is a further check
+ * for a page that differs from the copy (a revised design page answers the
+ * user's words, src/lifecycle/stages.ts revisionCheck); an unchanged page skips it.
  */
-export function takeSnapshot(source: string, dest: string, appendix = ""): Snapshot {
+export function takeSnapshot(source: string, dest: string, appendix = "", revision: RevisionCheck | null = null): Snapshot {
   const read = readRegular(source, MAX_PAGE_BYTES);
   if (!read) return { ok: false, problems: [`${source} is not a regular file of at most 5 MB`] };
   const bytes = appendix === "" ? read : withAppendix(read, appendix);
   const root = dirname(source);
   const listed = listAssets(root, source);
-  const problems = [...reviewPageProblems(new TextDecoder().decode(read)), ...listed.problems];
+  const html = new TextDecoder().decode(read);
+  const problems = [...reviewPageProblems(html), ...listed.problems, ...(revision && !sameBytes(dest, bytes) ? revision(html) : [])];
   if (problems.length > 0) return { ok: false, problems };
   const destRoot = dirname(dest);
   let changed = false;
@@ -498,11 +507,11 @@ export type Refresh = { outcome: "same" | "updated" | "gone" } | { outcome: "ref
 /**
  * Copy the worker's revised page over the gate's copy, or refuse it (event
  * gate.page_refused with the problems) and keep the last good copy. Call
- * inside a transaction.
+ * inside a transaction. `revision`: the gate's further check on a revised page (src/lifecycle/stages.ts revisionCheck).
  */
-export function refreshSnapshot(db: Db, gate: Pick<SnapshotGate, "id" | "run_id" | "task_id" | "page_path" | "source_page">, now: number): Refresh {
+export function refreshSnapshot(db: Db, gate: Pick<SnapshotGate, "id" | "run_id" | "task_id" | "page_path" | "source_page">, now: number, revision: RevisionCheck | null = null): Refresh {
   if (!existsSync(gate.source_page)) return { outcome: "gone" };
-  const taken = takeSnapshot(gate.source_page, gate.page_path, designPanelSection(db, roundOfGate(db, gate.id)));
+  const taken = takeSnapshot(gate.source_page, gate.page_path, designPanelSection(db, roundOfGate(db, gate.id)), revision);
   if (!taken.ok) {
     appendEvent(db, { source: "daemon", kind: "gate.page_refused", runId: gate.run_id, taskId: gate.task_id, payload: { gate: gate.id, problems: taken.problems }, ts: now });
     return { outcome: "refused", problems: taken.problems };
