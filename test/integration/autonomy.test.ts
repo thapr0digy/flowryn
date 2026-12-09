@@ -383,4 +383,63 @@ describe("unattended mode", () => {
     },
     { timeout: 60_000 },
   );
+
+  test(
+    "the standing consent (away brings unattended mode): only the user's chat answer records it, a leader cannot record or widen it, and then any away brings unattended mode until off",
+    async () => {
+      env = await makeShipEnv({ mode: "direct-PR", yolo: false, extraConfig: CONFIG });
+      const e = env;
+      const leader: FakeClaudeLeader = await e.claude();
+      await leader.start();
+      const asLeader = { env: { FLOWRYN_TOKEN: e.leaderToken() } };
+      const refused = await e.fleet.json(["unattended", "on", "--projects", "web"], asLeader);
+      expect(refused.code).toBe(2);
+      expect(refused.reply.error).toMatchObject({ code: "approval_required", help: expect.stringContaining("flowryn chat-question unattended:web") });
+      // A direct daemon call from your side records nothing either: the terminal's /dev/tty code does.
+      expect((await e.call("unattended on", { projects: "web" })).error).toMatchObject({ code: "approval_required" });
+
+      const asked = await e.fleet.json(["chat-question", "unattended:web"], asLeader);
+      const q = JSON.parse((asked.reply.data as { question: string }).question);
+      expect(q.question).toStartWith("unattended web · From now on, should every away");
+      const answered = await leader.ask([q], { answers: { [q.question]: "Every away" } });
+      const grant = /Grant (c\d+)/.exec(answered.contexts.join("\n"))?.[1];
+      expect(grant).toBeDefined();
+      // The grant names web alone: the leader cannot spend it on more projects.
+      const otherRepo = makeRepo(join(e.fleet.h.home, "other-repo"));
+      expect((await e.fleet.json(["project", "add", otherRepo, "--id", "other", "--mode", "local-only"], asLeader)).code).toBe(0);
+      const used = await leader.runBash(`flowryn grant use ${grant} --json`, { approve: false });
+      expect(used.code).toBe(0);
+      expect(JSON.parse(used.stdout).data).toMatchObject({ projects: "web", ran: "unattended on", now: "starts with your next away" });
+      expect(rows(e, "SELECT 1 FROM autonomy_grants")).toHaveLength(0);
+      const widen = await e.fleet.json(["unattended", "on", "--projects", "web,other"], asLeader);
+      expect(widen.code).not.toBe(0);
+      expect((await e.fleet.json(["fleet"], asLeader)).reply.data).toMatchObject({ unattended: expect.stringContaining("every away also starts unattended mode for web") });
+
+      // Any away now brings it, a leader's own included, until that away ends.
+      const away = await e.fleet.json(["away", "--until", "+2h"], asLeader);
+      expect(away.reply.data).toMatchObject({ away: "started", autonomy: expect.stringMatching(/^live u1 until /) });
+      expect(rows<{ from_consent: number; projects: string; channel: string; grant_id: string }>(e, "SELECT from_consent, projects, channel, grant_id FROM autonomy_grants")).toEqual([{ from_consent: 1, projects: '["web"]', channel: "claude-chat", grant_id: grant! }]);
+      const off = await e.fleet.json(["unattended", "off"], asLeader);
+      expect(off.reply.data).toMatchObject({ unattended: "off", revoked: "web", ended: "u1 (revoked)" });
+      expect(rows(e, "SELECT 1 FROM autonomy_grants WHERE ended_at IS NULL")).toHaveLength(0);
+    },
+    { timeout: 60_000 },
+  );
+
+  test(
+    "from your terminal: unattended on shows the consent and records it on the code you type back",
+    async () => {
+      env = await makeShipEnv({ mode: "direct-PR", yolo: false, extraConfig: CONFIG });
+      const e = env;
+      const pty = Pty.spawn(["bun", MAIN, "unattended", "on", "--projects", "web"], e.fleet.h.env, REPO_ROOT);
+      ptys.push(pty);
+      const [, code] = await pty.waitFor(/Type (\S+) to grant it/);
+      expect(pty.text()).toContain("every away (yours, after your inactivity, outside work hours, or one the leader starts) also starts unattended mode for: web");
+      await pty.type(`${code}\n`);
+      expect(await pty.exited).toBe(0);
+      const consent = rows<{ value: string }>(e, "SELECT value FROM meta WHERE key = 'unattended_consent'")[0]!;
+      expect(JSON.parse(consent.value)).toMatchObject({ projects: ["web"], channel: "cli-tty", grant: null });
+    },
+    { timeout: 60_000 },
+  );
 });
