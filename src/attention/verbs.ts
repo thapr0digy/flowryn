@@ -2,7 +2,7 @@ import { FlowrynError } from "../api/errors.ts";
 import { boolArg, stringArg, type Args, type HandlerCtx, type VerbSpec } from "../api/verbs.ts";
 import type { Db } from "../db/db.ts";
 import { listProjects } from "../lifecycle/projects.ts";
-import { AUTONOMY_MAX_MS, autonomyRef, awayRef, canonicalTerms, checkTerms, grantSpan, liveAutonomy, parseAutonomyRenewRef, projectsOf, renewableAutonomy, splitProjects, stampOf, startAutonomy, type AutonomyRow, type AutonomyTerms } from "../policy/autonomy.ts";
+import { AUTONOMY_MAX_MS, autonomyRef, awayRef, canonicalTerms, checkProjects, checkTerms, consentLine, giveConsent, grantSpan, liveAutonomy, parseAutonomyRenewRef, projectsOf, renewableAutonomy, revokeConsent, splitProjects, stampOf, startAutonomy, unattendedRef, type AutonomyRow, type AutonomyTerms, type UnattendedConsent } from "../policy/autonomy.ts";
 import { AUTONOMY_SUMMARY, chatAsk, chatForm } from "../policy/chat-questions.ts";
 import { claudeLeaderSession, GRANT_ARG, grantActor, prepareCaptainGrant, recordPending, takeGrant } from "../policy/grants.ts";
 import { mergeConfig } from "../config/merge.ts";
@@ -15,7 +15,7 @@ import { getDecision, isDeferred, type DecisionRow } from "../lifecycle/decision
 import { getRun, isTerminal } from "../lifecycle/runs.ts";
 import { createSteer } from "../lifecycle/steers.ts";
 import { settleAutonomyParked } from "./items.ts";
-import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, endAwayAsBack, getAway, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
+import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, endAwayAsBack, followConsent, getAway, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
 import { composeBriefing, composeReturnBrief, readOnlyBanner } from "./briefing.ts";
 import type { CommandMessage, CommandOutcome } from "./notify.ts";
 import { lensFor, projectRefScope, requireInScope } from "../leader/scope.ts";
@@ -219,6 +219,8 @@ const away: VerbSpec = {
       by = CHAT_AWAY_BY;
     }
     const { posture, extended } = startAway(ctx.db, { until, words, by, now });
+    // The user's standing consent brings unattended mode with any away, at once (the daemon's tick would within a second).
+    followConsent(ctx.db, ctx.config(), now, "cli");
     const ask = ctx.caller.role === "leader" ? autonomyAsk(ctx, posture, now) : null;
     // The ask comes first: a reply keeps only MAX_HINTS hints.
     const hints = [...(ask?.hints ?? []), "flowryn back ends it and prints the return brief"];
@@ -291,12 +293,25 @@ function autonomyTermsOf(ctx: Pick<HandlerCtx, "db" | "config" | "caller">, args
   const text = stringArg(args, "until");
   const until = text === undefined ? now + Math.min(awayConfig(config).default_hours * 60 * 60_000, AUTONOMY_MAX_MS) : parseUntil(text, now);
   if (until === null) throw new FlowrynError("bad_args", `--until ${text} is not a time`, "HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM");
-  const named = stringArg(args, "projects");
-  // Named projects go to checkTerms as they are, so a refused one is an error; the default takes only what a grant accepts.
-  const projects = named !== undefined ? namedProjects(ctx, named) : splitProjects(ctx.db, config, visibleProjects(ctx)).accepted;
-  const terms = canonicalTerms(projects, until);
+  const terms = canonicalTerms(grantProjectsOf(ctx, args), until);
   checkTerms(ctx.db, config, terms, now);
   return terms;
+}
+
+/**
+ * The projects `--projects` names, each in the caller's scope, or by default every project a grant
+ * would take that the caller sees. Named projects go to the checks as they are, so a refused one is an error.
+ */
+function grantProjectsOf(ctx: Pick<HandlerCtx, "db" | "config" | "caller">, args: Args): string[] {
+  const named = stringArg(args, "projects");
+  return named !== undefined ? namedProjects(ctx, named) : splitProjects(ctx.db, ctx.config(), visibleProjects(ctx)).accepted;
+}
+
+/** The consent's projects, sorted and unique, each checked (scope, registered, verify steps). */
+function consentProjectsOf(ctx: Pick<HandlerCtx, "db" | "config" | "caller">, args: Args): string[] {
+  const projects = canonicalTerms(grantProjectsOf(ctx, args), 0).projects;
+  checkProjects(ctx.db, ctx.config(), projects);
+  return projects;
 }
 
 /** Every project the caller sees. */
@@ -376,6 +391,7 @@ const autonomyBegin: VerbSpec = {
     until: { type: "string", help: "when it ends (at most 7 days)" },
     projects: { type: "string", help: "the projects it covers" },
     "body-file": { type: "string", help: "your words", fileFor: "body" },
+    standing: { type: "boolean", help: "the standing consent that every away brings unattended mode (flowryn unattended on), not a grant now" },
   },
   kind: "mutation",
   roles: ["human"],
@@ -383,15 +399,23 @@ const autonomyBegin: VerbSpec = {
   ephemeral: true,
   async prepare(ctx, args): Promise<BeginPrepared> {
     const now = ctx.now();
-    const terms = autonomyTermsOf(ctx, args, now);
     const words = stringArg(args, "body") ?? null;
+    if (boolArg(args, "standing")) {
+      if (stringArg(args, "until") !== undefined) throw new FlowrynError("bad_args", "the standing consent has no end: each away's own end bounds it; leave out --until");
+      const projects = consentProjectsOf(ctx, args);
+      const challenge = ctx.delivery.challenges.create({ task: "-", action: "autonomy", ref: unattendedRef(projects), head: "-", allowRed: null, channel: "cli-tty", autonomy: { projects, until: 0, words, standing: true } }, now);
+      return { challenge: { id: challenge.id, code: challenge.code }, terms: { projects, until: 0 } };
+    }
+    const terms = autonomyTermsOf(ctx, args, now);
     const challenge = ctx.delivery.challenges.create({ task: "-", action: "autonomy", ref: autonomyRef(terms), head: "-", allowRed: null, channel: "cli-tty", autonomy: { ...terms, words } }, now);
     return { challenge: { id: challenge.id, code: challenge.code }, terms };
   },
-  apply(ctx, _args, prepared) {
+  apply(ctx, args, prepared) {
     const { challenge, terms } = prepared as BeginPrepared;
     const now = ctx.now();
-    return { data: { challenge: challenge.id, code: challenge.code, projects: terms.projects.join(", "), until: stampOf(terms.until).replace("T", " "), in: clockLabel(terms.until, now), reserved: PARKING_CLASSES.join(", "), summary: AUTONOMY_SUMMARY } };
+    const shown = { challenge: challenge.id, code: challenge.code, projects: terms.projects.join(", "), reserved: PARKING_CLASSES.join(", "), summary: AUTONOMY_SUMMARY };
+    if (boolArg(args, "standing")) return { data: { ...shown, standing: "every away, until that away ends (at most 7 days)" } };
+    return { data: { ...shown, until: stampOf(terms.until).replace("T", " "), in: clockLabel(terms.until, now) } };
   },
 };
 
@@ -413,9 +437,14 @@ const autonomyConfirm: VerbSpec = {
     if (taken === "expired") throw new FlowrynError("challenge_failed", "the challenge expired; nothing was granted", "run flowryn away --autonomous again");
     if (taken === "wrong") throw new FlowrynError("challenge_failed", "the code does not match; nothing was granted", "run flowryn away --autonomous again");
     if (taken.action !== "autonomy" || !taken.autonomy) throw new FlowrynError("challenge_failed", "that challenge does not start unattended mode; nothing was granted", "run flowryn away --autonomous again");
+    const actor = (stringArg(args, "actor") ?? "").replace(/[^A-Za-z0-9._@-]/g, "").slice(0, 64) || "you";
+    if (taken.autonomy.standing) {
+      checkProjects(ctx.db, ctx.config(), taken.autonomy.projects);
+      const consent = giveConsent(ctx.db, { projects: taken.autonomy.projects, channel: "cli-tty", actor: `${actor} (your terminal)`, grant: null, words: taken.autonomy.words, since: now });
+      return { data: consentGiven(ctx, consent, now), hints: ["flowryn unattended off revokes it"] };
+    }
     const terms = { projects: taken.autonomy.projects, until: taken.autonomy.until };
     checkTerms(ctx.db, ctx.config(), terms, now);
-    const actor = (stringArg(args, "actor") ?? "").replace(/[^A-Za-z0-9._@-]/g, "").slice(0, 64) || "you";
     const row = startAutonomy(ctx.db, { terms, channel: "cli-tty", actor: `${actor} (your terminal)`, grantId: null, words: taken.autonomy.words, now });
     const posture = awayAlongside(ctx.db, row.expires_at, row.words, ctx.caller.role, now);
     return { data: autonomyStarted(row, posture, now), hints: ["flowryn back ends both and prints the return brief", "flowryn show autonomy"] };
@@ -423,6 +452,89 @@ const autonomyConfirm: VerbSpec = {
   async settle(ctx, result) {
     ctx.attention.bus.notifyAll();
     return result;
+  },
+};
+
+/** The reply of a consent just given: what stands, and the grant it started at once when an away is on. Call inside the transaction. */
+function consentGiven(ctx: HandlerCtx, consent: UnattendedConsent, now: number): Record<string, unknown> {
+  const started = followConsent(ctx.db, ctx.config(), now, "cli");
+  const live = started ?? liveAutonomy(ctx.db, now);
+  return {
+    unattended: consentLine(consent, lensFor(ctx.db, ctx.config(), ctx.caller.scope)),
+    projects: consent.projects.join(","),
+    now: started ? `${started.id} started for the away on now, until ${clockLabel(started.expires_at, now)}` : live ? `${live.id} is live until ${clockLabel(live.expires_at, now)}` : "starts with your next away",
+  };
+}
+
+/**
+ * `flowryn unattended on [--projects a,b]`: the standing consent that every away also starts unattended
+ * mode for these projects, until that away ends (docs/notes/2026-12-08-away-brings-unattended-et.md).
+ * Like `away --autonomous`, only a human channel makes it: in your terminal the CLI runs `autonomy.begin
+ * --standing` / `autonomy.confirm` (a /dev/tty code); the Claude leader needs your answer to the binding
+ * chat question for exactly these projects (`flowryn chat-question unattended:<projects>`). Nothing in
+ * config.toml makes or widens it.
+ */
+const unattendedOn: VerbSpec = {
+  name: "unattended on",
+  summary: "Give the standing consent that every away also starts unattended mode for these projects, until that away ends",
+  positionals: [],
+  flags: {
+    projects: { type: "string", help: "the projects it covers (default: every project with verify steps you see)", placeholder: "a,b" },
+    "body-file": { type: "string", help: "the user's words, from a file or - for stdin", fileFor: "body" },
+  },
+  kind: "mutation",
+  roles: ["leader", "human"],
+  // Your posture, for every scope; each named project is checked against the caller's scope.
+  scope: { kind: "none" },
+  async prepare(ctx, args): Promise<{ projects: string[]; grant: string }> {
+    const projects = consentProjectsOf(ctx, args);
+    const ref = unattendedRef(projects);
+    if (ctx.caller.role !== "leader") throw new FlowrynError("approval_required", "the standing consent comes only from your own terminal (a /dev/tty code) or your chat answer to the Claude leader", "in your terminal: flowryn unattended on");
+    if (!claudeLeaderSession(ctx)) throw new FlowrynError("approval_required", "only the Claude leader can relay the user's chat answer for the standing consent", "the user runs, in their own terminal: flowryn unattended on");
+    const grant = prepareCaptainGrant(ctx, args, { item: ref, choice: "consent" }, null);
+    if (!grant) throw new FlowrynError("approval_required", `the standing consent needs the user's own answer for ${ref}`, `ask the user: flowryn chat-question ${ref} (then flowryn grant use <grant>)`);
+    return { projects, grant };
+  },
+  apply(ctx, args, prepared) {
+    const now = ctx.now();
+    const p = prepared as { projects: string[]; grant: string } | undefined;
+    if (!p) throw new FlowrynError("approval_required", "the standing consent needs the user's own answer", "in your terminal: flowryn unattended on");
+    checkProjects(ctx.db, ctx.config(), p.projects);
+    const ref = unattendedRef(p.projects);
+    const used = takeGrant(ctx.db, p.grant, `unattended on ${ref}`, now);
+    if (used.item !== ref || used.action !== "unattended") throw new FlowrynError("approval_required", `grant ${used.id} is for ${used.item}, not ${ref}`, `ask the user: flowryn chat-question ${ref}`);
+    const words = [used.words?.trim() ?? "", (stringArg(args, "body") ?? "").trim()].filter((w) => w.length > 0).join(" / ") || null;
+    const consent = giveConsent(ctx.db, { projects: p.projects, channel: "claude-chat", actor: grantActor(used), grant: used.id, words, since: now });
+    return { data: consentGiven(ctx, consent, now), hints: ["flowryn unattended off revokes it"] };
+  },
+  async settle(ctx, result) {
+    ctx.attention.bus.notifyAll();
+    return result;
+  },
+};
+
+/**
+ * `flowryn unattended off`: revoke the standing consent; unattended mode it started ends now. It only takes
+ * rights away, so the leader may run it on the user's words, as it may run `flowryn back`. A grant the
+ * user made directly stays (`flowryn back` ends it).
+ */
+const unattendedOff: VerbSpec = {
+  name: "unattended off",
+  summary: "Revoke the standing consent that away brings unattended mode; unattended mode it started ends now",
+  positionals: [],
+  flags: {},
+  kind: "mutation",
+  roles: ["leader", "human"],
+  scope: { kind: "none" },
+  apply(ctx) {
+    const now = ctx.now();
+    const revoked = revokeConsent(ctx.db, ctx.caller.role, now);
+    if (!revoked) throw new FlowrynError("not_found", "no standing consent stands", "flowryn unattended on");
+    const live = liveAutonomy(ctx.db, now);
+    return {
+      data: { unattended: "off", revoked: revoked.consent.projects.join(","), ended: revoked.ended ? `${revoked.ended.id} (revoked)` : "-", ...(live ? { still_live: `${live.id}, your own grant, until ${clockLabel(live.expires_at, now)}` } : {}) },
+      hints: live ? ["flowryn back ends it"] : [],
+    };
   },
 };
 
@@ -483,4 +595,4 @@ const notifyTest: VerbSpec = {
   },
 };
 
-export const ATTENTION_VERBS: VerbSpec[] = [brief, dismiss, away, back, notifyTest, autonomyBegin, autonomyConfirm];
+export const ATTENTION_VERBS: VerbSpec[] = [brief, dismiss, away, back, notifyTest, autonomyBegin, autonomyConfirm, unattendedOn, unattendedOff];

@@ -62,7 +62,7 @@ import { deadlineDefaults } from "../attention/deadline-defaults.ts";
 import { autonomyPass } from "../attention/autonomy-pass.ts";
 import { expireAutonomy } from "../policy/autonomy.ts";
 import { awayConfig, leaderTiming, notificationsOff, notifyConfig, openerMode, recordingNotifierPath, reviewConfig } from "../config/leader.ts";
-import { autoAway, expireAway, scheduleAway } from "../attention/away.ts";
+import { autoAway, expireAway, followConsent, scheduleAway } from "../attention/away.ts";
 import type { AttentionServices } from "../attention/services.ts";
 import { lsofPath } from "../policy/locks.ts";
 import { NotifyPump, recordingNotify } from "../attention/notify.ts";
@@ -934,6 +934,21 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         autoAwayFailing = true;
       }
     };
+    // Away brings unattended mode, on every attention tick after the schedule and automatic away: while the
+    // user's standing consent stands and any away is on, its grant is live (followConsent). A failing check logs once until it recovers.
+    let consentFailing = false;
+    const followConsentIfDue = () => {
+      try {
+        const started = tx(database, () => followConsent(database, config, Date.now()));
+        consentFailing = false;
+        if (!started) return;
+        log(`unattended mode ${started.id} started for the away, on the user's standing consent`);
+        attention.bus.notifyAll();
+      } catch (error) {
+        if (!consentFailing) log(`unattended: standing consent check failed: ${(error as Error).message}`);
+        consentFailing = true;
+      }
+    };
     // Deadline defaults, on every attention tick after automatic away: an opted-in reserved question
     // that has waited [decisions] default_after_h while the user is away is answered as recommended.
     let deadlineFailing = false;
@@ -1090,6 +1105,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       }
       scheduleAwayIfDue();
       autoAwayIfDue();
+      followConsentIfDue();
       deadlineDefaultsIfDue();
       void inflight.track(validatorIfDue());
       void inflight.track(autonomyIfDue());

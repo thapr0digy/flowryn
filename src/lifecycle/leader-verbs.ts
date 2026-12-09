@@ -1,5 +1,5 @@
 import { autonomyLines } from "../attention/autonomy-report.ts";
-import { autonomyForDecision, getAutonomy, latestAutonomy, projectsShown } from "../policy/autonomy.ts";
+import { autonomyForDecision, consentLine, getAutonomy, getConsent, latestAutonomy, projectsShown } from "../policy/autonomy.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { ageLabel as age } from "../util/age.ts";
 import { askLines, askView } from "../ask/view.ts";
@@ -544,6 +544,8 @@ const fleet: VerbSpec = {
     const away = getAway(ctx.db, ctx.now);
     if (away) data.away = awayLine(away, ctx.now);
     Object.assign(data, scheduleStatus(awayConfig(ctx.config).work_hours, ctx.now));
+    const consent = getConsent(ctx.db);
+    if (consent) data.unattended = consentLine(consent, lens);
     const wake = wakeLineFor(ctx.db, ctx.caller.session ?? null, ctx.now);
     if (wake) data.wake = wake;
     const queued = queuedWork(ctx.db).filter((q) => lens.task(q.id));
@@ -877,7 +879,7 @@ function autonomyView(ctx: ReadCtx, target: string): HandlerResult | null {
   const lens = lensFor(ctx.db, ctx.config, ctx.caller.scope);
   const lines = autonomyLines(ctx.db, { since: row.started_at - 1, until: row.ended_at ?? ctx.now, now: ctx.now, lens });
   return {
-    data: { autonomy: row.id, state: row.ended_at !== null ? `ended (${row.end_reason ?? "?"})` : row.expires_at <= ctx.now ? "expired" : "live", projects: projectsShown(row, lens), until: new Date(row.expires_at).toISOString(), channel: row.channel, words: row.words && !lens.restricted ? sanitizeLine(row.words, 500) : "-", report: lines },
+    data: { autonomy: row.id, state: row.ended_at !== null ? `ended (${row.end_reason ?? "?"})` : row.expires_at <= ctx.now ? "expired" : "live", projects: projectsShown(row, lens), until: new Date(row.expires_at).toISOString(), channel: row.channel, ...(row.from_consent ? { from: "standing consent" } : {}), words: row.words && !lens.restricted ? sanitizeLine(row.words, 500) : "-", report: lines },
     hints: row.ended_at === null ? ["flowryn back ends it"] : ["flowryn away --autonomous grants it again"],
   };
 }

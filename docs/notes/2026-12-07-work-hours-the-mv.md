@@ -36,10 +36,10 @@ These use the existing kinds, attributed to the schedule:
 
 ## Trust
 
-- The schedule never starts unattended mode. At a work start it can only end things.
+- The schedule never starts unattended mode itself. At a work start it can only end things. Only your standing consent (`flowryn unattended on`, from your terminal or your chat answer; docs/notes/2026-12-08-away-brings-unattended-et.md) makes its away, like any other away, bring unattended mode for the projects you named, until that away ends. A config edit cannot give or widen that consent.
 - A scheduled away is not an away you started: `schedule` is outside `USER_AWAY_BYS`. It delivers items and brings the brief, but decides nothing for you: no deadline defaults, no away merges, no leader-judged design gates. A leader can edit config.toml (the config-reload rule reloads the file, it does not refuse the edit), so counting the schedule as yours would let a leader grant itself those rights. To have them, run `flowryn away` yourself or answer the leader's chat question.
 - `away` and `back` keep their roles. There is no new verb, token or terminal bypass.
 
 ## Not built
 
-Holidays, several windows a day, per-project schedules, renewing unattended mode, and keeping a long manual away past the next work start.
+Holidays, several windows a day, per-project schedules, and keeping a long manual away past the next work start.

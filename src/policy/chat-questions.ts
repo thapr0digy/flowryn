@@ -5,7 +5,7 @@ import { captainAnswerable, getDecision, optionCostsOf, recommendedChoices } fro
 import { deliveredOf, prEvidence } from "../lifecycle/delivery.ts";
 import { pendingPlanLine } from "../lifecycle/plans.ts";
 import { requireActiveProject } from "../lifecycle/projects.ts";
-import { AUTONOMY_MAX_MS, grantSpan, parseAutonomyRef, parseAutonomyRenewRef, parseAwayRef, renewableAutonomy, spanLabel, stampOf, type AutonomyTerms } from "./autonomy.ts";
+import { AUTONOMY_MAX_MS, grantSpan, parseAutonomyRef, parseAutonomyRenewRef, parseAwayRef, parseUnattendedRef, renewableAutonomy, spanLabel, stampOf, type AutonomyTerms } from "./autonomy.ts";
 import { findRun, getRunWithPolicy, taskTitle } from "../lifecycle/runs.ts";
 import type { GateRow } from "../lifecycle/stages.ts";
 import { getDivergence, isBacklogDivergence } from "../reconcile/divergence.ts";
@@ -23,7 +23,7 @@ import { sanitizeLine } from "../util/sanitize.ts";
  */
 
 /** What an answer to a binding question can authorise. */
-export type GrantAction = "decide" | "gate" | "divergence" | "merge" | "allow-red" | "discard" | "autonomy" | "autonomy-renew" | "away";
+export type GrantAction = "decide" | "gate" | "divergence" | "merge" | "allow-red" | "discard" | "autonomy" | "autonomy-renew" | "away" | "unattended";
 
 export interface ChatOption {
   label: string;
@@ -39,7 +39,7 @@ export interface ChatQuestion {
 }
 
 export interface ChatForm {
-  /** The item: q42, k3, g81, d13, merge:<task>, allow-red:<task>, discard:<task>, autonomy:<projects>@<until>, autonomy-renew:<projects>@<until> or away:<until>. */
+  /** The item: q42, k3, g81, d13, merge:<task>, allow-red:<task>, discard:<task>, autonomy:<projects>@<until>, autonomy-renew:<projects>@<until>, unattended:<projects> or away:<until>. */
   ref: string;
   action: GrantAction;
   task: string | null;
@@ -57,14 +57,14 @@ const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 4;
 const SEPARATOR = " · ";
 const RECOMMENDED = " (Recommended)";
-const BINDING_PREFIX = /^(q\d+|k\d+|g\d+|d\d+|(?:merge|allow-red|discard) [A-Za-z0-9][\w.-]*|autonomy(?:-renew)? [a-z0-9,-]+@\S+|away \d{4}-\d{2}-\d{2}T\d{2}:\d{2}) · /;
+const BINDING_PREFIX = /^(q\d+|k\d+|g\d+|d\d+|(?:merge|allow-red|discard) [A-Za-z0-9][\w.-]*|autonomy(?:-renew)? [a-z0-9,-]+@\S+|unattended [a-z0-9,-]+|away \d{4}-\d{2}-\d{2}T\d{2}:\d{2}) · /;
 
 /** The item a question binds to, from its prefix (`q42 · `, `merge T17 · `), or null for an ordinary question. */
 export function bindingRef(question: string): string | null {
   const match = BINDING_PREFIX.exec(question);
   if (!match) return null;
   const head = match[1]!;
-  const terms = /^(autonomy(?:-renew)?) (.+)$/.exec(head);
+  const terms = /^(autonomy(?:-renew)?|unattended) (.+)$/.exec(head);
   if (terms) return `${terms[1]}:${terms[2]}`;
   if (head.startsWith("away ")) return `away:${head.slice("away ".length)}`;
   const task = /^(merge|allow-red|discard) (.+)$/.exec(head);
@@ -89,7 +89,11 @@ export function parseRef(typed: string): string {
     if (parseAwayRef(trimmed) === null) throw new FlowrynError("bad_args", `${sanitizeLine(trimmed, 80)} is not away:<YYYY-MM-DDTHH:MM>`, "the end time, cut to the minute, as flowryn away --until takes it");
     return trimmed;
   }
-  throw new FlowrynError("bad_args", `a chat question names q<N>, k<N>, g<N>, d<N>, merge:<task>, allow-red:<task>, discard:<task>, autonomy:<projects>@<until>, autonomy-renew:<projects>@<until> or away:<until>, not "${sanitizeLine(trimmed, 60)}"`);
+  if (trimmed.startsWith("unattended:")) {
+    if (parseUnattendedRef(trimmed) === null) throw new FlowrynError("bad_args", `${sanitizeLine(trimmed, 80)} is not unattended:<projects> (sorted, comma separated)`, "flowryn unattended on --projects <ids> prints the item to ask");
+    return trimmed;
+  }
+  throw new FlowrynError("bad_args", `a chat question names q<N>, k<N>, g<N>, d<N>, merge:<task>, allow-red:<task>, discard:<task>, autonomy:<projects>@<until>, autonomy-renew:<projects>@<until>, unattended:<projects> or away:<until>, not "${sanitizeLine(trimmed, 60)}"`);
 }
 
 function option(label: string, description: string): ChatOption {
@@ -349,6 +353,35 @@ function renewForm(db: Db, ref: string): ChatForm {
 }
 
 /**
+ * The user's standing consent (docs/notes/2026-12-08-away-brings-unattended-et.md): every away, the
+ * leader's and the work-hours schedule's included, also starts unattended mode for these projects
+ * until that away ends. The text says so, since a leader can start an away or edit work hours.
+ */
+function unattendedForm(db: Db, ref: string): ChatForm {
+  const projects = parseUnattendedRef(ref);
+  if (!projects) throw new FlowrynError("bad_args", `${sanitizeLine(ref, 80)} is not unattended:<projects>`);
+  for (const id of projects) requireActiveProject(db, id);
+  const label = projectsLabel({ projects, until: 0 });
+  return {
+    ref,
+    action: "unattended",
+    task: null,
+    question: {
+      question: `unattended ${ref.slice("unattended:".length)}${SEPARATOR}From now on, should every away (yours, after your inactivity, outside work hours, or one the leader starts) also start unattended mode for ${label}, until that away ends (at most ${spanLabel(AUTONOMY_MAX_MS)})? ${AUTONOMY_SUMMARY} The consent stands until you revoke it: flowryn unattended off, or tell the leader.`,
+      header: "unattended",
+      options: [option("Every away", `Give the standing consent for ${projects.join(", ")}`), option("No", "Give nothing; unattended mode starts only when you grant it")],
+      multiSelect: false,
+    },
+    choices: [
+      { label: "Every away", choice: "consent" },
+      { label: "No", choice: null },
+    ],
+    binds: null,
+    freeText: null,
+  };
+}
+
+/**
  * What a chat-confirmed away does, as the chat question tells the user before they answer. Built
  * from `[merge] sensitive_when_away` (docs/notes/2026-11-08-merge-sensitive-prs-rr.md), so the
  * text never understates what an away merges. Fixed templates; no model.
@@ -390,6 +423,7 @@ export function chatForm(db: Db, ref: string, merge: MergeConfig, now: number = 
   if (ref.startsWith("autonomy:")) return autonomyForm(db, ref);
   if (ref.startsWith("autonomy-renew:")) return renewForm(db, ref);
   if (ref.startsWith("away:")) return awayForm(ref, now, merge);
+  if (ref.startsWith("unattended:")) return unattendedForm(db, ref);
   if (ref.startsWith("merge:")) return mergeForm(db, ref.slice("merge:".length));
   if (ref.startsWith("allow-red:")) return allowRedForm(db, ref.slice("allow-red:".length));
   if (ref.startsWith("discard:")) return discardForm(db, ref.slice("discard:".length));

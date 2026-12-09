@@ -3,9 +3,11 @@ import type { HandlerCtx, ReadCtx } from "../../src/api/verbs.ts";
 import { FlowrynError } from "../../src/api/errors.ts";
 import { ATTENTION_VERBS } from "../../src/attention/verbs.ts";
 import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
-import { AUTO_AWAY_BY, autoAway, AWAY_MAX_MS, AWAY_WAKE_KINDS, awayLine, awaySuggestion, awayWakeSql, endAutoAway, endAway, endAwayAsBack, expireAway, getAway, lastAway, parseUntil, SCHEDULE_AWAY_BY, scheduleAway, scheduleStatus, startAway, storedAway, takePendingBrief, userStartedAway } from "../../src/attention/away.ts";
+import { AUTO_AWAY_BY, autoAway, AWAY_MAX_MS, AWAY_WAKE_KINDS, awayLine, awaySuggestion, awayWakeSql, endAutoAway, endAway, endAwayAsBack, expireAway, followConsent, getAway, lastAway, parseUntil, SCHEDULE_AWAY_BY, scheduleAway, scheduleStatus, startAway, storedAway, takePendingBrief, userStartedAway } from "../../src/attention/away.ts";
 import { parseWorkHours, workWindow, type WorkHours } from "../../src/attention/work-hours.ts";
-import { canonicalTerms, liveAutonomy, startAutonomy } from "../../src/policy/autonomy.ts";
+import { canonicalTerms, getConsent, giveConsent, liveAutonomy, parseUnattendedRef, revokeConsent, startAutonomy, unattendedRef } from "../../src/policy/autonomy.ts";
+import { bindingRef, chatForm, mapAnswer, parseRef } from "../../src/policy/chat-questions.ts";
+import { MERGE_DEFAULTS } from "../../src/config/merge.ts";
 import { composeBriefing, composeReturnBrief } from "../../src/attention/briefing.ts";
 import { openItem, type ItemKind } from "../../src/attention/items.ts";
 import { followUpBatch, p0Candidate } from "../../src/attention/router.ts";
@@ -575,7 +577,7 @@ describe("work hours ([away] work_hours, work_days)", () => {
     expect(fleetAt(local(7,18))).toMatchObject({ work_hours: "09:00-17:00 mon-fri", next: "back at Dec 8 09:00", away: expect.stringContaining("Away (outside work hours)") });
     expect(fleetAt(local(7,10), parseConfig("", h.home)).work_hours).toBeUndefined();
     const back = ATTENTION_VERBS.find((v) => v.name === "back")!;
-    const refusal = (() => {
+    const backRefusal = (() => {
       try {
         tx(db, () => back.apply!({ db, now: () => local(9,10), config: () => config, caller: { role: "human" } } as unknown as HandlerCtx, {}, undefined));
       } catch (error) {
@@ -583,8 +585,8 @@ describe("work hours ([away] work_hours, work_days)", () => {
       }
       return null;
     })();
-    expect(refusal?.code).toBe("not_away");
-    expect(refusal?.help).toContain("work hours 09:00-17:00 mon-fri, away at 17:00");
+    expect(backRefusal?.code).toBe("not_away");
+    expect(backRefusal?.help).toContain("work hours 09:00-17:00 mon-fri, away at 17:00");
   });
 
   test("config: both or neither; a bad value is refused, never a silent off", () => {
@@ -596,5 +598,187 @@ describe("work hours ([away] work_hours, work_days)", () => {
     expect(() => cfg('work_days = "mon-fri"')).toThrow("go together");
     for (const bad of ['"9-5"', '"17:00-09:00"', '"09:00-09:00"', '"24:00-25:00"', '"09:60-17:00"', "9"]) expect(() => cfg(`work_hours = ${bad}\nwork_days = "mon-fri"`)).toThrow("work_hours");
     for (const bad of ['"fri-mon"', '"monday"', '""', '"mon-wed-fri"', '"mon,"', '["mon"]']) expect(() => cfg(`work_hours = "09:00-17:00"\nwork_days = ${bad}`)).toThrow("work_days");
+  });
+});
+
+function verb(name: string) {
+  return ATTENTION_VERBS.find((v) => v.name === name)!;
+}
+
+/** The FlowrynError code a call throws (or rejects with), else "ok". */
+async function refusal(fn: () => unknown): Promise<string> {
+  try {
+    await fn();
+  } catch (error) {
+    if (error instanceof FlowrynError) return error.code;
+    throw error;
+  }
+  return "ok";
+}
+
+function consent(projects = ["web"], at = local(7, 10)) {
+  return tx(db, () => giveConsent(db, { projects, channel: "cli-tty", actor: "me (your terminal)", grant: null, words: "ship it\u0007", since: at }));
+}
+
+function rows() {
+  return db.query("SELECT id, projects, expires_at, ended_at, end_reason, from_consent FROM autonomy_grants ORDER BY rowid").all() as { id: string; projects: string; expires_at: number; ended_at: number | null; end_reason: string | null; from_consent: number }[];
+}
+
+describe("away brings unattended mode on the user's standing consent", () => {
+  const WORK: WorkHours = parseWorkHours("09:00-17:00", "mon-fri")!;
+  const CONFIG = '[projects.web]\nverify = ["true"]\n\n[projects.api]\nverify = ["true"]\n';
+  let config: ReturnType<typeof parseConfig>;
+  beforeEach(() => {
+    config = parseConfig(CONFIG, h.home);
+    for (const p of ["api", "bare"]) db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES (?1, 'x', '/p', 'main', 'no-mistakes')").run(p);
+  });
+  const pass = (now: number) =>
+    tx(db, () => {
+      scheduleAway(db, { work: WORK, now });
+      return followConsent(db, config, now);
+    });
+  const ctxAt = (now: number, role: "human" | "leader" = "human") => ({ db, now: () => now, config: () => config, caller: { role, runId: null, taskId: null } }) as unknown as HandlerCtx;
+
+  test("consent given: the schedule's away starts unattended mode for exactly the named projects, until that away ends", () => {
+    consent(["web"]);
+    expect(pass(local(7, 16, 59))).toBeNull();
+    const started = pass(local(7, 17));
+    expect(started).toMatchObject({ projects: '["web"]', expires_at: local(8, 9), channel: "cli-tty", actor: "me (your terminal)", words: "ship it", from_consent: 1 });
+    expect(liveAutonomy(db, local(7, 18))?.id).toBe(started!.id);
+    // The tick again changes nothing: one row per away.
+    expect(pass(local(7, 18))).toBeNull();
+    expect(rows()).toHaveLength(1);
+    expect(eventsOf("autonomy.started").map((e) => [e.source, JSON.parse(e.payload).consent])).toEqual([["daemon", true]]);
+  });
+
+  test("a work start ends both; the consent stands, and the next off hours start a new grant", () => {
+    consent();
+    pass(local(7, 17));
+    expect(pass(local(8, 9))).toBeNull();
+    expect(getAway(db, local(8, 10))).toBeNull();
+    // Its end is the away's, the work start: it ends there (as expired, its own end reached).
+    expect(rows()).toMatchObject([{ ended_at: local(8, 9), end_reason: "expired" }]);
+    expect(liveAutonomy(db, local(8, 9))).toBeNull();
+    expect(getConsent(db)?.projects).toEqual(["web"]);
+    expect(pass(local(8, 17))?.expires_at).toBe(local(9, 9));
+    expect(rows()).toHaveLength(2);
+  });
+
+  test("every other away end ends it too: back, the user's return after an automatic away, an expiry", () => {
+    consent();
+    tx(db, () => startAway(db, { until: local(7, 23), words: null, by: AUTO_AWAY_BY, now: local(7, 12) }));
+    expect(tx(db, () => followConsent(db, config, local(7, 12)))?.from_consent).toBe(1);
+    tx(db, () => endAutoAway(db, local(7, 13)));
+    expect(rows().at(-1)).toMatchObject({ end_reason: "returned", ended_at: local(7, 13) });
+    away(local(7, 14), local(7, 15));
+    tx(db, () => followConsent(db, config, local(7, 14)));
+    tx(db, () => endAwayAsBack(db, "back", local(7, 14, 30)));
+    expect(rows().at(-1)).toMatchObject({ end_reason: "back" });
+    away(local(7, 16), local(7, 16, 30));
+    tx(db, () => followConsent(db, config, local(7, 16)));
+    tx(db, () => expireAway(db, local(7, 17)));
+    expect(rows().at(-1)).toMatchObject({ end_reason: "expired", ended_at: local(7, 16, 30) });
+    expect(liveAutonomy(db, local(7, 17))).toBeNull();
+  });
+
+  test("no consent, no unattended mode: the schedule's, an automatic and a leader's away start none", () => {
+    pass(local(7, 17));
+    tx(db, () => followConsent(db, config, local(7, 18)));
+    tx(db, () => endAwayAsBack(db, "back", local(7, 19)));
+    tx(db, () => startAway(db, { until: local(7, 23), words: null, by: "leader", now: local(7, 20) }));
+    expect(tx(db, () => followConsent(db, config, local(7, 20)))).toBeNull();
+    expect(rows()).toHaveLength(0);
+  });
+
+  test("revoke ends what the consent started, and only that; nothing starts again", () => {
+    consent();
+    pass(local(7, 17));
+    const revoked = tx(db, () => revokeConsent(db, "human", local(7, 18)));
+    expect(revoked?.ended).toMatchObject({ end_reason: "revoked", ended_at: local(7, 18) });
+    expect(getConsent(db)).toBeNull();
+    expect(pass(local(7, 19))).toBeNull();
+    expect(liveAutonomy(db, local(7, 19))).toBeNull();
+    expect(tx(db, () => revokeConsent(db, "human", local(7, 19)))).toBeNull();
+    // A grant the user made directly is not the consent's to end.
+    consent();
+    tx(db, () => startAutonomy(db, { terms: canonicalTerms(["api"], local(7, 23)), channel: "cli-tty", actor: "me", grantId: null, words: null, now: local(7, 20) }));
+    expect(tx(db, () => revokeConsent(db, "human", local(7, 21)))?.ended).toBeNull();
+    expect(liveAutonomy(db, local(7, 21))?.projects).toBe('["api"]');
+  });
+
+  test("a grant the user made directly wins while it lasts; then the consent takes over for the rest of the away", () => {
+    consent(["web"]);
+    away(local(7, 18), local(8, 8));
+    tx(db, () => startAutonomy(db, { terms: canonicalTerms(["api"], local(7, 20)), channel: "claude-chat", actor: "me", grantId: "c1", words: null, now: local(7, 18) }));
+    expect(tx(db, () => followConsent(db, config, local(7, 19)))).toBeNull();
+    expect(liveAutonomy(db, local(7, 19))?.projects).toBe('["api"]');
+    const taken = tx(db, () => followConsent(db, config, local(7, 20)));
+    expect(taken).toMatchObject({ projects: '["web"]', expires_at: local(8, 8), from_consent: 1 });
+    expect(rows()[0]).toMatchObject({ end_reason: "expired" });
+  });
+
+  test("when the away's end moves, the consent's grant moves with it", () => {
+    consent();
+    away(local(7, 18), local(7, 22));
+    const first = tx(db, () => followConsent(db, config, local(7, 18)))!;
+    away(local(7, 19), local(8, 6));
+    const moved = tx(db, () => followConsent(db, config, local(7, 19)))!;
+    expect(moved.expires_at).toBe(local(8, 6));
+    expect(rows()[0]).toMatchObject({ id: first.id, end_reason: "superseded" });
+  });
+
+  test("a project that lost its verify steps is left out; with none left the consent's grant ends mid-away", () => {
+    consent(["api", "web"]);
+    config = parseConfig('[projects.web]\nverify = ["true"]\n', h.home);
+    away(local(7, 18), local(7, 22));
+    const live = tx(db, () => followConsent(db, config, local(7, 18)))!;
+    expect(live.projects).toBe('["web"]');
+    config = parseConfig("", h.home);
+    expect(tx(db, () => followConsent(db, config, local(7, 19)))).toBeNull();
+    expect(liveAutonomy(db, local(7, 19))).toBeNull();
+    expect(rows().find((r) => r.id === live.id)).toMatchObject({ end_reason: "superseded", ended_at: local(7, 19) });
+    expect(tx(db, () => followConsent(db, config, local(7, 20)))).toBeNull();
+  });
+
+  test("the chat item names the projects, reads back, and is only ever the consent's", () => {
+    expect(unattendedRef(["web", "api", "web"])).toBe("unattended:api,web");
+    expect(parseUnattendedRef("unattended:api,web")).toEqual(["api", "web"]);
+    for (const bad of ["unattended:web,api", "unattended:", "unattended:Web", "unattended:web@2026-12-08T09:00"]) expect(parseUnattendedRef(bad)).toBeNull();
+    const form = chatForm(db, "unattended:api,web", MERGE_DEFAULTS, local(7, 10));
+    expect(form).toMatchObject({ action: "unattended", task: null, choices: [{ label: "Every away", choice: "consent" }, { label: "No", choice: null }] });
+    expect(form.question.question).toStartWith("unattended api,web · ");
+    expect(form.question.question).toContain("one the leader starts");
+    expect(bindingRef(form.question.question)).toBe("unattended:api,web");
+    expect(parseRef("unattended:api,web")).toBe("unattended:api,web");
+    expect(mapAnswer(form, "Every away", null)).toEqual({ kind: "grant", choice: "consent", words: null });
+    expect(mapAnswer(form, "sure, every time", null).kind).toBe("none");
+  });
+
+  test("refused: a leader without the user's chat answer, a direct daemon call, and a config key", async () => {
+    expect(await refusal(() => verb("unattended on").prepare!(ctxAt(local(7, 10), "leader"), { projects: "web" }))).toBe("approval_required");
+    expect(await refusal(() => verb("unattended on").prepare!(ctxAt(local(7, 10), "human"), { projects: "web" }))).toBe("approval_required");
+    expect(await refusal(() => tx(db, () => verb("unattended on").apply!(ctxAt(local(7, 10), "leader"), { projects: "web" }, undefined)))).toBe("approval_required");
+    expect(await refusal(() => verb("unattended on").prepare!(ctxAt(local(7, 10), "leader"), { projects: "bare" }))).toBe("bad_args");
+    // No config key gives it: the daemon refuses to start on an unknown [away] key, and a reload keeps the last good config.
+    expect(() => awayConfig(parseConfig("[away]\nunattended = true\n", h.home))).toThrow("not a known setting");
+    expect(getConsent(db)).toBeNull();
+  });
+
+  test("off revokes from the leader or the user; with none standing it says so; fleet shows the consent while it stands", async () => {
+    const fleet = LEADER_RUN_VERBS.find((v) => v.name === "fleet")!;
+    const fleetAt = (now: number) => fleet.read!({ db, config, now, caller: { role: "human", runId: null, taskId: null } } as ReadCtx, {}).data;
+    expect(await refusal(() => tx(db, () => verb("unattended off").apply!(ctxAt(local(7, 10), "leader"), {}, undefined)))).toBe("not_found");
+    expect(fleetAt(local(7, 10)).unattended).toBeUndefined();
+    consent(["api", "web"]);
+    expect(String(fleetAt(local(7, 10)).unattended)).toContain("every away also starts unattended mode for api, web (standing consent since 2026-12-07 10:00, from your terminal");
+    expect(composeBriefing(db, { session: null, now: local(7, 11), morningHour: 99, ageMs: DAY, markMorning: false, config }).text).toContain("Unattended: every away also starts unattended mode for api, web");
+    away(local(7, 12), local(7, 20));
+    tx(db, () => followConsent(db, config, local(7, 12)));
+    const off = tx(db, () => verb("unattended off").apply!(ctxAt(local(7, 13), "leader"), {}, undefined));
+    expect(off.data).toMatchObject({ unattended: "off", revoked: "api,web", ended: expect.stringMatching(/^u\d+ \(revoked\)$/) });
+    expect(fleetAt(local(7, 14)).unattended).toBeUndefined();
+    expect(eventsOf("unattended.consent_revoked").map((e) => JSON.parse(e.payload).by)).toEqual(["leader"]);
+    // The event never carries the user's words.
+    expect(eventsOf("unattended.consent_given").map((e) => e.payload).join()).not.toContain("ship it");
   });
 });

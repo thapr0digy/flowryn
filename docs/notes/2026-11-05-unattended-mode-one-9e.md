@@ -7,7 +7,7 @@ The user (2026-11-05) could not leave Flowryn to run overnight because every rev
 
 ## Granting it
 
-`flowryn away --autonomous [--until <time>] [--projects a,b] [--body-file -]` grants unattended mode and starts (or extends) away mode alongside it. There are exactly two ways to grant it:
+`flowryn away --autonomous [--until <time>] [--projects a,b] [--body-file -]` grants unattended mode and starts (or extends) away mode alongside it. There are exactly two ways to grant it (a standing consent given the same two ways makes every away bring it: docs/notes/2026-12-08-away-brings-unattended-et.md):
 
 - **Your terminal.** The CLI runs `autonomy.begin`, shows the terms (the projects, the end time, what parks) and reads a four-letter code back from `/dev/tty`, then runs `autonomy.confirm`. It works like `flowryn approve` (`src/cli/commands/away.ts`). Both verbs are for the human role only.
 - **Your chat answer to the Claude leader.** Without a grant, the leader's `away --autonomous` is refused with `approval_required`, and the refusal names the item: `flowryn chat-question autonomy:<projects>@<YYYY-MM-DDTHH:MM>`. That prints one binding AskUserQuestion question. The question states the terms and what parks. Your "Start autonomy" answer becomes a grant (grant action `autonomy`), minted only by the leader's own hooks and checked against Claude's transcript as every grant is. The leader then runs `flowryn grant use <grant>`. The item carries the terms, so a grant for other projects or another end time is a different item and starts nothing.
@@ -45,7 +45,7 @@ The user renewed twice on 2026-11-22; the friction was the re-ask, not the check
   A scoped leader that does not see every project of the grant gets no line.
 - The away-merge validator's approval (docs/notes/2026-11-08-merge-sensitive-prs-rr.md) keeps its own 16 h cap; the longer grant changes nothing there.
 
-Automatic away never starts or extends it, and your own message ends only an automatic away, not this grant. When the grant ends, every approval it minted that has not been used ends with it.
+Automatic away never starts or extends it, and your own message ends only an automatic away, not this grant. A grant your standing consent started is the exception: it follows its away and ends with it (docs/notes/2026-12-08-away-brings-unattended-et.md). When the grant ends, every approval it minted that has not been used ends with it.
 
 ## While it is live (`src/attention/autonomy-pass.ts`)
 
