@@ -601,6 +601,17 @@ describe("work hours ([away] work_hours, work_days)", () => {
   });
 });
 
+/** The FlowrynError code a call throws (or rejects with), else "ok". */
+async function refusal(fn: () => unknown): Promise<string> {
+  try {
+    await fn();
+  } catch (error) {
+    if (error instanceof FlowrynError) return error.code;
+    throw error;
+  }
+  return "ok";
+}
+
 describe("away brings unattended mode on the user's standing consent", () => {
   const WORK: WorkHours = parseWorkHours("09:00-17:00", "mon-fri")!;
   const CONFIG = '[projects.web]\nverify = ["true"]\n\n[projects.api]\nverify = ["true"]\n';
@@ -618,15 +629,6 @@ describe("away brings unattended mode on the user's standing consent", () => {
   const rows = () => db.query("SELECT id, projects, expires_at, ended_at, end_reason, from_consent FROM autonomy_grants ORDER BY rowid").all() as { id: string; projects: string; expires_at: number; ended_at: number | null; end_reason: string | null; from_consent: number }[];
   const verb = (name: string) => ATTENTION_VERBS.find((v) => v.name === name)!;
   const ctxAt = (now: number, role: "human" | "leader" = "human") => ({ db, now: () => now, config: () => config, caller: { role, runId: null, taskId: null } }) as unknown as HandlerCtx;
-  const refusal = async (fn: () => unknown): Promise<string> => {
-    try {
-      await fn();
-    } catch (error) {
-      if (error instanceof FlowrynError) return error.code;
-      throw error;
-    }
-    return "ok";
-  };
 
   test("consent given: the schedule's away starts unattended mode for exactly the named projects, until that away ends", () => {
     consent(["web"]);
