@@ -49,7 +49,8 @@ function group(heading: string, lines: string[]): string[] {
  */
 export function renewLine(db: Db, now: number, lens: Pick<ScopeLens, "project">, shownFor: number): string | null {
   const row = latestAutonomy(db);
-  if (!row || (row.ended_at !== null && row.end_reason !== "expired")) return null;
+  // A standing consent's grant comes back with the next away: nothing to renew.
+  if (!row || row.from_consent || (row.ended_at !== null && row.end_reason !== "expired")) return null;
   if (!projectsOf(row).every((p) => lens.project(p))) return null;
   const span = grantSpan(row);
   const ends = stampOf(row.expires_at).replace("T", " ");

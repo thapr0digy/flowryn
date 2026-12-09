@@ -21,7 +21,7 @@ import { COST_CLI_VERBS } from "./commands/cost.ts";
  * contain a dot are internal (the handshake, stop) and never parsed from argv.
  */
 export const CLI_VERBS: readonly VerbSpec[] = [
-  // away runs locally first: its --autonomous asks for your /dev/tty code (src/cli/commands/away.ts).
+  // away and unattended on run locally first: in your terminal they ask for your /dev/tty code (src/cli/commands/away.ts).
   ...SERVER_VERBS.filter((v) => !v.name.includes(".") && !AWAY_CLI_VERBS.some((l) => l.name === v.name)),
   ...AWAY_CLI_VERBS,
   ...DAEMON_VERBS,

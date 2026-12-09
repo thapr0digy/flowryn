@@ -32,8 +32,11 @@ export const AUTONOMOUS_CHANNEL = "autonomous";
 export const AUTONOMY_WORDS_MAX = 500;
 
 export type AutonomyChannel = "cli-tty" | "claude-chat";
-/** schedule: the start of `[away] work_hours` ended it, as `flowryn back` would (scheduleAway). */
-export type AutonomyEndReason = "back" | "expired" | "superseded" | "schedule";
+/**
+ * schedule: the start of `[away] work_hours` ended it, as `flowryn back` would (scheduleAway); returned: the
+ * user's own message ended the automatic away a consent's grant rode with; revoked: `flowryn unattended off`.
+ */
+export type AutonomyEndReason = "back" | "expired" | "superseded" | "schedule" | "returned" | "revoked";
 
 export interface AutonomyRow {
   id: string;
@@ -48,6 +51,8 @@ export interface AutonomyRow {
   expires_at: number;
   ended_at: number | null;
   end_reason: AutonomyEndReason | null;
+  /** 1: the user's standing consent started it for an away (followConsent); it ends with that away. */
+  from_consent: number;
 }
 
 /** What a grant binds: the projects (sorted, unique) and the end time (to the minute). */
@@ -167,6 +172,7 @@ export function grantSpan(row: Pick<AutonomyRow, "started_at" | "expires_at">): 
 export function renewableAutonomy(db: Db, terms: AutonomyTerms): AutonomyRow {
   const row = latestAutonomy(db);
   if (!row || row.terms_hash !== termsHash(terms)) throw new FlowrynError("not_found", `${termsRef("autonomy-renew", terms)} names no grant, or a newer grant was made since`, "flowryn show autonomy");
+  if (row.from_consent) throw new FlowrynError("not_ready", `${row.id} came from the standing consent; the next away starts it again`, "flowryn fleet shows the consent");
   if (row.ended_at !== null && row.end_reason !== "expired") throw new FlowrynError("not_ready", `${row.id} was ended (${row.end_reason ?? "?"}); only an expiring or expired grant is renewed`, "flowryn away --autonomous");
   return row;
 }
@@ -181,10 +187,15 @@ export function termsHash(terms: AutonomyTerms): string {
  * only through the verify-backed auto-merge or landing queue). Throws bad_args.
  */
 export function checkTerms(db: Db, config: FlowrynConfig, terms: AutonomyTerms, now: number): void {
-  if (terms.projects.length === 0) throw new FlowrynError("bad_args", "autonomy needs at least one project with verify steps", "--projects <id>[,<id>]");
   if (terms.until <= now) throw new FlowrynError("bad_args", `autonomy until ${stampOf(terms.until)} is not ahead`);
   if (terms.until - now > AUTONOMY_MAX_MS) throw new FlowrynError("bad_args", `autonomy until ${stampOf(terms.until)} is more than 7 days away`, "--until at most 7d from now");
-  for (const id of terms.projects) {
+  checkProjects(db, config, terms.projects);
+}
+
+/** Each project registered with verify steps (projectRefusal), at least one. Throws bad_args. */
+export function checkProjects(db: Db, config: FlowrynConfig, projects: readonly string[]): void {
+  if (projects.length === 0) throw new FlowrynError("bad_args", "autonomy needs at least one project with verify steps", "--projects <id>[,<id>]");
+  for (const id of projects) {
     const refusal = projectRefusal(db, config, id);
     if (refusal === NO_PROJECT) throw new FlowrynError("bad_args", `no project ${sanitizeLine(id, 40)}`, "flowryn project list");
     if (refusal === NO_VERIFY_STEPS) throw new FlowrynError("bad_args", `project ${id} has no verify steps; autonomy merges only verified work`, `add [projects.${id}] verify steps, or leave ${id} out of --projects`);
@@ -288,22 +299,118 @@ export interface NewAutonomy {
   grantId: string | null;
   words: string | null;
   now: number;
+  /** Started by the user's standing consent for an away (followConsent). */
+  fromConsent?: boolean;
+  /** Who records it: the verb (cli) or the daemon's tick. */
+  source?: EventSource;
 }
 
 /** Record a grant; a live one is ended as superseded. Call inside a transaction, after checkTerms. */
 export function startAutonomy(db: Db, a: NewAutonomy): AutonomyRow {
+  const source = a.source ?? "cli";
   const live = db.query("SELECT * FROM autonomy_grants WHERE ended_at IS NULL").get() as AutonomyRow | null;
-  if (live) closeRow(db, live, live.expires_at <= a.now ? "expired" : "superseded", a.now, "cli");
+  if (live) closeRow(db, live, live.expires_at <= a.now ? "expired" : "superseded", a.now, source);
   const id = nextId(db);
   const words = a.words === null ? null : sanitizeLine(a.words, AUTONOMY_WORDS_MAX) || null;
   const actor = sanitizeLine(a.actor, 120) || "you";
   db.query(
-    `INSERT INTO autonomy_grants (id, channel, actor, grant_id, projects, words, terms_hash, started_at, expires_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
-  ).run(id, a.channel, actor, a.grantId, JSON.stringify(a.terms.projects), words, termsHash(a.terms), a.now, a.terms.until);
+    `INSERT INTO autonomy_grants (id, channel, actor, grant_id, projects, words, terms_hash, started_at, expires_at, from_consent)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+  ).run(id, a.channel, actor, a.grantId, JSON.stringify(a.terms.projects), words, termsHash(a.terms), a.now, a.terms.until, a.fromConsent ? 1 : 0);
   // The words are the user's and may hold anything: the row keeps them, the event does not.
-  appendEvent(db, { source: "cli", kind: "autonomy.started", payload: { autonomy: id, channel: a.channel, projects: a.terms.projects, until: a.terms.until, grant: a.grantId, ...(live ? { superseded: live.id } : {}), ...(a.renews ? { renews: a.renews } : {}) }, ts: a.now });
+  appendEvent(db, { source, kind: "autonomy.started", payload: { autonomy: id, channel: a.channel, projects: a.terms.projects, until: a.terms.until, grant: a.grantId, ...(live ? { superseded: live.id } : {}), ...(a.renews ? { renews: a.renews } : {}), ...(a.fromConsent ? { consent: true } : {}) }, ts: a.now });
   return getAutonomy(db, id)!;
+}
+
+// --- the standing consent: away brings unattended mode (docs/notes/2026-12-08-away-brings-unattended-et.md) ---
+
+const CONSENT_KEY = "unattended_consent";
+
+/**
+ * The user's standing consent that every away also starts unattended mode for these projects,
+ * until that away ends (followConsent, src/attention/away.ts). Made only from a human channel:
+ * the terminal's /dev/tty code or the user's answer to the binding chat question for
+ * `unattended:<projects>`. At most one stands; it is in the meta table, its history in events.
+ */
+export interface UnattendedConsent {
+  projects: string[];
+  channel: AutonomyChannel;
+  actor: string;
+  /** The chat-answer grant (c<N>) that made it, or null from the terminal. */
+  grant: string | null;
+  words: string | null;
+  since: number;
+}
+
+/** The consent that stands now, or null. */
+export function getConsent(db: Db): UnattendedConsent | null {
+  const raw = getMeta(db, CONSENT_KEY);
+  if (!raw) return null;
+  try {
+    const c = JSON.parse(raw) as UnattendedConsent;
+    return Array.isArray(c.projects) && c.projects.length > 0 ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Record the consent, replacing one that stands. Call inside a transaction, after checkProjects. */
+export function giveConsent(db: Db, c: Omit<UnattendedConsent, "projects"> & { projects: readonly string[] }): UnattendedConsent {
+  const replaced = getConsent(db) !== null;
+  const consent: UnattendedConsent = {
+    projects: canonicalTerms(c.projects, 0).projects,
+    channel: c.channel,
+    actor: sanitizeLine(c.actor, 120) || "you",
+    grant: c.grant,
+    words: c.words === null ? null : sanitizeLine(c.words, AUTONOMY_WORDS_MAX) || null,
+    since: c.since,
+  };
+  setMeta(db, CONSENT_KEY, JSON.stringify(consent));
+  // The words are the user's: the meta keeps them, the event does not.
+  appendEvent(db, { source: "cli", kind: "unattended.consent_given", payload: { projects: consent.projects, channel: consent.channel, grant: consent.grant, ...(replaced ? { replaced: true } : {}) }, ts: c.since });
+  return consent;
+}
+
+/** Revoke the consent and end the grant it started. Null when none stood. Call inside a transaction. */
+export function revokeConsent(db: Db, by: string, now: number): { consent: UnattendedConsent; ended: AutonomyRow | null } | null {
+  const consent = getConsent(db);
+  if (!consent) return null;
+  setMeta(db, CONSENT_KEY, "");
+  const ended = endConsentAutonomy(db, "revoked", now);
+  appendEvent(db, { source: "cli", kind: "unattended.consent_revoked", payload: { by, projects: consent.projects, ...(ended ? { ended: ended.id } : {}) }, ts: now });
+  return { consent, ended };
+}
+
+/** The live grant the consent started, or null (none, or a grant the user made directly). */
+export function liveConsentAutonomy(db: Db): AutonomyRow | null {
+  return db.query("SELECT * FROM autonomy_grants WHERE ended_at IS NULL AND from_consent = 1").get() as AutonomyRow | null;
+}
+
+/** End the grant the consent started, if one is live: its away ended, or the consent was revoked. Call inside a transaction. */
+export function endConsentAutonomy(db: Db, reason: AutonomyEndReason, now: number): AutonomyRow | null {
+  const row = liveConsentAutonomy(db);
+  if (!row) return null;
+  return closeRow(db, row, row.expires_at <= now ? "expired" : reason, now, reason === "revoked" || reason === "back" ? "cli" : "daemon");
+}
+
+/** The chat item that records the consent: `unattended:<projects>`, sorted and unique. */
+export function unattendedRef(projects: readonly string[]): string {
+  return `unattended:${canonicalTerms(projects, 0).projects.join(",")}`;
+}
+
+/** The projects an unattended ref names, or null when it is not one (or not in canonical form). */
+export function parseUnattendedRef(ref: string): string[] | null {
+  const m = /^unattended:([a-z0-9,-]+)$/.exec(ref.trim());
+  if (!m) return null;
+  const projects = m[1]!.split(",");
+  if (projects.some((p) => !PROJECT_ID.test(p))) return null;
+  return unattendedRef(projects) === ref.trim() ? projects : null;
+}
+
+/** The one line fleet and the briefing carry while the consent stands; other scopes' projects are only counted. */
+export function consentLine(consent: UnattendedConsent, lens: Pick<ScopeLens, "project">): string {
+  const from = consent.channel === "cli-tty" ? "your terminal" : `your chat answer${consent.grant ? ` (${consent.grant})` : ""}`;
+  return `every away also starts unattended mode for ${projectsShown({ projects: JSON.stringify(consent.projects) }, lens)} (standing consent since ${stampOf(consent.since).replace("T", " ")}, from ${from}; flowryn unattended off revokes it)`;
 }
 
 function closeRow(db: Db, row: AutonomyRow, reason: AutonomyEndReason, now: number, source: EventSource): AutonomyRow {
@@ -350,7 +457,7 @@ export function mintAutonomyApproval(db: Db, row: AutonomyRow, a: { task: string
 }
 
 /** The grant's projects as this caller may see them: other scopes' projects only counted. */
-export function projectsShown(row: AutonomyRow, lens: Pick<ScopeLens, "project">): string {
+export function projectsShown(row: Pick<AutonomyRow, "projects">, lens: Pick<ScopeLens, "project">): string {
   const all = projectsOf(row);
   const mine = all.filter((p) => lens.project(p));
   const hidden = all.length - mine.length;
@@ -361,5 +468,5 @@ export function projectsShown(row: AutonomyRow, lens: Pick<ScopeLens, "project">
 export function autonomyLine(row: AutonomyRow, now: number, lens: Pick<ScopeLens, "project" | "restricted">): string {
   const state = row.ended_at !== null ? `ended (${row.end_reason ?? "?"})` : row.expires_at <= now ? "expired" : "live";
   const words = row.words && !lens.restricted ? `; the user's words: "${sanitizeLine(row.words, 120)}"` : "";
-  return `${row.id}: ${state}, projects ${projectsShown(row, lens)}, until ${stampOf(row.expires_at)}, from ${row.channel}${words}`;
+  return `${row.id}: ${state}, projects ${projectsShown(row, lens)}, until ${stampOf(row.expires_at)}, from ${row.channel}${row.from_consent ? " (standing consent)" : ""}${words}`;
 }

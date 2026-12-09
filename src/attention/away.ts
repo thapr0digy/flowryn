@@ -1,8 +1,9 @@
+import type { FlowrynConfig } from "../config/config.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
-import { appendEvent } from "../db/events.ts";
+import { appendEvent, type EventSource } from "../db/events.ts";
 import { allLeases, getSession } from "../lease/lease.ts";
-import { endAutonomy, type AutonomyRow } from "../policy/autonomy.ts";
+import { AUTONOMY_MAX_MS, canonicalTerms, endAutonomy, endConsentAutonomy, getConsent, liveAutonomy, splitProjects, startAutonomy, termsHash, type AutonomyRow } from "../policy/autonomy.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import type { ItemKind } from "./items.ts";
 import { workWindow, type WorkHours } from "./work-hours.ts";
@@ -165,7 +166,38 @@ export function endAway(db: Db, reason: AwayEndReason, now: number): AwayEnded |
   setMeta(db, AWAY_KEY, "");
   setMeta(db, LAST_KEY, JSON.stringify(ended));
   appendEvent(db, { source: END_SOURCE[reason], kind: "away.ended", payload: { since: ended.since, ended_at: ended.ended_at, reason }, ts: now });
+  // Unattended mode the standing consent started for this away ends with it, however it ends.
+  endConsentAutonomy(db, reason, now);
   return ended;
+}
+
+const SKIPPED_KEY = "unattended_skipped";
+
+/**
+ * Away brings unattended mode (docs/notes/2026-12-08-away-brings-unattended-et.md): while the user's
+ * standing consent stands and any away is on, a grant for the consent's projects that still take
+ * one (projectRefusal) is live until that away ends. A grant the user made directly is left alone
+ * while it lasts. When the away's end moves, the consent's grant is replaced with the new end.
+ * Ending is endAway's (every away end goes through it). Idempotent: the daemon's attention tick
+ * runs it, and the away verbs at once. Returns the grant it started, or null. Call inside a transaction.
+ */
+export function followConsent(db: Db, config: FlowrynConfig, now: number, source: EventSource = "daemon"): AutonomyRow | null {
+  const consent = getConsent(db);
+  const away = consent ? getAway(db, now) : null;
+  if (!consent || !away) return null;
+  const live = liveAutonomy(db, now);
+  if (live && !live.from_consent) return null;
+  const { accepted, refused } = splitProjects(db, config, consent.projects);
+  if (accepted.length === 0) {
+    if (getMeta(db, SKIPPED_KEY) !== String(away.since)) {
+      setMeta(db, SKIPPED_KEY, String(away.since));
+      appendEvent(db, { source, kind: "unattended.consent_skipped", payload: { since: away.since, refused }, ts: now });
+    }
+    return null;
+  }
+  const terms = canonicalTerms(accepted, Math.min(away.until, now + AUTONOMY_MAX_MS));
+  if (terms.until <= now || live?.terms_hash === termsHash(terms)) return null;
+  return startAutonomy(db, { terms, channel: consent.channel, actor: consent.actor, grantId: consent.grant, words: consent.words, now, fromConsent: true, source });
 }
 
 const END_SOURCE: Record<AwayEndReason, "cli" | "daemon" | "hook"> = { back: "cli", expired: "daemon", returned: "hook", schedule: "daemon" };
@@ -234,7 +266,7 @@ const SCHEDULE_KEY = "away_schedule";
  * since the last boundary, or an away that is not automatic is on, away runs to the next work
  * start, by the schedule. So your own away or back holds until the next boundary. A schedule
  * turned on mid-window acts from its next boundary; null clears the key. It never starts
- * unattended mode. Call inside a transaction.
+ * unattended mode itself: only the user's standing consent does (followConsent). Call inside a transaction.
  */
 export function scheduleAway(db: Db, input: { work: WorkHours | null; now: number }): "started" | "ended" | null {
   const seen = getMeta(db, SCHEDULE_KEY);

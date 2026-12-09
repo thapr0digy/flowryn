@@ -269,8 +269,8 @@ export interface Challenge {
   channel: "cli-tty" | "board";
   /** A repin (`flowryn leader repin`): exactly the pin you were shown. */
   repin?: { oldCwd: string | null; newCwd: string; transcript: string };
-  /** Unattended mode (`flowryn away --autonomous`): exactly the terms and words you were shown. */
-  autonomy?: { projects: string[]; until: number; words: string | null };
+  /** Unattended mode (`flowryn away --autonomous`): exactly the terms and words you were shown; standing: the consent of `flowryn unattended on` (no end: until is 0). */
+  autonomy?: { projects: string[]; until: number; words: string | null; standing?: boolean };
   expiresAt: number;
 }
 

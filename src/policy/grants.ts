@@ -179,6 +179,8 @@ function grantLine(g: GrantRow): string {
             ? `renew unattended mode for the same span from now (${g.item})`
             : g.action === "away"
               ? `start away as yours (${g.item}), so Flowryn decides for you meanwhile`
+            : g.action === "unattended"
+              ? `give the standing consent that every away also starts unattended mode (${g.item})`
             : g.action === "allow-red"
               ? `merge ${g.task_id} at ${g.binds?.slice(0, 8) ?? "?"}, waiving only "${sanitizeLine(g.choice, 120)}"`
             : g.action === "discard"

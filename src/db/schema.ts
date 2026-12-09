@@ -1498,6 +1498,14 @@ CREATE TABLE shared_failure_holds (
 );
 `;
 
+/**
+ * Migration 81, away brings unattended mode (docs/notes/2026-12-08-away-brings-unattended-et.md): a grant the
+ * user's standing consent started for an away (followConsent), so it ends with that away and is never offered for renewal.
+ */
+const UNATTENDED_CONSENT_SQL = /* sql */ `
+ALTER TABLE autonomy_grants ADD COLUMN from_consent INTEGER NOT NULL DEFAULT 0;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1579,6 +1587,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 78, name: "gate-deferred", sql: GATE_DEFERRED_SQL },
   { version: 79, name: "chat-pending", sql: CHAT_PENDING_SQL },
   { version: 80, name: "shared-failures", sql: SHARED_FAILURES_SQL },
+  { version: 81, name: "unattended-consent", sql: UNATTENDED_CONSENT_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
