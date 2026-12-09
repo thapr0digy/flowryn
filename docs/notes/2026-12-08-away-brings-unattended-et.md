@@ -24,7 +24,7 @@ flowryn unattended off                                   # revoke it; unattended
 - **A grant you made yourself wins** while it lasts. When it expires and the away is still on, the consent's grant takes over.
 - **The away's end moves** (you extend it, or the schedule takes over an automatic away): the consent's grant is replaced with one that ends at the new time (`superseded`).
 - **Away ends** in `endAway`, the one place every away ends, and the consent's grant ends there in the same transaction. The end reason is the away's: `back`, `returned` (your own message ended an automatic away), `schedule`, or `expired`. When an away runs to its end, including the schedule's away at a work start, the grant reaches its own end at the same moment and is recorded as `expired`. `flowryn back` and a work start still end every grant, as before.
-- **A project loses its verify steps**: it is left out. If none are left, no grant starts, and one `unattended.consent_skipped` event per away names the refused projects.
+- **A project loses its verify steps**: it is left out. If none are left, no grant starts, and a live grant from the consent ends (`superseded`).
 - The return brief's Autonomous section lists what the grant did, as it does for any grant. A grant from the consent is never offered for renewal (`renewLine`, `renewableAutonomy`), because the next away brings it back.
 
 ## Status
@@ -35,7 +35,7 @@ flowryn unattended off                                   # revoke it; unattended
 
 - Meta `unattended_consent`: JSON `{projects, channel, actor, grant, words, since}`, or empty. At most one consent stands. Its history is kept in events.
 - Migration 81 `unattended-consent`: `autonomy_grants.from_consent`.
-- Events: `unattended.consent_given` `{projects, channel, grant, replaced?}`, `unattended.consent_revoked` `{by, projects, ended?}`, `unattended.consent_skipped` `{since, refused}`. Also `autonomy.started` with `consent: true`, and `autonomy.ended` with the new reasons `returned` and `revoked`. No event carries your words.
+- Events: `unattended.consent_given` `{projects, channel, grant, replaced?}`, `unattended.consent_revoked` `{by, projects, ended?}`. Also `autonomy.started` with `consent: true`, and `autonomy.ended` with the new reasons `returned` and `revoked`. No event carries your words.
 
 ## Trust
 

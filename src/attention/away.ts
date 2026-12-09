@@ -171,12 +171,10 @@ export function endAway(db: Db, reason: AwayEndReason, now: number): AwayEnded |
   return ended;
 }
 
-const SKIPPED_KEY = "unattended_skipped";
-
 /**
  * Away brings unattended mode (docs/notes/2026-12-08-away-brings-unattended-et.md): while the user's
  * standing consent stands and any away is on, a grant for the consent's projects that still take
- * one (projectRefusal) is live until that away ends. A grant the user made directly is left alone
+ * one (projectRefusal) is live until that away ends; with none left, the consent's grant ends. A grant the user made directly is left alone
  * while it lasts. When the away's end moves, the consent's grant is replaced with the new end.
  * Ending is endAway's (every away end goes through it). Idempotent: the daemon's attention tick
  * runs it, and the away verbs at once. Returns the grant it started, or null. Call inside a transaction.
@@ -187,12 +185,9 @@ export function followConsent(db: Db, config: FlowrynConfig, now: number, source
   if (!consent || !away) return null;
   const live = liveAutonomy(db, now);
   if (live && !live.from_consent) return null;
-  const { accepted, refused } = splitProjects(db, config, consent.projects);
+  const { accepted } = splitProjects(db, config, consent.projects);
   if (accepted.length === 0) {
-    if (getMeta(db, SKIPPED_KEY) !== String(away.since)) {
-      setMeta(db, SKIPPED_KEY, String(away.since));
-      appendEvent(db, { source, kind: "unattended.consent_skipped", payload: { since: away.since, refused }, ts: now });
-    }
+    endConsentAutonomy(db, "superseded", now);
     return null;
   }
   const terms = canonicalTerms(accepted, Math.min(away.until, now + AUTONOMY_MAX_MS));

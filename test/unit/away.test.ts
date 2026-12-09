@@ -721,17 +721,17 @@ describe("away brings unattended mode on the user's standing consent", () => {
     expect(rows()[0]).toMatchObject({ id: first.id, end_reason: "superseded" });
   });
 
-  test("a project that lost its verify steps is left out; with none left nothing starts, said once per away", () => {
+  test("a project that lost its verify steps is left out; with none left the consent's grant ends mid-away", () => {
     consent(["api", "web"]);
     config = parseConfig('[projects.web]\nverify = ["true"]\n', h.home);
     away(local(7, 18), local(7, 22));
-    expect(tx(db, () => followConsent(db, config, local(7, 18)))?.projects).toBe('["web"]');
-    tx(db, () => endAwayAsBack(db, "back", local(7, 19)));
+    const live = tx(db, () => followConsent(db, config, local(7, 18)))!;
+    expect(live.projects).toBe('["web"]');
     config = parseConfig("", h.home);
-    away(local(7, 20), local(7, 22));
+    expect(tx(db, () => followConsent(db, config, local(7, 19)))).toBeNull();
+    expect(liveAutonomy(db, local(7, 19))).toBeNull();
+    expect(rows().find((r) => r.id === live.id)).toMatchObject({ end_reason: "superseded", ended_at: local(7, 19) });
     expect(tx(db, () => followConsent(db, config, local(7, 20)))).toBeNull();
-    tx(db, () => followConsent(db, config, local(7, 21)));
-    expect(eventsOf("unattended.consent_skipped")).toHaveLength(1);
   });
 
   test("the chat item names the projects, reads back, and is only ever the consent's", () => {
