@@ -577,7 +577,7 @@ describe("work hours ([away] work_hours, work_days)", () => {
     expect(fleetAt(local(7,18))).toMatchObject({ work_hours: "09:00-17:00 mon-fri", next: "back at Dec 8 09:00", away: expect.stringContaining("Away (outside work hours)") });
     expect(fleetAt(local(7,10), parseConfig("", h.home)).work_hours).toBeUndefined();
     const back = ATTENTION_VERBS.find((v) => v.name === "back")!;
-    const refusal = (() => {
+    const backRefusal = (() => {
       try {
         tx(db, () => back.apply!({ db, now: () => local(9,10), config: () => config, caller: { role: "human" } } as unknown as HandlerCtx, {}, undefined));
       } catch (error) {
@@ -585,8 +585,8 @@ describe("work hours ([away] work_hours, work_days)", () => {
       }
       return null;
     })();
-    expect(refusal?.code).toBe("not_away");
-    expect(refusal?.help).toContain("work hours 09:00-17:00 mon-fri, away at 17:00");
+    expect(backRefusal?.code).toBe("not_away");
+    expect(backRefusal?.help).toContain("work hours 09:00-17:00 mon-fri, away at 17:00");
   });
 
   test("config: both or neither; a bad value is refused, never a silent off", () => {
@@ -616,6 +616,14 @@ async function refusal(fn: () => unknown): Promise<string> {
   return "ok";
 }
 
+function consent(projects = ["web"], at = local(7, 10)) {
+  return tx(db, () => giveConsent(db, { projects, channel: "cli-tty", actor: "me (your terminal)", grant: null, words: "ship it\u0007", since: at }));
+}
+
+function rows() {
+  return db.query("SELECT id, projects, expires_at, ended_at, end_reason, from_consent FROM autonomy_grants ORDER BY rowid").all() as { id: string; projects: string; expires_at: number; ended_at: number | null; end_reason: string | null; from_consent: number }[];
+}
+
 describe("away brings unattended mode on the user's standing consent", () => {
   const WORK: WorkHours = parseWorkHours("09:00-17:00", "mon-fri")!;
   const CONFIG = '[projects.web]\nverify = ["true"]\n\n[projects.api]\nverify = ["true"]\n';
@@ -629,8 +637,6 @@ describe("away brings unattended mode on the user's standing consent", () => {
       scheduleAway(db, { work: WORK, now });
       return followConsent(db, config, now);
     });
-  const consent = (projects = ["web"], at = local(7, 10)) => tx(db, () => giveConsent(db, { projects, channel: "cli-tty", actor: "me (your terminal)", grant: null, words: "ship it\u0007", since: at }));
-  const rows = () => db.query("SELECT id, projects, expires_at, ended_at, end_reason, from_consent FROM autonomy_grants ORDER BY rowid").all() as { id: string; projects: string; expires_at: number; ended_at: number | null; end_reason: string | null; from_consent: number }[];
   const ctxAt = (now: number, role: "human" | "leader" = "human") => ({ db, now: () => now, config: () => config, caller: { role, runId: null, taskId: null } }) as unknown as HandlerCtx;
 
   test("consent given: the schedule's away starts unattended mode for exactly the named projects, until that away ends", () => {
