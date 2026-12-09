@@ -601,6 +601,10 @@ describe("work hours ([away] work_hours, work_days)", () => {
   });
 });
 
+function verb(name: string) {
+  return ATTENTION_VERBS.find((v) => v.name === name)!;
+}
+
 /** The FlowrynError code a call throws (or rejects with), else "ok". */
 async function refusal(fn: () => unknown): Promise<string> {
   try {
@@ -627,7 +631,6 @@ describe("away brings unattended mode on the user's standing consent", () => {
     });
   const consent = (projects = ["web"], at = local(7, 10)) => tx(db, () => giveConsent(db, { projects, channel: "cli-tty", actor: "me (your terminal)", grant: null, words: "ship it\u0007", since: at }));
   const rows = () => db.query("SELECT id, projects, expires_at, ended_at, end_reason, from_consent FROM autonomy_grants ORDER BY rowid").all() as { id: string; projects: string; expires_at: number; ended_at: number | null; end_reason: string | null; from_consent: number }[];
-  const verb = (name: string) => ATTENTION_VERBS.find((v) => v.name === name)!;
   const ctxAt = (now: number, role: "human" | "leader" = "human") => ({ db, now: () => now, config: () => config, caller: { role, runId: null, taskId: null } }) as unknown as HandlerCtx;
 
   test("consent given: the schedule's away starts unattended mode for exactly the named projects, until that away ends", () => {
