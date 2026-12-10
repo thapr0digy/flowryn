@@ -134,7 +134,7 @@ describe("hook worker-start", () => {
     const result = await start(flakyGit({ match: "--git-common-dir", cwd: primary, times: Infinity }).runTool, worktree);
     expect(result.data).toMatchObject({ run: "r1", isolation: "unverified", unreadable: ["the project's git common dir"] });
     expect(run()).toMatchObject({ state: "running", liveness: "starting", worker_started_at: null, last_hook_at: null, agent_session: "s-1" });
-    expect(startedSince(run(), 0)).toBe(false);
+    expect(startedSince(run(), run().started_at)).toBe(false);
     expect(events()).toEqual(["run.isolation_unverified"]);
     // A launch that records the worker's process after this worker-start stops it (src/lifecycle/launcher.ts recordWorker).
     expect(isolationUnverifiedSince(db, "r1", 0)).toBe(true);
