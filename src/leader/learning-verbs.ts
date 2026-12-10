@@ -149,7 +149,7 @@ function listCorrections(ctx: ReadCtx, args: Args): HandlerResult {
 /** `flowryn corrections <project>`: the list the weekly corrections scout groups (src/leader/corrections.ts), as of now. */
 const correctionsVerb: VerbSpec = {
   name: "corrections",
-  summary: "List a project's corrections (your answers, steers, review-page words, send-backs, lessons): what the weekly corrections scout groups",
+  summary: "List a project's corrections (your answers, steers, review-page words, send-backs, lessons, breaks on main): what the weekly corrections scout groups",
   positionals: [{ name: "project", required: true, help: "project id", complete: "project" }],
   flags: { days: { type: "int", help: `how far back, 1 to ${MAX_DAYS} days (default 7)`, placeholder: "n" } },
   kind: "read",

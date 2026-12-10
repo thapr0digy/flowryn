@@ -19,6 +19,7 @@ import {
   filedNote,
   LEARNINGS_SWEPT_KIND,
   listedIds,
+  MAIN_FIX_EVENT,
   parseChecks,
   parseStale,
   repeatedClass,
@@ -32,6 +33,8 @@ import { getRun, type RunRow } from "../../src/lifecycle/runs.ts";
 import { createSteer } from "../../src/lifecycle/steers.ts";
 import { CHECKS_HEADING, CORRECT_SKILL_NAME, STALE_HEADING } from "../../src/skills/correct.ts";
 import { skillPath, STAGE_SKILLS } from "../../src/skills/stages.ts";
+import type { Check } from "../../src/forge/types.ts";
+import { recordMainCi } from "../../src/watch/main-ci.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 
 /**
@@ -354,6 +357,139 @@ describe("a repeated class files its scout at once (docs/notes/2026-11-27-phase-
   test("content words: lower case, no stopwords, ids or short words, a plural's s cut", () => {
     expect([...contentWords("Drop the Section titles on q12's page, don't again (m4).")]).toEqual(["drop", "section", "title", "page"]);
     expect(repeatedClass([], 0)).toBeNull();
+  });
+});
+
+/** A ship dispatched with --fixes-main, as the dispatch verb records it; its event's id in the list. */
+function fixFiled(task: string, broke: string, at: number): string {
+  return `e${tx(db, () => appendEvent(db, { source: "cli", kind: MAIN_FIX_EVENT, taskId: task, payload: { project: "web", task, title: `Fix ${broke}`, broke, by: "leader" }, ts: at })).seq}`;
+}
+
+function classEvents(): unknown {
+  return db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(CORRECTIONS_CLASS_KIND);
+}
+
+/** A failing test as the log signature gives it: the runner's label, then the name. */
+const TEST = "fail corrections > a repeated class files its scout";
+
+describe("a break on main is a correction (task a-break-on-vm)", () => {
+  let commit = 0;
+  let seen = new Set<string>();
+  beforeEach(() => {
+    commit = 0;
+    seen = new Set();
+  });
+  /**
+   * One settled CI result on web's main, through the watcher's own recordMainCi. Red: failing is
+   * job → its failing lines, as the log signature gives them. Green: every job run so far, or the
+   * jobs given (a push that does not run the nightly).
+   */
+  function ci(state: "red" | "green", at: number, failing: Record<string, string[]> = {}, green?: string[]): string {
+    commit += 1;
+    const sha = `c${commit}`.padEnd(40, "0");
+    const names = state === "green" ? (green ?? ["unit", ...seen]) : Object.keys(failing);
+    for (const name of names) seen.add(name);
+    const checks: Check[] = names.map((name, i) => ({ id: commit * 10 + i, name, state, detail: state }));
+    const failures = Object.entries(failing)
+      .filter(([, lines]) => lines.length > 0)
+      .map(([check, lines]) => ({ check, key: `${check}:${lines.join(",")}`, lines, paths: [] }));
+    tx(db, () => recordMainCi(db, { id: "web", default_branch: "main" }, { state, checks, headSha: sha }, at, state === "red" ? failures : []));
+    return `e${(db.query("SELECT MAX(seq) AS seq FROM events WHERE kind = 'main_ci.result'").get() as { seq: number }).seq}`;
+  }
+
+  test("two red results naming the same failing test within a week, main green between, file the early scout; one red alone files nothing", () => {
+    expect(correctionsPass(db, listProjects(db), NOW)!.filed).toEqual([]);
+    const first = ci("red", NOW + DAY, { "unit tests": [TEST] });
+    expect(classPass(db, listProjects(db), NOW + DAY + 1).filed).toEqual([]);
+    expect(classEvents()).toEqual({ n: 0 });
+    ci("green", NOW + 2 * DAY);
+    const second = ci("red", NOW + 3 * DAY, { "integration tests": [TEST] });
+    const pass = classPass(db, listProjects(db), NOW + 3 * DAY + 1);
+    expect(pass.filed.map((f) => [f.project, f.repeat])).toEqual([["web", [first, second]]]);
+    expect(classEvents()).toEqual({ n: 1 });
+    const task = pass.filed[0]!.task;
+    const body = (db.query("SELECT body FROM plan_phases WHERE task_id = ?1").get(task) as { body: string }).body;
+    expect(body).toContain("which check before merge would have caught it");
+    expect(body).toContain("runs on the worker or at the merge gate");
+    const { preamble } = correctionsPlanOf(db, task)!;
+    expect([...listedIds(preamble).keys()]).toEqual([first, second]);
+    expect(preamble).toContain(`- ${first} · main CI red · 2026-11-23 · - · main red at c1000000: unit tests: corrections > a repeated class files its scout`);
+    // The scout's check citing the two breaks is filed as a ship.
+    const report = REPORT(`### Run the repeated-class test before merge\nEvidence: ${first}, ${second}\nLaw: | Repeats are caught before merge | test/unit/corrections.test.ts | fails at 1a2b3c4 |\nA verify step.`);
+    const filed = tx(db, () => fileChecks(db, { project: getProject(db, "web")!, scoutTask: task, runId: "r-scout", plan: correctionsPlanOf(db, task)!, report, skillPath: null, now: NOW + 4 * DAY }))!;
+    expect(filed.refused).toEqual([]);
+    expect(filed.ships).toHaveLength(1);
+  });
+
+  test("assumption: red results with no green between are one break, their failures joined; a fix filed while it is open joins it, not a second correction", () => {
+    const first = ci("red", NOW - 3 * DAY, { "unit tests": [TEST] });
+    ci("red", NOW - 2 * DAY, { "unit tests": [TEST], nightly: ["FAIL TestScanWorker"] });
+    fixFiled("fix-nightly-a1", "unit tests: repeated class test", NOW - 2 * DAY + 1);
+    const rows = correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW);
+    expect(rows.map((r) => [r.id, r.source, r.task])).toEqual([[first, "main-ci", null]]);
+    expect(rows[0]!.text).toBe("main red at c1000000: unit tests: corrections > a repeated class files its scout · nightly: TestScanWorker · fixed by fix-nightly-a1: Fix unit tests: repeated class test (unit tests: repeated class test)");
+    expect(classPass(db, listProjects(db), NOW).filed).toEqual([]);
+    // Once main is green, a fix filed for main is a break of its own (a live check or a load test CI never saw).
+    ci("green", NOW - DAY);
+    const own = fixFiled("fix-load-b2", "load test: queue drains under 2s", NOW - DAY + 1);
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => [r.id, r.source, r.task])).toEqual([
+      [first, "main-ci", null],
+      [own, "main-fix", "fix-load-b2"],
+    ]);
+  });
+
+  test("a green push that never ran the red nightly leaves its break open: the nightly red again is the same break, not a repeat", () => {
+    const first = ci("red", NOW - 3 * DAY, { nightly: ["FAIL TestScanWorker"] });
+    ci("green", NOW - 3 * DAY + 1, {}, ["build", "unit tests"]);
+    fixFiled("fix-nightly-d4", "nightly: TestScanWorker", NOW - 3 * DAY + 2);
+    ci("red", NOW - 2 * DAY, { nightly: ["FAIL TestScanWorker"] });
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => [r.id, r.source])).toEqual([[first, "main-ci"]]);
+    expect(classPass(db, listProjects(db), NOW).filed).toEqual([]);
+    // Once the nightly reads green, the next nightly red is a break of its own.
+    ci("green", NOW - DAY, {}, ["nightly"]);
+    const second = ci("red", NOW - DAY + 1, { nightly: ["FAIL TestScanWorker"] });
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => r.id)).toEqual([first, second]);
+  });
+
+  test("a red job never seen green again (renamed by its fix) holds its break at most a week: then the next green closes it, and a new red opens a new break", () => {
+    const first = ci("red", NOW - 6 * DAY, { nightly: ["FAIL TestScanWorker"] });
+    ci("green", NOW - 5 * DAY, {}, ["nightly-race (1/2)", "nightly-race (2/2)"]);
+    ci("red", NOW - 4 * DAY, { "nightly-race (1/2)": ["FAIL TestQueueDrain"] });
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => r.id)).toEqual([first]);
+    ci("green", NOW + DAY + 1, {}, ["nightly-race (1/2)", "nightly-race (2/2)"]);
+    const second = ci("red", NOW + 2 * DAY, { "nightly-race (1/2)": ["FAIL TestQueueDrain"] });
+    expect(correctionsOf(db, "web", NOW - 6 * DAY, NOW + 3 * DAY).map((r) => r.id)).toEqual([first, second]);
+  });
+
+  test("two breaks of one job are one class whatever failed; breaks of different jobs with unrelated tests are not", () => {
+    expect(correctionsPass(db, listProjects(db), NOW)!.filed).toEqual([]);
+    // "build" and one test name each share one word: only the job makes them one class.
+    const a = ci("red", NOW + DAY, { build: ["FAIL TestAlphaWidget"] });
+    ci("green", NOW + DAY + 1);
+    ci("red", NOW + DAY + 2, { e2e: ["fail billing export totals"] });
+    expect(classPass(db, listProjects(db), NOW + DAY + 3).filed).toEqual([]);
+    ci("green", NOW + DAY + 4);
+    const b = ci("red", NOW + 2 * DAY, { build: ["FAIL TestOmegaParser"] });
+    expect(classPass(db, listProjects(db), NOW + 2 * DAY + 1).filed.map((f) => f.repeat)).toEqual([[a, b]]);
+  });
+
+  test("a break opened before the window is left out, with the results and the fix that joined it", () => {
+    ci("red", NOW - 9 * DAY, { lint: [] });
+    ci("red", NOW - 2 * DAY, { lint: [] });
+    fixFiled("fix-lint-c3", "lint", NOW - DAY);
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW)).toEqual([]);
+  });
+
+  test("a break's words drop the runner's label and are sanitised and redacted; an older result with no names still counts", () => {
+    const id = ci("red", NOW - DAY, { "unit tests": ["fail token ghp_abcdefghijklmnopqrstuvwxyz0123456789 leaked\u001b[31m"] });
+    const [row] = correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW);
+    expect(row!.id).toBe(id);
+    expect(row!.text).toStartWith("main red at c1000000: unit tests: token ");
+    expect(row!.text).not.toContain("ghp_");
+    expect(row!.text).not.toContain("\u001b");
+    ci("green", NOW - DAY + 1);
+    const old = `e${tx(db, () => appendEvent(db, { source: "github", kind: "main_ci.result", payload: { project: "web", sha: "d".repeat(40), state: "red", checks: 1, failures: [{ check: "build", key: "k" }] }, ts: NOW - DAY + 2 })).seq}`;
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).find((r) => r.id === old)).toMatchObject({ source: "main-ci", text: "main red at dddddddd: build", checks: ["build"] });
   });
 });
 

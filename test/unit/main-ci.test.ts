@@ -55,7 +55,7 @@ describe("recordMainCi: one item per settled result on main", () => {
 
   test("a red baseline wakes the leader at once, naming the failing check and the fix", () => {
     const id = record(summary(SHA_A, [[1, "green"], [2, "red"]]));
-    expect(openItems()).toEqual([{ id: id!, line: `CI on web main at aaaaaaaa: red: job2; file a fix ship unless one is in flight` }]);
+    expect(openItems()).toEqual([{ id: id!, line: `CI on web main at aaaaaaaa: red: job2; file a fix ship (--fixes-main) unless one is in flight` }]);
   });
 
   test("assumption: a pending check means no result yet, and no checks at all is none", () => {
@@ -84,7 +84,7 @@ describe("recordMainCi: one item per settled result on main", () => {
     const push = record(summary(SHA_B, [[3, "green"]]))!;
     const nightly = record(summary(SHA_B, [[3, "green"], [9, "red"]]))!;
     expect(nightly).not.toBe(push);
-    expect(openItems()).toEqual([{ id: nightly, line: "CI on web main at bbbbbbbb: red: job9; file a fix ship unless one is in flight" }]);
+    expect(openItems()).toEqual([{ id: nightly, line: "CI on web main at bbbbbbbb: red: job9; file a fix ship (--fixes-main) unless one is in flight" }]);
     expect(db.query("SELECT resolved_by FROM items WHERE id = ?1").get(push)).toEqual({ resolved_by: "main_ci.result" });
     // A re-run turns it green again: the leader hears CI recovered.
     const rerun = record(summary(SHA_B, [[3, "green"], [10, "green"]]))!;
@@ -154,7 +154,7 @@ describe("watchMainCi: reads the forge by branch for projects that push after la
     const calls: string[][] = [];
     await watchMainCi(deps("github", `${fake.webUrl}/acme/web.git`, calls));
     expect(calls).toEqual([["remote", "get-url", "github"]]);
-    expect(openItems().map((i) => i.line)).toEqual(["CI on web main at bbbbbbbb: red: build; file a fix ship unless one is in flight"]);
+    expect(openItems().map((i) => i.line)).toEqual(["CI on web main at bbbbbbbb: red: build; file a fix ship (--fixes-main) unless one is in flight"]);
   });
 
   test("a project that does not push after landing, or whose remote is not on the forge, is not read", async () => {

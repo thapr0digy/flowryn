@@ -611,7 +611,8 @@ describe("a landing train candidate's request (src/verify/landing-queue.ts)", ()
     expect(queuedRequests(f.db).map((r) => r.id)).toEqual([ahead.id, train.id]);
     expect(await drainVerifyQueue(f.deps)).toBe(2);
     expect(getRequest(f.db, train.id)!.state).toBe("started");
-    await settled(f.db, [getRequest(f.db, train.id)!.verification_id!]);
+    // Both: verification ids restart at v1 in each test's database, and a job still running here would stop the next test's v1 from starting.
+    await settled(f.db, [getRequest(f.db, ahead.id)!.verification_id!, getRequest(f.db, train.id)!.verification_id!]);
     expect(getVerification(f.db, getRequest(f.db, train.id)!.verification_id!)).toMatchObject({ state: "passed", pr_url: PR(1), head_sha: f.head });
 
     f.db.exec("UPDATE landing_queue SET train_head = NULL");

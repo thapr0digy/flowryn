@@ -329,14 +329,18 @@ describe("flowryn config", () => {
     expect(result.code).toBe(0);
     return result.reply.data as ConfigData;
   }
-  async function reloadOutcome(h: TestHome, env: Record<string, string>, d: DaemonProc, previous: string | undefined): Promise<ConfigData> {
-    process.kill(d.pid, "SIGHUP");
+  /** The daemon's recorded outcome of a SIGHUP already sent, once it differs from `previous`. */
+  async function recordedReload(h: TestHome, env: Record<string, string>, previous: string | undefined): Promise<ConfigData> {
     let data!: ConfigData;
     await waitUntil(async () => {
       data = await show(h, env);
       return data.daemon_reload !== undefined && data.daemon_reload !== previous;
     }, 10_000, "the daemon to record the SIGHUP");
     return data;
+  }
+  async function reloadOutcome(h: TestHome, env: Record<string, string>, d: DaemonProc, previous: string | undefined): Promise<ConfigData> {
+    process.kill(d.pid, "SIGHUP");
+    return recordedReload(h, env, previous);
   }
 
   test("with the daemon running, the file and the daemon's accepted configuration match, and every section is shown", async () => {
@@ -370,6 +374,26 @@ describe("flowryn config", () => {
     expect(rejected.file).toBe("invalid: [notfiy] is not a known section; did you mean [notify]?");
     expect(rejected.effective_from).toBe("the running daemon");
     expect(rejected.effective!.upkeep!.sync_primary).toBe(false);
+  }, 30_000);
+
+  test("a SIGHUP while the daemon is still starting is applied once it is ready, and does not stop it", async () => {
+    const h = makeHome();
+    homes.push(h);
+    const env = { FLOWRYN_TOKEN: seedLeader(h) };
+    // The socket answers before startup ends: the startup check's `claude --version` holds it open until released.
+    const release = join(h.home, "release-startup");
+    writeFileSync(join(h.home, "bin", "harness-absent"), `#!/bin/sh\nwhile [ ! -e ${JSON.stringify(release)} ]; do sleep 0.05; done\nexit 1\n`);
+    const db = h.db();
+    db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES ('web', 'https://example.test/web.git', '/tmp/web', 'main', 'no-mistakes')").run();
+    db.close();
+    const d = await startDaemon(h);
+    daemons.push(d);
+    writeFileSync(configFile(h), `${readFileSync(configFile(h), "utf8")}\n[upkeep]\nsync_primary = false\n`);
+    process.kill(d.pid, "SIGHUP");
+    writeFileSync(release, "");
+    const accepted = await recordedReload(h, env, undefined);
+    expect(accepted.daemon_reload).toStartWith("accepted at ");
+    expect(accepted.daemon).toBe("running; its accepted configuration matches the file");
   }, 30_000);
 
   test("a worker sees the daemon's configuration with its secrets redacted", async () => {

@@ -307,11 +307,21 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     });
     // Installed before any startup work, so a stop during a slow startup is still a clean exit 0.
     const onSignal = (signal: NodeJS.Signals) => stopRequested?.(signal);
+    // SIGHUP too: unhandled, it kills the process (exit 129). One during startup (the socket answers before
+    // startup ends, so the config-reload hook can send it) is applied once the reload below is in place.
+    let reload: (() => void) | null = null;
+    let hupDuringStartup = false;
+    const onHup = () => {
+      if (reload) reload();
+      else hupDuringStartup = true;
+    };
     process.on("SIGTERM", onSignal);
     process.on("SIGINT", onSignal);
+    process.on("SIGHUP", onHup);
     removeSignals = () => {
       process.off("SIGTERM", onSignal);
       process.off("SIGINT", onSignal);
+      process.off("SIGHUP", onHup);
     };
     const info: DaemonInfo = { pid: process.pid, version: VERSION, proto: PROTO, instance, startedAt, execPath: process.execPath, build, commit, socket: sock, stateDir: config.state_dir };
 
@@ -1145,7 +1155,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       })());
     }, options.passMs ?? DEFAULT_PASS_MS);
 
-    const onHup = () => {
+    reload = () => {
       try {
         const next = loadConfig(home).config;
         const configProblems = configSectionProblems(next, env, deliveryModes(database));
@@ -1164,7 +1174,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         log(`SIGHUP: configuration not reloaded: ${(error as Error).message}`);
       }
     };
-    process.on("SIGHUP", onHup);
+    if (hupDuringStartup) reload();
 
     const reason = await stopped;
     log(`stopping: ${reason}`);
@@ -1192,7 +1202,6 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     urgent.close();
     attention.bus.close();
     removeSignals?.();
-    process.off("SIGHUP", onHup);
     watcher.stop();
     draining.push({ name: "listener", done: listener.close() }, { name: "journal", done: journal.stop() }, { name: "timer work", done: inflight.settled() });
     listener = null;

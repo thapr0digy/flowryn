@@ -25,7 +25,7 @@ The router now also reads passed verifications whose steps carry `rerun`, so a g
 
 - **The router, not the runner.** Routing a red leader verify already lives in one place; the rerun is one more rule there, before the send-back. The runner only learns which request is a rerun, as for a batch.
 - **An event, not a column.** A task verify has no row of its own to hold a pending rerun. The `verify.flake_rerun` event already carries every field, and the rerun is found by its request id, so no migration.
-- **Rejected: the auto-merge path too.** Its red goes back to the worker whose diff is the only suspect, and its retry rules are the auto-merge row's. The correction was about the leader's verifies.
+- **The auto-merge path too, since 2026-12-09.** It was left out at first, because its red goes back to the worker whose diff is the only suspect. Then a flaky test on main blocked every auto-merge (v2297, v2298), so the auto-merge's verify now earns the same rerun through the same rule (docs/notes/2026-12-09-the-config-reload-df.md).
 
 ## Tests
 
