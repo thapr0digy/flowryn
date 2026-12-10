@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
-import { basename, shellCommands, type Command } from "./shell.ts";
+import { basename, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
 
 /**
  * The toolkit rules (toolkit-enforcement scout, section 3): Flowryn's agents
@@ -15,7 +15,7 @@ import { basename, shellCommands, type Command } from "./shell.ts";
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "leader-prompt", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 /** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
 export const POST_TOOL_RULES = ["config-reload"] as const;
@@ -73,6 +73,8 @@ export interface HookFacts {
   pushedPaths?: readonly string[];
   /** `flowryn away` is on, set by the user or on their words (awayFlagOn, src/attention/at-mac.ts). */
   userAway?: boolean;
+  /** A Claude leader's Bash call: what the leader-prompt rule reads (leaderAllow). */
+  leader?: LeaderFacts;
 }
 
 /** Pi leader only: shell calls that need the user or belong to the harness (moved here from the Pi leader bridge). */
@@ -112,6 +114,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   "review-page-away": "the Artifact tool",
   "process-kill": "kill <pid>",
   "script-edit": "the Edit or Write tool",
+  "leader-prompt": "git -C <dir>, an absolute path or the Read tool",
   rebase: "git merge origin/<base>",
   "force-push": "a plain git push",
   tags: "a new vMAJOR.MINOR.PATCH tag",
@@ -148,7 +151,7 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
     const pushFacts: PushFacts | null = facts.pushedPaths ? { pushedPaths: facts.pushedPaths } : null;
     const law = globalLawHit(commands, call.role, pushFacts);
     if (law) return deny(law.rule, call, law.what);
-    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? scopeShellVerdict(commands, call, paths);
+    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? scopeShellVerdict(commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
   }
   if (FILE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
     const named = [call.toolInput.file_path, call.toolInput.path, call.toolInput.notebook_path].find((p): p is string => typeof p === "string" && p.length > 0);
@@ -233,6 +236,8 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
       return PROCESS_KILL_GUIDANCE;
     case "script-edit":
       return SCRIPT_EDIT_GUIDANCE;
+    case "leader-prompt":
+      return LEADER_PROMPT_GUIDANCE;
     default:
       return GUIDANCE[rule satisfies LawRule];
   }
@@ -477,6 +482,440 @@ function scopeShellVerdict(commands: Command[], call: ToolCall, paths: ToolkitPa
     }
   }
   return null;
+}
+
+// --- a leader's known-safe shell calls (docs/notes/2026-12-09-a-leader-s-cp.md) -------------------
+
+/** The user's own Claude permissions, read by the hook, so a leader-prompt denial never overrides what they allow. */
+export interface UserAllows {
+  /** The insides of their `Bash(...)` allow rules (`git log:*`); `*` for a bare `Bash`. */
+  bashRules: readonly string[];
+  /** Their `permissions.additionalDirectories`, as real paths. */
+  directories: readonly string[];
+}
+
+/** What the leader-prompt rule reads beyond the call itself, gathered by the hook process. */
+export interface LeaderFacts {
+  /** Real paths of the known folders: every registered project's checkout and Flowryn's home. */
+  roots: readonly string[];
+  /** A path's real path (symlinks and `..` resolved), or null when it does not resolve. */
+  realpath(path: string): string | null;
+  /** Null when a settings file could not be read: the rule cannot tell what the user allows, so it denies nothing. */
+  userAllows: UserAllows | null;
+}
+
+const LEADER_PROMPT_GUIDANCE =
+  "a cd outside Flowryn's known folders (the registered projects and Flowryn's home) stops on a permission prompt nobody answers while the user is away. Run it without the cd: git -C <dir> ... for git, the absolute path for a read, tasks-axi --file <dir>/backlog.md for a backlog. A folder you read often can be registered as a project (flowryn project add).";
+
+/** The list operators a known-safe line may hold: no `&`, `|&` or subshell. */
+const SAFE_OPERATORS = new Set(["&&", "||", ";", "|", "\n"]);
+const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/** A path inside one of the roots (both real paths). */
+function within(path: string, roots: readonly string[]): boolean {
+  return roots.some((root) => path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`));
+}
+
+/** The only expansion a known-safe word may hold: a leading `$HOME/`, which resolvePath reads. */
+function homePathWord(word: string): boolean {
+  return (word.startsWith("$HOME/") || word.startsWith("${HOME}/")) && !word.slice(1).includes("$");
+}
+
+/** No glob, no expansion but `$HOME/`: the words the shell runs are the words checked. */
+function literalWords(c: RawCommand): boolean {
+  return c.globs.length === 0 && c.expanding.every(homePathWord);
+}
+
+interface SafeContext {
+  /** Is this path, resolved against the effective cwd and real-pathed, inside a known folder? */
+  inRoot(path: string): boolean;
+  /** Does this command read stdin from the line (a pipe, a heredoc)? */
+  piped: boolean;
+}
+
+/** A leader line's commands, with its leading `cd <dir>` taken off; null when the line cannot be known-safe. */
+function leaderLine(command: string, call: ToolCall): { cdWord: string | null; commands: RawCommand[] } | null {
+  if (call.role !== "leader" || call.harness !== "claude" || !SHELL_TOOLS.has(call.toolName.toLowerCase())) return null;
+  // Merges, approvals, gate passes, captain answers and hook verbs keep their own path (the daemon's ask, static asks).
+  if (LEADER_SHELL_GATE.test(command)) return null;
+  const { raw, nested, operators } = rawCommands(command);
+  if (raw.length === 0 || nested.length > 0 || operators.some((op) => !SAFE_OPERATORS.has(op))) return null;
+  const first = raw[0]!;
+  if (first.words[0] !== "cd") return { cdWord: null, commands: raw };
+  if (first.words.length !== 2 || first.words[1]!.startsWith("-") || first.redirects.length > 0 || !literalWords(first)) return null;
+  return { cdWord: first.words[1]!, commands: raw.slice(1) };
+}
+
+function contextFor(cwd: string | null, roots: readonly string[], facts: LeaderFacts, paths: ToolkitPaths) {
+  return (c: RawCommand): SafeContext => ({
+    inRoot(path: string): boolean {
+      const resolved = resolvePath(path, cwd, paths.home);
+      if (!isAbsolute(resolved)) return false;
+      const real = facts.realpath(resolved);
+      return real !== null && within(real, roots);
+    },
+    piped: c.pipedOpaque || c.stdin !== "",
+  });
+}
+
+/** Is this one command a known-safe shape (the table in docs/notes/2026-12-09-a-leader-s-cp.md)? */
+function safeCommand(c: RawCommand, ctx: SafeContext, paths: ToolkitPaths): boolean {
+  const argv0 = c.words[0];
+  if (argv0 === undefined || ASSIGNMENT_WORD.test(argv0) || argv0.includes("/") || !literalWords(c)) return false;
+  for (const r of c.redirects) {
+    if (r.op === "<") {
+      if (!ctx.inRoot(r.target)) return false;
+    } else if (!(WRITE_REDIRECTS.has(r.op) && r.target === "/dev/null")) return false;
+  }
+  const check = SAFE_COMMANDS[argv0];
+  return check !== undefined && check(c.words.slice(1), ctx, paths);
+}
+
+const WRITE_REDIRECTS = new Set([">", ">>", ">|", "&>", "&>>"]);
+const HELP_WORDS = new Set(["--help", "-h", "help"]);
+const GH_AXI_READS = new Set(["view", "list", "status", "checks", "diff"]);
+const JIRA_AXI_READS = new Set(["view", "list", "search", "get"]);
+const SQLITE_AXI_READS = new Set(["tables", "schema", "sample", "query"]);
+
+/** `<tool> <group> <read verb> ...`, the tool bare, or its help. */
+function axiRead(reads: ReadonlySet<string>) {
+  return (args: string[]): boolean => args.length === 0 || HELP_WORDS.has(args[0]!) || (!args[0]!.startsWith("-") && reads.has(args[1] ?? ""));
+}
+
+type SafeCheck = (args: string[], ctx: SafeContext, paths: ToolkitPaths) => boolean;
+
+const SAFE_COMMANDS: Record<string, SafeCheck> = {
+  // LEADER_SHELL_GATE already took the gated verbs off; cleanup may discard work.
+  flowryn: (args) => args[0] !== "cleanup",
+  git: gitSafe,
+  "tasks-axi": tasksAxiSafe,
+  "gh-axi": axiRead(GH_AXI_READS),
+  "jira-axi": axiRead(JIRA_AXI_READS),
+  "sqlite-axi": sqliteAxiSafe,
+  docker: (args) => args[0] === "stats" || args[0] === "ps",
+  sysctl: (args) => !args.some((a) => a.includes("=") || /^-[a-zA-Z]*w/.test(a)),
+  ps: () => true,
+  df: () => true,
+  // Its other flags allocate memory or wait.
+  memory_pressure: (args) => args.length === 0 || (args.length === 1 && args[0] === "-Q"),
+  echo: () => true,
+  pwd: () => true,
+  rg: filterSafe({
+    valued: ["-e", "--regexp", "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--context", "-M", "--max-columns", "-j", "--threads", "--sort", "--sortr", "--color", "--colors", "-E", "--encoding", "-d", "--max-depth", "--max-filesize", "-r", "--replace", "--type-add", "--path-separator"],
+    // --pre and -z run other programs; -f reads patterns from a file.
+    never: ["--pre", "--pre-glob", "-f", "--file", "--ignore-file", "-z", "--search-zip"],
+    neverLetters: "fz",
+    patternFlags: ["-e", "--regexp"],
+    patterns: (flags) => (flags.includes("--files") || flags.includes("--type-list") ? 0 : 1),
+    cwdDefault: () => true,
+  }),
+  grep: filterSafe({
+    valued: ["-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--context", "--include", "--exclude", "--exclude-dir", "--color", "--colour", "-d", "--directories", "-D", "--devices", "--label", "--binary-files"],
+    never: ["-f", "--file"],
+    neverLetters: "f",
+    patternFlags: ["-e", "--regexp"],
+    patterns: () => 1,
+    cwdDefault: (flags) => flags.some((f) => f === "--recursive" || f === "--dereference-recursive" || /^-[^-]*[rR]/.test(f)),
+  }),
+  sed: filterSafe({
+    valued: ["-e", "--expression", "-l", "--line-length"],
+    never: ["-f", "--file"],
+    neverLetters: "f",
+    patternFlags: ["-e", "--expression"],
+    patterns: () => 1,
+    flagsSafe: (flags) => !flags.some((f) => editsInPlace("sed", f)),
+    scriptsSafe: (scripts) => scripts.every(sedScriptReadOnly),
+  }),
+  jq: filterSafe({
+    valued: ["--indent"],
+    pairs: ["--arg", "--argjson"],
+    // -f, --rawfile and --slurpfile read other files; -L loads modules; --args takes the rest as strings.
+    never: ["-f", "--from-file", "--rawfile", "--slurpfile", "-L", "--library-path", "--args", "--jsonargs"],
+    neverLetters: "fL",
+    patterns: () => 1,
+  }),
+  head: filterSafe({ valued: ["-n", "-c", "--lines", "--bytes"] }),
+  tail: filterSafe({ valued: ["-n", "-c", "-b", "--lines", "--bytes", "-s", "--sleep-interval", "--pid"] }),
+  wc: filterSafe({}),
+  cat: filterSafe({}),
+  cut: filterSafe({ valued: ["-d", "-f", "-c", "-b", "--delimiter", "--fields", "--characters", "--bytes", "--output-delimiter"] }),
+  // -o writes its output to a file; --compress-program runs one.
+  sort: filterSafe({ valued: ["-t", "-k", "-S", "-T", "--field-separator", "--key", "--buffer-size", "--temporary-directory", "--parallel"], never: ["-o", "--output", "--files0-from", "--compress-program"], neverLetters: "o" }),
+  // A second operand is uniq's output file.
+  uniq: filterSafe({ valued: ["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"], maxFiles: 1 }),
+  // tr's operands are character sets; it reads stdin only.
+  tr: () => true,
+  ls: filterSafe({ cwdDefault: () => true }),
+};
+
+interface FilterSpec {
+  /** Flags whose value is the next word. */
+  valued?: readonly string[];
+  /** Flags whose value is the next two words (jq's --arg name value). */
+  pairs?: readonly string[];
+  never?: readonly string[];
+  /** Letters that refuse a short-flag cluster holding them (`sort -uo out`). */
+  neverLetters?: string;
+  /** Flags whose value is the pattern or script; when one is given, no operand is. */
+  patternFlags?: readonly string[];
+  /** How many leading operands are the pattern, filter or script, not files. */
+  patterns?: (flags: readonly string[]) => number;
+  /** Does the command read the cwd when it names no file and reads no pipe? */
+  cwdDefault?: (flags: readonly string[]) => boolean;
+  maxFiles?: number;
+  flagsSafe?: (flags: readonly string[]) => boolean;
+  /** Checks the scripts: the pattern flags' values and the pattern operands. */
+  scriptsSafe?: (scripts: readonly string[]) => boolean;
+}
+
+/**
+ * A read-only filter: no flag that writes or runs a program, and every file it reads inside a known
+ * folder. A value of a flag the spec does not know counts as a file, so an unknown shape is never allowed.
+ */
+function filterSafe(spec: FilterSpec): SafeCheck {
+  const valued = new Set(spec.valued ?? []);
+  const pairs = new Set(spec.pairs ?? []);
+  const never = new Set(spec.never ?? []);
+  const patternFlags = new Set(spec.patternFlags ?? []);
+  return (args, ctx) => {
+    const flags: string[] = [];
+    const patternValues: string[] = [];
+    const operands: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i]!;
+      if (a === "--") {
+        operands.push(...args.slice(i + 1));
+        break;
+      }
+      if (!a.startsWith("-") || a === "-") {
+        operands.push(a);
+        continue;
+      }
+      const eq = a.startsWith("--") ? a.indexOf("=") : -1;
+      const name = eq === -1 ? a : a.slice(0, eq);
+      if (never.has(name)) return false;
+      if (spec.neverLetters && /^-[a-zA-Z0-9]+$/.test(a) && [...spec.neverLetters].some((l) => a.includes(l))) return false;
+      flags.push(name);
+      const value = eq !== -1 ? a.slice(eq + 1) : valued.has(a) ? args[++i] : undefined;
+      if (pairs.has(a)) i += 2;
+      if (patternFlags.has(name) && value !== undefined) patternValues.push(value);
+    }
+    if (spec.flagsSafe && !spec.flagsSafe(flags)) return false;
+    const patternCount = patternValues.length > 0 ? 0 : (spec.patterns?.(flags) ?? 0);
+    if (operands.length < patternCount) return false;
+    const scripts = [...patternValues, ...operands.slice(0, patternCount)];
+    if (spec.scriptsSafe && !spec.scriptsSafe(scripts)) return false;
+    const files = operands.slice(patternCount).filter((f) => f !== "-");
+    if (spec.maxFiles !== undefined && files.length > spec.maxFiles) return false;
+    if (files.length === 0 && !ctx.piped && spec.cwdDefault?.(flags)) return ctx.inRoot(".");
+    return files.every((f) => ctx.inRoot(f));
+  };
+}
+
+/** sed commands that only read and print; `w`, `W`, `e`, `r`, `R` and anything unknown are refused. */
+const SED_READ_COMMANDS = new Set("pPdDnNgGhHxlz=qQF");
+
+/** Skip a delimited part (a regex or replacement) from `i`, past its closing `delimiter`; -1 when unclosed. */
+function skipDelimited(script: string, i: number, delimiter: string): number {
+  while (i < script.length) {
+    if (script[i] === "\\") i += 2;
+    else if (script[i] === delimiter) return i + 1;
+    else i++;
+  }
+  return -1;
+}
+
+/**
+ * A sed script that cannot write a file or run a command: its `s` and `y` bodies and `/re/`
+ * addresses skipped, every command left is one of SED_READ_COMMANDS, and no `s` has a `w` or `e` flag.
+ */
+export function sedScriptReadOnly(script: string): boolean {
+  let i = 0;
+  while (i < script.length) {
+    const c = script[i]!;
+    if (/[\s;{}!,$~+0-9]/.test(c)) {
+      i++;
+    } else if (c === "/" || c === "\\") {
+      const delimiter = c === "/" ? "/" : script[i + 1];
+      if (delimiter === undefined) return false;
+      i = skipDelimited(script, i + (c === "/" ? 1 : 2), delimiter);
+      if (i === -1) return false;
+      while (script[i] === "I" || script[i] === "M") i++;
+    } else if (c === "s" || c === "y") {
+      const delimiter = script[i + 1];
+      if (delimiter === undefined || /[\s\\\n]/.test(delimiter)) return false;
+      i = skipDelimited(script, i + 2, delimiter);
+      if (i !== -1) i = skipDelimited(script, i, delimiter);
+      if (i === -1) return false;
+      if (c === "s") {
+        while (i < script.length && /[gpiImM0-9]/.test(script[i]!)) i++;
+        if (script[i] === "w" || script[i] === "W" || script[i] === "e") return false;
+      }
+    } else if (c === "#" || c === ":" || c === "b" || c === "t" || c === "T") {
+      // A comment or a label runs to the end of its line (`b` and `t` labels also end at `;`).
+      const stops = c === "#" || c === ":" ? "\n" : "\n;";
+      while (i < script.length && !stops.includes(script[i]!)) i++;
+    } else if (c === "a" || c === "i" || c === "c") {
+      // Text to print runs to the end of its line.
+      while (i < script.length && script[i] !== "\n") i++;
+    } else if (SED_READ_COMMANDS.has(c)) {
+      i++;
+    } else return false;
+  }
+  return true;
+}
+
+const GIT_READS = new Set(["status", "log", "show", "diff", "rev-parse", "rev-list", "describe", "ls-files", "ls-tree", "ls-remote", "merge-base", "cat-file", "blame", "shortlog"]);
+/** Flags that point git elsewhere, write a file or run a program: never in a known-safe git call. */
+const GIT_NEVER = /^(?:--output|--no-index|--upload-pack|--receive-pack|--exec|--ext-diff|--open-files-in-pager|--git-dir|--work-tree|--exec-path)/;
+const BRANCH_FLAGS = new Set(["-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current", "--no-color", "--color", "--column", "--no-column", "--list", "-l"]);
+const TAG_FLAGS = new Set(["-l", "--list", "-n", "--column", "--no-column", "--color"]);
+/** Listing flags of git branch and tag that take a value (a commit, a key, a format). */
+const LIST_VALUED = new Set(["--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"]);
+const FETCH_FLAGS = new Set(["-p", "--prune", "--all", "--tags", "--no-tags", "-q", "--quiet", "-v", "--verbose", "--dry-run"]);
+const FAST_FORWARD_FLAGS = new Set(["--ff-only", "-q", "--quiet"]);
+
+/** `git branch` or `git tag` that only lists: known flags, and operands only as a `--list` pattern. */
+function listsOnly(rest: string[], flags: ReadonlySet<string>): boolean {
+  const listing = rest.includes("-l") || rest.includes("--list");
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    const name = a.includes("=") ? a.slice(0, a.indexOf("=")) : a;
+    if (LIST_VALUED.has(name)) {
+      if (name === a) i++;
+    } else if (a.startsWith("-") ? !flags.has(a) : !listing) return false;
+  }
+  return true;
+}
+
+/** A refspec that cannot force or rename a local branch: no `+`, no `:`. */
+function plainRefspec(word: string): boolean {
+  return !word.startsWith("+") && !word.includes(":");
+}
+
+const GIT_SAFE_SUBS: Record<string, (rest: string[]) => boolean> = {
+  branch: (rest) => listsOnly(rest, BRANCH_FLAGS),
+  tag: (rest) => listsOnly(rest, TAG_FLAGS),
+  remote: (rest) => rest.length === 0 || (rest.length === 1 && (rest[0] === "-v" || rest[0] === "--verbose")) || rest[0] === "get-url" || rest[0] === "show",
+  fetch: (rest) => rest.every((a) => (a.startsWith("-") ? FETCH_FLAGS.has(a) : plainRefspec(a))),
+  merge: (rest) => rest.includes("--ff-only") && rest.filter((a) => !a.startsWith("-")).length === 1 && rest.every((a) => !a.startsWith("-") || FAST_FORWARD_FLAGS.has(a)),
+  pull: (rest) => rest.includes("--ff-only") && rest.filter((a) => !a.startsWith("-")).length <= 2 && rest.every((a) => (a.startsWith("-") ? FAST_FORWARD_FLAGS.has(a) : plainRefspec(a))),
+};
+
+/** Read-only or fast-forward-only git, with `--no-pager` and one `-C <dir>` as its only globals, in a known folder's repository. */
+function gitSafe(args: string[], ctx: SafeContext): boolean {
+  let dir: string | null = null;
+  let i = 0;
+  for (; i < args.length && args[i]!.startsWith("-"); i++) {
+    if (args[i] === "--no-pager") continue;
+    if (args[i] !== "-C" || dir !== null || args[i + 1] === undefined) return false;
+    dir = args[++i]!;
+  }
+  const sub = args[i];
+  const rest = args.slice(i + 1);
+  if (sub === undefined || !ctx.inRoot(dir ?? ".") || rest.some((a) => GIT_NEVER.test(a))) return false;
+  return GIT_READS.has(sub) || (GIT_SAFE_SUBS[sub]?.(rest) ?? false);
+}
+
+/** A tasks-axi read whose backlog (its --file, TASKS_AXI_FILE, or backlog.md in the cwd) is in a known folder. */
+function tasksAxiSafe(args: string[], ctx: SafeContext, paths: ToolkitPaths): boolean {
+  let sub: string | null = null;
+  let file: string | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--file") file = args[++i] ?? "";
+    else if (a.startsWith("--file=")) file = a.slice("--file=".length);
+    else if (a === "--backend") return false;
+    else if (HELP_WORDS.has(a)) sub ??= "--help";
+    else if (!a.startsWith("-")) sub ??= a;
+  }
+  return TASKS_AXI_READS.has(sub ?? "") && ctx.inRoot(file ?? paths.tasksAxiFile ?? "backlog.md");
+}
+
+/** sqlite-axi's reads (it opens databases read-only) on a database in a known folder: --db, a file-like operand, or the cwd's. */
+function sqliteAxiSafe(args: string[], ctx: SafeContext): boolean {
+  const sub = args[0];
+  if (sub !== undefined && !SQLITE_AXI_READS.has(sub) && !HELP_WORDS.has(sub) && !sub.startsWith("-")) return false;
+  const dbs: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--db") dbs.push(args[++i] ?? "");
+    else if (a.startsWith("--db=")) dbs.push(a.slice("--db=".length));
+    else if (!a.startsWith("-") && !a.includes(" ") && (a.includes("/") || /\.(?:db|sqlite3?)$/i.test(a))) dbs.push(a);
+  }
+  return dbs.length === 0 ? ctx.inRoot(".") : dbs.every((db) => ctx.inRoot(db));
+}
+
+/** Does every simple command of the line match one of the user's own `Bash(...)` allow rules? */
+function userAllowsLine(commands: readonly RawCommand[], allows: UserAllows): boolean {
+  return commands.every((c) => allows.bashRules.some((rule) => bashRuleMatches(rule, c.words.join(" "))));
+}
+
+/**
+ * One of the user's `Bash(<rule>)` allow rules against a command's text, the way Claude reads it:
+ * `x:*` and `x *` match x and x followed by more words, another `*` matches anything, and plain text matches itself.
+ */
+export function bashRuleMatches(rule: string, text: string): boolean {
+  const body = rule.trim();
+  if (body === "" || body === "*") return true;
+  for (const suffix of [":*", " *"]) {
+    const prefix = body.slice(0, -suffix.length);
+    if (body.endsWith(suffix) && !prefix.includes("*")) return text === prefix || text.startsWith(`${prefix} `);
+  }
+  if (!body.includes("*")) return text === body;
+  const pattern = body
+    .split("*")
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*");
+  return new RegExp(`^${pattern}$`, "s").test(text);
+}
+
+/**
+ * leader-prompt, allow side, Claude leaders only: the reason to answer this Bash call "allow", or null
+ * to leave it to Claude. Every command of the line must be a known-safe shape (reads, or fast-forward
+ * git, in a known folder), joined only by `&&`, `||`, `;`, `|`; only a leading `cd` into a known
+ * folder; no substitution, expansion (but `$HOME/`), glob, or redirection but to /dev/null. Run it
+ * after the deny rules. Never throws.
+ */
+export function leaderAllow(call: ToolCall, paths: ToolkitPaths, facts: LeaderFacts): string | null {
+  try {
+    const command = typeof call.toolInput.command === "string" ? call.toolInput.command : "";
+    const line = leaderLine(command, call);
+    if (!line || line.commands.length === 0) return null;
+    let cwd = call.cwd;
+    if (line.cdWord !== null) {
+      cwd = resolvePath(line.cdWord, cwd, paths.home);
+      const real = isAbsolute(cwd) ? facts.realpath(cwd) : null;
+      if (real === null || !within(real, facts.roots)) return null;
+    }
+    const contextOf = contextFor(cwd, facts.roots, facts, paths);
+    if (!line.commands.every((c) => safeCommand(c, contextOf(c), paths))) return null;
+    const names = [...new Set(line.commands.map((c) => c.words[0]!))].join(", ");
+    return `Flowryn (leader-prompt): a known-safe call (${names}) in Flowryn's known folders; allowed without a prompt.`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * leader-prompt, deny side: a line that starts by cd-ing outside the known folders and the session's
+ * cwd, whose rest would be allowed in that folder, prompts in Claude; refuse it with the form that
+ * needs no cd. Never when the user's own settings allow it, or cannot be read.
+ */
+function leaderCdVerdict(command: string, call: ToolCall, paths: ToolkitPaths, facts: LeaderFacts | undefined): ToolkitVerdict | null {
+  if (!facts?.userAllows) return null;
+  const line = leaderLine(command, call);
+  if (!line || line.cdWord === null || line.commands.length === 0) return null;
+  const resolved = resolvePath(line.cdWord, call.cwd, paths.home);
+  const target = isAbsolute(resolved) ? facts.realpath(resolved) : null;
+  if (target === null || within(target, facts.roots) || within(target, facts.userAllows.directories)) return null;
+  const here = call.cwd ? facts.realpath(call.cwd) : null;
+  if (here !== null && within(target, [here])) return null;
+  const contextOf = contextFor(resolved, [...facts.roots, target], facts, paths);
+  if (!line.commands.every((c) => safeCommand(c, contextOf(c), paths))) return null;
+  const cd: RawCommand = { words: ["cd", line.cdWord], redirects: [], stdin: "", pipedOpaque: false, globs: [], expanding: [] };
+  if (userAllowsLine([cd, ...line.commands], facts.userAllows)) return null;
+  return deny("leader-prompt", call, `\`cd ${line.cdWord}\` (${target}, outside Flowryn's known folders)`);
 }
 
 // --- shell commands ----------------------------------------------------------------------------
