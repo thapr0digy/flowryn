@@ -32,8 +32,11 @@ export const HELD_REFUSAL = "the leader holds its task";
 const DEFAULT_REASON = "no reason given";
 /** The stored reason's cap; lines that show it cut it shorter. */
 const MAX_REASON_CHARS = 500;
-/** The open items a hold settles: the worker is told to wait, so it is not stalled or idle. */
-const IDLE_ITEMS: readonly ItemKind[] = ["worker_stalled", "worker_idle"];
+/**
+ * The open items a hold settles: the worker is told to wait, so it is not stalled or idle, and its PR's red checks
+ * wait for the release (src/reconcile/delivery.ts raises none while held).
+ */
+const HOLD_SETTLES: readonly ItemKind[] = ["worker_stalled", "worker_idle", "checks_red"];
 
 /** The longest resume note `--until` keeps. */
 const MAX_RESUME_NOTE_CHARS = 100;
@@ -160,7 +163,7 @@ export function holdRun(db: Db, run: RunRow, reasonText: string, by: string, now
   const reason = storedHoldReason(reasonText);
   db.query("UPDATE runs SET held_at = ?2, held_reason = ?3, updated_at = ?2 WHERE id = ?1").run(run.id, now, reason);
   const steer = opts.steer === false ? null : createSteer(db, run, holdSteer(reason), now, null, false, true, by, "hold").id;
-  resolveRunItems(db, run.id, IDLE_ITEMS, "run.held", now);
+  resolveRunItems(db, run.id, HOLD_SETTLES, "run.held", now);
   appendEvent(db, { source: "cli", kind: "run.held", runId: run.id, taskId: run.task_id, payload: { by, steer, reason: sanitizeLine(reason, 200) }, ts: now });
   return { steer, reason };
 }

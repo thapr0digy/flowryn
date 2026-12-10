@@ -22,6 +22,8 @@ A task counts only once it has been parked as long as the scheduler's `wait_aler
 
 Example line: `1 parked task(s) ready to resume while 4 of 6 worker slots are free: [t1] Cart API (cancelled 5h ago: cancelled: resume when: task:fix-mem-ab · by leader) → flowryn resume t1`
 
+A held task whose PR checks read red adds `; PR checks red at <head>: <checks>` after its reason: they raise no item while it is held (docs/notes/2026-12-10-a-held-task-bz.md).
+
 ## When it opens and closes
 
 The scheduler runs the rule (`src/attention/parked-work.ts`, `resumableParks` then `syncParkedWork`) as its own step after the capacity alert, each pass. Free slots are the `[capacity] worker` cap less the live worker leases (runs and jobs), and count as none while the host check holds grants. The host is sampled, on the grant's cache, only when a pause is ready.

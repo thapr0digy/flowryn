@@ -368,6 +368,23 @@ describe("parked work beside free worker slots", () => {
     expect(items()).toEqual([]);
   });
 
+  test("a held task whose PR checks read red lists them in its entry, since they raise no item while held", () => {
+    held("t-red", "leader");
+    held("t-green", "leader");
+    const head = "9c6c85fa".padEnd(40, "0");
+    tx(db, () => {
+      db.query("INSERT INTO run_evidence (run_id, source, rank, value, observed_at) VALUES ('r-t-red', 'github', 1, ?1, 0), ('r-t-green', 'github', 1, ?2, 0)").run(
+        JSON.stringify({ head, checks: { state: "red", line: "", red: ["lint"], pending: [], total: 2 } }),
+        JSON.stringify({ head, checks: { state: "green", line: "", red: [], pending: [], total: 2 } }),
+      );
+    });
+    const parked = resumableParks(db, NOW, QUIET);
+    expect(parked.map((p) => [p.taskId, p.checks])).toEqual([
+      ["t-green", null],
+      ["t-red", "PR checks red at 9c6c85fa: lint"],
+    ]);
+  });
+
   test("a cancelled task whose worktree is gone is listed with its dispatch command, a standing one with resume", async () => {
     cancelled("t-gone", "leader", { worktree: join(dir, "no-such-worktree") });
     cancelled("t-here", "leader", { endedAt: 60_000 });
