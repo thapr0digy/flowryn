@@ -16,6 +16,7 @@ import type { GitRunner } from "../../src/policy/landed.ts";
 import { chooseApproval, DAEMON_CALLER, standingApproval, type MergeFacts } from "../../src/policy/merge.ts";
 import { applyPrObservation } from "../../src/reconcile/delivery.ts";
 import { createAutoMerge, getAutoMerge, liveAutoMerge, releaseHolds, startAutoMerge } from "../../src/verify/auto-merge.ts";
+import { mergeMessage } from "../../src/verify/catch-up.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { initialSteps } from "../../src/verify/runner.ts";
 import { finishVerification, insertVerification } from "../../src/verify/store.ts";
@@ -25,7 +26,6 @@ import {
   deliveredToQueue,
   enqueueLanding,
   LandingQueue,
-  landingMergeMessage,
   liveLanding,
   MAX_INTEGRATIONS,
   projectLine,
@@ -203,7 +203,7 @@ describe("the head of line", () => {
     ]);
     const head = sh(first.wt, ["rev-parse", "HEAD"]);
     expect(sh(first.wt, ["rev-list", "--parents", "-n", "1", "HEAD"])).toBe(`${head} ${first.head} ${main}`);
-    expect(sh(first.wt, ["log", "-1", "--format=%s"])).toBe(landingMergeMessage("main", first.branch));
+    expect(sh(first.wt, ["log", "-1", "--format=%s"])).toBe(mergeMessage("main", first.branch, "landing queue"));
     expect(originHead(first.branch)).toBe(head);
     expect(await cleanMainMerge(git, first.wt, { from: first.head, to: head, base: "main" })).toMatchObject({ ok: true });
     // The delivery was carried to the new head, its verify queued, and an auto-merge follows that request.

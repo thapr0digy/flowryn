@@ -7,6 +7,7 @@ import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { getRunWithPolicy, type RunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { gitRunner } from "../../src/policy/git.ts";
 import { inertDelivery } from "../../src/policy/services.ts";
 import { AutoMerger, getAutoMerge, startAutoMerge, type AutoMergeRow } from "../../src/verify/auto-merge.ts";
 import { verifyConfig } from "../../src/verify/config.ts";
@@ -121,7 +122,7 @@ function fail(f: Fixture, v: Verification, index: number, over: Partial<VerifySt
 function merger(f: Fixture): { auto: AutoMerger; kicks: number[]; notified: string[] } {
   const kicks: number[] = [];
   const notified: string[] = [];
-  const auto = new AutoMerger({ db: f.db, config: () => f.cfg, delivery: inertDelivery(), now: () => NOW + 500_000, log: () => {}, kickScheduler: () => kicks.push(1), notify: (r) => notified.push(r) });
+  const auto = new AutoMerger({ db: f.db, config: () => f.cfg, delivery: inertDelivery(), netGit: gitRunner("git"), now: () => NOW + 500_000, log: () => {}, kickScheduler: () => kicks.push(1), notify: (r) => notified.push(r) });
   return { auto, kicks, notified };
 }
 

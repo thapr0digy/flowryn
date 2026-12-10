@@ -10,12 +10,13 @@ import { sendBack } from "../lifecycle/send-back.ts";
 import { findHumanApproval, insertApproval, isRoutineMerge, type ApprovalRow } from "../policy/approvals.ts";
 import { autonomyForRun, mintAutonomyApproval } from "../policy/autonomy.ts";
 import { findAwayApproval } from "../attention/away-merge.ts";
-import { cleanMainMerge, type CleanMergeStep } from "../policy/clean-merge.ts";
+import type { CleanMergeStep } from "../policy/clean-merge.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { sendConflictBack, settleHeadMove } from "../reconcile/delivery.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { createAutoMerge, getAutoMerge, HOLD_RELEASED, setReadyProgress, supersedeAutoMerge, type AutoMergeRow, type LandingHooks } from "./auto-merge.ts";
 import { landingBatched, landingQueued, landingTrainDepth, LOCAL_TURN_WAIT_MS, MAX_INTEGRATIONS, MAX_SKIPPED_TURNS, verifyConfig } from "./config.ts";
+import { catchUpWithBase, mergeMessage, worktreeNotReady } from "./catch-up.ts";
 import { mergeInStore } from "./object-merge.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { LIVE_BATCH_SQL, liveBatch as liveBatchOf, markBatching, projectBatches } from "./batch-store.ts";
@@ -86,10 +87,6 @@ export { MAX_INTEGRATIONS };
 export const LANDING_NET_TIMEOUT_MS = 120_000;
 /** How long the head of line may wait on a busy worker or a changed worktree before it is held. */
 export const BLOCKED_HOLD_MS = 30 * 60_000;
-/** The landing merge's message, so `git log` says who made it. */
-export function landingMergeMessage(base: string, branch: string): string {
-  return `Merge origin/${base} into ${branch} (Flowryn landing queue)`;
-}
 /** A train candidate's message: the head it builds on, which lands before it. */
 export function trainMergeMessage(base: string, branch: string): string {
   return `Merge ${base.slice(0, 8)}, the PR ahead in the landing train, into ${branch}`;
@@ -759,17 +756,8 @@ export class LandingQueue implements LandingHooks {
   private async workable(row: LandingRow, run: RunWithPolicy): Promise<HeadOutcome | null> {
     const wt = run.worktree_path;
     if (!existsSync(wt)) return this.held(row, "no_worktree", `the run's worktree ${wt} is gone`, `flowryn merge ${run.task_id}`);
-    const why = await this.notReady(run);
+    const why = await worktreeNotReady(this.deps.git, run);
     return why === null ? null : this.blocked(row, why);
-  }
-
-  /** Why the worker's checkout may not be moved now (busy, a dialog, uncommitted changes), or null. */
-  private async notReady(run: RunWithPolicy): Promise<string | null> {
-    if (run.liveness === "busy" || run.liveness === "blocked_dialog") return `the worker is ${run.liveness === "busy" ? "busy" : "showing a dialog"}`;
-    const status = await this.deps.git(["status", "--porcelain"], run.worktree_path);
-    if (status.code !== 0) return `git status failed: ${status.stderr.trim()}`;
-    const dirty = status.stdout.split("\n").filter((l) => l.length > 0 && !l.startsWith("?? .claude/"));
-    return dirty.length > 0 ? `the worktree has ${dirty.length} uncommitted change(s)` : null;
   }
 
   /**
@@ -917,7 +905,7 @@ export class LandingQueue implements LandingHooks {
       const wt = run.worktree_path;
       if (!existsSync(wt)) return this.held(row, "no_worktree", `the run's worktree ${wt} is gone`, `flowryn merge ${run.task_id}`);
       const head = await git(["rev-parse", "HEAD"], wt);
-      const why = head.code !== 0 ? `git cannot read the worktree's HEAD: ${head.stderr.trim()}` : head.stdout.trim() !== row.head_sha ? `the worktree is at ${head.stdout.trim().slice(0, 8)}, not the delivered ${row.head_sha.slice(0, 8)}` : await this.notReady(run);
+      const why = head.code !== 0 ? `git cannot read the worktree's HEAD: ${head.stderr.trim()}` : head.stdout.trim() !== row.head_sha ? `the worktree is at ${head.stdout.trim().slice(0, 8)}, not the delivered ${row.head_sha.slice(0, 8)}` : await worktreeNotReady(git, run);
       if (why !== null) return this.turnBlocked(row, why);
       const parents = (await git(["rev-list", "--parents", "-n", "1", row.train_head], project.path)).stdout.trim().split(/\s+/).slice(1);
       const proof = parents.length === 2 && parents[0] === row.head_sha && parents[1] === main ? await trainBaseHolds(git, project.path, { head: row.train_head, base: main, main: `refs/heads/${project.default_branch}` }) : null;
@@ -1000,64 +988,27 @@ export class LandingQueue implements LandingHooks {
     const project = run ? getProject(db, run.project_id) : null;
     const delivered = run ? deliveredOf(db, run.task_id) : null;
     if (!run || !project || !delivered || run.state !== "ready" || delivered.head !== row.head_sha) return "left";
-    const notReady = await this.workable(row, run);
-    if (notReady) return notReady;
-    const wt = run.worktree_path;
     const base = runBase(run, project);
-    const fetched = await netGit(["fetch", "--quiet", "--no-tags", "origin", base], wt);
-    if (fetched.code !== 0) {
-      this.deps.log(`landing queue ${row.id}: fetch origin ${base} failed: ${fetched.stderr.trim()}`);
-      return "blocked";
+    const log = (message: string) => this.deps.log(`landing queue ${row.id}: ${message}`);
+    const caught = await catchUpWithBase(
+      { git, netGit, log },
+      { run, deliveredHead: row.head_sha, base, headRef: prEvidence(db, run.id)?.head_ref || run.branch, message: mergeMessage(base, run.branch, "landing queue") },
+    );
+    switch (caught.kind) {
+      case "current":
+        return this.startLanding(row, run, null);
+      case "merged":
+        return this.startLanding(row, run, { head: caught.head, steps: caught.steps, base });
+      case "conflict":
+        this.sendConflict(row, run, delivered, base, caught.files);
+        return "left";
+      case "not_ready":
+        return this.blocked(row, caught.why);
+      case "failed":
+        if (caught.code !== "fetch_failed") return this.held(row, caught.code, caught.why, `flowryn ${caught.code === "no_worktree" ? "merge" : "show"} ${run.task_id}`);
+        log(caught.why);
+        return "blocked";
     }
-    const headRef = prEvidence(db, run.id)?.head_ref || run.branch;
-    let head = (await git(["rev-parse", "HEAD"], wt)).stdout.trim();
-    let merged = false;
-    if (head !== row.head_sha) {
-      // A delivery carried on GitHub (a merge of main made there) leaves a clean worktree behind it: catch up first.
-      const fetchedHead = await netGit(["fetch", "--quiet", "--no-tags", "origin", headRef], wt);
-      const behind = fetchedHead.code === 0 ? await git(["merge-base", "--is-ancestor", "HEAD", row.head_sha], wt) : fetchedHead;
-      if (behind.code === 0) {
-        const forwarded = await git(["merge", "--ff-only", "--quiet", row.head_sha], wt);
-        if (forwarded.code !== 0) return this.blocked(row, `git could not fast-forward the worktree to ${row.head_sha.slice(0, 8)}: ${forwarded.stderr.trim()}`);
-        head = row.head_sha;
-      }
-    }
-    if (head !== row.head_sha) {
-      // A merge of ours that a stop cut off before its push is pushed now, if it still proves clean; anything else is someone's work.
-      const proof = await cleanMainMerge(git, wt, { from: row.head_sha, to: head, base });
-      if (!proof.ok) return this.blocked(row, `the worktree is at ${head.slice(0, 8)}, not the delivered ${row.head_sha.slice(0, 8)}`);
-      merged = true;
-    } else {
-      const upToDate = await git(["merge-base", "--is-ancestor", `refs/remotes/origin/${base}`, "HEAD"], wt);
-      if (upToDate.code !== 0 && upToDate.code !== 1) return this.blocked(row, `git could not say whether it has origin/${base}: ${upToDate.stderr.trim()}`);
-      if (upToDate.code === 1) {
-        const result = await git(["merge", "--no-ff", "--no-edit", "-m", landingMergeMessage(base, run.branch), `refs/remotes/origin/${base}`], wt);
-        if (result.code !== 0) return this.conflicted(row, run, delivered, base, result.stderr || result.stdout);
-        head = (await git(["rev-parse", "HEAD"], wt)).stdout.trim();
-        merged = true;
-      }
-    }
-    if (merged) {
-      const pushed = await netGit(["push", "origin", `HEAD:refs/heads/${headRef}`], wt);
-      if (pushed.code !== 0) return this.held(row, "push_refused", `git push refused the merge of origin/${base}: ${pushed.stderr.trim().split("\n").at(-1) ?? ""}`, `flowryn show ${run.task_id}`);
-      const proof = await cleanMainMerge(git, wt, { from: row.head_sha, to: head, base });
-      if (!proof.ok) return this.held(row, "not_clean", `the pushed merge did not prove clean: ${proof.why}`, `flowryn show ${run.task_id}`);
-      return this.startLanding(row, run, { head, steps: proof.steps, base });
-    }
-    return this.startLanding(row, run, null);
-  }
-
-  /** The merge stopped on conflicts: undo it, then send the ship back as the conflict nudge does. */
-  private async conflicted(row: LandingRow, run: RunWithPolicy, delivered: Delivered, base: string, output: string): Promise<HeadOutcome> {
-    const { git } = this.deps;
-    const wt = run.worktree_path;
-    const unmerged = await git(["diff", "--name-only", "--diff-filter=U"], wt);
-    const files = unmerged.stdout.split("\n").map((f) => f.trim()).filter((f) => f.length > 0);
-    const aborted = await git(["merge", "--abort"], wt);
-    if (aborted.code !== 0) this.deps.log(`landing queue ${row.id}: merge --abort in ${wt} failed: ${aborted.stderr.trim()}`);
-    if (files.length === 0) return this.held(row, "merge_failed", `git merge origin/${base} failed: ${output.trim().split("\n").at(-1) ?? ""}`, `flowryn show ${run.task_id}`);
-    this.sendConflict(row, run, delivered, base, files);
-    return "left";
   }
 
   /** The entry leaves the line for a conflict with `base`, and its ship is sent back as the conflict nudge sends it. Returns whether it left. */
