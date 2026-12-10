@@ -244,6 +244,8 @@ export interface HostCheckConfig {
   probe: string | null;
   /** Also hold on macOS's memory free level, its swap-out rate and the Docker VM's CPU pressure, and Docker work on the VM's free disk, at fixed limits (src/sched/host.ts); false turns all four off. */
   pressure: boolean;
+  /** On a low Mac disk hold (needs pressure), delete Go build cache files unused for a day, at most hourly (src/sched/go-cache.ts); false turns it off. */
+  trim_go_cache: boolean;
 }
 
 export interface QuotaConfig {
@@ -262,7 +264,7 @@ export interface CapacityConfig {
  * verifies for about 7 hours; the memory free level and Docker VM pressure catch real shortage.
  * 1.25 load per core (down from 1.5): a loaded host stops granting a little sooner.
  */
-export const DEFAULT_HOST: HostCheckConfig = { min_free_mem_gb: 2, max_load_per_core: 1.25, probe: null, pressure: true };
+export const DEFAULT_HOST: HostCheckConfig = { min_free_mem_gb: 2, max_load_per_core: 1.25, probe: null, pressure: true, trim_go_cache: true };
 export const DEFAULT_QUOTA: QuotaConfig = { floor: 5 };
 
 export const AUTONOMY_MODES = ["plan", "manual"] as const;
@@ -330,8 +332,10 @@ export function capacityConfig(config: FlowrynConfig): CapacityConfig {
     pools[name] = value;
   }
   const host = table(raw.host, "[capacity.host]");
-  unknownKeys(host, ["min_free_mem_gb", "max_load_per_core", "probe", "pressure"], "[capacity.host]");
-  if (host.pressure !== undefined && typeof host.pressure !== "boolean") throw new FlowrynError("config_invalid", "[capacity.host] pressure must be true or false");
+  unknownKeys(host, ["min_free_mem_gb", "max_load_per_core", "probe", "pressure", "trim_go_cache"], "[capacity.host]");
+  for (const key of ["pressure", "trim_go_cache"] as const) {
+    if (host[key] !== undefined && typeof host[key] !== "boolean") throw new FlowrynError("config_invalid", `[capacity.host] ${key} must be true or false`);
+  }
   let probe: string | null = null;
   if (host.probe !== undefined) {
     if (typeof host.probe !== "string" || host.probe.length === 0) throw new FlowrynError("config_invalid", "[capacity.host] probe must be the path of a command");
@@ -349,6 +353,7 @@ export function capacityConfig(config: FlowrynConfig): CapacityConfig {
       max_load_per_core: positiveNumber(host.max_load_per_core, "[capacity.host] max_load_per_core", DEFAULT_HOST.max_load_per_core),
       probe,
       pressure: host.pressure !== false,
+      trim_go_cache: host.trim_go_cache !== false,
     },
   };
 }

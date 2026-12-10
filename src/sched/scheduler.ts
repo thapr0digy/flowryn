@@ -23,7 +23,8 @@ import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../
 import { activateStage, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
-import { checkHost, dockerHoldFor, HOST_DISK_RELEASE_GB, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
+import { GoCacheTrimmer, type GoCacheTrimResult } from "./go-cache.ts";
+import { checkHost, dockerHoldFor, HOST_DISK_ITEM, HOST_DISK_RELEASE_GB, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
 import { freeHeldWorkers, fullPools, liveCounts, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
@@ -73,6 +74,8 @@ export interface SchedulerDeps {
   drainAsks?(stopped: () => boolean): Promise<number>;
   /** Start review panel lenses while worker slots are free, and settle finished rounds (src/panel/runner.ts). */
   drainPanels?(stopped: () => boolean): Promise<number>;
+  /** Trim the Go build cache's files unused for a day (src/sched/go-cache.ts), started on a low Mac disk; absent, nothing is trimmed. */
+  trimGoCache?(signal: AbortSignal): Promise<GoCacheTrimResult>;
 }
 
 /** A Queued phase autoDispatch may start; `kind` is its task policy's (a corrections scout's phase is a scout). */
@@ -113,8 +116,6 @@ export function hostState(db: Db): HostState | null {
   return raw ? (JSON.parse(raw) as HostState) : null;
 }
 
-/** The item kind that tells the leader the Mac's disk is low: one per hold, closed when the hold ends. */
-const DISK_ITEM = "host_disk_low";
 
 /**
  * Open the leader's one item when the Mac disk hold starts (it was not among `heldBefore`), and resolve it when
@@ -123,11 +124,11 @@ const DISK_ITEM = "host_disk_low";
  */
 function noteDiskHold(db: Db, heldBefore: readonly HostHold[], state: HostState, eventSeq: number, now: number): void {
   const heldNow = state.holds?.includes("disk") ?? false;
-  if (heldNow && !heldBefore.includes("disk") && !findOpenItem(db, DISK_ITEM, null)) {
+  if (heldNow && !heldBefore.includes("disk") && !findOpenItem(db, HOST_DISK_ITEM, null)) {
     const problem = state.problems?.disk ?? "Mac disk low";
-    openItem(db, { kind: DISK_ITEM, eventSeq, line: `${problem}: heavy starts wait until it is over ${HOST_DISK_RELEASE_GB} GB free; flowryn capacity`, now });
+    openItem(db, { kind: HOST_DISK_ITEM, eventSeq, line: `${problem}: heavy starts wait until it is over ${HOST_DISK_RELEASE_GB} GB free; flowryn capacity`, now });
   }
-  if (!heldNow) resolveItems(db, DISK_ITEM, null, "the Mac disk has room again", now);
+  if (!heldNow) resolveItems(db, HOST_DISK_ITEM, null, "the Mac disk has room again", now);
 }
 
 export class Scheduler {
@@ -152,9 +153,13 @@ export class Scheduler {
    * EXIT_BACKOFF_MAX_MS. In memory: a restart starts the count again.
    */
   private readonly exitRefusals = new Map<string, { attempts: number; nextAt: number }>();
+  /** Trims the Go build cache on a low Mac disk; null when no trim is wired (tests). */
+  private readonly goCache: GoCacheTrimmer | null;
 
   constructor(deps: SchedulerDeps) {
     this.deps = deps;
+    const run = deps.trimGoCache;
+    this.goCache = run ? new GoCacheTrimmer({ db: deps.db, now: deps.now, log: deps.log, run, done: () => this.kick() }) : null;
   }
 
   start(): void {
@@ -178,7 +183,7 @@ export class Scheduler {
     this.timer = null;
     this.waitsTimer = null;
     this.steady = null;
-    await this.chain;
+    await Promise.all([this.chain, this.goCache?.stop()]);
   }
 
   /** Look again soon; calls within the debounce window coalesce. */
@@ -314,6 +319,7 @@ export class Scheduler {
     this.hostCache = { at: now, verdict };
     this.logHostNotes(verdict);
     this.recordHost(verdict, now);
+    if (cfg.trim_go_cache && verdict.holds?.includes("disk")) this.goCache?.maybeStart();
     return verdict;
   }
 
