@@ -204,7 +204,7 @@ interface IsolationFacts {
 
 /**
  * More tries of a git read that failed (a non-zero exit, or 124/125 when a loaded host cut it off) before its fact
- * counts as unreadable, each only while it can end before the reconciler's trust wedge would call the worker not started.
+ * counts as unreadable. Before the reconciler's trust wedge passes, a retry is made only if it can end before it; after, always.
  */
 const GIT_READ_RETRIES = 2;
 
@@ -221,14 +221,15 @@ function inside(path: string, root: string): boolean {
   return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
-/** Git's trimmed answer, tried again on a failure while a try as long as the last can end by `deadline`; null when every try failed. */
+/** Git's trimmed answer, tried again on a failure unless a try as long as the last would carry it past `deadline`; null when every try failed. */
 async function gitOut(ctx: HandlerCtx, cwd: string, args: string[], deadline: number): Promise<string | null> {
   for (let attempt = 0; ; attempt++) {
     const began = ctx.now();
     const result = await ctx.runTool("git", ["-C", cwd, ...args]);
     if (result.exitCode === 0) return result.stdout.trim();
     const ended = ctx.now();
-    if (attempt === GIT_READ_RETRIES || ended + (ended - began) >= deadline) return null;
+    const crossesDeadline = ended < deadline && ended + (ended - began) >= deadline;
+    if (attempt === GIT_READ_RETRIES || crossesDeadline) return null;
   }
 }
 

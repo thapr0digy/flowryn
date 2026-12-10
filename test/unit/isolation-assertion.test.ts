@@ -114,6 +114,20 @@ describe("isolationFacts", () => {
     expect(clock - launched).toBeLessThan(TRUST_WEDGE_MS);
   });
 
+  test("a worker-start that arrives after the trust wedge still retries a failed read twice", async () => {
+    const launched = run().started_at;
+    let clock = launched + TRUST_WEDGE_MS + 5_000;
+    const git = flakyGit({ match: "--git-common-dir", cwd: primary, times: Infinity });
+    const slowGit: HandlerCtx["runTool"] = async (tool, args) => {
+      const result = await git.runTool(tool, args);
+      if (result.exitCode === 124) clock += 10_000;
+      return result;
+    };
+    const facts = await isolationFacts(ctxWith(slowGit, () => clock), run(), worktree);
+    expect(facts.unreadable).toEqual(["the project's git common dir"]);
+    expect(git.calls.filter((a) => a[1] === primary && a.includes("--git-common-dir"))).toHaveLength(3);
+  });
+
   test("every read in the worktree keeps failing: each fact is unreadable, none is a violation", async () => {
     const git = flakyGit({ match: worktree, times: Infinity });
     const facts = await isolationFacts(ctxWith(git.runTool), run(), worktree);
