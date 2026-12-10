@@ -213,7 +213,7 @@ function mergedOffBase(db: Db, run: RunWithPolicy, pr: PullRequest, now: number)
   return true;
 }
 
-/** The newest checks_red item a run has raised since its last release, with the head and failing checks it was raised for. */
+/** The newest checks_red item a run has raised since its last release or green read, with the head and failing checks it was raised for. */
 interface LastChecksRed {
   /** Still open, or presented. */
   open: boolean;
@@ -228,7 +228,7 @@ function lastChecksRed(db: Db, runId: string): LastChecksRed | null {
       `SELECT i.state, json_extract(e.payload, '$.head') AS head, json_extract(e.payload, '$.red') AS red
        FROM items i JOIN events e ON e.seq = i.event_seq
        WHERE i.kind = 'checks_red' AND i.run_id = ?1
-         AND i.event_seq > COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?1 AND kind = 'run.released'), 0)
+         AND i.event_seq > COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?1 AND kind IN ('run.released', 'pr.checks_green')), 0)
        ORDER BY i.event_seq DESC LIMIT 1`,
     )
     .get(runId) as { state: string; head: unknown; red: unknown } | null;
@@ -253,8 +253,8 @@ function redChecksOf(json: unknown): string[] | null {
 
 /**
  * Whether a red read at this head is already raised: the last item is open or was dismissed, for the same head, and no
- * check outside its set fails now (a set that only shrank is not news). An item closed any other way (checks green, a
- * send-back, a delivery) or one whose event cannot be read is no match, so the read raises again.
+ * check outside its set fails now (a set that only shrank is not news). An item closed any other way (a send-back, a
+ * delivery) or one whose event cannot be read is no match, so the read raises again.
  */
 function raisedAlready(last: LastChecksRed, head: string, red: readonly string[]): boolean {
   if (!(last.open || last.dismissed) || last.head !== head || last.red === null) return false;
@@ -352,6 +352,10 @@ export function applyPrObservation(
       openItem(db, { kind: "checks_red", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line, now });
     }
   } else if (checks?.state === "green" || checks?.state === "none") {
+    const last = lastChecksRed(db, run.id);
+    if (last && (last.open || last.dismissed)) {
+      appendEvent(db, { source: "github", kind: "pr.checks_green", runId: run.id, taskId: run.task_id, payload: { pr: pr.url, head: pr.headSha }, ts: now });
+    }
     resolveRunItems(db, run.id, ["checks_red"], "checks green", now);
     clearPrFailures(db, run, pr.url, now);
     releaseOnGreen(db, run, now);

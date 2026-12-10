@@ -295,7 +295,6 @@ function readMain(state: "red" | "green", at: string): void {
 }
 
 /** The leader's `flowryn dismiss` of a task's open checks_red item, as src/attention/verbs.ts writes it. */
-/** The leader's `flowryn dismiss` of a task's open checks_red item, as src/attention/verbs.ts writes it. */
 function dismiss(task: string): void {
   db.query("UPDATE items SET state = 'dismissed', resolved_by = 'dismissed by leader', resolved_at = ?2 WHERE kind = 'checks_red' AND task_id = ?1 AND state IN ('open','presented')").run(task, clock);
 }
@@ -349,6 +348,17 @@ describe("a PR's own red checks", () => {
     observe("a1", [], []);
     observe("a1", ["unit"], []);
     expect(itemStates("a1").map((i) => i.state)).toEqual(["resolved", "open"]);
+  });
+
+  test("a green read ends a dismissal: red again at the same head raises one item", () => {
+    observe("a1", ["unit"], []);
+    dismiss("a1");
+    observe("a1", [], []);
+    observe("a1", [], []);
+    observe("a1", ["unit"], []);
+    observe("a1", ["unit"], []);
+    expect(itemStates("a1").map((i) => i.state)).toEqual(["dismissed", "open"]);
+    expect(eventCount("pr.checks_green")).toBe(1);
   });
 
   test("a held task raises no item, and holding it resolves the open one", () => {
