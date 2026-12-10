@@ -159,6 +159,18 @@ export interface CommitInfo {
   committerEmail: string;
 }
 
+/**
+ * The newest pull_request workflow run of one workflow at a PR head, and the base commit it tested the head merged
+ * with: GitHub keeps the base main had when the run started (read live on slidehq/signal, 2026-12-10). Null when
+ * GitHub does not say (a merged or closed PR's runs, a fork's).
+ */
+export interface RunBase {
+  workflow: string;
+  runId: number;
+  createdAt: string;
+  baseSha: string | null;
+}
+
 /** GitHub's cap on a PR's commit list (REST: pulls/{n}/commits). */
 export const MAX_PR_COMMITS = 250;
 
@@ -168,6 +180,8 @@ export interface Forge {
   /** PRs whose head is `branch` in this repo, newest first, any state. */
   pullsForBranch(repo: RepoRef, branch: string): Promise<PullRequest[]>;
   checks(repo: RepoRef, sha: string): Promise<ChecksSummary>;
+  /** The newest pull_request workflow run of each workflow at `headSha`, with the base it tested (the merge gate's merge check). */
+  runBases(repo: RepoRef, headSha: string): Promise<RunBase[]>;
   /** A check run's annotations: how the merge gate tells a job GitHub never started from one that failed. */
   annotations(repo: RepoRef, checkRunId: number): Promise<Annotation[]>;
   /** Merge at exactly `sha`: the forge refuses when the head moved (design section 7: bound to the head). */

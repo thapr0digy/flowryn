@@ -65,9 +65,11 @@ function canonicalSteps(config: Pick<VerifyConfig, "steps" | "when_changed">): (
 }
 
 /** "vp1:<sha256 hex>" of the normalized steps, in order, and the artifact. */
-export function verifyPolicyId(config: Pick<VerifyConfig, "steps" | "binary" | "when_changed"> & { review?: VerifyConfig["review"] }): string {
+export function verifyPolicyId(config: Pick<VerifyConfig, "steps" | "binary" | "when_changed" | "kind"> & { review?: VerifyConfig["review"] }): string {
   const parts: unknown[] = [TAG, ENCODING, canonicalSteps(config), config.binary];
   if (config.review) parts.push({ reviewer: config.review.harness, model: config.review.model });
+  // A merge check proves something about a merge, not a head: the same steps hash apart from a verify's.
+  if (config.kind) parts.push({ kind: config.kind });
   const canonical = JSON.stringify(parts);
   return `vp${ENCODING}:${createHash("sha256").update(canonical).digest("hex")}`;
 }

@@ -120,8 +120,16 @@ export interface FakeRepo {
   defaultChecks: FakeCheck[];
   /** Branch heads, for a checks read by branch name (setBranchHead); any other ref reads as a SHA. */
   heads: Map<string, string>;
+  /** pull_request workflow runs per head SHA, oldest first (setRunBase); a head without an entry has none. */
+  runs: Map<string, FakeRun[]>;
   mergeMode: MergeMode;
   deleteBranchOnMerge: boolean;
+}
+
+/** A pull_request workflow run at a head: its workflow, and the base it tested (null: GitHub names none, as after a merge). */
+export interface FakeRun {
+  workflow: string;
+  base: string | null;
 }
 
 export interface FakeRequest {
@@ -195,6 +203,7 @@ export class FakeGitHub {
       checks: new Map(),
       defaultChecks: options.defaultChecks ?? [{ name: "ci/test", state: "green" }],
       heads: new Map(),
+      runs: new Map(),
       mergeMode: "real",
       deleteBranchOnMerge: options.deleteBranchOnMerge ?? true,
     };
@@ -279,6 +288,12 @@ export class FakeGitHub {
 
   setChecks(fullName: string, sha: string, checks: FakeCheck[]): void {
     this.repo(fullName).checks.set(sha, checks);
+  }
+
+  /** A new pull_request run of `workflow` at `sha` that tested it merged with `base` (null: GitHub names no base). */
+  setRunBase(fullName: string, sha: string, base: string | null, workflow = "ci"): void {
+    const repo = this.repo(fullName);
+    repo.runs.set(sha, [...(repo.runs.get(sha) ?? []), { workflow, base }]);
   }
 
   /** A checks read by `branch` reads the checks of `sha`, and names it, as GitHub does. */
@@ -523,6 +538,21 @@ export class FakeGitHub {
       const pr = repo.prs.find((p) => p.number === Number(files[1]));
       if (!pr) return this.json(req, path, 404, { message: "Not Found" });
       return this.json(req, path, 200, this.page(url, (pr.files ?? []).map((filename) => ({ filename, status: "modified" }))));
+    }
+    if (req.method === "GET" && rest === "actions/runs") {
+      const head = url.searchParams.get("head_sha") ?? "";
+      const pr = repo.prs.find((p) => this.headOf(repo, p) === head);
+      // Newest first, as GitHub lists them; each run a minute after the one before.
+      const runs = (repo.runs.get(head) ?? []).map((run, order) => ({
+        id: this.checkRunId(`${repo.owner}/${repo.repo}`, head, `run#${order}`),
+        workflow_id: run.workflow,
+        name: run.workflow,
+        head_sha: head,
+        event: "pull_request",
+        created_at: new Date(Date.UTC(2026, 0, 1, 0, order)).toISOString(),
+        pull_requests: run.base === null || !pr ? [] : [{ number: pr.number, head: { ref: pr.headRef, sha: head }, base: { ref: pr.baseRef, sha: run.base } }],
+      }));
+      return this.json(req, path, 200, { total_count: runs.length, workflow_runs: runs.toReversed() });
     }
     const jobLog = /^actions\/jobs\/(\d+)\/logs$/.exec(rest);
     if (req.method === "GET" && jobLog) {

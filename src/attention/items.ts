@@ -367,7 +367,7 @@ const LEADER_JUDGES_PARK_SQL = `(i.kind = 'autonomy_parked' AND EXISTS (SELECT 1
 export const FOLLOW_UP_KINDS: readonly ItemKind[] = [...LEADER_WAKE_KINDS, "autonomy_parked"];
 
 /** A live auto-merge or landing-queue entry is merging the item's run: the daemon is acting, so its pr_ready wakes nobody. */
-const DAEMON_MERGING_SQL = `(EXISTS (SELECT 1 FROM auto_merges wa WHERE wa.run_id = i.run_id AND wa.state IN ('queued','verifying','waiting_checks','merging'))
+const DAEMON_MERGING_SQL = `(EXISTS (SELECT 1 FROM auto_merges wa WHERE wa.run_id = i.run_id AND wa.state IN ('queued','verifying','waiting_checks','merge_checking','merging'))
     OR EXISTS (SELECT 1 FROM landing_queue wl WHERE wl.run_id = i.run_id AND wl.state IN ('waiting','landing')))`;
 
 /**

@@ -39,6 +39,7 @@ import { batchRef, landingBatchOfRun } from "../verify/batch-store.ts";
 import { shortPolicy } from "../verify/policy.ts";
 import { finishedAtHead, finishedAtHeadUnderOther, lastPassed, type Verification } from "../verify/store.ts";
 import { readLoosening, requireCountersign, type LooseningFacts } from "./countersign.ts";
+import { mergeCheckNote, readMergeCheck, type MergeCheckFacts } from "./merge-check.ts";
 
 /**
  * The merge gate (design section 7, policy/merge), in order: the canonical PR
@@ -69,6 +70,10 @@ export interface MergeContext {
   now(): number;
   /** The project's verify policy identity under today's config, or null when it has no verify steps (src/verify/policy.ts). */
   verifyPolicy(projectId: string): string | null;
+  /** The project's merge-check policy (`merge_verify`), or null when it has none: the gate then reads nothing for it. */
+  mergeCheckPolicy(projectId: string): string | null;
+  /** The bounded network runner for the merge check's fetch of main. */
+  fetchGit: GitRunner;
 }
 
 export interface MergeFacts {
@@ -96,6 +101,8 @@ export interface MergeFacts {
   local?: LocalEvidence;
   /** A fix's diff read for loosened gates (src/policy/countersign.ts); absent: the run is not a fix. */
   loosening?: LooseningFacts;
+  /** An open PR's merge check (src/policy/merge-check.ts); absent: the project has no `merge_verify`. */
+  mergeCheck?: MergeCheckFacts;
 }
 
 /** The local verifications of this head the gate requires, and the red checks GitHub never ran that they cover. */
@@ -189,7 +196,8 @@ export async function gatherFacts(mc: MergeContext, run: RunWithPolicy, project:
     const local = localEvidence(mc, project.id, canonicalPrUrl(ref, mc.github.web_url), pr.headSha, notStarted);
     const remote = pr.state === "open" ? await remoteHead(mc.git, run.worktree_path, pr.headRef) : null;
     const loosening = pr.state === "open" ? await readLoosening(mc.git, run, project, pr.headSha, true) : undefined;
-    return { ...base, head: pr.headSha, pr, checks, remote, ...(commits ? { commits } : {}), ...(local ? { local } : {}), ...(loosening ? { loosening } : {}) };
+    const mergeCheck = pr.state === "open" ? await mergeCheckFacts(mc, project, ref, canonicalPrUrl(ref, mc.github.web_url), pr.headSha) : undefined;
+    return { ...base, head: pr.headSha, pr, checks, remote, ...(commits ? { commits } : {}), ...(local ? { local } : {}), ...(loosening ? { loosening } : {}), ...(mergeCheck ? { mergeCheck } : {}) };
   }
   const head = (await out(mc.git, run.worktree_path, ["rev-parse", "HEAD"])) ?? "";
   const primaryBranch = await out(mc.git, project.path, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
@@ -204,6 +212,19 @@ export async function gatherFacts(mc: MergeContext, run: RunWithPolicy, project:
   const commits = head === "" ? null : await branchCommits(mc.git, project.path, project.default_branch, head);
   const loosening = await readLoosening(mc.git, run, project, head, false);
   return { ...base, head, primaryBranch, primaryDirty: status === null || status.length > 0, fastForward, commits, ...(local ? { local } : {}), ...(loosening ? { loosening } : {}) };
+}
+
+/** The merge check's facts for an open PR when the project has `merge_verify`; GitHub unreadable refuses as the gate's other reads do. */
+async function mergeCheckFacts(mc: MergeContext, project: ProjectRow, ref: PrRef, prUrl: string, head: string): Promise<MergeCheckFacts | undefined> {
+  const policy = mc.mergeCheckPolicy(project.id);
+  if (policy === null) return undefined;
+  try {
+    return await readMergeCheck(mc, { policy, cwd: project.path, base: project.default_branch, pr: ref, prUrl, head });
+  } catch (error) {
+    if (error instanceof FlowrynError) throw error;
+    noteMergeBlocked(mc, error);
+    throw new FlowrynError("forge_unavailable", `cannot read which main ${prUrl}'s last runs tested (${(error as Error).message}); a merge that may be stale is not attempted`, "try again later");
+  }
 }
 
 /**
@@ -655,12 +676,13 @@ export function recordMergeRequest(
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'requested', ?7, ?8, ?9)`,
   ).run(id, facts.run.task_id, facts.ref, facts.head, approvalId, now, method, waived ? `waived ${waived}` : null, localGreen);
   db.query("UPDATE runs SET state = 'merging', updated_at = ?2 WHERE id = ?1").run(facts.run.id, now);
+  const mergeCheck = mergeCheckNote(facts.mergeCheck);
   appendEvent(db, {
     source: requester.source,
     kind: "merge.requested",
     runId: facts.run.id,
     taskId: facts.run.task_id,
-    payload: { merge: id, ref: facts.ref, head: facts.head, approval: approvalId, channel, waived, local_green: localGreen, method, checks: facts.checks ? checksLine(facts.checks) : null, by: requester.by },
+    payload: { merge: id, ref: facts.ref, head: facts.head, approval: approvalId, channel, waived, local_green: localGreen, method, checks: facts.checks ? checksLine(facts.checks) : null, by: requester.by, ...(mergeCheck ? { merge_check: mergeCheck } : {}) },
     ts: now,
   });
   return id;

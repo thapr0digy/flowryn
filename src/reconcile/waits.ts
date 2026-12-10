@@ -377,6 +377,7 @@ function autoMergeWaits(db: Db, deadlines: Record<WaitKind, number>, noCi: NoCiR
   for (const row of liveAutoMerges(db)) {
     if (row.state === "queued" && row.request_id && getRequest(db, row.request_id)?.state === "queued") continue;
     if (row.state === "verifying" && row.verification_id && getVerification(db, row.verification_id)?.state === "running") continue;
+    if (row.state === "merge_checking" && (row.check_verification ? getVerification(db, row.check_verification)?.state === "running" : row.check_request && getRequest(db, row.check_request)?.state === "queued")) continue;
     waits.push({
       key: `auto_merge:${row.id}`,
       kind: "auto_merge",

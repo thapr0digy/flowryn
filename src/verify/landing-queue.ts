@@ -524,7 +524,7 @@ export class LandingQueue implements LandingHooks {
       if (taken && !retakeForAwayApproval(db, run, delivered, now)) continue;
       // A merge already asked for, or a direct auto-merge from before the project queued: leave it be.
       // An auto-verify (merge = 0) is not one: the landing supersedes it and follows its verify.
-      if (db.query("SELECT 1 FROM auto_merges WHERE run_id = ?1 AND merge = 1 AND state IN ('queued','verifying','waiting_checks','merging')").get(run.id)) continue;
+      if (db.query("SELECT 1 FROM auto_merges WHERE run_id = ?1 AND merge = 1 AND state IN ('queued','verifying','waiting_checks','merge_checking','merging')").get(run.id)) continue;
       const routine = isRoutineMerge(db, run.task_id);
       let approval = routine ? null : findHumanApproval(db, { task: run.task_id, action: "merge", ref, head: delivered.head, now });
       // Sensitive work during an away you started: the validator's pass at exactly this head (src/attention/away-merge.ts).

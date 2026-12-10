@@ -83,6 +83,10 @@ export const ERROR_CODES = {
   invalid_todo: EXIT.validation,
   // a fix diff loosens a gate (raised budget or timeout, new skip, wider allowlist) without the leader's countersign
   loosened_gate: EXIT.policy,
+  // main moved since a direct PR's last green run, and its merge with today's main failed the merge check (merge_verify)
+  merge_check_failed: EXIT.policy,
+  // main moved since a direct PR's last green run, and no merge check of its merge with today's main passed
+  merge_check_required: EXIT.policy,
   merge_in_flight: EXIT.policy,
   merge_refused: EXIT.policy,
   // a project's account scope with none for the harness (docs/notes/2026-10-22-multiple-ai-provider-u9.md)

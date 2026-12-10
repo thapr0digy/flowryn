@@ -34,6 +34,7 @@ import {
   type MergeRequester,
   type MergeRow,
 } from "./merge.ts";
+import { mergeCheckPolicy } from "./merge-check.ts";
 import type { DeliveryServices } from "./services.ts";
 
 /**
@@ -65,6 +66,8 @@ export function mergeContext(s: MergeServices): MergeContext {
       const config = verifyConfig(s.config(), projectId);
       return config ? verifyPolicyId(config) : null;
     },
+    mergeCheckPolicy: (projectId) => mergeCheckPolicy(s.config(), projectId),
+    fetchGit: s.delivery.fetchGit,
   };
 }
 
