@@ -1,0 +1,26 @@
+# A SIGHUP during startup no longer kills the daemon; an auto-merge's red test reruns alone
+
+- Status: done
+
+On 2026-12-09 verifies v2297 and v2298 (two auto-merges) both went red on one test, which also failed on main: test/integration/cli.test.ts "an edit the daemon has not read shows as a difference; SIGHUP applies it; a rejected reload keeps the last valid config", timing out after 10 s "waiting for the daemon to record the SIGHUP". Every Flowryn merge was blocked behind it.
+
+## Root cause: the daemon died of the SIGHUP
+
+The daemon answers on its socket (and `flowryn config` works) before its startup ends: the harness version check, Herdr watcher start and the reconciler's first pass still run after the listener opens. Its SIGHUP handler was installed only after all of that. A SIGHUP in that window met no handler, and Bun's default for SIGHUP ends the process (exit 129). The test sends SIGHUP right after the daemon first answers, so on a loaded host the daemon died and `flowryn config` reported it not running until the wait gave up. No timeout would have fixed it. The config-reload hook (docs/notes/2026-11-30-editing-the-daemon-e7.md) could kill a starting daemon the same way.
+
+Fix (`src/daemon/daemon.ts`): SIGHUP is handled from the start, with SIGTERM and SIGINT. One that comes during startup is remembered and applied once, as soon as the reload is in place; after that each SIGHUP reloads at once. What a reload accepts or rejects is unchanged, and a rejected reload still keeps the last valid configuration.
+
+## An auto-merge's verify reruns a lone failing test
+
+docs/notes/2026-11-28-a-task-verify-5s.md gave a leader's `flowryn verify` one rerun of its failing tests alone before the red is reported. An auto-merge's verify (and an auto-verify's) now gets the same one. In `fromVerifying` (`src/verify/auto-merge.ts`), a red at a step that exited non-zero first goes through `rerunFailingTests` (`src/verify/route.ts`), the one rule both paths call. When a rerun is earned, the row goes back to `queued` on the rerun's request (the same head, source `auto`), and nothing is sent back. When the rerun finishes, `judgeTaskFlake` judges it before the row moves on:
+
+- **green**: `verify.flake`, the `flaky_tests` row and one fix task, as for a leader's verify. The row goes on (`waiting_checks`, or `verified` for an auto-verify).
+- **red**: `verify.flake_rerun_failed`, and the rerun is routed as any red: sent back with the rerun's log, or held.
+
+There is still at most one rerun at a head, and the weekly rule and the log parser are unchanged.
+
+## Tests
+
+- `test/integration/cli.test.ts` "a SIGHUP while the daemon is still starting is applied once it is ready, and does not stop it": the home's stand-in `claude --version` holds the daemon's startup check open until the test releases it, so the SIGHUP always arrives in the window. At HEAD it passes. With the old daemon it fails exactly as v2297 did ("timed out after 10000 ms waiting for the daemon to record the SIGHUP").
+- The 20-run check: `bun test test/integration/cli.test.ts -t "flowryn config"` 20 times in a row while `bun run test:unit` ran alongside (load average 38): 20 of 20 passed.
+- `test/unit/verify-route.test.ts` "An auto-merge verify's lone failing test is rerun alone before it is reported red" (rerun queued, no send-back; green records the flake and the row goes to `waiting_checks`) and "an auto-merge's red rerun is sent back from the rerun, with no second rerun at that head". Both fail without the `src/verify/auto-merge.ts` change and pass with it.

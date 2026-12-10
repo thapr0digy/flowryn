@@ -49,7 +49,7 @@ The rerun's time never enters the step's deadline history (`recentPasses` skips 
 - **The verify policy, not a separate one.** The rerun is a full verify of the same head with one step narrowed, so the merge gate, the batch's request bookkeeping, verify resume and the views work unchanged. A second policy would need its own path through the start check, the gate and the batch state. The narrowing is recorded on the step and in events, never silent.
 - **Whole packages or files, not single tests.** As the brief asks, rerunning the failing package keeps order-dependent failures inside it visible.
 - **Rejected: rerunning the whole step.** For appsec-signal, `make test-changed` takes up to 9.4 min, so 3 times would cost about 28 min. Rejected: inferring the command (`go test`, `bun test`). Projects need their own flags and environment.
-- **Rejected: a rerun on the auto-merge and queue paths.** A red there goes back to its own worker, whose diff is the only suspect. A batch's red is shared by every member, which is where flakes cost the most. A leader's own `flowryn verify` of a task has earned the same rerun since docs/notes/2026-11-28-a-task-verify-5s.md.
+- **Batches first; task verifies later.** A task verify's red goes back to its own worker, whose diff is the only suspect, while a batch's red is shared by every member, which is where flakes cost the most. A leader's own `flowryn verify` of a task has earned the same rerun since docs/notes/2026-11-28-a-task-verify-5s.md, and an auto-merge's verify since docs/notes/2026-12-09-the-config-reload-df.md.
 
 ## Tests
 

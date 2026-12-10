@@ -16,7 +16,8 @@ import { sanitizeLine } from "../util/sanitize.ts";
 import { autoMergeEnabled, autoVerifyEnabled, verifyConfig } from "./config.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { autoVerifyPath, findQueued, getRequest, insertRequest, positionOf, requeuedFrom, type VerifyRequest } from "./queue.ts";
-import { queueAutoRerun, recordEscalation, routeManualVerifies, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload } from "./route.ts";
+import { judgeTaskFlake } from "./flake.ts";
+import { queueAutoRerun, recordEscalation, rerunFailingTests, routeManualVerifies, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload } from "./route.ts";
 import { cancelIsFinal, headMovedTo, staleRead } from "./start.ts";
 import { finishedAtHead, getVerification, interruptedByStop, runningVerifications, type Verification } from "./store.ts";
 
@@ -739,6 +740,9 @@ export class AutoMerger {
     const v = row.verification_id ? getVerification(db, row.verification_id) : null;
     if (!v) return this.requeueLost(row, "verify_error", `its verification ${row.verification_id ?? "-"} is gone`, null, now);
     if (v.state === "running") return row;
+    // A rerun of the row's failing tests is judged first: green records the flake (and files its fix task); red stands as any red.
+    const flake = judgeTaskFlake(db, this.deps.config(), v, now);
+    if (flake?.task) this.deps.kickScheduler();
     if (v.state === "passed") return move(db, row, row.merge === 0 ? "verified" : "waiting_checks", {}, now).row;
     // Interrupted by a daemon stop: startup recovery queued it again once (phase 1); follow that request.
     const requeued = v.state === "error" ? requeuedFrom(db, v.id) : null;
@@ -748,13 +752,17 @@ export class AutoMerger {
     const run = getRunWithPolicy(db, row.run_id)!;
     const label = row.merge === 0 ? "auto-verify" : "auto-merge";
     const next = `flowryn verify show ${v.id}; once fixed: flowryn verify ${row.task_id}${thenMerge(row)}`;
+    const followRerun = (request: VerifyRequest) => {
+      this.deps.kickScheduler();
+      return move(db, row, "queued", { request_id: request.id, verification_id: null }, now).row;
+    };
+    const flakeRerun = rerunFailingTests(db, this.deps.config(), v, now);
+    if (flakeRerun) return followRerun(flakeRerun);
     let route = routeVerifyOutcome(db, v, run);
     if (route.route === "none") return row;
     if (route.route === "rerun") {
       try {
-        const request = queueAutoRerun(db, this.deps.config(), v, route.step, row.run_id, now);
-        this.deps.kickScheduler();
-        return move(db, row, "queued", { request_id: request.id, verification_id: null }, now).row;
+        return followRerun(queueAutoRerun(db, this.deps.config(), v, route.step, row.run_id, now));
       } catch (error) {
         route = { route: "escalate", code: "verify_timeout", detail: `verify ${v.id} timed out in \`${route.step.name}\`, and no re-run could be queued: ${(error as Error).message}`, step: route.step };
       }
