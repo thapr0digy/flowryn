@@ -6,14 +6,14 @@
  * in scripts/lab/ (docs/m2-notes.md).
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { listTasks, processRunner } from "../../src/journal/tasks-axi.ts";
 import { realTasksAxi, waitUntil } from "../helpers/harness.ts";
 import { loadConfig } from "../../src/config/config.ts";
 import { configStaticLayers } from "../../src/policy/static.ts";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { tx } from "../../src/db/db.ts";
 import { openItem } from "../../src/attention/items.ts";
 import { claimOperation, escalateOperation, requestOperation } from "../../src/lifecycle/operations.ts";
@@ -309,6 +309,69 @@ describe("safeguards at start", () => {
       expect((await backlogTask(env, task))?.state).toBe("queued");
     },
     { timeout: 45_000 },
+  );
+
+  test(
+    "a project git read cut off at worker-start leaves the run unverified, not failed: the worker exits, its one resume asserts again and goes on",
+    async () => {
+      // Real git, but the daemon's read of the primary checkout's common dir (as a loaded host cuts it off, code 124) fails while the flag file is there.
+      const scratch = mkdtempSync(join(tmpdir(), "fw-git-cut-"));
+      const cutOff = join(scratch, "cut-off");
+      const wrapper = join(scratch, "git");
+      writeFileSync(cutOff, "");
+      writeFileSync(
+        wrapper,
+        `#!/bin/sh\nif [ -e ${JSON.stringify(cutOff)} ] && [ "$#" = 4 ] && [ "$1" = -C ] && [ -d "$2/.git" ] && [ "$3" = rev-parse ] && [ "$4" = --git-common-dir ]; then echo 'cut off' >&2; exit 124; fi\nexec ${JSON.stringify(Bun.which("git")!)} "$@"\n`,
+      );
+      chmodSync(wrapper, 0o755);
+      try {
+        const env = await fleet({ tools: [`git = ${JSON.stringify(wrapper)}`] });
+        const { task, run } = await env.dispatch("Scout\nFAKE: sleep 3000\nFAKE: deliver r.md verified on resume");
+        await waitUntil(() => env.events(run).includes("run.isolation_unverified"), 20_000, "the unverified worker-start");
+        const unverified = env.run(run);
+        expect(unverified.state).not.toBe("failed");
+        expect(unverified.worker_started_at).toBeNull();
+        expect(env.events(run)).not.toContain("run.isolation_failed");
+        rmSync(cutOff);
+        const ready = await env.waitRun(run, delivered, "the resumed run to deliver", 30_000);
+        expect(ready.resume_count).toBe(1);
+        expect(env.events(run)).toEqual(expect.arrayContaining(["run.auto_resumed", "run.worker_started"]));
+        expect((await backlogTask(env, task))?.hold?.kind).not.toBe("parked");
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+    { timeout: 60_000 },
+  );
+
+  test(
+    "an unverified worker's delivery is refused, and a read still cut off on its one resume leaves the run dead with failure_needs_you",
+    async () => {
+      // The same cut-off read as above, kept cut off through the resume; the worker delivers straight after its worker-start.
+      const scratch = mkdtempSync(join(tmpdir(), "fw-git-cut-"));
+      const cutOff = join(scratch, "cut-off");
+      const wrapper = join(scratch, "git");
+      writeFileSync(cutOff, "");
+      writeFileSync(
+        wrapper,
+        `#!/bin/sh\nif [ -e ${JSON.stringify(cutOff)} ] && [ "$#" = 4 ] && [ "$1" = -C ] && [ -d "$2/.git" ] && [ "$3" = rev-parse ] && [ "$4" = --git-common-dir ]; then echo 'cut off' >&2; exit 124; fi\nexec ${JSON.stringify(Bun.which("git")!)} "$@"\n`,
+      );
+      chmodSync(wrapper, 0o755);
+      try {
+        const env = await fleet({ tools: [`git = ${JSON.stringify(wrapper)}`] });
+        const { run } = await env.dispatch("Scout\nFAKE: deliver r.md delivered while unverified\nFAKE: sleep 30000");
+        const dead = await env.waitRun(run, (r) => r.liveness === "dead", "the run dead after its one resume", 40_000);
+        expect(env.events(run).filter((e) => e === "run.isolation_unverified")).toHaveLength(2);
+        expect(env.events(run)).not.toContain("run.delivered");
+        expect(env.events(run)).not.toContain("run.isolation_failed");
+        expect(dead.state).not.toBe("failed");
+        expect(dead.worker_started_at).toBeNull();
+        expect(items(env, run).find((i) => i.kind === "failure_needs_you")).toMatchObject({ state: "open" });
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+    { timeout: 60_000 },
   );
 
   test(

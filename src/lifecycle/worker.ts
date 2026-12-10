@@ -22,7 +22,7 @@ import { CORRECT_SKILL_NAME } from "../skills/correct.ts";
 import { skillPath } from "../skills/stages.ts";
 import { reportProblems } from "./brief.ts";
 import { reportDirFor, reportLink } from "./launcher.ts";
-import { getProject } from "./projects.ts";
+import { deliveryModeNow, followProjectMode, getProject } from "./projects.ts";
 import { deliveryBasis, requireDeliveryBasis, type BasisPart, type DeliveryBasis } from "./observed.ts";
 import { deliveredOf, recordDelivery, verifyLocalDelivery, verifyPrDelivery, type Carry, type VerifiedLocal, type VerifiedPr } from "./delivery.ts";
 import { steerStackedOnRedelivery } from "./stacks.ts";
@@ -31,7 +31,7 @@ import type { GitRunner } from "../policy/landed.ts";
 import { landingBatched, verifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { requireLightCheck, type PreDeliverDeps } from "../verify/pre-deliver.ts";
-import { getRunWithPolicy, holdReason, isTerminal, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
+import { getRunWithPolicy, holdReason, isolationUnverifiedSince, isTerminal, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
 import { ackSteer, getMessage, unackedSteers } from "./steers.ts";
 import { deliveryHandoff, deliveryStages, pipelineNeedsLastStage, recordStageDelivered, requireLastStageStarted, smallChangeSkips, startPooledStages, type SmallChangeSkips } from "./stages.ts";
 import { landScout } from "./landing.ts";
@@ -455,12 +455,14 @@ function deliveryAsked(ctx: HandlerCtx, run: RunWithPolicy, args: Record<string,
   if (path) throw new FlowrynError("bad_args", "a ship task delivers a pull request or a local branch, not a report");
   if (!getProject(ctx.db, run.project_id)) throw new FlowrynError("not_found", `project ${run.project_id} is gone`);
   if (run.state === "merging" || run.state === "landed") throw new FlowrynError("run_not_active", `${run.task_id} is ${run.state}; it is past delivery`);
-  if (run.delivery_mode === "local-only") {
+  // The project's mode as it is now, unless the task carries an override (docs/notes/2026-12-09-a-task-s-55.md).
+  const mode = deliveryModeNow(ctx.db, run);
+  if (mode === "local-only") {
     if (pr) throw new FlowrynError("bad_args", "this is a local-only task: never push; deliver --local");
     if (!local) throw new FlowrynError("bad_args", "deliver needs --local (a local-only task)");
     return { kind: "local" };
   }
-  if (local) throw new FlowrynError("bad_args", `this task ships through ${run.delivery_mode}: deliver --pr <url>`);
+  if (local) throw new FlowrynError("bad_args", `this task ships through ${mode}: deliver --pr <url>`);
   if (!pr) throw new FlowrynError("bad_args", "deliver needs --pr <url>");
   return { kind: "pr", url: pr };
 }
@@ -501,6 +503,12 @@ function requireCheckedHead(light: { head: string; verification: string } | null
   throw new FlowrynError("head_mismatch", `your light check ${light.verification} passed at ${light.head.slice(0, 8)}, but this delivery is at ${delivered.slice(0, 8)}`, "push your worktree's head (or commit what you deliver), then deliver again");
 }
 
+/** A worker whose newest worker-start left its isolation unverified is on its way out: nothing it delivers lands. */
+function requireVerifiedIsolation(ctx: HandlerCtx, run: RunWithPolicy): void {
+  if (run.launched_at === null || !isolationUnverifiedSince(ctx.db, run.id, run.launched_at)) return;
+  throw new FlowrynError("delivery_refused", `run ${run.id}'s worker-start could not verify its isolation`, "end your turn: the run resumes you once, and that worker-start asserts it again");
+}
+
 /**
  * `flowryn deliver`: the worker's outcome, verified before the run is ready.
  * The task kind decides it: a scout delivers `--report <path>`; a ship
@@ -526,6 +534,7 @@ const deliver: VerbSpec = {
   // a slow answer must not turn a refusal into a spool. Under the 2-minute default of a worker's Bash call.
   replyMs: 110_000,
   async prepare(ctx, args) {
+    requireVerifiedIsolation(ctx, activeRun(ctx));
     const asked = deliveryAsked(ctx, activeRun(ctx), args);
     // A ship's head passes its project's light check before anything moves (src/verify/pre-deliver.ts).
     const light = asked.kind === "report" ? null : await requireLightCheck(preDeliverDeps(ctx), activeRun(ctx), getProject(ctx.db, activeRun(ctx).project_id)!);
@@ -561,10 +570,17 @@ const deliver: VerbSpec = {
     return { ship, seen, handoffKept, small, carry: await carryOf(ctx, deps.git, run, runBase(run, project), ship) };
   },
   apply(ctx, args, prepared) {
-    const run = activeRun(ctx);
     const now = ctx.now();
+    // Store the mode prepare checked against, so the landing, merge and PR watchers read it too.
+    requireVerifiedIsolation(ctx, activeRun(ctx));
+    followProjectMode(ctx.db, { taskId: activeRun(ctx).task_id }, "deliver", now, "cli");
+    const run = activeRun(ctx);
     const outcome = prepared as { report?: DeliveredReport; ship?: VerifiedPr | VerifiedLocal; seen?: DeliveryBasis; carry?: Carry | null; handoffKept?: boolean; small: SmallChangeSkips };
     if (outcome.seen) requireDeliveryBasis(ctx.db, outcome.seen, DELIVER_PARTS, "deliver", "cli", now, "read your steers, then deliver again");
+    // The project's mode changed while the delivery was being checked: what was checked no longer fits it.
+    if (outcome.ship && (outcome.ship.kind === "local") !== (run.delivery_mode === "local-only")) {
+      throw new FlowrynError("delivery_refused", `this task now ships through ${run.delivery_mode}`, run.delivery_mode === "local-only" ? "deliver --local" : "deliver --pr <url>");
+    }
     if (run.state !== "ready" && pipelineNeedsLastStage(ctx.db, run)) requireLastStageStarted(ctx.db, run);
     const finished = run.state === "ready" ? [] : deliveryStages(ctx.db, run, outcome.small);
     if (outcome.ship) {

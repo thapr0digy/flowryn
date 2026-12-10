@@ -311,7 +311,9 @@ function autoWait(auto: AutoMergeRow, headFact: Fact): Explained {
         ? `verify ${auto.verification_id ?? "-"} is running`
         : auto.state === "waiting_checks"
           ? `verify ${auto.verification_id ?? "-"} passed; GitHub's checks are running`
-          : `merging (${auto.merge_id ?? "-"})`;
+          : auto.state === "merge_checking"
+            ? `main moved since the PR's last green run; re-testing its merge with main ${(auto.check_main ?? "-").slice(0, 8)} (${auto.check_verification ?? auto.check_request ?? "-"})`
+            : `merging (${auto.merge_id ?? "-"})`;
   return {
     rule: "merge.auto",
     reason: `auto-merge ${auto.id}: ${step}`,

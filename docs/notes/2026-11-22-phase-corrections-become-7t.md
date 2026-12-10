@@ -35,6 +35,8 @@ Since docs/notes/2026-11-27-phase-corrections-become-jx.md: a repeated class fil
 | review page | `g<N>.<seq>` | your messages on a review page (`review_messages`, author user) |
 | sent back | `g<N>` | a review gate closed with changes and your words. Merge-gate changes are failed checks, so they are already enforced. Replaced and promoted gates are left out |
 | lesson | `l<N>` | `learnings` of the project marked as corrections, created in the window or confirmed again there (marked "confirmed again"). Plain facts are left out, as are lessons unlearned or replaced; ones set aside by the cap or by expiry still count |
+| main CI red | `e<N>` | a break on the project's main: a red CI result while none is open, until every job that went red is green again, with the fixes filed for it (docs/notes/2026-11-27-phase-corrections-become-jx.md "Breaks on main are corrections") |
+| fix for main | `e<N>` | a ship dispatched with `--fixes-main` while main was not red (same section) |
 
 A lesson is a correction only when marked: `flowryn learn --project <id> --correction --body-file -` (migration 68 adds `learnings.correction`). Other lessons are plain facts ("api uses pnpm") and never count. The same words learned again with `--correction` mark an existing lesson; the mark is never cleared, and a `--replaces` of a marked lesson keeps it. The `learning.*` event and the verb's output carry `correction: true`. Lessons written before migration 68 are unmarked.
 

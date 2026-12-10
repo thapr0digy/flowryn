@@ -112,6 +112,8 @@ export interface BaseConflict {
   /** The conflicted paths, when git named them (the landing queue's own merge). */
   files?: readonly string[];
   source: "github" | "daemon";
+  /** Who saw the conflict, when neither GitHub nor the landing queue did (the merge check's merge, src/verify/auto-merge.ts). */
+  seen?: string;
 }
 
 /**
@@ -148,9 +150,10 @@ export function sendConflictBack(db: Db, run: RunWithPolicy, delivered: Delivere
     return false;
   }
   const seen =
-    conflict.source === "github"
+    conflict.seen ??
+    (conflict.source === "github"
       ? `GitHub reads it as not mergeable at ${conflict.head.slice(0, 8)}`
-      : `the landing queue's merge of ${local ? "" : "origin/"}${base} into ${conflict.head.slice(0, 8)} conflicted`;
+      : `the landing queue's merge of ${local ? "" : "origin/"}${base} into ${conflict.head.slice(0, 8)} conflicted`);
   const files = conflict.files && conflict.files.length > 0 ? ` Conflicted: ${conflict.files.slice(0, 20).join(", ")}${conflict.files.length > 20 ? ` and ${conflict.files.length - 20} more` : ""}.` : "";
   const text = local
     ? `Your branch ${run.branch} conflicts with ${base}: ${seen}.${files} Merge ${base} into your branch with a new commit (git merge ${base}), resolve the conflicts, run the tests, commit, then deliver --local again. Never rebase.`

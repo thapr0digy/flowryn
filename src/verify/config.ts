@@ -80,12 +80,20 @@ export interface VerifyConfig {
    * Not part of the verify policy: the light check has its own (lightVerifyConfig).
    */
   light?: { steps: VerifyItem[]; when_changed?: (readonly string[] | null)[] } | null;
+  /**
+   * The project's merge check (`merge_verify`, docs/notes/2026-12-09-a-pr-merges-as.md): the short steps a direct PR's
+   * merge with today's main passes before it merges, when main moved since the PR's last green run; null when unset.
+   * Not part of the verify policy: the merge check has its own (mergeVerifyConfig).
+   */
+  merge?: { steps: VerifyItem[]; when_changed?: (readonly string[] | null)[] } | null;
+  /** Set only on the merge check's own config: its policy id then differs from a light check or verify with the same steps. */
+  kind?: "merge_result";
 }
 
 export const DEFAULT_VERIFY_TIMEOUT_MIN = 30;
 
 // scope and account are read by src/config/accounts.ts, max_workers and review_model by src/config/workflows.ts, release by src/lifecycle/release.ts.
-const KNOWN = new Set(["verify", "verify_binary", "verify_timeout_min", "verify_step_timeout_min", "auto_merge", "auto_verify", "landing", "landing_train_depth", "light_verify", "batch_max", "push_after_landing", "gate_pass", "design_gate", "scope", "account", "safeguard_account", "max_workers", "review_model", "release"]);
+const KNOWN = new Set(["verify", "verify_binary", "verify_timeout_min", "verify_step_timeout_min", "auto_merge", "auto_verify", "landing", "landing_train_depth", "light_verify", "merge_verify", "batch_max", "push_after_landing", "gate_pass", "design_gate", "scope", "account", "safeguard_account", "max_workers", "review_model", "release"]);
 
 /** `gate_pass`'s one value: the daemon passes a design or QA review gate on objective evidence. */
 export const GATE_PASS_EVIDENCE = "evidence";
@@ -229,6 +237,7 @@ export function verifyConfig(config: FlowrynConfig, projectId: string): VerifyCo
     // The queue re-verifies each PR at main's tip before it merges: with no steps there is nothing to re-verify.
     if (raw.landing === "queue") throw new FlowrynError("config_invalid", `${where} landing = "queue" needs verify steps: the queue verifies each PR again after merging main into it`);
     if (raw.landing === "batch") throw new FlowrynError("config_invalid", `${where} landing = "batch" needs verify steps: each batch is verified with them once before it lands`);
+    if (raw.merge_verify !== undefined) throw new FlowrynError("config_invalid", `${where} merge_verify needs verify steps: the merge check runs beside the project's verify`);
     return null;
   }
   const read = readItems(raw.verify, where);
@@ -245,18 +254,30 @@ export function verifyConfig(config: FlowrynConfig, projectId: string): VerifyCo
   const step_timeout_ms = raw.verify_step_timeout_min === undefined ? null : positiveMinutes(raw.verify_step_timeout_min, where, "verify_step_timeout_min");
   const when_changed = read.when.some((w) => w !== null) ? read.when : undefined;
   const rerun_failed = read.rerun.some((r) => r !== null) ? read.rerun : undefined;
-  const light = readLight(raw.light_verify, where);
-  return { laws: true, steps: read.items, ...(when_changed ? { when_changed } : {}), ...(rerun_failed ? { rerun_failed } : {}), review: read.review, binary, timeout_ms, step_timeout_ms, ...(light ? { light } : {}) };
+  const light = readShortSteps(raw.light_verify, where, "light_verify");
+  const merge = readShortSteps(raw.merge_verify, where, "merge_verify");
+  return {
+    laws: true,
+    steps: read.items,
+    ...(when_changed ? { when_changed } : {}),
+    ...(rerun_failed ? { rerun_failed } : {}),
+    review: read.review,
+    binary,
+    timeout_ms,
+    step_timeout_ms,
+    ...(light ? { light } : {}),
+    ...(merge ? { merge } : {}),
+  };
 }
 
-/** `light_verify`: the verify grammar without a review step; null when unset. */
-function readLight(raw: unknown, where: string): VerifyConfig["light"] {
+/** `light_verify` or `merge_verify`: the verify grammar without a review step; null when unset. */
+function readShortSteps(raw: unknown, where: string, key: "light_verify" | "merge_verify"): VerifyConfig["light"] {
   if (raw === undefined) return null;
-  const read = readItems(raw, `${where} light_verify:`);
-  if (!read) throw new FlowrynError("config_invalid", `${where} light_verify must be a non-empty list of commands (or { run, when_changed } tables), or of lists of commands run in parallel`);
-  if (read.review) throw new FlowrynError("config_invalid", `${where} light_verify cannot hold the review step: it belongs in verify`);
-  // A failing light check goes back to its worker; only a batch's full verify reruns failing tests.
-  if (read.rerun.some((r) => r !== null)) throw new FlowrynError("config_invalid", `${where} light_verify cannot take rerun_failed: only the full verify of a landing batch reruns failing tests`);
+  const read = readItems(raw, `${where} ${key}:`);
+  if (!read) throw new FlowrynError("config_invalid", `${where} ${key} must be a non-empty list of commands (or { run, when_changed } tables), or of lists of commands run in parallel`);
+  if (read.review) throw new FlowrynError("config_invalid", `${where} ${key} cannot hold the review step: it belongs in verify`);
+  // A failing short check goes back to its worker; only a batch's full verify reruns failing tests.
+  if (read.rerun.some((r) => r !== null)) throw new FlowrynError("config_invalid", `${where} ${key} cannot take rerun_failed: only the full verify of a landing batch reruns failing tests`);
   const when_changed = read.when.some((w) => w !== null) ? read.when : undefined;
   return { steps: read.items, ...(when_changed ? { when_changed } : {}) };
 }
@@ -269,6 +290,25 @@ function readLight(raw: unknown, where: string): VerifyConfig["light"] {
 export function lightVerifyConfig(config: VerifyConfig): VerifyConfig | null {
   if (!config.light) return null;
   return { laws: true, steps: config.light.steps, ...(config.light.when_changed ? { when_changed: config.light.when_changed } : {}), review: null, binary: null, timeout_ms: config.timeout_ms, step_timeout_ms: config.step_timeout_ms };
+}
+
+/**
+ * The merge check as a verify config of its own: exactly its steps (no laws step: the head's verify ran it), the
+ * full verify's deadlines, no review and no kept binary. Its policy id carries its kind, so it never matches a light
+ * check or verify with the same steps. Null when the project has no merge check.
+ */
+export function mergeVerifyConfig(config: VerifyConfig): VerifyConfig | null {
+  if (!config.merge) return null;
+  return {
+    kind: "merge_result",
+    laws: false,
+    steps: config.merge.steps,
+    ...(config.merge.when_changed ? { when_changed: config.merge.when_changed } : {}),
+    review: null,
+    binary: null,
+    timeout_ms: config.timeout_ms,
+    step_timeout_ms: config.step_timeout_ms,
+  };
 }
 
 /**

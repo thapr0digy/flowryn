@@ -422,28 +422,29 @@ function taskRerunAt(db: Db, ref: string, head: string): boolean {
 }
 
 /**
- * A task's red `flowryn verify` at a step that exited non-zero earns its failing tests one rerun
- * alone at the same head before it is sent back or escalated: one verify request for that head
- * under the full policy, made as the red one's was, and the `verify.flake_rerun` event that holds
- * the rerun until the runner admits the request (pendingFlakeFor). False when it earns none: the
- * step has no rerun_failed, this head already reran, the policy changed since, or the log or the
- * weekly rule refuses it (`verify.flake_refused`). Call inside a transaction.
+ * A task's red verify (a leader's `flowryn verify`, or its auto-merge's) at a step that exited
+ * non-zero earns its failing tests one rerun alone at the same head before it is sent back or
+ * escalated: one verify request for that head under the full policy, made as the red one's was,
+ * and the `verify.flake_rerun` event that holds the rerun until the runner admits the request
+ * (pendingFlakeFor). Returns that request; null when it earns none: the step has no rerun_failed,
+ * this head already reran, the policy changed since, or the log or the weekly rule refuses it
+ * (`verify.flake_refused`). Call inside a transaction.
  */
-export function startTaskFlakeRerun(db: Db, config: FlowrynConfig, v: Verification, step: VerifyStep, now: number): boolean {
-  if (!v.task_id || rerunStep(v) || taskRerunAt(db, v.pr_url, v.head_sha)) return false;
+export function startTaskFlakeRerun(db: Db, config: FlowrynConfig, v: Verification, step: VerifyStep, now: number): VerifyRequest | null {
+  if (!v.task_id || rerunStep(v) || taskRerunAt(db, v.pr_url, v.head_sha)) return null;
   let verify: VerifyConfig | null;
   try {
     verify = verifyConfig(config, v.project_id);
   } catch {
-    return false;
+    return null;
   }
-  if (!verify || v.policy_id !== verifyPolicyId(verify)) return false;
+  if (!verify || v.policy_id !== verifyPolicyId(verify)) return null;
   const candidate = flakeCandidate(db, verify, v, step, now);
-  if (!candidate) return false;
+  if (!candidate) return null;
   const red = { of_task: v.task_id, project: v.project_id, ref: v.pr_url, head: v.head_sha, of: v.id, step: step.name };
   if ("refused" in candidate) {
     appendEvent(db, { source: "daemon", kind: FLAKE_REFUSED_KIND, taskId: v.task_id, payload: { ...red, why: candidate.refused, tests: candidate.tests }, ts: now });
-    return false;
+    return null;
   }
   const { flake } = candidate;
   const request = requeue(db, v, v.policy_id, now);
@@ -454,7 +455,7 @@ export function startTaskFlakeRerun(db: Db, config: FlowrynConfig, v: Verificati
     payload: { ...red, index: flake.index, command: flake.command, targets: flake.targets, tests: flake.tests, passes: FLAKE_PASSES, request: request.id },
     ts: now,
   });
-  return true;
+  return request;
 }
 
 /**

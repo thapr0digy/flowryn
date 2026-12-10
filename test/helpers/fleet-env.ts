@@ -153,7 +153,7 @@ export interface FleetOptions {
   extraConfig?: string;
   /** The scope the seeded leader leads (default: the implicit one, which a config with scopes moves to its default). */
   leaderScope?: string;
-  /** More [tools] lines (`name = "path"`); one naming lavish_axi or quota_axi replaces the home's stand-in. */
+  /** More [tools] lines (`name = "path"`); one naming lavish_axi, quota_axi or git replaces the home's own. */
   tools?: string[];
   yolo?: boolean;
   /** [herdr] unreachable_alert_ms: how long Herdr may be away before its P1. */
