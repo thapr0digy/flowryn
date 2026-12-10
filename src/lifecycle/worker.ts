@@ -31,7 +31,7 @@ import type { GitRunner } from "../policy/landed.ts";
 import { landingBatched, verifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { requireLightCheck, type PreDeliverDeps } from "../verify/pre-deliver.ts";
-import { getRunWithPolicy, holdReason, isTerminal, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
+import { getRunWithPolicy, holdReason, isolationUnverifiedSince, isTerminal, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
 import { ackSteer, getMessage, unackedSteers } from "./steers.ts";
 import { deliveryHandoff, deliveryStages, pipelineNeedsLastStage, recordStageDelivered, requireLastStageStarted, smallChangeSkips, startPooledStages, type SmallChangeSkips } from "./stages.ts";
 import { landScout } from "./landing.ts";
@@ -503,6 +503,12 @@ function requireCheckedHead(light: { head: string; verification: string } | null
   throw new FlowrynError("head_mismatch", `your light check ${light.verification} passed at ${light.head.slice(0, 8)}, but this delivery is at ${delivered.slice(0, 8)}`, "push your worktree's head (or commit what you deliver), then deliver again");
 }
 
+/** A worker whose newest worker-start left its isolation unverified is on its way out: nothing it delivers lands. */
+function requireVerifiedIsolation(ctx: HandlerCtx, run: RunWithPolicy): void {
+  if (run.launched_at === null || !isolationUnverifiedSince(ctx.db, run.id, run.launched_at)) return;
+  throw new FlowrynError("delivery_refused", `run ${run.id}'s worker-start could not verify its isolation`, "end your turn: the run resumes you once, and that worker-start asserts it again");
+}
+
 /**
  * `flowryn deliver`: the worker's outcome, verified before the run is ready.
  * The task kind decides it: a scout delivers `--report <path>`; a ship
@@ -528,6 +534,7 @@ const deliver: VerbSpec = {
   // a slow answer must not turn a refusal into a spool. Under the 2-minute default of a worker's Bash call.
   replyMs: 110_000,
   async prepare(ctx, args) {
+    requireVerifiedIsolation(ctx, activeRun(ctx));
     const asked = deliveryAsked(ctx, activeRun(ctx), args);
     // A ship's head passes its project's light check before anything moves (src/verify/pre-deliver.ts).
     const light = asked.kind === "report" ? null : await requireLightCheck(preDeliverDeps(ctx), activeRun(ctx), getProject(ctx.db, activeRun(ctx).project_id)!);
@@ -565,6 +572,7 @@ const deliver: VerbSpec = {
   apply(ctx, args, prepared) {
     const now = ctx.now();
     // Store the mode prepare checked against, so the landing, merge and PR watchers read it too.
+    requireVerifiedIsolation(ctx, activeRun(ctx));
     followProjectMode(ctx.db, { taskId: activeRun(ctx).task_id }, "deliver", now, "cli");
     const run = activeRun(ctx);
     const outcome = prepared as { report?: DeliveredReport; ship?: VerifiedPr | VerifiedLocal; seen?: DeliveryBasis; carry?: Carry | null; handoffKept?: boolean; small: SmallChangeSkips };

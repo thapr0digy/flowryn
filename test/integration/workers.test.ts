@@ -345,6 +345,36 @@ describe("safeguards at start", () => {
   );
 
   test(
+    "an unverified worker's delivery is refused, and a read still cut off on its one resume leaves the run dead with failure_needs_you",
+    async () => {
+      // The same cut-off read as above, kept cut off through the resume; the worker delivers straight after its worker-start.
+      const scratch = mkdtempSync(join(tmpdir(), "fw-git-cut-"));
+      const cutOff = join(scratch, "cut-off");
+      const wrapper = join(scratch, "git");
+      writeFileSync(cutOff, "");
+      writeFileSync(
+        wrapper,
+        `#!/bin/sh\nif [ -e ${JSON.stringify(cutOff)} ] && [ "$#" = 4 ] && [ "$1" = -C ] && [ -d "$2/.git" ] && [ "$3" = rev-parse ] && [ "$4" = --git-common-dir ]; then echo 'cut off' >&2; exit 124; fi\nexec ${JSON.stringify(Bun.which("git")!)} "$@"\n`,
+      );
+      chmodSync(wrapper, 0o755);
+      try {
+        const env = await fleet({ tools: [`git = ${JSON.stringify(wrapper)}`] });
+        const { run } = await env.dispatch("Scout\nFAKE: deliver r.md delivered while unverified\nFAKE: sleep 30000");
+        const dead = await env.waitRun(run, (r) => r.liveness === "dead", "the run dead after its one resume", 40_000);
+        expect(env.events(run).filter((e) => e === "run.isolation_unverified")).toHaveLength(2);
+        expect(env.events(run)).not.toContain("run.delivered");
+        expect(env.events(run)).not.toContain("run.isolation_failed");
+        expect(dead.state).not.toBe("failed");
+        expect(dead.worker_started_at).toBeNull();
+        expect(items(env, run).find((i) => i.kind === "failure_needs_you")).toMatchObject({ state: "open" });
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+    { timeout: 60_000 },
+  );
+
+  test(
     "a worker that never reports worker-start is blocked_dialog with a P1, and no keystroke is sent",
     async () => {
       const env = await fleet();

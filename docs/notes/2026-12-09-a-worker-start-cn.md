@@ -11,6 +11,7 @@ On a loaded host (load ~21) the daemon's own `git rev-parse --git-common-dir` on
 - `hook worker-start` with no violation but an unreadable fact: the run is **unverified**. It is not failed and not started: neither `worker_started_at` nor `last_hook_at` is set, so `startedSince` (the trust guard, the reconciler's trust wait) reads it as not started. Its session id is kept. The event is `run.isolation_unverified`, with the facts. The worker process is interrupted and exited, as for a failure.
 - The reconciler's existing death path then resumes the worker once from its session (`claimAutoResume`), and the resumed session's worker-start asserts again. If that one fails to read too, the second death leaves the run dead with a `failure_needs_you` item naming `flowryn resume <task>`. The task is not parked.
 - A worker-start can arrive before the launcher records the worker's process. `recordWorker` (`src/lifecycle/launcher.ts`) stops the process when the newest worker-start since this launch was unverified (`isolationUnverifiedSince`, `src/lifecycle/runs.ts`), as it already did for a run that ended meanwhile.
+- The unverified worker runs until the interrupt reaches it. `flowryn deliver` refuses it (`delivery_refused`) on the same `isolationUnverifiedSince` test, so nothing it delivers lands before it goes.
 
 ## Why this path
 
@@ -22,4 +23,6 @@ The other choice was a distinct transient failure the leader resumes by hand. Ex
 
 `test/integration/workers.test.ts` "a project git read cut off at worker-start …": the home's git is a wrapper (`tools: ["git = …"]`, which now replaces the home's own git) that answers 124 for the daemon's read of the primary checkout's common dir while a flag file exists. The run goes unverified, not failed; the flag is lifted, and the reconciler's one resume asserts again, starts and delivers. It fails on main.
 
-`isolationUnverifiedSince` reads the event log because the run's columns cannot tell "unverified" from "no worker-start yet": both leave the worker not started. It answers a different question from `startedSince`, and only the launcher's race needs it.
+"an unverified worker's delivery is refused …": the same wrapper, never lifted, and a worker that delivers straight after its worker-start. The delivery is refused, the resume is unverified too, and the run ends dead with `failure_needs_you`, never delivered.
+
+`isolationUnverifiedSince` reads the event log because the run's columns cannot tell "unverified" from "no worker-start yet": both leave the worker not started. It answers a different question from `startedSince`, and only the launcher's race and `deliver` need it.
