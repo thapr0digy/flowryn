@@ -45,7 +45,7 @@ function script(name: string, body: string): string {
   return path;
 }
 
-const HOST = { min_free_mem_gb: 8, max_load_per_core: 1.5, probe: null, pressure: true };
+const HOST = { min_free_mem_gb: 8, max_load_per_core: 1.5, probe: null, pressure: true, trim_go_cache: true };
 
 function sample(over: Partial<HostSample> = {}): HostSample {
   return { free_mem_gb: 20, load_per_core: 0.3, source: "probe", mem_free_pct: null, swap: null, vm_cpu: null, vm_disk: null, disk: null, notes: [], ...over };
@@ -272,7 +272,7 @@ describe("Docker VM disk", () => {
 });
 
 describe("Mac disk", () => {
-  const CULPRITS = "usually the Go build cache (`go clean -cache`) or the Docker VM image (~/.colima)";
+  const CULPRITS = "usually the Go build cache (auto-trimmed) or the Docker VM image (~/.colima)";
 
   test("under 15 GB free holds heavy starts, naming the free GB and the usual culprits; a light grant still starts", () => {
     const verdict = judgeHost(macDisk(12.04), HOST);

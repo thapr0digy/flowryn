@@ -446,6 +446,12 @@ export function openItem(db: Db, item: OpenItem): string {
   return id;
 }
 
+/** Rewrite an open item's line (and its whole text when the digest cuts it). Call inside the event's transaction. */
+export function setItemLine(db: Db, id: string, text: string): void {
+  const { line, full_line } = itemLines(text);
+  db.query("UPDATE items SET line = ?2, full_line = ?3 WHERE id = ?1").run(id, line, full_line);
+}
+
 /** The newest item number handed out, so the attention pump can tell that something opened. */
 export function lastItemNo(db: Db): number {
   return Number(getMeta(db, "next_item_no") ?? "1") - 1;

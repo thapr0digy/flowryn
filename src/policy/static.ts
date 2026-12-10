@@ -14,6 +14,8 @@ import { KILL_BY_NAME } from "./toolkit.ts";
  * POST_TOOL_RULES, config-reload) have no static layer: they act after a call instead of
  * denying one, which Claude's settings cannot say. Nor does review-page-away: it denies
  * `lavish-axi <page>` only while `flowryn away` is on, a state Claude's settings cannot read.
+ * Nor does leader-prompt: its allows and its one deny need real paths (a registered checkout,
+ * a symlink resolved), which a Claude settings prefix cannot check.
  */
 
 /** MCP servers the browser, jira, github and sqlite rules deny, by their known names; the hook's patterns catch the rest. */
