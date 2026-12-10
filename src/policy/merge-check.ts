@@ -2,7 +2,7 @@ import { FlowrynError } from "../api/errors.ts";
 import type { FlowrynConfig } from "../config/config.ts";
 import type { Db } from "../db/db.ts";
 import type { Forge, PrRef, RunBase } from "../forge/types.ts";
-import { mergeVerifyConfig, verifyConfig, type VerifyConfig } from "../verify/config.ts";
+import { landingQueued, mergeVerifyConfig, verifyConfig, type VerifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { finishedUnder, type Verification } from "../verify/store.ts";
 import type { GitRunner } from "./landed.ts";
@@ -31,8 +31,12 @@ export function mergeCheckRef(prUrl: string): string {
 /** Finished merge checks of one PR the gate reads looking for this exact merge: older ones are of mains long gone. */
 const CHECKS_READ = 5;
 
-/** The project's merge-check config under today's config, or null when it has none (or its config is invalid: the daemon refused it). */
+/**
+ * The project's merge-check config under today's config, or null when it has none (or its config is invalid: the daemon
+ * refused it). A landing-queue or batch project has none: the queue tests each merge with main itself.
+ */
 export function mergeCheckConfig(config: FlowrynConfig, projectId: string): VerifyConfig | null {
+  if (landingQueued(config, projectId, null)) return null;
   let verify: VerifyConfig | null;
   try {
     verify = verifyConfig(config, projectId);
@@ -57,6 +61,8 @@ export interface MergeCheckFacts {
   moved: boolean;
   /** The newest finished merge check of exactly this merge (main, head), when main moved. */
   atMerge: Verification | null;
+  /** Whether the task has a live auto-merge, which starts the merge check on a merge_check_required. */
+  autoMerge: boolean;
 }
 
 export interface MergeCheckIo {
@@ -109,7 +115,7 @@ async function checkOfMerge(io: Pick<MergeCheckIo, "db" | "git">, ask: MergeChec
 }
 
 /** What the gate reads for the merge check: main now, the bases the PR's runs tested, and any check of this merge. Forge errors propagate. */
-export async function readMergeCheck(io: MergeCheckIo, ask: MergeCheckAsk): Promise<MergeCheckFacts> {
+export async function readMergeCheck(io: MergeCheckIo, ask: MergeCheckAsk): Promise<Omit<MergeCheckFacts, "autoMerge">> {
   const bases = await io.forge.runBases(ask.pr, ask.head);
   const main = await fetchMain(io, ask.cwd, ask.base);
   const moved = bases.length === 0 || bases.some((b) => b.baseSha !== main);
@@ -125,7 +131,7 @@ function testedLine(bases: readonly RunBase[]): string {
 /**
  * The gate's merge-check rule: when main moved since the PR's last green run, a passed merge check of its merge with
  * today's main, else a refusal: merge_check_failed for a failed check of exactly this merge, merge_check_required
- * otherwise (the auto-merge then starts one).
+ * otherwise (a live auto-merge then starts one).
  */
 export function checkMergeResult(facts: MergeCheckFacts | undefined, task: string, base: string): void {
   if (!facts || !facts.moved) return;
@@ -136,7 +142,8 @@ export function checkMergeResult(facts: MergeCheckFacts | undefined, task: strin
   if (at?.state === "failed") {
     throw new FlowrynError("merge_check_failed", `merge refused: ${why}, and merge check ${at.id} of its merge with today's main failed: ${at.detail ?? "no detail"}`, `flowryn verify show ${at.id}; ${byHand}`);
   }
-  throw new FlowrynError("merge_check_required", `merge refused: ${why}; its merge with today's main is not re-tested`, `the auto-merge re-tests it (flowryn show ${task}); by hand: ${byHand}`);
+  const help = facts.autoMerge ? `the auto-merge re-tests it (flowryn show ${task}); by hand: ${byHand}` : byHand;
+  throw new FlowrynError("merge_check_required", `merge refused: ${why}; its merge with today's main is not re-tested`, help);
 }
 
 /** What the merge request records of the check: "unmoved", the passed check's id, or null when the project has none. */

@@ -995,7 +995,8 @@ export class AutoMerger {
     if (v.state === "error" && interruptedByStop(v)) return this.retestMerge(row, now);
     const run = getRunWithPolicy(db, row.run_id)!;
     const main = (row.check_main ?? "-").slice(0, 8);
-    const next = `flowryn verify show ${v.id}; merge origin/main into the branch and deliver again`;
+    const base = getProject(db, row.project_id)!.default_branch;
+    const next = `flowryn verify show ${v.id}; merge origin/${base} into the branch and deliver again`;
     let route = routeVerifyOutcome(db, v, run);
     if (route.route === "none") return row;
     if (route.route === "rerun") {
@@ -1012,7 +1013,7 @@ export class AutoMerger {
       return this.hold(row, route.code, route.detail, next, now);
     }
     const step = route.step;
-    const lead = `Your PR passed alone, but merged with main at ${main} (main moved since its last green run) it fails. Merge origin/main into your branch, fix it, and deliver again.\n\n`;
+    const lead = `Your PR passed alone, but merged with main at ${main} (main moved since its last green run) it fails. Merge origin/${base} into your branch, fix it, and deliver again.\n\n`;
     sendBack(
       db,
       run,

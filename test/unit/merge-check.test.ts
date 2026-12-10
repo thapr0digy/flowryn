@@ -101,11 +101,15 @@ function merger(): { auto: AutoMerger; kicks: number[] } {
 
 /** The head's own verify passed (the local green the gate asks of a project with verify steps), and its auto-merge waits on checks. */
 function deliveredGreen(): AutoMergeRow {
+  headVerified();
+  return tx(db, () => createAutoMerge(db, config(), getRunWithPolicy(db, "r1")!, { ref: prUrl, head, prNumber: 1, headRef: "flowryn/t1", worktree: null }, now));
+}
+
+function headVerified(): void {
   const policy = verifyPolicyId(verifyConfig(config(), "web")!);
-  return tx(db, () => {
+  tx(db, () => {
     const v = insertVerification(db, { project_id: "web", pr_url: prUrl, task_id: "t1", head_sha: head, steps: [], policy_id: policy, dir: (id) => join(dir, "v", id), worktree: (id) => join(dir, `vwt-${id}`), project_path: primary, source: "daemon", now });
     finishVerification(db, v, { state: "passed", steps: [], tests: null, detail: null, binary: null }, now + 1);
-    return createAutoMerge(db, config(), getRunWithPolicy(db, "r1")!, { ref: prUrl, head, prNumber: 1, headRef: "flowryn/t1", worktree: null }, now);
   });
 }
 
@@ -132,14 +136,18 @@ function mergeCheckRequests(): number {
   return (db.query(`SELECT COUNT(*) AS n FROM verify_queue WHERE pr_url LIKE '${MERGE_REF_PREFIX}%'`).get() as { n: number }).n;
 }
 
-async function gateCode(): Promise<string> {
+async function gateRefusal(): Promise<FlowrynError | null> {
   try {
     await prepareDaemonMerge(services(), "t1");
-    return "passed";
+    return null;
   } catch (error) {
-    if (error instanceof FlowrynError) return error.code;
+    if (error instanceof FlowrynError) return error;
     throw error;
   }
+}
+
+async function gateCode(): Promise<string> {
+  return (await gateRefusal())?.code ?? "passed";
 }
 
 describe("the merge gate's merge check", () => {
@@ -230,6 +238,45 @@ describe("the merge gate's merge check", () => {
     await merger().auto.pass();
     expect(getAutoMerge(db, row.id)).toMatchObject({ state: "held", reason: "merge_check_raced" });
     expect(mergeCheckRequests()).toBe(0);
+  });
+
+  test("the refusal names the auto-merge's re-test only while the task has a live auto-merge", async () => {
+    fake.setRunBase(REPO, head, mainAtPr);
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    const byHand = "merge origin/main into the branch and deliver again (its CI then runs on today's main)";
+    headVerified();
+    const without = await gateRefusal();
+    expect(without?.code).toBe("merge_check_required");
+    expect(without?.help).toBe(byHand);
+    tx(db, () => createAutoMerge(db, config(), getRunWithPolicy(db, "r1")!, { ref: prUrl, head, prNumber: 1, headRef: "flowryn/t1", worktree: null }, now));
+    const withAuto = await gateRefusal();
+    expect(withAuto?.code).toBe("merge_check_required");
+    expect(withAuto?.help).toBe(`the auto-merge re-tests it (flowryn show t1); by hand: ${byHand}`);
+  });
+
+  test("a failing merge check's send-back names the project's own default branch", async () => {
+    db.query("UPDATE projects SET default_branch = 'master' WHERE id = 'web'").run();
+    fake.pr(REPO, 1).baseRef = "master";
+    fake.setRunBase(REPO, head, mainAtPr);
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    sh(other, ["push", "-q", "origin", "main:master"]);
+    const row = deliveredGreen();
+    const { auto } = merger();
+    await auto.pass();
+    runCheck(getAutoMerge(db, row.id)!, "failed");
+    await auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "merge_check_failed" });
+    const note = (db.query("SELECT stage_note FROM runs WHERE id = 'r1'").get() as { stage_note: string }).stage_note;
+    expect(note).toContain("Merge origin/master into your branch");
+    expect(note).not.toContain("origin/main");
+  });
+
+  test("a landing-queue project with merge_verify keeps the queue's own test and never reads GitHub's runs", async () => {
+    configText = WITH_CHECK.replace("auto_merge = true\n", 'auto_merge = true\nlanding = "queue"\n');
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    expect(mergeCheckPolicy(config(), "web")).toBeNull();
+    expect(await gateCode()).not.toMatch(/^merge_check_/);
+    expect(fake.count("GET", "actions/runs")).toBe(0);
   });
 
   test("assumption: a project without merge_verify keeps today's behaviour and never reads GitHub's runs", async () => {

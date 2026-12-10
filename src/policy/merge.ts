@@ -37,6 +37,7 @@ import { autonomyForRun, mintAutonomyApproval, type AutonomyRow } from "./autono
 import { findAwayApproval } from "../attention/away-merge.ts";
 import { batchRef, landingBatchOfRun } from "../verify/batch-store.ts";
 import { shortPolicy } from "../verify/policy.ts";
+import { liveAutoMerge } from "../verify/auto-merge.ts";
 import { finishedAtHead, finishedAtHeadUnderOther, lastPassed, type Verification } from "../verify/store.ts";
 import { readLoosening, requireCountersign, type LooseningFacts } from "./countersign.ts";
 import { checkMergeResult, mergeCheckNote, readMergeCheck, type MergeCheckFacts } from "./merge-check.ts";
@@ -196,7 +197,7 @@ export async function gatherFacts(mc: MergeContext, run: RunWithPolicy, project:
     const local = localEvidence(mc, project.id, canonicalPrUrl(ref, mc.github.web_url), pr.headSha, notStarted);
     const remote = pr.state === "open" ? await remoteHead(mc.git, run.worktree_path, pr.headRef) : null;
     const loosening = pr.state === "open" ? await readLoosening(mc.git, run, project, pr.headSha, true) : undefined;
-    const mergeCheck = pr.state === "open" ? await mergeCheckFacts(mc, project, ref, canonicalPrUrl(ref, mc.github.web_url), pr.headSha) : undefined;
+    const mergeCheck = pr.state === "open" ? await mergeCheckFacts(mc, run, project, ref, canonicalPrUrl(ref, mc.github.web_url), pr.headSha) : undefined;
     return { ...base, head: pr.headSha, pr, checks, remote, ...(commits ? { commits } : {}), ...(local ? { local } : {}), ...(loosening ? { loosening } : {}), ...(mergeCheck ? { mergeCheck } : {}) };
   }
   const head = (await out(mc.git, run.worktree_path, ["rev-parse", "HEAD"])) ?? "";
@@ -215,11 +216,12 @@ export async function gatherFacts(mc: MergeContext, run: RunWithPolicy, project:
 }
 
 /** The merge check's facts for an open PR when the project has `merge_verify`; GitHub unreadable refuses as the gate's other reads do. */
-async function mergeCheckFacts(mc: MergeContext, project: ProjectRow, ref: PrRef, prUrl: string, head: string): Promise<MergeCheckFacts | undefined> {
+async function mergeCheckFacts(mc: MergeContext, run: RunWithPolicy, project: ProjectRow, ref: PrRef, prUrl: string, head: string): Promise<MergeCheckFacts | undefined> {
   const policy = mc.mergeCheckPolicy(project.id);
   if (policy === null) return undefined;
   try {
-    return await readMergeCheck(mc, { policy, cwd: project.path, base: project.default_branch, pr: ref, prUrl, head });
+    const read = await readMergeCheck(mc, { policy, cwd: project.path, base: project.default_branch, pr: ref, prUrl, head });
+    return { ...read, autoMerge: liveAutoMerge(mc.db, run.id)?.merge === 1 };
   } catch (error) {
     if (error instanceof FlowrynError) throw error;
     noteMergeBlocked(mc, error);
