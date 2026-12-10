@@ -127,6 +127,7 @@ describe("leader-prompt: allowed shapes", () => {
     ["a sed bracket without the delimiter", `sed -n 's/[0-9]*//p' ${SIGNAL}/README.md`],
     ["a valued flag with its value attached", `head -n5 ${SIGNAL}/README.md`],
     ["a pattern flag ending a cluster", `rg -ie foo ${SIGNAL}/src`],
+    ["jq --slurp, which jq matches exactly", `jq --slurp . ${SIGNAL}/README.md`],
   ])("%s", (_name, command) => {
     expect(allows(command)).toBe(true);
   });

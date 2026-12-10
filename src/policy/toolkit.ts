@@ -627,6 +627,7 @@ const SAFE_COMMANDS: Record<string, SafeCheck> = {
   grep: filterSafe({
     valued: ["-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--context", "--include", "--exclude", "--exclude-dir", "--color", "--colour", "-d", "--directories", "-D", "--devices", "--label", "--binary-files"],
     never: ["-f", "--file"],
+    abbreviates: true,
     patternFlags: ["-e", "--regexp"],
     patterns: () => 1,
     cwdDefault: (flags) => flags.some((f) => f === "--recursive" || f === "--dereference-recursive" || /^-[^-]*[rR]/.test(f)),
@@ -634,6 +635,7 @@ const SAFE_COMMANDS: Record<string, SafeCheck> = {
   sed: filterSafe({
     valued: ["-e", "--expression", "-l", "--line-length"],
     never: ["-f", "--file"],
+    abbreviates: true,
     patternFlags: ["-e", "--expression"],
     patterns: () => 1,
     flagsSafe: (flags) => !flags.some((f) => editsInPlace("sed", f)),
@@ -652,7 +654,7 @@ const SAFE_COMMANDS: Record<string, SafeCheck> = {
   cat: filterSafe({}),
   cut: filterSafe({ valued: ["-d", "-f", "-c", "-b", "--delimiter", "--fields", "--characters", "--bytes", "--output-delimiter"] }),
   // -o writes its output to a file; --compress-program runs one.
-  sort: filterSafe({ valued: ["-t", "-k", "-S", "-T", "--field-separator", "--key", "--buffer-size", "--temporary-directory", "--parallel"], never: ["-o", "--output", "--files0-from", "--compress-program"] }),
+  sort: filterSafe({ valued: ["-t", "-k", "-S", "-T", "--field-separator", "--key", "--buffer-size", "--temporary-directory", "--parallel"], never: ["-o", "--output", "--files0-from", "--compress-program"], abbreviates: true }),
   // A second operand is uniq's output file.
   uniq: filterSafe({ valued: ["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"], maxFiles: 1 }),
   // tr's operands are character sets; it reads stdin only.
@@ -674,6 +676,8 @@ interface FilterSpec {
   /** Does the command read the cwd when it names no file and reads no pipe? */
   cwdDefault?: (flags: readonly string[]) => boolean;
   maxFiles?: number;
+  /** Its parser (getopt_long) takes a unique prefix of a long flag (`sort --outp=x`); jq and rg match exactly. */
+  abbreviates?: boolean;
   flagsSafe?: (flags: readonly string[]) => boolean;
   /** Checks the scripts: the pattern flags' values and the pattern operands. */
   scriptsSafe?: (scripts: readonly string[]) => boolean;
@@ -707,8 +711,7 @@ function filterSafe(spec: FilterSpec): SafeCheck {
         const eq = a.indexOf("=");
         const name = eq === -1 ? a : a.slice(0, eq);
         const known = valued.has(name) || pairs.has(name) || never.has(name);
-        // getopt_long takes a unique prefix of a long flag (`sort --outp=x`).
-        if (never.has(name) || (!known && [...never].some((n) => n.startsWith(name)))) return false;
+        if (never.has(name) || (spec.abbreviates && !known && [...never].some((n) => n.startsWith(name)))) return false;
         flags.push(name);
         const value = eq !== -1 ? a.slice(eq + 1) : valued.has(name) ? args[++i] : undefined;
         if (pairs.has(name)) i += 2;
