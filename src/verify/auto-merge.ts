@@ -23,7 +23,7 @@ import { autoMergeEnabled, autoVerifyEnabled, landingMode, verifyConfig } from "
 import { verifyPolicyId } from "./policy.ts";
 import { autoVerifyPath, findQueued, getRequest, insertRequest, positionOf, requeuedFrom, type VerifyRequest } from "./queue.ts";
 import { judgeTaskFlake } from "./flake.ts";
-import { behindBaseOnly, queueAutoRerun, recordEscalation,rerunFailingTests, routeManualVerifies, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload } from "./route.ts";
+import { behindBaseOnly, queueAutoRerun, recordEscalation, rerunFailingTests, routeManualVerifies, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload } from "./route.ts";
 import { cancelIsFinal, headMovedTo, staleRead } from "./start.ts";
 import { finishedAtHead, getVerification, interruptedByStop, runningVerifications, type Verification } from "./store.ts";
 
