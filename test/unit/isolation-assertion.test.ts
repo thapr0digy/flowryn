@@ -39,8 +39,12 @@ function flakyGit(fail: { match: string; cwd?: string; times: number }) {
   return { runTool, calls };
 }
 
-function ctxWith(runTool: HandlerCtx["runTool"]): HandlerCtx {
-  return { db, now: () => Date.now(), caller: { role: "worker", runId: "r1", taskId: "t1" }, runTool } as unknown as HandlerCtx;
+/** The default trust wedge (src/config/workers.ts): a worker not started this long after launch reads as behind a dialog. */
+const TRUST_WEDGE_MS = 30_000;
+
+function ctxWith(runTool: HandlerCtx["runTool"], now: () => number = () => Date.now()): HandlerCtx {
+  const fleet = { timing: () => ({ trust_wedge_ms: TRUST_WEDGE_MS }) };
+  return { db, now, fleet, caller: { role: "worker", runId: "r1", taskId: "t1" }, runTool } as unknown as HandlerCtx;
 }
 
 function run() {
@@ -90,6 +94,24 @@ describe("isolationFacts", () => {
     expect(facts.violations).toEqual([]);
     expect(facts.unreadable).toEqual(["the project's git common dir"]);
     expect(git.calls.filter((a) => a[1] === primary && a.includes("--git-common-dir"))).toHaveLength(3);
+  });
+
+  test("a read cut off at the daemon's 10 s deadline is retried only while the retry can end inside the trust wedge", async () => {
+    // The daemon's runTool deadline (TOOL_TIMEOUT_MS, src/daemon/daemon.ts) is 10 s: a cut-off try costs that much.
+    const launched = run().started_at;
+    let clock = launched;
+    const git = flakyGit({ match: "--git-common-dir", cwd: primary, times: Infinity });
+    const slowGit: HandlerCtx["runTool"] = async (tool, args) => {
+      const result = await git.runTool(tool, args);
+      if (result.exitCode === 124) clock += 10_000;
+      return result;
+    };
+    const facts = await isolationFacts(ctxWith(slowGit, () => clock), run(), worktree);
+    expect(facts.unreadable).toEqual(["the project's git common dir"]);
+    expect(facts.violations).toEqual([]);
+    // Two cut-off tries end at 20 s; a third would end at 30 s, the wedge, so it is not made.
+    expect(git.calls.filter((a) => a[1] === primary && a.includes("--git-common-dir"))).toHaveLength(2);
+    expect(clock - launched).toBeLessThan(TRUST_WEDGE_MS);
   });
 
   test("every read in the worktree keeps failing: each fact is unreadable, none is a violation", async () => {

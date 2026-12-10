@@ -202,7 +202,10 @@ interface IsolationFacts {
   unreadable: string[];
 }
 
-/** More tries of a git read that failed (a non-zero exit, or 124/125 when a loaded host cut it off) before its fact counts as unreadable. */
+/**
+ * More tries of a git read that failed (a non-zero exit, or 124/125 when a loaded host cut it off) before its fact
+ * counts as unreadable, each only while it can end before the reconciler's trust wedge would call the worker not started.
+ */
 const GIT_READ_RETRIES = 2;
 
 function realOrNull(path: string | null | undefined): string | null {
@@ -218,13 +221,15 @@ function inside(path: string, root: string): boolean {
   return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
-/** Git's trimmed answer, tried again on a failure; null when every try failed. */
-async function gitOut(ctx: HandlerCtx, cwd: string, args: string[]): Promise<string | null> {
-  for (let attempt = 0; attempt <= GIT_READ_RETRIES; attempt++) {
+/** Git's trimmed answer, tried again on a failure while a try as long as the last can end by `deadline`; null when every try failed. */
+async function gitOut(ctx: HandlerCtx, cwd: string, args: string[], deadline: number): Promise<string | null> {
+  for (let attempt = 0; ; attempt++) {
+    const began = ctx.now();
     const result = await ctx.runTool("git", ["-C", cwd, ...args]);
     if (result.exitCode === 0) return result.stdout.trim();
+    const ended = ctx.now();
+    if (attempt === GIT_READ_RETRIES || ended + (ended - began) >= deadline) return null;
   }
-  return null;
 }
 
 const TOP_FACT = "git top level";
@@ -236,28 +241,31 @@ const BRANCH_FACT = "branch";
  * Design section 14, isolation assertion: the worker-start report must show a
  * cwd inside the run's worktree, the project's git common dir, a top level that
  * is not the primary checkout, and the run's branch. The daemon reads git
- * itself, from the cwd the harness reported. A read git failed on every try
- * is an unreadable fact, not a violation: a check that needs it is skipped,
- * and the facts name it, so the run can neither fail nor start on it.
+ * itself, from the cwd the harness reported, all its reads at once. A read git
+ * failed on every try is an unreadable fact, not a violation: a check that
+ * needs it is skipped, and the facts name it, so the run can neither fail nor
+ * start on it.
  */
 export async function isolationFacts(ctx: HandlerCtx, run: RunWithPolicy, reportedCwd: string | null | undefined): Promise<IsolationFacts> {
   const project = getProject(ctx.db, run.project_id);
-  const unreadable: string[] = [];
-  const read = async (fact: string, cwd: string, args: string[]): Promise<string | null> => {
-    const out = await gitOut(ctx, cwd, args);
-    if (out === null) unreadable.push(fact);
-    return out;
-  };
-  const commonDir = async (fact: string, cwd: string): Promise<string | null> => {
-    const out = await read(fact, cwd, ["rev-parse", "--git-common-dir"]);
-    return out ? realOrNull(isAbsolute(out) ? out : join(cwd, out)) : null;
-  };
+  const cwd = realOrNull(reportedCwd);
+  const deadline = (run.launched_at ?? run.started_at) + ctx.fleet.timing().trust_wedge_ms;
+  const commonDirArgs = ["rev-parse", "--git-common-dir"];
+  const reads: [fact: string, dir: string, args: string[]][] = [];
+  if (project) reads.push([PROJECT_COMMON_FACT, project.path, commonDirArgs]);
+  if (cwd) reads.push([TOP_FACT, cwd, ["rev-parse", "--show-toplevel"]], [COMMON_FACT, cwd, commonDirArgs], [BRANCH_FACT, cwd, ["branch", "--show-current"]]);
+  const outs = new Map(await Promise.all(reads.map(async ([fact, dir, args]) => [fact, await gitOut(ctx, dir, args, deadline)] as const)));
+  const unreadable = reads.map(([fact]) => fact).filter((fact) => outs.get(fact) === null);
   const known = (fact: string) => !unreadable.includes(fact);
+  const commonDir = (fact: string, dir: string): string | null => {
+    const out = outs.get(fact);
+    return out ? realOrNull(isAbsolute(out) ? out : join(dir, out)) : null;
+  };
   const facts: IsolationFacts = {
-    cwd: realOrNull(reportedCwd),
+    cwd,
     top: null,
     common: null,
-    projectCommon: project ? await commonDir(PROJECT_COMMON_FACT, project.path) : null,
+    projectCommon: project ? commonDir(PROJECT_COMMON_FACT, project.path) : null,
     branch: null,
     worktree: realOrNull(run.worktree_path),
     primary: realOrNull(project?.path),
@@ -266,9 +274,9 @@ export async function isolationFacts(ctx: HandlerCtx, run: RunWithPolicy, report
   };
   if (!facts.cwd) facts.violations.push(`the reported cwd ${reportedCwd ?? "(none)"} does not exist`);
   else {
-    facts.top = realOrNull(await read(TOP_FACT, facts.cwd, ["rev-parse", "--show-toplevel"]));
-    facts.common = await commonDir(COMMON_FACT, facts.cwd);
-    facts.branch = await read(BRANCH_FACT, facts.cwd, ["branch", "--show-current"]);
+    facts.top = realOrNull(outs.get(TOP_FACT));
+    facts.common = commonDir(COMMON_FACT, facts.cwd);
+    facts.branch = outs.get(BRANCH_FACT) ?? null;
     if (!facts.worktree || !inside(facts.cwd, facts.worktree)) facts.violations.push(`cwd ${facts.cwd} is not inside the run's worktree ${run.worktree_path}`);
     if (known(TOP_FACT) && (!facts.top || facts.top !== facts.worktree)) facts.violations.push(`git top level ${facts.top ?? "(none)"} is not the run's worktree`);
     if (facts.top && facts.primary && facts.top === facts.primary) facts.violations.push("the worker is in the project's primary checkout");
