@@ -8,6 +8,7 @@ import { migrate, openDb, setMeta, tx, type Db } from "../../src/db/db.ts";
 import { MIGRATIONS } from "../../src/db/schema.ts";
 import { ForgeError, type Forge, type PullRequest } from "../../src/forge/types.ts";
 import { gitRunner } from "../../src/policy/git.ts";
+import { mergeCheckPolicy, mergeCheckRef } from "../../src/policy/merge-check.ts";
 import { grantJobLease, liveJobLeases } from "../../src/sched/pools.ts";
 import type { HostVerdict } from "../../src/sched/host.ts";
 import { lightVerifyConfig, verifyConfig } from "../../src/verify/config.ts";
@@ -617,6 +618,27 @@ describe("a landing train candidate's request (src/verify/landing-queue.ts)", ()
     const dropped = f.request(1, { pr_number: null, head_ref: null, rank: 1, source: "auto", policy_id: "vp1:other" });
     expect(await drainVerifyQueue(f.deps)).toBe(0);
     expect(getRequest(f.db, dropped.id)).toMatchObject({ state: "cancelled", detail: `the landing train no longer tests ${f.head.slice(0, 8)}` });
+  }, 30_000);
+
+  test("a merge check's request (merge:<PR URL>) starts its merge_verify steps while an auto-merge waits on that merge, and is cancelled once none does", async () => {
+    const f = fixture();
+    f.config = parseConfig(`[projects.web]\nverify = ["true"]\nmerge_verify = ["echo merge-check"]\n[capacity]\nvalidation = 5\n`, tempDir());
+    const policy = mergeCheckPolicy(f.config, "web")!;
+    f.db.exec(
+      `INSERT INTO auto_merges (id, run_id, task_id, project_id, ref, head_sha, state, created_at, state_since, updated_at, check_head)
+       VALUES ('am1', 'r1', 't1', 'web', '${PR(1)}', 'aaa', 'merge_checking', 1, 1, 1, '${f.head}')`,
+    );
+    const check = f.request(1, { pr_url: mergeCheckRef(PR(1)), pr_number: null, head_ref: null, source: "auto", policy_id: policy });
+    expect(await drainVerifyQueue(f.deps)).toBe(1);
+    const started = getVerification(f.db, getRequest(f.db, check.id)!.verification_id!)!;
+    expect(started).toMatchObject({ pr_url: mergeCheckRef(PR(1)), head_sha: f.head, policy_id: policy });
+    expect(started.steps.map((s) => s.name)).toEqual(["echo merge-check"]);
+    await settled(f.db, [started.id]);
+
+    f.db.exec("UPDATE auto_merges SET state = 'sent_back'");
+    const dropped = f.request(1, { pr_url: mergeCheckRef(PR(1)), pr_number: null, head_ref: null, source: "auto", policy_id: policy });
+    expect(await drainVerifyQueue(f.deps)).toBe(0);
+    expect(getRequest(f.db, dropped.id)).toMatchObject({ state: "cancelled", detail: `no auto-merge waits on the merge check of ${f.head.slice(0, 8)} now` });
   }, 30_000);
 
   test("assumption: a restart holds queued verifies back for 10 minutes at most", () => {

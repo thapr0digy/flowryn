@@ -161,7 +161,7 @@ export interface CommitInfo {
 
 /**
  * The newest pull_request workflow run of one workflow at a PR head, and the base commit it tested the head merged
- * with: GitHub keeps the base main had when the run started (read live on slidehq/signal, 2026-12-10). Null when
+ * with: GitHub keeps the base main had when the run started (read live on slidehq/signal, 2026-12-09). Null when
  * GitHub does not say (a merged or closed PR's runs, a fork's).
  */
 export interface RunBase {
