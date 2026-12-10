@@ -128,13 +128,13 @@ function merger(f: Fixture): { auto: AutoMerger; kicks: number[]; notified: stri
 /** The auto-merge row for the current delivery, verifying `v`. */
 function verifying(f: Fixture, head: string, v: Verification): AutoMergeRow {
   const row = tx(f.db, () => startAutoMerge(f.db, f.cfg, f.run(), { ref: PR_URL, head, prNumber: 7, headRef: "flowryn/t1", worktree: null }, NOW))!;
-  tx(f.db, () => f.db.query("UPDATE auto_merges SET state = 'verifying', verification_id = ?2, request_id = NULL WHERE id = ?1").run(row.id, v.id));
+  following(f, row, v);
   return getAutoMerge(f.db, row.id)!;
 }
 
 /** The row follows `v`, as the runner's admission of its request makes it (fromQueued). */
-function following(f: Fixture, row: AutoMergeRow, v: Verification): void {
-  tx(f.db, () => f.db.query("UPDATE auto_merges SET state = 'verifying', verification_id = ?2 WHERE id = ?1").run(row.id, v.id));
+function following(f: Fixture, row: Pick<AutoMergeRow, "id">, v: Verification): void {
+  tx(f.db, () => f.db.query("UPDATE auto_merges SET state = 'verifying', verification_id = ?2, request_id = NULL WHERE id = ?1").run(row.id, v.id));
 }
 
 function events(db: Db, kind: string): Record<string, unknown>[] {
@@ -166,7 +166,7 @@ describe("the auto-merge's verify", () => {
     expect(f.run().state).toBe("ready");
 
     const rerun = verification(f, HEAD, "auto");
-    tx(f.db, () => f.db.query("UPDATE auto_merges SET state = 'verifying', verification_id = ?2 WHERE id = ?1").run(row.id, rerun.id));
+    following(f, row, rerun);
     fail(f, rerun, 0, TIMED_OUT);
     await auto.pass();
     expect(getAutoMerge(f.db, row.id)).toMatchObject({ state: "held", reason: "verify_timeout" });

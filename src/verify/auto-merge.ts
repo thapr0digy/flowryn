@@ -752,18 +752,17 @@ export class AutoMerger {
     const run = getRunWithPolicy(db, row.run_id)!;
     const label = row.merge === 0 ? "auto-verify" : "auto-merge";
     const next = `flowryn verify show ${v.id}; once fixed: flowryn verify ${row.task_id}${thenMerge(row)}`;
-    const flakeRerun = rerunFailingTests(db, this.deps.config(), v, now);
-    if (flakeRerun) {
+    const followRerun = (request: VerifyRequest) => {
       this.deps.kickScheduler();
-      return move(db, row, "queued", { request_id: flakeRerun.id, verification_id: null }, now).row;
-    }
+      return move(db, row, "queued", { request_id: request.id, verification_id: null }, now).row;
+    };
+    const flakeRerun = rerunFailingTests(db, this.deps.config(), v, now);
+    if (flakeRerun) return followRerun(flakeRerun);
     let route = routeVerifyOutcome(db, v, run);
     if (route.route === "none") return row;
     if (route.route === "rerun") {
       try {
-        const request = queueAutoRerun(db, this.deps.config(), v, route.step, row.run_id, now);
-        this.deps.kickScheduler();
-        return move(db, row, "queued", { request_id: request.id, verification_id: null }, now).row;
+        return followRerun(queueAutoRerun(db, this.deps.config(), v, route.step, row.run_id, now));
       } catch (error) {
         route = { route: "escalate", code: "verify_timeout", detail: `verify ${v.id} timed out in \`${route.step.name}\`, and no re-run could be queued: ${(error as Error).message}`, step: route.step };
       }
