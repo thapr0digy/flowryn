@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { HandlerCtx } from "../../src/api/verbs.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { HOOK_VERBS, isolationFacts } from "../../src/lifecycle/hooks.ts";
-import { getRunWithPolicy, isolationUnverifiedSince } from "../../src/lifecycle/runs.ts";
+import { getRunWithPolicy, isolationUnverifiedSince, startedSince } from "../../src/lifecycle/runs.ts";
 import { GIT_ENV, scratchRepos, sh } from "../helpers/scratch-git.ts";
 
 /**
@@ -133,7 +133,8 @@ describe("hook worker-start", () => {
   test("an unreadable fact neither fails the run nor starts it: the worker is unverified, its session kept for the resume", async () => {
     const result = await start(flakyGit({ match: "--git-common-dir", cwd: primary, times: Infinity }).runTool, worktree);
     expect(result.data).toMatchObject({ run: "r1", isolation: "unverified", unreadable: ["the project's git common dir"] });
-    expect(run()).toMatchObject({ state: "running", liveness: "starting", worker_started_at: null, agent_session: "s-1" });
+    expect(run()).toMatchObject({ state: "running", liveness: "starting", worker_started_at: null, last_hook_at: null, agent_session: "s-1" });
+    expect(startedSince(run(), 0)).toBe(false);
     expect(events()).toEqual(["run.isolation_unverified"]);
     // A launch that records the worker's process after this worker-start stops it (src/lifecycle/launcher.ts recordWorker).
     expect(isolationUnverifiedSince(db, "r1", 0)).toBe(true);

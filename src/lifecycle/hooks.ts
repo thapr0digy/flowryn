@@ -305,10 +305,11 @@ const workerStart: VerbSpec = {
     }
     const session = typeof input.session_id === "string" && input.session_id.length > 0 ? input.session_id : null;
     const verified = facts.unreadable.length === 0;
-    // An unverified worker keeps its session, for the resume, but is not started.
+    // An unverified worker keeps its session, for the resume, but is not started: neither start time is set, so startedSince says no.
     ctx.db
       .query(
-        `UPDATE runs SET worker_started_at = CASE WHEN ?5 = 1 THEN ?2 ELSE worker_started_at END, last_hook_at = ?2, updated_at = ?2,
+        `UPDATE runs SET worker_started_at = CASE WHEN ?5 = 1 THEN ?2 ELSE worker_started_at END,
+           last_hook_at = CASE WHEN ?5 = 1 THEN ?2 ELSE last_hook_at END, updated_at = ?2,
            agent_session = COALESCE(?3, agent_session), transcript_path = COALESCE(?4, transcript_path) WHERE id = ?1`,
       )
       .run(run.id, now, session, typeof input.transcript_path === "string" ? input.transcript_path : null, verified ? 1 : 0);

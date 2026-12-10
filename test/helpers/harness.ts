@@ -269,7 +269,7 @@ export function makeHome(options: HomeOptions = {}): TestHome {
     "[tools]",
     `tasks_axi = ${JSON.stringify(options.tasksAxi ?? realTasksAxi())}`,
     ...(node ? [`node = ${JSON.stringify(node)}`] : []),
-    ...(git ? [`git = ${JSON.stringify(git)}`] : []),
+    ...(git && !/^git\s*=/m.test(extraConfig) ? [`git = ${JSON.stringify(git)}`] : []),
     `no_mistakes = ${JSON.stringify(noMistakes)}`,
     `gh = ${JSON.stringify(gh)}`,
     ...(/^lavish_axi\s*=/m.test(extraConfig) ? [] : [`lavish_axi = ${JSON.stringify(lavish)}`]),
