@@ -113,6 +113,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | A leader with work in flight or ready and no loop armed is asked for the loop at Stop, once a turn; silent after `stop: true` this conversation | test/unit/leader-loop-armed.test.ts | fails at 77c2d1d, passes at HEAD |
 | A direct PR on a main moved since its last green run merges only after its `merge_verify` check passed on the merge with today's main | test/unit/merge-check.test.ts | fails at 86f9765, passes at HEAD |
 | A task without a mode override delivers by its project's mode now: `deliver --local` is refused in a direct-PR project | test/integration/dispatch-mode.test.ts | fails at a28b7d2, passes at HEAD |
+| A Claude leader's known-safe Bash call (reads and ff-only git in known folders) is answered allow by its hook, never left to a prompt; a read-only line that cds outside them is denied with its fix | hook: leader-prompt; test/unit/leader-prompt.test.ts | fails at a28b7d2, passes at HEAD |
 
 ## Maintaining this file
 

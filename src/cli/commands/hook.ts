@@ -6,7 +6,12 @@ import { configPath, flowrynHome, globalLawsPath, socketPath, stateFiles } from 
 import { pushedPathsArgv, pushSources, type PushFacts } from "../../policy/global-laws.ts";
 import { shellCommands } from "../../policy/shell.ts";
 import { runBounded } from "../../runtime/bounded.ts";
-import { opensLavishPageIn, toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths, type ToolkitVerdict } from "../../policy/toolkit.ts";
+import { leaderAllow, opensLavishPageIn, toolkitVerdict, writesConfig, type LeaderFacts, type ToolCall, type ToolkitPaths, type ToolkitVerdict, type UserAllows } from "../../policy/toolkit.ts";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { openDb, type Db } from "../../db/db.ts";
+import { listProjects } from "../../lifecycle/projects.ts";
+import { leaderDir } from "../../bridges/files.ts";
 import { readAwayFlag } from "../../attention/at-mac.ts";
 import { CONFIG_VERB, PING_VERB } from "../../daemon/system-verbs.ts";
 import { accountsConfig } from "../../config/accounts.ts";
@@ -143,15 +148,82 @@ function hookToolCall(io: CliIo, harness: Harness, raw: string): ToolCall | null
   return { harness, role: io.env.FLOWRYN_TOKEN?.startsWith("fwl_") ? "leader" : "worker", toolName: input.tool_name, toolInput, cwd };
 }
 
-/** The toolkit verdict for a hook's tool call, made here in the hook process so it holds with the daemon down or slow (src/policy/toolkit.ts). */
-async function localVerdict(io: CliIo, harness: Harness, raw: string): Promise<ToolkitVerdict | null> {
+/**
+ * The toolkit verdict for a hook's tool call, made here in the hook process so it holds with the daemon
+ * down or slow (src/policy/toolkit.ts), and, for a Claude leader's Bash call that no rule denies, the
+ * leader-prompt rule's reason to allow it (null: leave it to Claude).
+ */
+async function localVerdict(io: CliIo, harness: Harness, raw: string): Promise<{ verdict: ToolkitVerdict | null; allow: string | null }> {
   const toolCall = hookToolCall(io, harness, raw);
-  if (!toolCall) return null;
+  if (!toolCall) return { verdict: null, allow: null };
   const paths = toolkitPaths(io);
   const command = toolCall.toolName.toLowerCase() === "bash" && typeof toolCall.toolInput.command === "string" ? toolCall.toolInput.command : null;
-  if (command === null) return toolkitVerdict(toolCall, paths);
+  if (command === null) return { verdict: toolkitVerdict(toolCall, paths), allow: null };
   const pushed = await pushFacts(command, toolCall.cwd!, paths.home);
-  return toolkitVerdict(toolCall, paths, { ...pushed, userAway: opensLavishPageIn(command) && userAway(paths.flowrynDb) });
+  const leader = toolCall.role === "leader" && harness === "claude" ? leaderFacts(io, paths, toolCall.cwd) : undefined;
+  const verdict = toolkitVerdict(toolCall, paths, { ...pushed, userAway: opensLavishPageIn(command) && userAway(paths.flowrynDb), leader });
+  return { verdict, allow: verdict === null && leader ? leaderAllow(toolCall, paths, leader) : null };
+}
+
+function realpathOrNull(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+}
+
+/** What the leader-prompt rule reads: the known folders (registered checkouts and Flowryn's home) and the user's own Claude allows. */
+function leaderFacts(io: CliIo, paths: ToolkitPaths, cwd: string | null): LeaderFacts {
+  const home = flowrynHome(io.env);
+  const roots = [home, ...registeredCheckouts(paths.flowrynDb)].map(realpathOrNull).filter((p): p is string => p !== null);
+  const claudeDir = io.env.CLAUDE_CONFIG_DIR ?? join(paths.home, ".claude");
+  const settings = [join(claudeDir, "settings.json"), join(leaderDir(home), "claude-settings.json"), ...(cwd ? [join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")] : [])];
+  return { roots, realpath: realpathOrNull, userAllows: readUserAllows(settings, paths.home) };
+}
+
+/** The registered projects' checkouts, read-only from flowryn.db; none when it cannot be read (Flowryn's home stays known). */
+function registeredCheckouts(dbPath: string): string[] {
+  let db: Db | null = null;
+  try {
+    db = openDb(dbPath, { readonly: true });
+    return listProjects(db).map((p) => p.path);
+  } catch {
+    return [];
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * The user's Claude allows from these settings files: `Bash(...)` allow rules and additional
+ * directories. A missing file adds nothing; one that exists but cannot be read or parsed makes the
+ * whole answer null, since the rule then cannot tell what the user allows.
+ */
+export function readUserAllows(files: readonly string[], home: string): UserAllows | null {
+  const bashRules: string[] = [];
+  const directories: string[] = [];
+  for (const file of files) {
+    if (!existsSync(file)) continue;
+    let permissions: { allow?: unknown; additionalDirectories?: unknown };
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as { permissions?: unknown };
+      permissions = parsed.permissions && typeof parsed.permissions === "object" ? (parsed.permissions as typeof permissions) : {};
+    } catch {
+      return null;
+    }
+    for (const rule of Array.isArray(permissions.allow) ? permissions.allow : []) {
+      if (rule === "Bash") bashRules.push("*");
+      const inner = typeof rule === "string" ? /^Bash\(([\s\S]*)\)$/.exec(rule) : null;
+      if (inner) bashRules.push(inner[1]!);
+    }
+    for (const dir of Array.isArray(permissions.additionalDirectories) ? permissions.additionalDirectories : []) {
+      if (typeof dir !== "string") continue;
+      const real = realpathOrNull(dir === "~" || dir.startsWith("~/") ? home + dir.slice(1) : dir);
+      if (real) directories.push(real);
+    }
+  }
+  return { bashRules, directories };
 }
 
 /**
@@ -237,7 +309,8 @@ function signalHook(name: string, summary: string): VerbSpec {
     async local(args, io) {
       const harness = harnessOf(stringArg(args, "harness"));
       const input = await readInput(io);
-      const verdict = name === "pre-tool" ? await localVerdict(io, harness, input) : null;
+      const local = name === "pre-tool" ? await localVerdict(io, harness, input) : null;
+      const verdict = local?.verdict ?? null;
       const toolkit = verdict ? { toolkit: JSON.stringify({ rule: verdict.rule, tool: verdict.tool }) } : {};
       // A leader's session start reports the login folder this process runs on, for the daemon's check (src/leader/login.ts).
       const login = name === "session-start" ? { login: JSON.stringify({ config_dir: io.env.CLAUDE_CONFIG_DIR ?? null, agent_dir: io.env.PI_CODING_AGENT_DIR ?? null }) } : {};
@@ -255,7 +328,13 @@ function signalHook(name: string, summary: string): VerbSpec {
         io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: steer + verdict.reason } }) + "\n");
         return 0;
       }
-      if (!reply || !reply.ok) return 0;
+      // leader-prompt: a known-safe leader call runs without a prompt, unless the daemon has its own answer (an ask, a deny).
+      const allow = (reason: string) => io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: reason } }) + "\n");
+      const allowReason = local?.allow && !io.json ? local.allow : null;
+      if (!reply || !reply.ok) {
+        if (allowReason) allow(allowReason);
+        return 0;
+      }
       const data = (reply.data ?? {}) as Record<string, unknown>;
       if (io.json) {
         io.stdout(JSON.stringify(data) + "\n");
@@ -264,6 +343,10 @@ function signalHook(name: string, summary: string): VerbSpec {
       // A leader's merge or discard: Claude asks you before it runs (design section 7, M0 c08).
       if (harness === "claude" && name === "pre-tool" && typeof data.permission === "string") {
         io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: data.permission, permissionDecisionReason: String(data.reason ?? "") } }) + "\n");
+        return 0;
+      }
+      if (allowReason) {
+        allow(allowReason);
         return 0;
       }
       const event = HOOK_EVENT[name];
@@ -291,7 +374,7 @@ const toolCheck: VerbSpec = {
   async local(args, io) {
     const harness = stringArg(args, "harness") === "claude" ? "claude" : "pi";
     const input = await readInput(io);
-    const verdict = await localVerdict(io, harness, input);
+    const { verdict } = await localVerdict(io, harness, input);
     if (!verdict) {
       io.stdout("{}\n");
       return 0;
