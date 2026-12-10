@@ -451,6 +451,16 @@ describe("a break on main is a correction (task a-break-on-vm)", () => {
     expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => r.id)).toEqual([first, second]);
   });
 
+  test("a red job never seen green again (renamed by its fix) holds its break at most a week: then the next green closes it, and a new red opens a new break", () => {
+    const first = ci("red", NOW - 6 * DAY, { nightly: ["FAIL TestScanWorker"] });
+    ci("green", NOW - 5 * DAY, {}, ["nightly-race (1/2)", "nightly-race (2/2)"]);
+    ci("red", NOW - 4 * DAY, { "nightly-race (1/2)": ["FAIL TestQueueDrain"] });
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => r.id)).toEqual([first]);
+    ci("green", NOW + DAY + 1, {}, ["nightly-race (1/2)", "nightly-race (2/2)"]);
+    const second = ci("red", NOW + 2 * DAY, { "nightly-race (1/2)": ["FAIL TestQueueDrain"] });
+    expect(correctionsOf(db, "web", NOW - 6 * DAY, NOW + 3 * DAY).map((r) => r.id)).toEqual([first, second]);
+  });
+
   test("two breaks of one job are one class whatever failed; breaks of different jobs with unrelated tests are not", () => {
     expect(correctionsPass(db, listProjects(db), NOW)!.filed).toEqual([]);
     // "build" and one test name each share one word: only the job makes them one class.

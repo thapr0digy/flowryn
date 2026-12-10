@@ -196,9 +196,13 @@ function breakCorrection(b: MainBreak): Correction {
   return { id: `e${b.seq}`, source: "main-ci", at: b.at, task: null, text: clean(text), names: clean(names), checks: [...b.tests.keys()] };
 }
 
-/** Whether a result closes its open break: every job that went red there is green in it. An older green result names no jobs and closes it. */
-function closes(open: MainBreak, payload: { state?: unknown; green?: unknown }): boolean {
-  if (!Array.isArray(payload.green)) return payload.state === "green";
+/**
+ * Whether a result closes its open break: every job that went red there is green in it. An older
+ * green result names no jobs and closes it, and so does any green result once the break is a
+ * window old (a red job renamed or removed is never seen green again).
+ */
+function closes(open: MainBreak, payload: { state?: unknown; green?: unknown }, at: number): boolean {
+  if (!Array.isArray(payload.green) || at - open.at >= CORRECTIONS_WINDOW_MS) return payload.state === "green";
   for (const check of strings(payload.green)) open.stillRed.delete(sanitizeLine(check, NAME_MAX));
   return payload.state === "green" && open.stillRed.size === 0;
 }
@@ -206,7 +210,7 @@ function closes(open: MainBreak, payload: { state?: unknown; green?: unknown }):
 /**
  * The breaks on a project's main in [since, until): a red CI result while none is open opens a
  * break, counted once until every job that went red in it is green again (a green push does not
- * close a break of a nightly it never ran), its later red results' failures joining it. A fix
+ * close a break of a nightly it never ran) or, once it is a window old, until any green result, its later red results' failures joining it. A fix
  * filed for main while a break is open joins that break; one filed while none is, or for a main
  * never read, is a break of its own. A break opened before `since` is left out, with all that
  * joined it: an earlier list had it. Plain code over the events both already append.
@@ -226,7 +230,7 @@ export function mainBreaksOf(db: Db, project: string, since: number, until: numb
       else if (row.ts >= since) out.push({ id: `e${row.seq}`, source: "main-fix", at: row.ts, task: fix.task || null, text: clean(`fix for main: ${fix.broke} · ${fix.title}`), names: clean(`${fix.broke} ${fix.title}`) });
       continue;
     }
-    if (open && closes(open, payload)) open = null;
+    if (open && closes(open, payload, row.ts)) open = null;
     if (payload.state !== "red") continue;
     if (open === null) {
       open = { seq: row.seq, at: row.ts, sha: typeof payload.sha === "string" ? payload.sha : "", tests: new Map(), stillRed: new Set(), fixes: [] };
