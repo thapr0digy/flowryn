@@ -8,6 +8,7 @@ import { CHECKS_HEADING, CORRECT_SKILL_NAME, STALE_HEADING } from "../skills/cor
 import { redactSecrets } from "../util/redact.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { parseEnforcers, provenCommits, splitRow } from "../verify/laws.ts";
+import { MAIN_CI_EVENT } from "../watch/main-ci.ts";
 
 /**
  * Corrections become checks (docs/notes/2026-11-22-phase-corrections-become-7t.md; plan p104,
@@ -27,6 +28,10 @@ import { parseEnforcers, provenCommits, splitRow } from "../verify/laws.ts";
  * a lesson confirmed again, which counts as two). Each scout's list starts where the project's
  * last scout's ended, with any older correction of the week a new one repeats. The
  * weekly pass also files, once per project, a sweep of its lessons into law, fact or stale.
+ *
+ * A break on main is a correction too (mainBreaksOf): the red CI results on a project's main
+ * (`main_ci.result`) and the fixes filed for main (`dispatch --fixes-main`, `main.fix_filed`), read
+ * as breaks, each counted once from its first red result until its red jobs are green again.
  */
 
 export const CORRECTIONS_WINDOW_MS = 7 * 24 * 60 * 60_000;
@@ -54,13 +59,15 @@ const TITLE_MAX = 120;
 const REFUSED_TITLE_MAX = 60;
 /** A ship's own words from the report: generous, under the backlog's body cap with the footer. */
 const SHIP_BODY_MAX = 3_000;
-/** An evidence id as the list prints it: a decision, a steer, a lesson, a send-back gate, or a review-page message (gate.seq). */
-const EVIDENCE_ID = /^(?:[qk]\d+|m\d+|l\d+|g\d+(?:\.\d+)?)$/;
+/** A ship filed as a fix for a break on main (`dispatch --fixes-main`): `{project, task, title, broke, by}`. */
+export const MAIN_FIX_EVENT = "main.fix_filed";
+/** An evidence id as the list prints it: a decision, a steer, a lesson, a send-back gate, a review-page message (gate.seq), or a break on main (its event's seq). */
+const EVIDENCE_ID = /^(?:[qk]\d+|m\d+|l\d+|g\d+(?:\.\d+)?|e\d+)$/;
 const LIST_LINE = /^- ([a-z]\d+(?:\.\d+)?) · ([^·]+) · /;
 /** An entry's labelled lines; an entry must say more than these. */
 const FIELD_LINE = /^(?:evidence|enforcer|past mistake|law):/i;
 
-export type CorrectionSource = "answer" | "steer" | "page" | "send-back" | "lesson";
+export type CorrectionSource = "answer" | "steer" | "page" | "send-back" | "lesson" | "main-ci" | "main-fix";
 
 export interface Correction {
   id: string;
@@ -70,6 +77,10 @@ export interface Correction {
   text: string;
   /** A lesson learned again in the window: one correction made twice, a class by itself. */
   again?: true;
+  /** A break on main: the words compared for a class (failing job and test names, the fix's words), not the line's framing. */
+  names?: string;
+  /** A break on main: its red checks (jobs). Two breaks of one job are one class. */
+  checks?: string[];
 }
 
 function clean(text: string): string {
@@ -129,10 +140,117 @@ export function correctionsOf(db: Db, project: string, since: number, until: num
     const text = clean(l.text);
     out.push(again ? { id: `l${l.id}`, source: "lesson", at: l.reinforced_at, task: null, text, again: true } : { id: `l${l.id}`, source: "lesson", at: l.created_at, task: null, text });
   }
+  out.push(...mainBreaksOf(db, project, since, until));
   return out.toSorted((a, b) => a.at - b.at || a.id.localeCompare(b.id));
 }
 
-const SOURCE_LABEL: Record<CorrectionSource, string> = { answer: "user's answer", steer: "steer", page: "review page", "send-back": "sent back", lesson: "lesson" };
+/** The runner's label on a failing line (src/forge/failure-signature.ts): the same in every break, so not part of its words. */
+const RUNNER_LABEL = /^(?:FAIL|FAILED|fail|not ok) /;
+/** A failing job's or test's name, the fix's words: one line each. */
+const NAME_MAX = 200;
+
+/** A break on main being read: its opening red result, its failing jobs with their tests, the jobs not yet green again, and the fixes filed while it was open. */
+interface MainBreak {
+  seq: number;
+  at: number;
+  sha: string;
+  tests: Map<string, Set<string>>;
+  stillRed: Set<string>;
+  fixes: { task: string; title: string; broke: string }[];
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((s): s is string => typeof s === "string") : [];
+}
+
+/** A red result's failing jobs (`red`) and each read failure's lines, added to its break. Older events carry neither, or only the failures. */
+function addFailures(open: MainBreak, payload: { red?: unknown; failures?: unknown }): void {
+  const testsOf = (check: string) => {
+    const name = sanitizeLine(check, NAME_MAX);
+    const tests = open.tests.get(name) ?? new Set<string>();
+    open.tests.set(name, tests);
+    open.stillRed.add(name);
+    return tests;
+  };
+  for (const check of strings(payload.red)) testsOf(check);
+  for (const failure of Array.isArray(payload.failures) ? (payload.failures as { check?: unknown; lines?: unknown }[]) : []) {
+    if (typeof failure?.check !== "string") continue;
+    const tests = testsOf(failure.check);
+    for (const line of strings(failure.lines)) tests.add(sanitizeLine(line.replace(RUNNER_LABEL, ""), NAME_MAX));
+  }
+}
+
+function nameOf(value: unknown): string {
+  return sanitizeLine(typeof value === "string" ? value : "", NAME_MAX);
+}
+
+function fixOf(payload: { task?: unknown; title?: unknown; broke?: unknown }): { task: string; title: string; broke: string } {
+  return { task: nameOf(payload.task), title: nameOf(payload.title), broke: nameOf(payload.broke) };
+}
+
+function breakCorrection(b: MainBreak): Correction {
+  const jobs = [...b.tests].map(([check, tests]) => (tests.size > 0 ? `${check}: ${[...tests].join("; ")}` : check)).join(" · ");
+  const fixes = b.fixes.map((f) => `fixed by ${f.task}: ${f.title} (${f.broke})`);
+  const text = [`main red at ${b.sha.slice(0, 8)}${jobs ? `: ${jobs}` : ""}`, ...fixes].join(" · ");
+  const names = [jobs, ...b.fixes.map((f) => `${f.broke} ${f.title}`)].join(" ");
+  return { id: `e${b.seq}`, source: "main-ci", at: b.at, task: null, text: clean(text), names: clean(names), checks: [...b.tests.keys()] };
+}
+
+/**
+ * Whether a result closes its open break: every job that went red there is green in it. An older
+ * green result names no jobs and closes it, and so does any green result once the break is a
+ * window old (a red job renamed or removed is never seen green again).
+ */
+function closes(open: MainBreak, payload: { state?: unknown; green?: unknown }, at: number): boolean {
+  if (!Array.isArray(payload.green) || at - open.at >= CORRECTIONS_WINDOW_MS) return payload.state === "green";
+  for (const check of strings(payload.green)) open.stillRed.delete(sanitizeLine(check, NAME_MAX));
+  return payload.state === "green" && open.stillRed.size === 0;
+}
+
+/**
+ * The breaks on a project's main in [since, until): a red CI result while none is open opens a
+ * break, counted once until every job that went red in it is green again (a green push does not
+ * close a break of a nightly it never ran) or, once it is a window old, until any green result, its later red results' failures joining it. A fix
+ * filed for main while a break is open joins that break; one filed while none is, or for a main
+ * never read, is a break of its own. A break opened before `since` is left out, with all that
+ * joined it: an earlier list had it. Plain code over the events both already append.
+ */
+export function mainBreaksOf(db: Db, project: string, since: number, until: number): Correction[] {
+  const rows = db
+    .query("SELECT seq, ts, kind, payload FROM events WHERE kind IN (?1, ?2) AND ts < ?4 AND json_extract(payload, '$.project') = ?3 ORDER BY seq")
+    .all(MAIN_CI_EVENT, MAIN_FIX_EVENT, project, until) as { seq: number; ts: number; kind: string; payload: string }[];
+  const breaks: MainBreak[] = [];
+  const out: Correction[] = [];
+  let open: MainBreak | null = null;
+  for (const row of rows) {
+    const payload = JSON.parse(row.payload) as Record<string, unknown>;
+    if (row.kind === MAIN_FIX_EVENT) {
+      const fix = fixOf(payload);
+      if (open) open.fixes.push(fix);
+      else if (row.ts >= since) out.push({ id: `e${row.seq}`, source: "main-fix", at: row.ts, task: fix.task || null, text: clean(`fix for main: ${fix.broke} · ${fix.title}`), names: clean(`${fix.broke} ${fix.title}`) });
+      continue;
+    }
+    if (open && closes(open, payload, row.ts)) open = null;
+    if (payload.state !== "red") continue;
+    if (open === null) {
+      open = { seq: row.seq, at: row.ts, sha: typeof payload.sha === "string" ? payload.sha : "", tests: new Map(), stillRed: new Set(), fixes: [] };
+      breaks.push(open);
+    }
+    addFailures(open, payload);
+  }
+  return [...breaks.filter((b) => b.at >= since).map(breakCorrection), ...out];
+}
+
+const SOURCE_LABEL: Record<CorrectionSource, string> = {
+  answer: "user's answer",
+  steer: "steer",
+  page: "review page",
+  "send-back": "sent back",
+  lesson: "lesson",
+  "main-ci": "main CI red",
+  "main-fix": "fix for main",
+};
+const MAIN_SOURCES: readonly CorrectionSource[] = ["main-ci", "main-fix"];
 /** The list's source for a lesson learned again: one id that stands for two corrections. */
 const AGAIN_LABEL = "lesson learned again";
 
@@ -152,18 +270,22 @@ export function correctionsList(project: string, since: number, until: number, a
   const lines = [
     `# Corrections in ${project}, ${day(since)} to ${day(until)}`,
     "",
-    `${all.length} corrections${cut > 0 ? ` (the oldest ${cut} left out)` : ""}: the user's answers to questions, steers from the leader or the user, the user's review-page words, review gates sent back, and lessons recorded from the user's chat corrections (a lesson learned again is one correction made twice and counts as two). Each line: id · source · date · task · words. A check to ship cites these ids.`,
+    `${all.length} corrections${cut > 0 ? ` (the oldest ${cut} left out)` : ""}: the user's answers to questions, steers from the leader or the user, the user's review-page words, review gates sent back, lessons recorded from the user's chat corrections (a lesson learned again is one correction made twice and counts as two), and breaks on main (a red CI result until its red jobs are green again, with the fixes filed for it, or a fix filed for main on its own). Each line: id · source · date · task · words. A check to ship cites these ids.`,
     "",
     ...kept.map((c) => `- ${c.id} · ${c.again ? AGAIN_LABEL : SOURCE_LABEL[c.source]} · ${day(c.at)} · ${c.task ?? "-"} · ${c.text}`),
   ];
   return lines.join("\n");
 }
 
-function scoutBody(project: string, since: number, until: number, count: number, repeat: readonly string[] | null): string {
+/** What a class of breaks on main asks of the scout: a check before merge, not after landing. */
+const MAIN_BREAK_BRIEF = `Lines from ${SOURCE_LABEL["main-ci"]} or ${SOURCE_LABEL["main-fix"]} are mistakes that got past the merge gate: for each such class ask which check before merge would have caught it. Its enforcer runs on the worker or at the merge gate (a test verify runs, a verify step), never only after landing. `;
+
+function scoutBody(project: string, since: number, until: number, all: readonly Correction[], repeat: readonly string[] | null): string {
+  const breaks = all.some((c) => MAIN_SOURCES.includes(c.source)) ? MAIN_BREAK_BRIEF : "";
   return [
     `Corrections become checks: ${project}, ${day(since)} to ${day(until)}.`,
     "",
-    `The plan's shared brief lists the ${count} corrections people made in ${project} since its last corrections scout (at most a week), with any older one in the week that a new one repeats. ${repeat ? `Filed early: ${repeat.length === 1 ? `${repeat[0]} was learned again` : `${repeat.join(" and ")} look like one class`}; start there. ` : ""}Follow the correct skill your stage names: group them into mistake classes (two corrections or more), skip classes the project's checks already enforce, and pick each class's highest enforcer (architecture, type or lint, test, doc). Read the code and find a commit that made the mistake, so its ship can prove the check fails there and passes on HEAD.`,
+    `The plan's shared brief lists the ${all.length} corrections people made in ${project} since its last corrections scout (at most a week), with any older one in the week that a new one repeats. ${repeat ? `Filed early: ${repeat.length === 1 ? `${repeat[0]} was learned again` : `${repeat.join(" and ")} look like one class`}; start there. ` : ""}${breaks}Follow the correct skill your stage names: group them into mistake classes (two corrections or more), skip classes the project's checks already enforce, and pick each class's highest enforcer (architecture, type or lint, test, doc). Read the code and find a commit that made the mistake, so its ship can prove the check fails there and passes on HEAD.`,
     "",
     `Report with ## Short answer (at most 15 lines), then ## ${CHECKS_HEADING} (at most ${CORRECTIONS_MAX_SHIPS} entries, each with an Evidence: line citing two or more ids from the list and a Law: line, the laws row its ship adds), then ## Classes not filed. Flowryn files each valid entry as a ship of ${project}. Change no code.`,
   ].join("\n");
@@ -184,7 +306,7 @@ function nextList(db: Db, project: string, now: number): { since: number; all: C
   const lookback = now - CORRECTIONS_WINDOW_MS;
   const since = Math.max(lookback, coveredUntil(db, project));
   const week = correctionsOf(db, project, lookback, now);
-  const words = new Map(week.map((c) => [c.id, contentWords(c.text)]));
+  const words = new Map(week.map((c) => [c.id, wordsOf(c)]));
   const fresh = week.filter((c) => c.at >= since);
   const repeated = (old: Correction) => fresh.some((c) => sameClass(old, c, words));
   return { since, all: week.filter((c) => c.at >= since || repeated(c)), repeat: repeatedClass(week, since) };
@@ -193,7 +315,7 @@ function nextList(db: Db, project: string, now: number): { since: number; all: C
 /** File one corrections scout: a one-phase approved plan whose shared brief is the list. */
 function fileScout(db: Db, project: ProjectRow, since: number, now: number, all: Correction[], repeat: readonly string[] | null): { plan: string; task: string } {
   const title = repeat ? `Corrections become checks (${project.id}, a repeat on ${day(now)})` : `Corrections become checks (${project.id}, week to ${day(now)})`;
-  const phase: PlanPhase = { title, body: scoutBody(project.id, since, now, all.length, repeat), workflow: CORRECTIONS_WORKFLOW, harness: null, after: null };
+  const phase: PlanPhase = { title, body: scoutBody(project.id, since, now, all, repeat), workflow: CORRECTIONS_WORKFLOW, harness: null, after: null };
   const plan = recordPlan(db, { project, title, phases: [phase], sourceTask: null, gateId: null, workflow: CORRECTIONS_WORKFLOW, filedBy: CORRECTIONS_FILER, state: "approved", now });
   db.query("UPDATE plans SET preamble = ?2 WHERE id = ?1").run(plan.id, correctionsList(project.id, since, now, all));
   return { plan: plan.id, task: plan.phases[0]!.task_id };
@@ -231,7 +353,7 @@ export function contentWords(text: string): Set<string> {
 export function repeatedClass(all: readonly Correction[], since: number): string[] | null {
   const again = all.find((c) => c.again && c.at >= since);
   if (again) return [again.id];
-  const words = new Map(all.map((c) => [c.id, contentWords(c.text)]));
+  const words = new Map(all.map((c) => [c.id, wordsOf(c)]));
   for (let i = 0; i < all.length; i++) {
     for (let j = i + 1; j < all.length; j++) {
       if (all[i]!.at < since && all[j]!.at < since) continue;
@@ -241,9 +363,20 @@ export function repeatedClass(all: readonly Correction[], since: number): string
   return null;
 }
 
-/** Two corrections from different tasks whose content words overlap. */
+/** Words every break or fix on main may say ("fix the red main", "flaky failing test"): nothing about which one. */
+const BREAK_FRAMING = ["fix", "fixe", "fixed", "main", "red", "break", "broke", "broken", "flaky", "fail", "failed", "failing", "failure"];
+
+/** The words a correction is compared by: a break on main's names (jobs, tests, the fix's words) without its framing; else its text's. */
+function wordsOf(c: Correction): Set<string> {
+  const words = contentWords(c.names ?? c.text);
+  if (c.names !== undefined) for (const w of BREAK_FRAMING) words.delete(w);
+  return words;
+}
+
+/** Two corrections from different tasks whose content words overlap, or two breaks on main of one job. */
 function sameClass(x: Correction, y: Correction, words: ReadonlyMap<string, Set<string>>): boolean {
   if (x.id === y.id || (x.task !== null && x.task === y.task)) return false;
+  if (x.checks?.some((check) => y.checks?.includes(check))) return true;
   return wordsOverlap(words.get(x.id)!, words.get(y.id)!);
 }
 

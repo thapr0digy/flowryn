@@ -38,6 +38,7 @@ import { dismissEarlierRunsQuestions } from "./gate-questions.ts";
 import { applyAsk, prepareAsk, withAskState, type AskPlan } from "../ask/dispatch.ts";
 import { briefsConfig } from "../config/briefs.ts";
 import { briefKindFor, docProblems } from "./brief.ts";
+import { MAIN_FIX_EVENT } from "../leader/corrections.ts";
 
 /** Re-exported for existing importers (e.g. divergences.ts); the constant now lives in ids.ts to avoid a cycle with queued.ts. */
 export { MAX_BACKLOG_BODY };
@@ -436,6 +437,34 @@ export function checkSensitive(caller: Pick<HandlerCtx["caller"], "role">, args:
   throw new FlowrynError("sensitive_refused", "yolo projects merge the leader's work: a leader cannot mark a task sensitive (the user can, in their terminal)", "run it again without --sensitive");
 }
 
+/** `--fixes-main`: what broke on main, in one line. */
+const FIXES_MAIN_MAX = 200;
+
+/** `--fixes-main <what broke>`, checked before anything is written; null when not given. */
+function fixesMainArg(args: Record<string, unknown>): string | null {
+  const raw = stringArg(args as never, "fixes-main");
+  if (raw === undefined) return null;
+  if (raw.length > FIXES_MAIN_MAX) throw new FlowrynError("bad_args", `--fixes-main is over ${FIXES_MAIN_MAX} characters`, "name the failing job or test that broke main");
+  const broke = sanitizeLine(raw, FIXES_MAIN_MAX).trim();
+  if (broke.length === 0) throw new FlowrynError("bad_args", "--fixes-main needs what broke on main", "name the failing job or test, e.g. --fixes-main \"nightly: cmd/signal -race timeout\"");
+  return broke;
+}
+
+function fixesMainNotShip(): FlowrynError {
+  return new FlowrynError("bad_args", "--fixes-main marks a ship: a scout or an ask fixes nothing", "drop --fixes-main, or dispatch a ship");
+}
+
+/**
+ * A ship filed as a fix for a break on main is a correction (src/leader/corrections.ts,
+ * mainBreaksOf): one event in the dispatch's transaction. A scout or an ask fixes nothing.
+ */
+function recordFixForMain(ctx: HandlerCtx, args: Record<string, unknown>, fix: { project: ProjectRow; taskId: string; runId: string | null; title: string; kind: string }, now: number): void {
+  const broke = fixesMainArg(args);
+  if (broke === null) return;
+  if (fix.kind !== "ship") throw fixesMainNotShip();
+  appendEvent(ctx.db, { source: "cli", kind: MAIN_FIX_EVENT, runId: fix.runId, taskId: fix.taskId, payload: { project: fix.project.id, task: fix.taskId, title: fix.title, broke, by: ctx.caller.role }, ts: now });
+}
+
 /** A dispatch that skipped the brief check keeps your reason, in its transaction. */
 function recordLoose(ctx: HandlerCtx, args: Record<string, unknown>, taskId: string, runId: string | null, now: number): void {
   const loose = stringArg(args as never, "loose");
@@ -445,6 +474,8 @@ function recordLoose(ctx: HandlerCtx, args: Record<string, unknown>, taskId: str
 
 async function prepareDispatch(ctx: HandlerCtx, args: Record<string, unknown>): Promise<DispatchPlan> {
   const project = requireActiveProject(ctx.db, stringArg(args as never, "project")!);
+  // A started plan phase's kind is its workflow's: recordFixForMain checks that one in apply.
+  if (fixesMainArg(args) !== null && ["ask", "scout"].includes(stringArg(args as never, "kind") ?? "")) throw fixesMainNotShip();
   if (stringArg(args as never, "kind") === "ask") return prepareAsk(ctx, args, project);
   if (args["max-usd"] !== undefined || boolArg(args as never, "no-promote")) throw new FlowrynError("bad_args", "--max-usd and --no-promote go with --kind ask");
   checkSensitive(ctx.caller, args, project);
@@ -576,6 +607,7 @@ export const dispatchVerb: VerbSpec = {
     "max-usd": { type: "string", help: "an ask's spend cap in dollars (default: [ask] max_usd)", placeholder: "dollars" },
     "no-promote": { type: "boolean", help: "an ask that needs to write answers so instead of becoming a scout" },
     loose: { type: "string", help: "yours at your terminal only: skip the structured brief check, with the reason (kept on the task)", placeholder: "reason" },
+    "fixes-main": { type: "string", help: "this ship fixes a break on the project's main: what broke (the failing job or test); counted as a correction, so a repeat files the corrections scout", placeholder: "what broke" },
   },
   kind: "mutation",
   roles: ["leader", "human"],
@@ -592,12 +624,14 @@ export const dispatchVerb: VerbSpec = {
       const workflow = workflowFor(config, stringArg(args, "workflow") ?? phase.workflow, kind);
       const runId = createRun(ctx.db, config, { taskId: plan.taskId, title: phase.title, body: phase.body, project: plan.project, kind, account: plan.account, pins: plan.pins, version: plan.version, base: plan.base, baseBranch: plan.baseBranch, stackedOn: plan.stackedOn, workflow, sensitive: boolArg(args, "sensitive"), existing: true, by: ctx.caller.role, override: plan.override, now });
       applyModeOverride(ctx.db, plan.taskId, plan.override);
+      recordFixForMain(ctx, args, { project: plan.project, taskId: plan.taskId, runId, title: phase.title, kind }, now);
       return { data: { task: plan.taskId, run: runId, harness: `${plan.account.harness} ${plan.version}`, account: plan.account.id, ...choiceOf(ctx.db, runId), workflow: workflow.id, ...(plan.stackedOn ? { stacked_on: plan.stackedOn, base: plan.baseBranch } : {}), state: "launching" }, hints: [`flowryn show ${plan.taskId}`, "flowryn fleet"] };
     }
     if (plan.mode === "queued") {
       const workflow = workflowFor(config, stringArg(args, "workflow") ?? (plan.kind === "scout" ? "scout" : plan.project.workflow), plan.kind);
       const runId = createRun(ctx.db, config, { taskId: plan.taskId, title: plan.title, body: plan.body, project: plan.project, kind: plan.kind, account: plan.account, pins: plan.pins, version: plan.version, base: plan.base, baseBranch: plan.baseBranch, workflow, sensitive: boolArg(args, "sensitive"), existing: true, by: ctx.caller.role, override: plan.override, now });
       applyModeOverride(ctx.db, plan.taskId, plan.override);
+      recordFixForMain(ctx, args, { project: plan.project, taskId: plan.taskId, runId, title: plan.title, kind: plan.kind }, now);
       return { data: { task: plan.taskId, run: runId, harness: `${plan.account.harness} ${plan.version}`, account: plan.account.id, ...choiceOf(ctx.db, runId), mode: plan.override?.mode ?? plan.project.delivery_mode, workflow: workflow.id, state: "launching" }, hints: [`flowryn show ${plan.taskId}`] };
     }
     const kind = stringArg(args, "kind") as TaskKind;
@@ -626,6 +660,7 @@ export const dispatchVerb: VerbSpec = {
       });
       const taskId = filed.phases[0]!.task_id;
       recordLoose(ctx, args, taskId, null, now);
+      recordFixForMain(ctx, args, { project: plan.project, taskId, runId: null, title, kind }, now);
       for (const watch of watches) setWaiter(ctx.db, watch, taskId, "cli", now);
       if (!auto) ctx.db.query("UPDATE task_policy SET auto = 0 WHERE task_id = ?1").run(taskId);
       if (boolArg(args, "sensitive")) ctx.db.query("UPDATE task_policy SET sensitive = 1 WHERE task_id = ?1").run(taskId);
@@ -650,6 +685,7 @@ export const dispatchVerb: VerbSpec = {
     const runId = createRun(ctx.db, config, { taskId, title, body, project: plan.project, kind, account: plan.account, pins: plan.pins, version: plan.version, base: plan.base, baseBranch: plan.baseBranch, workflow, sensitive: boolArg(args, "sensitive"), existing: false, by: ctx.caller.role, override: plan.override, now });
     applyModeOverride(ctx.db, taskId, plan.override);
     recordLoose(ctx, args, taskId, runId, now);
+    recordFixForMain(ctx, args, { project: plan.project, taskId, runId, title, kind }, now);
     return {
       data: { task: taskId, run: runId, harness: `${plan.account.harness} ${plan.version}`, account: plan.account.id, ...choiceOf(ctx.db, runId), mode: plan.override?.mode ?? plan.project.delivery_mode, yolo: plan.project.yolo ? "on" : "off", ...(plan.baseBranch ? { base: plan.baseBranch } : {}), workflow: workflow.id, state: "launching" },
       hints: [`flowryn show ${taskId}`, "flowryn fleet"],
