@@ -17,6 +17,7 @@ import { cancelRun, getRun } from "../../src/lifecycle/runs.ts";
 import type { SteerBus } from "../../src/lifecycle/steers.ts";
 import { Reconciler } from "../../src/reconcile/reconciler.ts";
 import type { HerdrRuntime } from "../../src/runtime/herdr/runtime.ts";
+import { GO_CACHE_TRIM_EVERY_MS, type GoCacheTrimResult } from "../../src/sched/go-cache.ts";
 import type { HostVerdict } from "../../src/sched/host.ts";
 import { grantLeases, releaseLeases } from "../../src/sched/pools.ts";
 import { hostState, Scheduler } from "../../src/sched/scheduler.ts";
@@ -98,8 +99,16 @@ function reconciler(opts: { now: () => number; launches?: string[]; harnessGate?
   });
 }
 
-function scheduler(opts: { now: () => number; host?: HostVerdict | ((previous: HostVerdict | null) => HostVerdict); launches?: string[]; quotaPercent?: number; harnessVersion?: () => Promise<string | null> }) {
-  const config = parseConfig(CONFIG, HOME);
+function scheduler(opts: {
+  now: () => number;
+  host?: HostVerdict | ((previous: HostVerdict | null) => HostVerdict);
+  launches?: string[];
+  quotaPercent?: number;
+  harnessVersion?: () => Promise<string | null>;
+  trimGoCache?: (signal: AbortSignal) => Promise<GoCacheTrimResult>;
+  extraConfig?: string;
+}) {
+  const config = parseConfig(CONFIG + (opts.extraConfig ?? ""), HOME);
   return new Scheduler({
     db,
     config: () => config,
@@ -116,6 +125,7 @@ function scheduler(opts: { now: () => number; host?: HostVerdict | ((previous: H
     kickJournal: () => {},
     host: async (_cfg, previous) => (typeof opts.host === "function" ? opts.host(previous) : (opts.host ?? ({ ok: true, reason: "test" } as HostVerdict))),
     quota: async () => ({ state: "known", percent: opts.quotaPercent ?? 80, window: "five_hour", resets_at: null }),
+    ...(opts.trimGoCache ? { trimGoCache: opts.trimGoCache } : {}),
   });
 }
 
@@ -454,6 +464,50 @@ describe("capacity: a scheduler wait", () => {
     expect(diskItems()).toMatchObject([{ state: "resolved", resolved_by: "the Mac disk has room again" }]);
   });
 
+  test("a disk hold starts one Go build cache trim: none while it runs or within the hour (a restart too), one after; the event and the disk item say what it freed", async () => {
+    const start = 4_300_000;
+    let clock = start;
+    const stub = stubTrim();
+    const first = scheduler({ now: () => clock, host: diskHeld("12.0", "under 15 GB"), trimGoCache: stub.run });
+    await first.hostCheck();
+    clock += 10_000;
+    await first.hostCheck();
+    expect(stub.runs).toHaveLength(1);
+    stub.runs[0]!(trimmed(312.4 * GB));
+    await settle();
+    expect(goCacheTrims()).toMatchObject([{ at: start, bytes_freed: 312.4 * GB, files: 3 }]);
+    expect(diskItemText()).toEndWith(" · Go build cache trim: freed 312.4 GB (3 files unused for a day)");
+    clock = start + GO_CACHE_TRIM_EVERY_MS - 1;
+    await first.hostCheck();
+    await first.stop();
+    const restarted = scheduler({ now: () => clock, host: diskHeld("12.0", "under 15 GB"), trimGoCache: stub.run });
+    await restarted.hostCheck();
+    expect(stub.runs).toHaveLength(1);
+    // Past the hour, and past the 5 s the scheduler reuses a host verdict.
+    clock = start + GO_CACHE_TRIM_EVERY_MS + 10_000;
+    await restarted.hostCheck();
+    expect(stub.runs).toHaveLength(2);
+    stub.runs[1]!({ ...trimmed(0), skipped: "no go on PATH" });
+    await restarted.stop();
+    expect(goCacheTrims()).toHaveLength(2);
+    expect(diskItemText()).toEndWith(" · Go build cache trim: skipped: no go on PATH");
+    expect(diskItemText().split(" · Go build cache trim: ")).toHaveLength(2);
+  });
+
+  test("no Go build cache trim without a disk hold, or with [capacity.host] trim_go_cache = false", async () => {
+    let clock = 4_400_000;
+    const stub = stubTrim();
+    const ok = scheduler({ now: () => clock, host: { ok: true, sample: null, reason: "ok", holds: [] }, trimGoCache: stub.run });
+    await ok.hostCheck();
+    await ok.stop();
+    const off = scheduler({ now: () => clock, host: diskHeld("12.0", "under 15 GB"), trimGoCache: stub.run, extraConfig: "\n[capacity.host]\ntrim_go_cache = false\n" });
+    clock += 10_000;
+    await off.hostCheck();
+    await off.stop();
+    expect(stub.runs).toHaveLength(0);
+    expect(goCacheTrims()).toHaveLength(0);
+  });
+
   test("a waiting run whose worker dies with no launch pending is no scheduler candidate, so its capacity row is swept", async () => {
     const clock = 3_500_000;
     waitForGpu("r3", clock);
@@ -488,13 +542,38 @@ describe("capacity: a scheduler wait", () => {
 /** r2: a new Claude run waiting for its first launch. */
 /** A Mac disk hold's problem as judgeHost words it, for `free` GB on /Users/me. */
 function diskProblem(free: string, tail: string): string {
-  return `Mac disk ${free} GB free (/Users/me), ${tail}; usually the Go build cache (\`go clean -cache\`) or the Docker VM image (~/.colima)`;
+  return `Mac disk ${free} GB free (/Users/me), ${tail}; usually the Go build cache (auto-trimmed) or the Docker VM image (~/.colima)`;
 }
 
 /** A verdict held on the Mac disk, and on load too when `extra` names it. */
 function diskHeld(free: string, tail: string, extra: HostVerdict["holds"] = []): HostVerdict {
   const problems = { disk: diskProblem(free, tail), ...(extra.length > 0 ? { load: "load 2.00 per core, over 1.5" } : {}) };
   return { ok: false, sample: null, reason: Object.values(problems).join("; "), holds: ["disk", ...extra], problems };
+}
+
+const GB = 1024 ** 3;
+
+/** A trim that freed `bytes` from 3 files. */
+function trimmed(bytes: number): GoCacheTrimResult {
+  return { dir: "/Users/me/Library/Caches/go-build", bytes_freed: bytes, files: 3, errors: 0, cut_off: false, skipped: null, failure: null, note: null };
+}
+
+/** A stand-in trim: each run waits until the test finishes it with a result. */
+function stubTrim(): { runs: ((result: GoCacheTrimResult) => void)[]; run: (signal: AbortSignal) => Promise<GoCacheTrimResult> } {
+  const runs: ((result: GoCacheTrimResult) => void)[] = [];
+  return { runs, run: () => new Promise<GoCacheTrimResult>((resolve) => runs.push(resolve)) };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function goCacheTrims(): Record<string, unknown>[] {
+  return (db.query("SELECT payload FROM events WHERE kind = 'sched.go_cache_trimmed' ORDER BY seq").all() as { payload: string }[]).map((row) => JSON.parse(row.payload) as Record<string, unknown>);
+}
+
+/** The open disk item's whole text. */
+function diskItemText(): string {
+  const row = db.query("SELECT line, full_line FROM items WHERE kind = 'host_disk_low'").get() as { line: string; full_line: string | null };
+  return row.full_line ?? row.line;
 }
 
 function diskItems(): { line: string; state: string; resolved_by: string | null }[] {

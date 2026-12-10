@@ -1,5 +1,6 @@
 import { statfs } from "node:fs/promises";
 import { availableParallelism, freemem, homedir, loadavg } from "node:os";
+import type { ItemKind } from "../attention/items.ts";
 import type { HostCheckConfig } from "../config/workflows.ts";
 import { DOCKER_POOL } from "../reconcile/docker.ts";
 import { runBounded } from "../runtime/bounded.ts";
@@ -156,8 +157,10 @@ const DOCKER_DISK_FREE_HINT = "run `docker builder prune` and remove leftover fl
 export const HOST_DISK_HOLD_GB = 15;
 /** ...until it is back over this many. */
 export const HOST_DISK_RELEASE_GB = 20;
-/** What usually fills the Mac's disk, named in the wait and the leader's item: the leader decides what to delete. */
-const HOST_DISK_FREE_HINT = "usually the Go build cache (`go clean -cache`) or the Docker VM image (~/.colima)";
+/** What usually fills the Mac's disk, named in the wait and the leader's item; the Go build cache is trimmed by itself (src/sched/go-cache.ts). */
+const HOST_DISK_FREE_HINT = "usually the Go build cache (auto-trimmed) or the Docker VM image (~/.colima)";
+/** The item kind that tells the leader the Mac's disk is low: one per hold, closed when the hold ends; a Go build cache trim adds what it freed. */
+export const HOST_DISK_ITEM: ItemKind = "host_disk_low";
 /** avg60 and the disk move slowly: one VM read serves the checks for this long. */
 export const VM_READ_MS = 30_000;
 /** Swapping out faster than this (MB/s) holds new starts (a busy healthy fleet reads 0 with 9 GB of swap in use)... */

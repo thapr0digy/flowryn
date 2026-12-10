@@ -78,6 +78,7 @@ import { gitLabel, gitRunner } from "../policy/git.ts";
 import { HEAD_FETCH_TIMEOUT_MS } from "../policy/head-history.ts";
 import type { DeliveryServices } from "../policy/services.ts";
 import { DeliveryWatcher } from "../watch/delivery.ts";
+import { trimGoCache } from "../sched/go-cache.ts";
 import { Scheduler } from "../sched/scheduler.ts";
 import type { SchedServices } from "../sched/services.ts";
 import type { StartDeps } from "../lifecycle/dispatch.ts";
@@ -662,6 +663,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         }).finally(() => autoMerger?.kick()),
       drainAsks: (isStopped) => drainAsks(askDeps, isStopped),
       drainPanels: (isStopped) => drainPanels(panelDeps, isStopped),
+      trimGoCache: (signal) => trimGoCache({ now: Date.now, signal }),
     });
     // Yolo auto-merge (src/verify/auto-merge.ts): an opted-in project's deliveries verified and merged with no leader turn.
     // The landing queue (src/verify/landing-queue.ts): a queue project's PRs brought up to date and landed in turn, inside the auto-merger's pass.

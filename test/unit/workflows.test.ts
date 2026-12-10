@@ -139,14 +139,14 @@ describe("workflows (design section 11)", () => {
 describe("capacity, autonomy, the scheduler's clocks, the style block", () => {
   test("pools and the host check default to the tuned numbers; [capacity] overrides and adds", () => {
     // docs/notes/2026-11-28-phase-tuned-defaults-5w.md
-    expect(capacityConfig(cfg(""))).toEqual({ pools: { worker: 8, validation: 2, docker_env: 5, browser: 5 }, host: { min_free_mem_gb: 2, max_load_per_core: 1.25, probe: null, pressure: true }, quota: { floor: 5 } });
-    const c = capacityConfig(cfg('[capacity]\nworker = 3\ngpu = 1\n[capacity.host]\nmin_free_mem_gb = 0\nprobe = "bin/probe"\npressure = false\n'));
+    expect(capacityConfig(cfg(""))).toEqual({ pools: { worker: 8, validation: 2, docker_env: 5, browser: 5 }, host: { min_free_mem_gb: 2, max_load_per_core: 1.25, probe: null, pressure: true, trim_go_cache: true }, quota: { floor: 5 } });
+    const c = capacityConfig(cfg('[capacity]\nworker = 3\ngpu = 1\n[capacity.host]\nmin_free_mem_gb = 0\nprobe = "bin/probe"\npressure = false\ntrim_go_cache = false\n'));
     expect(c.pools).toMatchObject({ worker: 3, gpu: 1, validation: 2 });
-    expect(c.host).toEqual({ min_free_mem_gb: 0, max_load_per_core: 1.25, probe: `${HOME}/bin/probe`, pressure: false });
+    expect(c.host).toEqual({ min_free_mem_gb: 0, max_load_per_core: 1.25, probe: `${HOME}/bin/probe`, pressure: false, trim_go_cache: false });
     // The tables the old defaults wrote resolve exactly as before.
     const old = capacityConfig(cfg("[capacity]\nworker = 20\nvalidation = 5\ndocker_env = 5\nbrowser = 5\n[capacity.host]\nmin_free_mem_gb = 8\nmax_load_per_core = 1.5\n"));
-    expect(old).toEqual({ pools: { worker: 20, validation: 5, docker_env: 5, browser: 5 }, host: { min_free_mem_gb: 8, max_load_per_core: 1.5, probe: null, pressure: true }, quota: { floor: 5 } });
-    for (const text of ["[capacity]\nworker = 0", "[capacity]\nworker = 1.5", "[capacity]\nBad = 1", "[capacity.host]\nmax_load_per_core = 0", "[capacity.host]\nspeed = 1", "[capacity.host]\npressure = 1"]) {
+    expect(old).toEqual({ pools: { worker: 20, validation: 5, docker_env: 5, browser: 5 }, host: { min_free_mem_gb: 8, max_load_per_core: 1.5, probe: null, pressure: true, trim_go_cache: true }, quota: { floor: 5 } });
+    for (const text of ["[capacity]\nworker = 0", "[capacity]\nworker = 1.5", "[capacity]\nBad = 1", "[capacity.host]\nmax_load_per_core = 0", "[capacity.host]\nspeed = 1", "[capacity.host]\npressure = 1", '[capacity.host]\ntrim_go_cache = "yes"']) {
       expect(workflowConfigProblems(cfg(text)).length).toBeGreaterThan(0);
     }
   });
@@ -216,7 +216,7 @@ Pages wired down:                        179331.
   });
 
   test("it fails on low memory or a high load per core, and says why", () => {
-    const host = { min_free_mem_gb: 8, max_load_per_core: 1.5, probe: null, pressure: true };
+    const host = { min_free_mem_gb: 8, max_load_per_core: 1.5, probe: null, pressure: true, trim_go_cache: true };
     const unread = { mem_free_pct: null, swap: null, vm_cpu: null, vm_disk: null, disk: null, notes: [] };
     expect(judgeHost({ free_mem_gb: 9.6, load_per_core: 0.4, source: "vm_stat", ...unread }, host)).toMatchObject({ ok: true, reason: "ok", holds: [] });
     expect(judgeHost({ free_mem_gb: 2, load_per_core: 0.4, source: "probe", ...unread }, host).reason).toBe("2.0 GB available, under 8 GB");

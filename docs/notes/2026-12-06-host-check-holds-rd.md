@@ -17,7 +17,7 @@ With `[capacity.host] pressure` on (the default), every host check reads free sp
 | 15 to 20 GB | keep the last state | start |
 | over 20 GB (`HOST_DISK_RELEASE_GB`) | start | start |
 
-The hold is `disk`, one of the pressure holds, heavy-only like swap-out: a ship that only pushes and opens a PR writes almost nothing. Fixed lines, no config key: a disk fails near zero whatever its size, so one GB floor means the same on every Mac. The wait names the free GB, the path and the usual culprits: `Mac disk 12.0 GB free (/Users/me), under 15 GB; usually the Go build cache (go clean -cache) or the Docker VM image (~/.colima)`. Running work goes on; nothing is deleted (that is the leader's call).
+The hold is `disk`, one of the pressure holds, heavy-only like swap-out: a ship that only pushes and opens a PR writes almost nothing. Fixed lines, no config key: a disk fails near zero whatever its size, so one GB floor means the same on every Mac. The wait names the free GB, the path and the usual culprits: `Mac disk 12.0 GB free (/Users/me), under 15 GB; usually the Go build cache (auto-trimmed) or the Docker VM image (~/.colima)`. Running work goes on. The hold also trims the Go build cache's files unused for a day (docs/notes/2026-12-10-a-low-mac-tb.md); anything else is the leader's call.
 
 ## The leader's item
 
