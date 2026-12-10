@@ -286,10 +286,11 @@ function readRedirect(src: string, i: number, word: string | null): { op: string
   for (const op of ["&>>", "<<<", "<<-", "&>", ">>", ">|", ">&", "<<", "<>", ">", "<"]) {
     if (rest.startsWith(op)) {
       if (op === ">&" || (op === "<" && src[i + 1] === "&")) {
-        // fd duplication (2>&1): no file is written.
-        let end = i + 2;
-        while (end < src.length && /[\d-]/.test(src[end]!)) end++;
-        return { op: "dup", end, fd };
+        // fd duplication (2>&1, >&-): no file is written. `>&file` writes stdout and stderr to the file, as `&>` does.
+        const dup = /^[ \t]*(?:\d+-?|-)(?=$|[\s;&|<>()])/.exec(src.slice(i + 2));
+        if (dup) return { op: "dup", end: i + 2 + dup[0].length, fd };
+        if (op === ">&") return { op: "&>", end: i + 2, fd };
+        return { op: "dup", end: i + 2, fd };
       }
       return { op, end: i + op.length, fd };
     }

@@ -584,9 +584,25 @@ function axiRead(reads: ReadonlySet<string>) {
 
 type SafeCheck = (args: string[], ctx: SafeContext, paths: ToolkitPaths) => boolean;
 
+/** The flags parseArgv (src/cli/argv.ts) accepts anywhere, before or between the verb words. */
+const FLOWRYN_GLOBAL_FLAGS = new Set(["--json", "--help", "-h"]);
+/** Verbs that need the user or belong to the harness (as LEADER_SHELL_GATE), and cleanup, which may discard work. */
+const FLOWRYN_UNSAFE_VERBS = new Set(["merge", "approve", "hook", "cleanup", "gate pass", "leader repin"]);
+
+/** Any flowryn verb but the unsafe ones, read from the verb words parseArgv would match. */
+function flowrynSafe(args: string[]): boolean {
+  const verbWords: string[] = [];
+  for (const a of args) {
+    if (FLOWRYN_GLOBAL_FLAGS.has(a)) continue;
+    if (a.startsWith("-")) break;
+    verbWords.push(a);
+  }
+  if (verbWords[0] === "decide" && args.some((a) => a.includes("captain"))) return false;
+  return !FLOWRYN_UNSAFE_VERBS.has(verbWords[0] ?? "") && !FLOWRYN_UNSAFE_VERBS.has(verbWords.slice(0, 2).join(" "));
+}
+
 const SAFE_COMMANDS: Record<string, SafeCheck> = {
-  // LEADER_SHELL_GATE already took the gated verbs off; cleanup may discard work.
-  flowryn: (args) => args[0] !== "cleanup",
+  flowryn: flowrynSafe,
   git: gitSafe,
   "tasks-axi": tasksAxiSafe,
   "gh-axi": axiRead(GH_AXI_READS),
@@ -602,9 +618,8 @@ const SAFE_COMMANDS: Record<string, SafeCheck> = {
   pwd: () => true,
   rg: filterSafe({
     valued: ["-e", "--regexp", "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--context", "-M", "--max-columns", "-j", "--threads", "--sort", "--sortr", "--color", "--colors", "-E", "--encoding", "-d", "--max-depth", "--max-filesize", "-r", "--replace", "--type-add", "--path-separator"],
-    // --pre and -z run other programs; -f reads patterns from a file.
-    never: ["--pre", "--pre-glob", "-f", "--file", "--ignore-file", "-z", "--search-zip"],
-    neverLetters: "fz",
+    // --pre, --hostname-bin and -z run other programs; -f reads patterns from a file.
+    never: ["--pre", "--pre-glob", "--hostname-bin", "-f", "--file", "--ignore-file", "-z", "--search-zip"],
     patternFlags: ["-e", "--regexp"],
     patterns: (flags) => (flags.includes("--files") || flags.includes("--type-list") ? 0 : 1),
     cwdDefault: () => true,
@@ -612,7 +627,6 @@ const SAFE_COMMANDS: Record<string, SafeCheck> = {
   grep: filterSafe({
     valued: ["-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--context", "--include", "--exclude", "--exclude-dir", "--color", "--colour", "-d", "--directories", "-D", "--devices", "--label", "--binary-files"],
     never: ["-f", "--file"],
-    neverLetters: "f",
     patternFlags: ["-e", "--regexp"],
     patterns: () => 1,
     cwdDefault: (flags) => flags.some((f) => f === "--recursive" || f === "--dereference-recursive" || /^-[^-]*[rR]/.test(f)),
@@ -620,7 +634,6 @@ const SAFE_COMMANDS: Record<string, SafeCheck> = {
   sed: filterSafe({
     valued: ["-e", "--expression", "-l", "--line-length"],
     never: ["-f", "--file"],
-    neverLetters: "f",
     patternFlags: ["-e", "--expression"],
     patterns: () => 1,
     flagsSafe: (flags) => !flags.some((f) => editsInPlace("sed", f)),
@@ -631,7 +644,6 @@ const SAFE_COMMANDS: Record<string, SafeCheck> = {
     pairs: ["--arg", "--argjson"],
     // -f, --rawfile and --slurpfile read other files; -L loads modules; --args takes the rest as strings.
     never: ["-f", "--from-file", "--rawfile", "--slurpfile", "-L", "--library-path", "--args", "--jsonargs"],
-    neverLetters: "fL",
     patterns: () => 1,
   }),
   head: filterSafe({ valued: ["-n", "-c", "--lines", "--bytes"] }),
@@ -640,7 +652,7 @@ const SAFE_COMMANDS: Record<string, SafeCheck> = {
   cat: filterSafe({}),
   cut: filterSafe({ valued: ["-d", "-f", "-c", "-b", "--delimiter", "--fields", "--characters", "--bytes", "--output-delimiter"] }),
   // -o writes its output to a file; --compress-program runs one.
-  sort: filterSafe({ valued: ["-t", "-k", "-S", "-T", "--field-separator", "--key", "--buffer-size", "--temporary-directory", "--parallel"], never: ["-o", "--output", "--files0-from", "--compress-program"], neverLetters: "o" }),
+  sort: filterSafe({ valued: ["-t", "-k", "-S", "-T", "--field-separator", "--key", "--buffer-size", "--temporary-directory", "--parallel"], never: ["-o", "--output", "--files0-from", "--compress-program"] }),
   // A second operand is uniq's output file.
   uniq: filterSafe({ valued: ["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"], maxFiles: 1 }),
   // tr's operands are character sets; it reads stdin only.
@@ -653,9 +665,8 @@ interface FilterSpec {
   valued?: readonly string[];
   /** Flags whose value is the next two words (jq's --arg name value). */
   pairs?: readonly string[];
+  /** Flags that write or run a program; a short one is refused anywhere in a cluster before a valued letter (`sort -uo out`). */
   never?: readonly string[];
-  /** Letters that refuse a short-flag cluster holding them (`sort -uo out`). */
-  neverLetters?: string;
   /** Flags whose value is the pattern or script; when one is given, no operand is. */
   patternFlags?: readonly string[];
   /** How many leading operands are the pattern, filter or script, not files. */
@@ -681,6 +692,7 @@ function filterSafe(spec: FilterSpec): SafeCheck {
     const flags: string[] = [];
     const patternValues: string[] = [];
     const operands: string[] = [];
+    const flagFiles: string[] = [];
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
       if (a === "--") {
@@ -691,14 +703,30 @@ function filterSafe(spec: FilterSpec): SafeCheck {
         operands.push(a);
         continue;
       }
-      const eq = a.startsWith("--") ? a.indexOf("=") : -1;
-      const name = eq === -1 ? a : a.slice(0, eq);
-      if (never.has(name)) return false;
-      if (spec.neverLetters && /^-[a-zA-Z0-9]+$/.test(a) && [...spec.neverLetters].some((l) => a.includes(l))) return false;
-      flags.push(name);
-      const value = eq !== -1 ? a.slice(eq + 1) : valued.has(a) ? args[++i] : undefined;
-      if (pairs.has(a)) i += 2;
-      if (patternFlags.has(name) && value !== undefined) patternValues.push(value);
+      if (a.startsWith("--")) {
+        const eq = a.indexOf("=");
+        const name = eq === -1 ? a : a.slice(0, eq);
+        const known = valued.has(name) || pairs.has(name) || never.has(name);
+        // getopt_long takes a unique prefix of a long flag (`sort --outp=x`).
+        if (never.has(name) || (!known && [...never].some((n) => n.startsWith(name)))) return false;
+        flags.push(name);
+        const value = eq !== -1 ? a.slice(eq + 1) : valued.has(name) ? args[++i] : undefined;
+        if (pairs.has(name)) i += 2;
+        if (patternFlags.has(name)) {
+          if (value !== undefined) patternValues.push(value);
+        } else if (eq !== -1 && !known) flagFiles.push(a.slice(eq + 1));
+        continue;
+      }
+      // A short cluster: letters until one that takes a value, which takes the rest or the next word.
+      flags.push(a);
+      for (let j = 1; j < a.length; j++) {
+        const letter = `-${a[j]}`;
+        if (never.has(letter)) return false;
+        if (!valued.has(letter)) continue;
+        const value = j + 1 < a.length ? a.slice(j + 1) : args[++i];
+        if (patternFlags.has(letter) && value !== undefined) patternValues.push(value);
+        break;
+      }
     }
     if (spec.flagsSafe && !spec.flagsSafe(flags)) return false;
     const patternCount = patternValues.length > 0 ? 0 : (spec.patterns?.(flags) ?? 0);
@@ -707,6 +735,7 @@ function filterSafe(spec: FilterSpec): SafeCheck {
     if (spec.scriptsSafe && !spec.scriptsSafe(scripts)) return false;
     const files = operands.slice(patternCount).filter((f) => f !== "-");
     if (spec.maxFiles !== undefined && files.length > spec.maxFiles) return false;
+    if (!flagFiles.every((f) => ctx.inRoot(f))) return false;
     if (files.length === 0 && !ctx.piped && spec.cwdDefault?.(flags)) return ctx.inRoot(".");
     return files.every((f) => ctx.inRoot(f));
   };
@@ -715,11 +744,30 @@ function filterSafe(spec: FilterSpec): SafeCheck {
 /** sed commands that only read and print; `w`, `W`, `e`, `r`, `R` and anything unknown are refused. */
 const SED_READ_COMMANDS = new Set("pPdDnNgGhHxlz=qQF");
 
-/** Skip a delimited part (a regex or replacement) from `i`, past its closing `delimiter`; -1 when unclosed. */
+/** The end of the `[...]` bracket expression opening at `i`, as BSD sed's compile_ccl reads it (`[]x]`, `[[:alpha:]]`). */
+function bracketEnd(script: string, i: number): number {
+  let j = i + 1;
+  if (script[j] === "^") j++;
+  if (script[j] === "]") j++;
+  while (j < script.length && script[j] !== "]") {
+    const kind = script[j + 1];
+    if (script[j] === "[" && (kind === "." || kind === ":" || kind === "=")) {
+      const close = script.indexOf(`${kind}]`, j + 2);
+      j = close === -1 ? script.length : close + 2;
+    } else j++;
+  }
+  return Math.min(j + 1, script.length);
+}
+
+/**
+ * Skip a delimited part (a regex or replacement) from `i`, past its closing `delimiter`; -1 when unclosed,
+ * or when a bracket expression holds the delimiter: BSD sed reads `[/]` whole, GNU sed ends the part at its `/`.
+ */
 function skipDelimited(script: string, i: number, delimiter: string): number {
   while (i < script.length) {
     if (script[i] === "\\") i += 2;
     else if (script[i] === delimiter) return i + 1;
+    else if (script[i] === "[" && script.slice(i, bracketEnd(script, i)).includes(delimiter)) return -1;
     else i++;
   }
   return -1;
@@ -1118,16 +1166,20 @@ const VALUED_SHORT_FLAGS: Record<string, string> = { sed: "efl", gsed: "efl", pe
 /** perl flags that take only an optional run of digits (-0 also a hex `xHH`, -C a letter list), after which the cluster goes on. */
 const DIGIT_SHORT_FLAGS: Record<string, RegExp> = { perl: /^(?:0(?:x[0-9a-fA-F]*|\d*)|l\d*|C(?:\d+|[IOESioDALa]*))/ };
 
-/** A sed/perl/ruby flag that edits in place: --in-place, or -i in a short-flag cluster before any value-taking letter. */
+/** sed and gsed: BSD sed edits in place with -I too, and getopt_long takes `--in` for --in-place. */
+const SED_EDITORS = new Set(["sed", "gsed"]);
+
+/** A sed/perl/ruby flag that edits in place: --in-place, or -i (sed's -I) in a short-flag cluster before any value-taking letter. */
 function editsInPlace(command: string, arg: string): boolean {
-  if (arg.startsWith("--in-place")) return true;
+  const sed = SED_EDITORS.has(command);
+  if (arg.startsWith("--in-place") || (sed && arg.startsWith("--i"))) return true;
   if (!/^-[^-]/.test(arg)) return false;
   const valued = VALUED_SHORT_FLAGS[command] ?? "";
   const digitFlag = DIGIT_SHORT_FLAGS[command];
   let i = 1;
   while (i < arg.length) {
     const letter = arg[i]!;
-    if (letter === "i") return true;
+    if (letter === "i" || (sed && letter === "I")) return true;
     const digits = digitFlag?.exec(arg.slice(i));
     if (digits) {
       i += digits[0].length;

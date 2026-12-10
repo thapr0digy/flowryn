@@ -21,9 +21,9 @@ The real paths of every registered project's checkout (`listProjects`, flowryn.d
 
 - No command or process substitution, no backtick; operators only `&&`, `||`, `;`, `|`, newline (no `&`, no subshell).
 - No assignment, no path-named binary (`./dist/flowryn`), no glob, no expansion but a leading `$HOME/` (a `$` in single quotes, a regex anchor, is fine).
-- Redirects only `2>&1`, `<` from a file in a known folder, and output to `/dev/null`.
+- Redirects only fd duplication (`2>&1`, `>&-`), `<` from a file in a known folder, and output to `/dev/null`. `>&word` with a word that is not an fd writes that file, as `&>` does.
 - Only the first command may be `cd <dir>`, into a known folder.
-- No gated flowryn verb (merge, approve, hook, gate pass, leader repin, a captain decide: `LEADER_SHELL_GATE`) and no `flowryn cleanup`.
+- No gated flowryn verb (merge, approve, hook, gate pass, leader repin, a captain decide: `LEADER_SHELL_GATE`) and no `flowryn cleanup`, read from the verb words with the CLI's anywhere flags (`--json`, `--help`, `-h`) taken out, so `flowryn --json cleanup` and `flowryn gate --json pass` are not allowed.
 
 ### The commands
 
@@ -38,9 +38,9 @@ The real paths of every registered project's checkout (`listProjects`, flowryn.d
 | `sysctl` | no `-w`, no `name=value` |
 | `ps`, `df`, `echo`, `pwd`, `tr` | always |
 | `memory_pressure` | bare or `-Q` |
-| `rg`, `grep`, `sed`, `jq`, `head`, `tail`, `wc`, `cat`, `cut`, `sort`, `uniq`, `ls` | every file read in a known folder (the cwd when they read it by default); never `rg --pre`/`-z`/`-f`, `grep -f`, `sed -i`/`-f` or a sed `w`, `W`, `e`, `r`, `R` command or `s///w`/`e` flag, `jq -f`/`--rawfile`/`--slurpfile`/`-L`, `sort -o`, or a second `uniq` operand |
+| `rg`, `grep`, `sed`, `jq`, `head`, `tail`, `wc`, `cat`, `cut`, `sort`, `uniq`, `ls` | every file read in a known folder (the cwd when they read it by default); never `rg --pre`/`--hostname-bin`/`-z`/`-f`, `grep -f`, `sed -i`/`-I`/`-f` or a sed `w`, `W`, `e`, `r`, `R` command or `s///w`/`e` flag, `jq -f`/`--rawfile`/`--slurpfile`/`-L`, `sort -o`, or a second `uniq` operand |
 
-A flag value the rule does not know counts as a file, so an unknown shape falls to Claude, never to allow.
+A flag value the rule does not know counts as a file, so an unknown shape falls to Claude, never to allow. A short-flag cluster is read letter by letter as getopt does: a refused letter anywhere before the first value-taking letter refuses it (`sort -o/path`, `sed -nf/x`), and that letter takes the rest of the cluster or the next word as its value. A long flag that is a prefix of a refused one is refused, since getopt_long takes a unique prefix (`sort --outp=x`). A sed regex whose bracket expression holds the delimiter (`s/[/]/x/`) is refused: BSD sed reads the bracket whole, GNU sed does not.
 
 ### The user's own allows
 

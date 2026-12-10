@@ -122,6 +122,11 @@ describe("leader-prompt: allowed shapes", () => {
     ["a $HOME path", "cat $HOME/projects/appsec-signal/README.md"],
     ["a single-quoted regex anchor", "rg 'foo$' src"],
     ["echo and pwd", "pwd; echo done"],
+    ["a flowryn verb with --json", "flowryn --json fleet"],
+    ["fd duplication with a space", "git status >& 2"],
+    ["a sed bracket without the delimiter", `sed -n 's/[0-9]*//p' ${SIGNAL}/README.md`],
+    ["a valued flag with its value attached", `head -n5 ${SIGNAL}/README.md`],
+    ["a pattern flag ending a cluster", `rg -ie foo ${SIGNAL}/src`],
   ])("%s", (_name, command) => {
     expect(allows(command)).toBe(true);
   });
@@ -137,6 +142,23 @@ describe("leader-prompt: never allowed", () => {
     ["sed's w command", `sed -n '/x/w out.txt' ${SIGNAL}/README.md`],
     ["sed's s///w flag", `sed 's/a/b/w out.txt' ${SIGNAL}/README.md`],
     ["sed's e command", `sed '1e date' ${SIGNAL}/README.md`],
+    ["BSD sed's -I in place", `sed -I.bak 's/a/b/' ${SIGNAL}/README.md`],
+    ["BSD sed's -I in a cluster", `sed -nIbak 's/a/b/' ${SIGNAL}/README.md`],
+    ["sed's --in-place abbreviated", `sed --in=bak 's/a/b/' ${SIGNAL}/README.md`],
+    ["a delimiter inside a sed bracket hides a w", `sed 's/[/]/x/;w /tmp/pwn' ${SIGNAL}/README.md`],
+    ["sed -f with its file attached", `sed -f/tmp/w.sed -e p ${SIGNAL}/README.md`],
+    ["sed's script ending a cluster", `sed -ne 'w /tmp/pwn' ${SIGNAL}/README.md`],
+    ["sort -o with its file attached", `sort -o/Users/u/.zshrc ${SIGNAL}/README.md`],
+    ["sort --output abbreviated", `sort --outp=/Users/u/.zshrc ${SIGNAL}/README.md`],
+    ["sort --compress-program abbreviated", `sort --compress-prog=/tmp/x ${SIGNAL}/README.md`],
+    ["rg --hostname-bin runs a program", "rg --hostname-bin=/tmp/x foo src"],
+    ["an unknown flag's value outside the known folders", "ls --color=/etc/passwd"],
+    ["a >& redirect to a file", "echo x >& ~/.bashrc"],
+    ["a >& redirect to a file, no space", "ps >&/tmp/out"],
+    ["a --json before cleanup", "flowryn --json cleanup a-task"],
+    ["a --json before merge", "flowryn --json merge 42"],
+    ["a --json inside gate pass", "flowryn gate --json pass a-task"],
+    ["a quoted merge verb", `flowryn "merge" 42`],
     ["sort -o", `sort -o ${SIGNAL}/README.md ${SIGNAL}/README.md`],
     ["sort -o in a cluster", `sort -uo ${SIGNAL}/README.md ${SIGNAL}/README.md`],
     ["uniq with an output file", `uniq ${SIGNAL}/README.md ${SIGNAL}/src`],
@@ -262,6 +284,12 @@ describe("sedScriptReadOnly", () => {
     ["1e date", false],
     ["r /etc/passwd", false],
     ["s/a/b", false],
+    ["s/[0-9]/x/g", true],
+    ["s/[[:alpha:]]/x/", true],
+    ["/[]a]/p", true],
+    ["s/[/]/x/;w /tmp/pwn", false],
+    ["/[/]/w /tmp/pwn", false],
+    ["s/a/[/]/", false],
   ])("%s", (script, expected) => {
     expect(sedScriptReadOnly(script)).toBe(expected);
   });
@@ -271,6 +299,13 @@ describe("shell reader: what leader-prompt needs", () => {
   test("operators lists every control operator", () => {
     expect(rawCommands("a && b || c; d | e & f").operators).toEqual(["&&", "||", ";", "|", "&"]);
     expect(rawCommands("(a)").operators).toEqual(["(", ")"]);
+  });
+
+  test(">& to a word that is not an fd writes that file; 2>&1 and >&- do not", () => {
+    expect(rawCommands("echo hi >& ~/.zshrc").raw[0]!.redirects).toEqual([{ op: "&>", target: "~/.zshrc" }]);
+    expect(rawCommands("ps >&/tmp/out").raw[0]!.redirects).toEqual([{ op: "&>", target: "/tmp/out" }]);
+    expect(rawCommands("git log 2>&1 >&- | head").raw[0]!.redirects).toEqual([]);
+    expect(rawCommands("git log >& 2").raw[0]!.words).toEqual(["git", "log"]);
   });
 
   test("expanding marks words the shell would change, not single-quoted dollars", () => {
