@@ -25,9 +25,10 @@ import { getVerification, interruptedByStop, parseVerification, type Verificatio
  * - A step killed at a deadline (its own hang, or the run's) is run once more
  *   at the same head (`verify.auto_rerun`); a second timeout there goes to the
  *   leader.
- * - A leader's verify whose step exited non-zero first has its failing tests
- *   rerun alone once at the same head (src/verify/flake.ts), when the step has
- *   `rerun_failed`; a pass there is a flake, and the verify passes.
+ * - A task verify (a leader's or the auto-merge's) whose step exited non-zero
+ *   first has its failing tests rerun alone once at the same head
+ *   (rerunFailingTests, src/verify/flake.ts), when the step has `rerun_failed`;
+ *   a pass there is a flake, and the verify passes.
  * - A step that exited non-zero is the worker's to fix: sent back with the
  *   step, its exit, its log and its last 40 lines, control characters
  *   stripped and secrets redacted (`verify.sent_back`).
@@ -117,6 +118,16 @@ export function routeByVerdict(db: Db, v: Verification): VerifyRoute {
     return { route: "rerun", step: verdict.rerun };
   }
   return { route: "send_back", step: verdict.sendBack };
+}
+
+/**
+ * A task verify whose step exited non-zero has its failing tests rerun alone once at this head
+ * before the red is anyone's, on either path (src/verify/flake.ts): the rerun's request, or null
+ * when it earns none and the red is routed as it stands. Call inside a transaction.
+ */
+export function rerunFailingTests(db: Db, config: FlowrynConfig, v: Verification, now: number): VerifyRequest | null {
+  const verdict = verifyVerdict(v);
+  return "sendBack" in verdict ? startTaskFlakeRerun(db, config, v, verdict.sendBack, now) : null;
 }
 
 /**
@@ -280,9 +291,7 @@ function routeOne(deps: ManualRouteDeps, v: Verification, now: number): { notify
   const delivered = deliveredOf(db, task);
   // The worker has redelivered past the verified head since: that delivery gets its own verify.
   if (run?.state === "ready" && delivered && delivered.head !== v.head_sha && route.route !== "escalate") return skip(`the run delivered ${delivered.head.slice(0, 8)} since`);
-  // A step that exited non-zero has its failing tests rerun alone once at this head before the red is anyone's.
-  const verdict = verifyVerdict(v);
-  if ("sendBack" in verdict && startTaskFlakeRerun(db, deps.config(), v, verdict.sendBack, now)) return { notify: null, kick: true };
+  if (rerunFailingTests(db, deps.config(), v, now)) return { notify: null, kick: true };
   if (route.route === "rerun") {
     try {
       queueAutoRerun(db, deps.config(), v, route.step, run?.id ?? null, now);

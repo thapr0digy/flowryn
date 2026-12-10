@@ -132,6 +132,11 @@ function verifying(f: Fixture, head: string, v: Verification): AutoMergeRow {
   return getAutoMerge(f.db, row.id)!;
 }
 
+/** The row follows `v`, as the runner's admission of its request makes it (fromQueued). */
+function following(f: Fixture, row: AutoMergeRow, v: Verification): void {
+  tx(f.db, () => f.db.query("UPDATE auto_merges SET state = 'verifying', verification_id = ?2 WHERE id = ?1").run(row.id, v.id));
+}
+
 function events(db: Db, kind: string): Record<string, unknown>[] {
   return (db.query("SELECT payload FROM events WHERE kind = ?1 ORDER BY seq").all(kind) as { payload: string }[]).map((e) => JSON.parse(e.payload) as Record<string, unknown>);
 }
@@ -427,6 +432,54 @@ describe("a task verify's flake rerun (docs/notes/2026-11-28-a-task-verify-5s.md
     expect(events(f.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: rerun.id, step: "bun test", path: "manual" })]);
     expect(f.run().state).toBe("running");
     expect(f.db.query("SELECT COUNT(*) AS n FROM flaky_tests").get()).toEqual({ n: 0 });
+  });
+
+  /** An auto-merge's verify red at `bun test` with RED_LOG, judged by its row once: the row and the rerun's request. */
+  async function redAutoVerify(f: Fixture): Promise<{ red: Verification; row: AutoMergeRow; request: string; auto: AutoMerger; kicks: number[] }> {
+    const red = verification(f, HEAD, "auto");
+    const row = verifying(f, HEAD, red);
+    fail(f, red, 0, { exit: 1 }, RED_LOG);
+    const { auto, kicks } = merger(f);
+    await auto.pass();
+    const [rerun] = events(f.db, "verify.flake_rerun");
+    return { red, row, request: (rerun?.request as string | undefined) ?? "", auto, kicks };
+  }
+  const FLAKY_AUTO = FLAKY.replace("auto_verify = false", "auto_merge = true");
+
+  test("An auto-merge verify's lone failing test is rerun alone before it is reported red", async () => {
+    const f = fixture(FLAKY_AUTO);
+    const { red, row, request, auto, kicks } = await redAutoVerify(f);
+    expect(events(f.db, "verify.flake_rerun")).toEqual([expect.objectContaining({ of_task: "t1", ref: PR_URL, head: HEAD, of: red.id, step: "bun test", command: COMMAND, tests: [TEST], request })]);
+    expect(getAutoMerge(f.db, row.id)).toMatchObject({ state: "queued", request_id: request, verification_id: null });
+    expect(getRequest(f.db, request)).toMatchObject({ state: "queued", source: "auto", head_sha: HEAD, policy_id: POLICY });
+    expect(events(f.db, "verify.sent_back")).toEqual([]);
+    expect(f.run().state).toBe("ready");
+    expect(kicks.length).toBe(1);
+    // Green alone: the flake is recorded as a task verify's, and the row goes on to the merge.
+    const rerun = admit(f, request);
+    expect(rerun.steps[0]).toMatchObject({ name: "bun test", rerun: { of: red.id, command: COMMAND } });
+    finish(f, rerun, "passed");
+    following(f, row, rerun);
+    await auto.pass();
+    expect(getAutoMerge(f.db, row.id)!.state).toBe("waiting_checks");
+    expect(events(f.db, "verify.flake")).toEqual([expect.objectContaining({ of_task: "t1", of: red.id, rerun: rerun.id, tests: [TEST], rerun_passed: true })]);
+    expect(events(f.db, "verify.sent_back")).toEqual([]);
+  });
+
+  test("an auto-merge's red rerun is sent back from the rerun, with no second rerun at that head", async () => {
+    const f = fixture(FLAKY_AUTO);
+    const { red, row, request, auto } = await redAutoVerify(f);
+    const rerun = admit(f, request);
+    mkdirSync(join(f.root, rerun.id), { recursive: true });
+    writeFileSync(join(f.root, rerun.id, rerun.steps[0]!.log), `--- flowryn: flake rerun 1 of 3\n${RED_LOG}\n`);
+    finish(f, rerun, "failed");
+    following(f, row, rerun);
+    await auto.pass();
+    expect(getAutoMerge(f.db, row.id)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
+    expect(events(f.db, "verify.flake_rerun_failed")).toEqual([expect.objectContaining({ of_task: "t1", of: red.id, rerun: rerun.id, ran: true })]);
+    expect(events(f.db, "verify.flake_rerun")).toHaveLength(1);
+    expect(events(f.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: rerun.id, path: "auto_merge", auto_merge: row.id })]);
+    expect(f.run().state).toBe("running");
   });
 
   test("no rerun: a log that names no test is refused and sent back; a step without rerun_failed is sent back as before", () => {
