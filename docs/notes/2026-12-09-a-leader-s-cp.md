@@ -30,7 +30,7 @@ The real paths of every registered project's checkout (`listProjects`, flowryn.d
 | Command | Allowed when |
 |---|---|
 | `flowryn` | any verb but the gated ones and `cleanup` |
-| `git` | globals only `--no-pager` and one `-C <dir>`, its repository in a known folder; a read (`status`, `log`, `show`, `diff`, `rev-parse`, `rev-list`, `describe`, `ls-files`, `ls-tree`, `ls-remote`, `merge-base`, `cat-file`, `blame`, `shortlog`), a listing `branch`/`tag`/`remote`, `fetch` with no forced or renaming refspec, `merge --ff-only <ref>`, `pull --ff-only`. Never `--output`, `--no-index`, `--git-dir`, `--work-tree`, `--exec-path`, `--upload-pack`, `--ext-diff` |
+| `git` | globals only `--no-pager` and one `-C <dir>`, its repository in a known folder; a read (`status`, `log`, `show`, `diff`, `rev-parse`, `rev-list`, `describe`, `ls-files`, `ls-tree`, `ls-remote`, `merge-base`, `cat-file`, `blame`, `shortlog`), a listing `branch`/`tag`/`remote`, `fetch` with no forced or renaming refspec, `merge --ff-only <ref>`, `pull --ff-only`. Never `--output`, `--no-index`, `--git-dir`, `--work-tree`, `--exec-path`, `--upload-pack`, `--ext-diff`, nor a prefix git takes for one (`ls-remote --uploa=x`) |
 | `tasks-axi` | a read verb, its backlog (`--file`, `TASKS_AXI_FILE`, else `backlog.md` in the cwd) in a known folder |
 | `gh-axi`, `jira-axi` | bare, help, or `<group> view\|list\|status\|checks\|diff` (gh-axi) / `view\|list\|search\|get` (jira-axi) |
 | `sqlite-axi` | bare, help, `tables`, `schema`, `sample`, `query`, on a database in a known folder |

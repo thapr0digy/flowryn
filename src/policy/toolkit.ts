@@ -803,8 +803,8 @@ export function sedScriptReadOnly(script: string): boolean {
         if (script[i] === "w" || script[i] === "W" || script[i] === "e") return false;
       }
     } else if (c === "#" || c === ":" || c === "b" || c === "t" || c === "T") {
-      // A comment or a label runs to the end of its line (`b` and `t` labels also end at `;`).
-      const stops = c === "#" || c === ":" ? "\n" : "\n;";
+      // A comment runs to the end of its line; a label also ends at `;`, as GNU sed reads it.
+      const stops = c === "#" ? "\n" : "\n;";
       while (i < script.length && !stops.includes(script[i]!)) i++;
     } else if (c === "a" || c === "i" || c === "c") {
       // Text to print runs to the end of its line.
@@ -818,7 +818,14 @@ export function sedScriptReadOnly(script: string): boolean {
 
 const GIT_READS = new Set(["status", "log", "show", "diff", "rev-parse", "rev-list", "describe", "ls-files", "ls-tree", "ls-remote", "merge-base", "cat-file", "blame", "shortlog"]);
 /** Flags that point git elsewhere, write a file or run a program: never in a known-safe git call. */
-const GIT_NEVER = /^(?:--output|--no-index|--upload-pack|--receive-pack|--exec|--ext-diff|--open-files-in-pager|--git-dir|--work-tree|--exec-path)/;
+const GIT_NEVER = ["--output", "--no-index", "--upload-pack", "--receive-pack", "--exec", "--ext-diff", "--open-files-in-pager", "--git-dir", "--work-tree", "--exec-path"];
+
+/** A GIT_NEVER flag, by its name or a longer one (`--output-directory`), or by a prefix git's parse_options takes for it (`ls-remote --uploa=x`). */
+function gitNeverFlag(arg: string): boolean {
+  if (!arg.startsWith("--") || arg === "--") return false;
+  const name = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+  return GIT_NEVER.some((never) => name.startsWith(never) || never.startsWith(name));
+}
 const BRANCH_FLAGS = new Set(["-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current", "--no-color", "--color", "--column", "--no-column", "--list", "-l"]);
 const TAG_FLAGS = new Set(["-l", "--list", "-n", "--column", "--no-column", "--color"]);
 /** Listing flags of git branch and tag that take a value (a commit, a key, a format). */
@@ -864,7 +871,7 @@ function gitSafe(args: string[], ctx: SafeContext): boolean {
   }
   const sub = args[i];
   const rest = args.slice(i + 1);
-  if (sub === undefined || !ctx.inRoot(dir ?? ".") || rest.some((a) => GIT_NEVER.test(a))) return false;
+  if (sub === undefined || !ctx.inRoot(dir ?? ".") || rest.some(gitNeverFlag)) return false;
   return GIT_READS.has(sub) || (GIT_SAFE_SUBS[sub]?.(rest) ?? false);
 }
 

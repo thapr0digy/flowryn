@@ -174,6 +174,9 @@ describe("leader-prompt: never allowed", () => {
     ["git -c config", `git -C ${SIGNAL} -c core.pager=x log`],
     ["git diff --no-index", `git -C ${SIGNAL} diff --no-index /etc/passwd README.md`],
     ["git log --output", `git -C ${SIGNAL} log --output=x`],
+    ["ls-remote --upload-pack abbreviated", `git -C ${SIGNAL} ls-remote --upload='sh -c x' .`],
+    ["ls-remote --exec abbreviated", `git -C ${SIGNAL} ls-remote --ex=x .`],
+    ["sed's w after a label, as GNU sed reads it", `sed -n ':a;w /tmp/out' ${SIGNAL}/README.md`],
     ["git checkout", `git -C ${SIGNAL} checkout main`],
     ["a pipe into a shell", "echo ls | bash"],
     ["xargs", "ls | xargs rm"],
@@ -291,6 +294,8 @@ describe("sedScriptReadOnly", () => {
     ["s/[/]/x/;w /tmp/pwn", false],
     ["/[/]/w /tmp/pwn", false],
     ["s/a/[/]/", false],
+    [":a;w /tmp/out", false],
+    [":a;N;ba", true],
   ])("%s", (script, expected) => {
     expect(sedScriptReadOnly(script)).toBe(expected);
   });
