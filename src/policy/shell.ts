@@ -27,6 +27,8 @@ export interface RawCommand {
   pipedOpaque: boolean;
   /** Words and redirect targets the shell would expand as a glob: an unquoted `*`, `?`, `[` or `{a,b}`. */
   globs: string[];
+  /** Words and redirect targets the shell would change by expansion: a `$` or backtick outside single quotes. */
+  expanding: string[];
 }
 
 /** A command after its assignments and wrappers are peeled off. */
@@ -49,7 +51,7 @@ const MAX_DEPTH = 4;
 const LITERAL_SOURCES = new Set(["echo", "printf"]);
 const KEYWORDS = new Set(["{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "case", "esac", "in", "for", "select", "function"]);
 
-type Token = { kind: "word"; text: string; glob: boolean } | { kind: "op"; text: string } | { kind: "redir"; text: string } | { kind: "heredoc"; text: string };
+type Token = { kind: "word"; text: string; glob: boolean; expand: boolean } | { kind: "op"; text: string } | { kind: "redir"; text: string } | { kind: "heredoc"; text: string };
 
 interface Scan {
   tokens: Token[];
@@ -71,11 +73,15 @@ function commandsAt(line: string, depth: number): Command[] {
   return out;
 }
 
-/** Split a line into raw commands; text inside substitutions is returned to read separately. */
-export function rawCommands(line: string): { raw: RawCommand[]; nested: string[] } {
+/**
+ * Split a line into raw commands; text inside substitutions is returned to read separately, and
+ * `operators` lists every control operator the line holds (`&&`, `|`, `;`, `&`, `(`, a newline, ...).
+ */
+export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]; operators: string[] } {
   const { tokens, nested } = scan(line.replace(/\\\r?\n/g, ""));
   const raw: RawCommand[] = [];
-  let current: RawCommand = { words: [], redirects: [], stdin: "", pipedOpaque: false, globs: [] };
+  const operators: string[] = [];
+  let current: RawCommand = { words: [], redirects: [], stdin: "", pipedOpaque: false, globs: [], expanding: [] };
   let hereText = false;
   let pipedText = "";
   let pipedOpaque = false;
@@ -89,12 +95,13 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
       pipedText = "";
       pipedOpaque = false;
     }
-    current = { words: [], redirects: [], stdin: pipedText, pipedOpaque, globs: [] };
+    current = { words: [], redirects: [], stdin: pipedText, pipedOpaque, globs: [], expanding: [] };
     hereText = false;
   };
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
     if (token.kind === "op") {
+      operators.push(token.text);
       finish(token.text);
       continue;
     }
@@ -108,6 +115,8 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
       const target = next && next.kind === "word" ? next.text : "";
       if (next && next.kind === "word") {
         if (next.glob) current.globs.push(next.text);
+        // Here-string text is stdin: its expansion cannot change the command.
+        if (next.expand && !token.text.startsWith("<<")) current.expanding.push(next.text);
         i++;
       }
       if (token.text.startsWith("<<")) hereText = true;
@@ -118,9 +127,10 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
     if (current.words.length === 0 && KEYWORDS.has(token.text)) continue;
     current.words.push(token.text);
     if (token.glob) current.globs.push(token.text);
+    if (token.expand) current.expanding.push(token.text);
   }
   finish(null);
-  return { raw, nested };
+  return { raw, nested, operators };
 }
 
 function scan(src: string): Scan {
@@ -130,12 +140,14 @@ function scan(src: string): Scan {
   let i = 0;
   let word: string | null = null;
   let glob = false;
+  let expand = false;
   /** Inside a `${…}` parameter: its text is never a glob, but its substitutions are still read. */
   let paramDepth = 0;
   const pushWord = () => {
-    if (word !== null) tokens.push({ kind: "word", text: word, glob });
+    if (word !== null) tokens.push({ kind: "word", text: word, glob, expand });
     word = null;
     glob = false;
+    expand = false;
     paramDepth = 0;
   };
   const append = (text: string) => {
@@ -179,19 +191,22 @@ function scan(src: string): Scan {
       continue;
     }
     if (c === '"') {
-      const { text, end } = readDouble(src, i + 1, nested);
-      append(text);
-      i = end;
+      const read = readDouble(src, i + 1, nested);
+      append(read.text);
+      if (read.expand) expand = true;
+      i = read.end;
       continue;
     }
     if (c === "`") {
       const end = closingBacktick(src, i + 1);
       nested.push(src.slice(i + 1, end));
       append("`…`");
+      expand = true;
       i = end + 1;
       continue;
     }
     if (c === "$" && src[i + 1] === "(") {
+      expand = true;
       const arithmetic = src[i + 2] === "(";
       const end = closingParen(src, i + 2);
       if (!arithmetic) nested.push(src.slice(i + 2, end));
@@ -229,15 +244,18 @@ function scan(src: string): Scan {
     }
     if (c === "$" && src[i + 1] !== undefined && "?*@#!$-0123456789".includes(src[i + 1]!)) {
       append(src.slice(i, i + 2));
+      expand = true;
       i += 2;
       continue;
     }
     if (c === "$" && src[i + 1] === "{") {
       append("${");
+      expand = true;
       paramDepth++;
       i += 2;
       continue;
     }
+    if (c === "$" && PARAMETER_START.test(src[i + 1] ?? "")) expand = true;
     if (paramDepth > 0 && (c === "{" || c === "}")) paramDepth += c === "{" ? 1 : -1;
     else if (paramDepth === 0 && (c === "*" || c === "?" || c === "[" || (c === "{" && BRACE_EXPANSION.test(src.slice(i))))) glob = true;
     append(c);
@@ -246,6 +264,9 @@ function scan(src: string): Scan {
   pushWord();
   return { tokens, nested };
 }
+
+/** A character after `$` that makes it a parameter expansion (`$HOME`, `$1`, `${x}`, `$?`), not a literal dollar. */
+const PARAMETER_START = /^[A-Za-z_0-9{?*@#!$-]$/;
 
 /** `{a,b}` at the start of the text: a brace expansion, unlike `{x}` or `${x}`. */
 const BRACE_EXPANSION = /^\{[^\s{}]*,[^\s{}]*\}/;
@@ -317,8 +338,10 @@ function readAnsiC(src: string, i: number): { text: string; end: number } {
   return { text, end: i + 1 };
 }
 
-function readDouble(src: string, i: number, nested: string[]): { text: string; end: number } {
+/** A double-quoted string's text; `expand` when the shell would expand something in it (`$x`, `$(…)`, a backtick). */
+function readDouble(src: string, i: number, nested: string[]): { text: string; end: number; expand: boolean } {
   let text = "";
+  let expand = false;
   while (i < src.length && src[i] !== '"') {
     const c = src[i]!;
     if (c === "\\" && i + 1 < src.length) {
@@ -331,6 +354,7 @@ function readDouble(src: string, i: number, nested: string[]): { text: string; e
       const end = closingParen(src, i + 2);
       if (src[i + 2] !== "(") nested.push(src.slice(i + 2, end));
       text += "$(…)";
+      expand = true;
       i = end + 1;
       continue;
     }
@@ -338,13 +362,15 @@ function readDouble(src: string, i: number, nested: string[]): { text: string; e
       const end = closingBacktick(src, i + 1);
       nested.push(src.slice(i + 1, end));
       text += "`…`";
+      expand = true;
       i = end + 1;
       continue;
     }
+    if (c === "$" && PARAMETER_START.test(src[i + 1] ?? "")) expand = true;
     text += c;
     i++;
   }
-  return { text, end: i + 1 };
+  return { text, end: i + 1, expand };
 }
 
 /** The index of the `)` closing a paren opened just before `i`, skipping quotes and nested parens; the end of src when unbalanced. */
