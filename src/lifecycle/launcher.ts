@@ -29,7 +29,7 @@ import { SNAPSHOT_ROOT } from "../lavish/snapshot.ts";
 import { PROTO } from "../version.ts";
 import { writeStageSkills } from "../skills/stages.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
-import { failRun, getRun, getRunWithPolicy, isTerminal, startedSince, type RunWithPolicy } from "./runs.ts";
+import { failRun, getRun, getRunWithPolicy, isolationUnverifiedSince, isTerminal, startedSince, type RunWithPolicy } from "./runs.ts";
 import { panelText, positionOf, runDelivery, stageInstructions, verifierText, type StagePos } from "./stages.ts";
 import { stampClaimHead, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { carriedClaims, carriedSection, claimsCheckedBy } from "../claims/carried.ts";
@@ -453,8 +453,9 @@ export class Launcher {
   /**
    * The worker's identity, and its operation confirmed, in one transaction.
    * Recorded even when the run ended meanwhile (an isolation failure at
-   * worker-start races this) or a cancel superseded the launch, so the process
-   * can still be found; then it is stopped here. Whether the worker stays.
+   * worker-start races this), its worker-start left the isolation unverified,
+   * or a cancel superseded the launch, so the process can still be found; then
+   * it is stopped here. Whether the worker stays.
    */
   private async recordWorker(run: RunWithPolicy, mode: LaunchMode, claimed: OperationRow, paneId: string, harness: HarnessProcess, choice: ModelChoice, subagentModel: string | undefined): Promise<boolean> {
     const { db, now } = this.deps;
@@ -487,7 +488,7 @@ export class Launcher {
         taskId: run.task_id,
         payload: { mode, pane: paneId, pid: harness.identity.pid, exe: harness.identity.exe, argv0: harness.process.argv0, operation: claimed.id, ...choice, ...(subagentModel ? { subagent_model: subagentModel } : {}) },
       });
-      return isTerminal(current.state);
+      return isTerminal(current.state) || isolationUnverifiedSince(db, run.id, current.launched_at ?? claimed.created_at);
     });
     if (stop) {
       await terminate(harness.identity, { graceMs: timing.exit_grace_ms, group: true });

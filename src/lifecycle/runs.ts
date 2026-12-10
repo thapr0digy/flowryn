@@ -114,6 +114,17 @@ export function startedSince(run: Pick<RunRow, "worker_started_at" | "last_hook_
   return Math.max(run.worker_started_at ?? 0, run.last_hook_at ?? 0) >= launchedAt;
 }
 
+/**
+ * Did the worker's newest worker-start since `since` leave its isolation unverified (a git read failed on every try,
+ * src/lifecycle/hooks.ts)? Then its process must go, though the run goes on.
+ */
+export function isolationUnverifiedSince(db: Db, runId: string, since: number): boolean {
+  const newest = db
+    .query("SELECT kind FROM events WHERE run_id = ?1 AND kind IN ('run.isolation_unverified', 'run.worker_started') AND ts >= ?2 ORDER BY seq DESC LIMIT 1")
+    .get(runId, since) as { kind: string } | null;
+  return newest?.kind === "run.isolation_unverified";
+}
+
 export function getRun(db: Db, id: string): RunRow | null {
   return db.query("SELECT * FROM runs WHERE id = ?1").get(id) as RunRow | null;
 }
