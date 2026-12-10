@@ -111,6 +111,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | A PR whose only red checks are main's shared failure is held until the fix lands, not sent back | test/unit/shared-failures.test.ts | fails at 4f6ec90, passes at HEAD |
 | A leader's loop wake-up (ScheduleWakeup) is exactly `[leader] wake_seconds` (default 270); `stop: true` is always allowed | test/unit/leader-wake-cadence.test.ts | fails at f96b886, passes at HEAD |
 | A leader with work in flight or ready and no loop armed is asked for the loop at Stop, once a turn; silent after `stop: true` this conversation | test/unit/leader-loop-armed.test.ts | fails at 77c2d1d, passes at HEAD |
+| A direct PR on a main moved since its last green run merges only after its `merge_verify` check passed on the merge with today's main | test/unit/merge-check.test.ts | fails at 86f9765, passes at HEAD |
 | A task without a mode override delivers by its project's mode now: `deliver --local` is refused in a direct-PR project | test/integration/dispatch-mode.test.ts | fails at a28b7d2, passes at HEAD |
 
 ## Maintaining this file

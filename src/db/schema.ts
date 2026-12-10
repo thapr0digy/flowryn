@@ -1506,6 +1506,31 @@ const UNATTENDED_CONSENT_SQL = /* sql */ `
 ALTER TABLE autonomy_grants ADD COLUMN from_consent INTEGER NOT NULL DEFAULT 0;
 `;
 
+/**
+ * Migration 82, a PR merges as tested (docs/notes/2026-12-09-a-pr-merges-as.md): an auto-merge whose PR's last green
+ * run tested an older main waits in `merge_checking` while the merge check runs on its merge with today's main:
+ * the merge commit (check_head), the main it was built on (check_main), and its verify request and verification.
+ * The rebuild widens the state check, and the live index counts the new state as live.
+ */
+const MERGE_CHECK_SQL = /* sql */ `
+CREATE TABLE auto_merges_v82 (
+  id TEXT PRIMARY KEY, run_id TEXT NOT NULL, task_id TEXT NOT NULL, project_id TEXT NOT NULL,
+  ref TEXT NOT NULL, head_sha TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('queued','verifying','waiting_checks','merge_checking','merging','merged','held','superseded','sent_back','verified')),
+  request_id TEXT, verification_id TEXT, merge_id TEXT,
+  reason TEXT, detail TEXT,
+  created_at INTEGER NOT NULL, state_since INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  next TEXT,
+  merge INTEGER NOT NULL DEFAULT 1 CHECK (merge IN (0, 1)),
+  check_head TEXT, check_main TEXT, check_request TEXT, check_verification TEXT);
+INSERT INTO auto_merges_v82 (id, run_id, task_id, project_id, ref, head_sha, state, request_id, verification_id, merge_id, reason, detail, created_at, state_since, updated_at, next, merge)
+  SELECT id, run_id, task_id, project_id, ref, head_sha, state, request_id, verification_id, merge_id, reason, detail, created_at, state_since, updated_at, next, merge FROM auto_merges;
+DROP TABLE auto_merges;
+ALTER TABLE auto_merges_v82 RENAME TO auto_merges;
+CREATE UNIQUE INDEX auto_merges_live ON auto_merges(run_id) WHERE state IN ('queued','verifying','waiting_checks','merge_checking','merging');
+CREATE INDEX auto_merges_merge ON auto_merges(merge_id);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1588,6 +1613,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 79, name: "chat-pending", sql: CHAT_PENDING_SQL },
   { version: 80, name: "shared-failures", sql: SHARED_FAILURES_SQL },
   { version: 81, name: "unattended-consent", sql: UNATTENDED_CONSENT_SQL },
+  { version: 82, name: "merge-check", sql: MERGE_CHECK_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

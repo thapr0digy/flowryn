@@ -209,6 +209,26 @@ describe("GitHub forge client", () => {
     expect(await read()).toEqual({ state: "red", checks: ["pr-title:cancelled"] });
   });
 
+  test("assumption: a head's newest pull_request run per workflow names the main it tested; none named reads null (docs/notes/2026-12-09-a-pr-merges-as.md)", async () => {
+    const number = await openPr();
+    const head = git(clone, ["rev-parse", "HEAD"]);
+    const ref = { owner: "acme", repo: "web", number };
+    expect(await forge.runBases(ref, head)).toEqual([]);
+    const older = "a".repeat(40);
+    const newer = "b".repeat(40);
+    fake.setRunBase("acme/web", head, older);
+    fake.setRunBase("acme/web", head, newer);
+    fake.setRunBase("acme/web", head, null, "lint");
+    fake.setRunBase("acme/web", head, "not-a-sha", "docs");
+    const bases = await forge.runBases(ref, head);
+    expect(bases.map((b) => [b.workflow, b.baseSha]).toSorted()).toEqual([
+      ["ci", newer],
+      ["docs", null],
+      ["lint", null],
+    ]);
+    expect(fake.requests.find((r) => r.path.includes("actions/runs"))?.path).toContain(`head_sha=${head}`);
+  });
+
   test("lists a branch's pull requests", async () => {
     const number = await openPr();
     const list = await forge.pullsForBranch({ owner: "acme", repo: "web" }, "flowryn/t1");

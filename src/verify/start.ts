@@ -12,7 +12,8 @@ import { admitsDocker, dockerWorkWait, type HostVerdict } from "../sched/host.ts
 import { fullPools, grantJobLease, liveCounts, OverCapacity, poolHolders } from "../sched/pools.ts";
 import { hostState } from "../sched/scheduler.ts";
 import { BASE_REF_PREFIX, BATCH_REF_PREFIX, liveBaselineAt, liveBatchAt } from "./batch-store.ts";
-import { lightVerifyConfig, verifyConfig, type VerifyConfig } from "./config.ts";
+import { MERGE_REF_PREFIX } from "../policy/merge-check.ts";
+import { lightVerifyConfig, mergeVerifyConfig, verifyConfig, type VerifyConfig } from "./config.ts";
 import { pendingFlakeFor, withRerun } from "./flake.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { cancelRequest, clearWaiting, getRequest, markStarted, markWaiting, positionOf, queuedRequests, type OwnWait, type VerifyRequest } from "./queue.ts";
@@ -266,6 +267,15 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
   // A light check (light_verify): a batch entry's delivered head alone, or a ship's head before `deliver`.
   const light = lightCheckOf(config, request);
   if (request.pr_number === null && request.worktree === null) {
+    // A merge check (src/policy/merge-check.ts): the PR head merged into today's main, in the object store; wanted while its auto-merge waits on it.
+    if (request.pr_url.startsWith(MERGE_REF_PREFIX)) {
+      const merge = mergeVerifyConfig(config);
+      if (!merge) return { cancel: `project ${request.project_id} has no merge_verify now` };
+      if (!deps.db.query("SELECT 1 FROM auto_merges WHERE state = 'merge_checking' AND check_head = ?1").get(request.head_sha)) {
+        return { cancel: `no auto-merge waits on the merge check of ${request.head_sha.slice(0, 8)} now` };
+      }
+      return { start: merge, projectPath, base: null };
+    }
     // A landing batch's head (src/verify/landing-batch.ts): in the object store, wanted while its batch is live at that head.
     if (request.pr_url.startsWith(BATCH_REF_PREFIX)) {
       if (!liveBatchAt(deps.db, request.pr_url, request.head_sha)) return { cancel: `the landing batch ${request.pr_url.slice(BATCH_REF_PREFIX.length)} no longer tests ${request.head_sha.slice(0, 8)}` };

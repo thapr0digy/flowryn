@@ -148,6 +148,12 @@ export function finishedAtHead(db: Db, prUrl: string, head: string, policy: stri
   return row ? parseVerification(row) : null;
 }
 
+/** The newest `limit` finished verifications of `prUrl` under `policy`, newest first, at any head. */
+export function finishedUnder(db: Db, prUrl: string, policy: string, limit: number): Verification[] {
+  const rows = db.query("SELECT * FROM verifications WHERE pr_url = ?1 AND policy_id = ?2 AND state <> 'running' ORDER BY started_at DESC, rowid DESC LIMIT ?3").all(prUrl, policy, limit) as VerificationRow[];
+  return rows.map(parseVerification);
+}
+
 /** The newest finished verification of this PR at this head under any other verify policy, or none recorded (`policy` null: any). */
 export function finishedAtHeadUnderOther(db: Db, prUrl: string, head: string, policy: string | null): Verification | null {
   const row = db
