@@ -374,15 +374,22 @@ const TEST = "fail corrections > a repeated class files its scout";
 
 describe("a break on main is a correction (task a-break-on-vm)", () => {
   let commit = 0;
+  let seen = new Set<string>();
   beforeEach(() => {
     commit = 0;
+    seen = new Set();
   });
-  /** One settled CI result on web's main, through the watcher's own recordMainCi; failing: job → its failing lines, as the log signature gives them. */
-  function ci(state: "red" | "green", at: number, failing: Record<string, string[]> = {}): string {
+  /**
+   * One settled CI result on web's main, through the watcher's own recordMainCi. Red: failing is
+   * job → its failing lines, as the log signature gives them. Green: every job run so far, or the
+   * jobs given (a push that does not run the nightly).
+   */
+  function ci(state: "red" | "green", at: number, failing: Record<string, string[]> = {}, green?: string[]): string {
     commit += 1;
     const sha = `c${commit}`.padEnd(40, "0");
-    const jobs = state === "green" ? { unit: [] } : failing;
-    const checks: Check[] = Object.keys(jobs).map((name, i) => ({ id: commit * 10 + i, name, state, detail: state }));
+    const names = state === "green" ? (green ?? ["unit", ...seen]) : Object.keys(failing);
+    for (const name of names) seen.add(name);
+    const checks: Check[] = names.map((name, i) => ({ id: commit * 10 + i, name, state, detail: state }));
     const failures = Object.entries(failing)
       .filter(([, lines]) => lines.length > 0)
       .map(([check, lines]) => ({ check, key: `${check}:${lines.join(",")}`, lines, paths: [] }));
@@ -429,6 +436,19 @@ describe("a break on main is a correction (task a-break-on-vm)", () => {
       [first, "main-ci", null],
       [own, "main-fix", "fix-load-b2"],
     ]);
+  });
+
+  test("a green push that never ran the red nightly leaves its break open: the nightly red again is the same break, not a repeat", () => {
+    const first = ci("red", NOW - 3 * DAY, { nightly: ["FAIL TestScanWorker"] });
+    ci("green", NOW - 3 * DAY + 1, {}, ["build", "unit tests"]);
+    fixFiled("fix-nightly-d4", "nightly: TestScanWorker", NOW - 3 * DAY + 2);
+    ci("red", NOW - 2 * DAY, { nightly: ["FAIL TestScanWorker"] });
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => [r.id, r.source])).toEqual([[first, "main-ci"]]);
+    expect(classPass(db, listProjects(db), NOW).filed).toEqual([]);
+    // Once the nightly reads green, the next nightly red is a break of its own.
+    ci("green", NOW - DAY, {}, ["nightly"]);
+    const second = ci("red", NOW - DAY + 1, { nightly: ["FAIL TestScanWorker"] });
+    expect(correctionsOf(db, "web", NOW - CORRECTIONS_WINDOW_MS, NOW).map((r) => r.id)).toEqual([first, second]);
   });
 
   test("two breaks of one job are one class whatever failed; breaks of different jobs with unrelated tests are not", () => {

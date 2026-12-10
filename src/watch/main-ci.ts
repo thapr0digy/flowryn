@@ -105,12 +105,12 @@ export function recordMainCi(db: Db, project: Pick<ProjectRow, "id" | "default_b
   setMeta(db, key, signature(summary));
   const sha = summary.headSha!;
   const short = sha.slice(0, 8);
-  // The red checks' names and failing lines make a break on main a correction (src/leader/corrections.ts, mainBreaksOf).
-  const red = summary.state === "red" ? summary.checks.filter((c) => c.state === "red").map((c) => c.name) : [];
+  // The red and green checks' names and failing lines make a break on main a correction (src/leader/corrections.ts, mainBreaksOf).
+  const named = (state: string) => summary.checks.filter((c) => c.state === state).map((c) => c.name);
   const event = appendEvent(db, {
     source: "github",
     kind: MAIN_CI_EVENT,
-    payload: { project: project.id, branch: project.default_branch, sha, state: summary.state, checks: summary.checks.length, red, failures: failures.map((f) => ({ check: f.check, key: f.key, lines: f.lines })) },
+    payload: { project: project.id, branch: project.default_branch, sha, state: summary.state, checks: summary.checks.length, red: named("red"), green: named("green"), failures: failures.map((f) => ({ check: f.check, key: f.key, lines: f.lines })) },
     ts: now,
   });
   // Main's red checks' signatures, for the shared red checks (src/reconcile/shared-failures.ts).

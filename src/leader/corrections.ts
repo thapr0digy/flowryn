@@ -31,7 +31,7 @@ import { MAIN_CI_EVENT } from "../watch/main-ci.ts";
  *
  * A break on main is a correction too (mainBreaksOf): the red CI results on a project's main
  * (`main_ci.result`) and the fixes filed for main (`dispatch --fixes-main`, `main.fix_filed`), read
- * as breaks, each counted once from its first red result until main is green again.
+ * as breaks, each counted once from its first red result until its red jobs are green again.
  */
 
 export const CORRECTIONS_WINDOW_MS = 7 * 24 * 60 * 60_000;
@@ -149,12 +149,13 @@ const RUNNER_LABEL = /^(?:FAIL|FAILED|fail|not ok) /;
 /** A failing job's or test's name, the fix's words: one line each. */
 const NAME_MAX = 200;
 
-/** A break on main being read: its opening red result, its failing jobs with their tests, and the fixes filed while it was open. */
+/** A break on main being read: its opening red result, its failing jobs with their tests, the jobs not yet green again, and the fixes filed while it was open. */
 interface MainBreak {
   seq: number;
   at: number;
   sha: string;
   tests: Map<string, Set<string>>;
+  stillRed: Set<string>;
   fixes: { task: string; title: string; broke: string }[];
 }
 
@@ -168,6 +169,7 @@ function addFailures(open: MainBreak, payload: { red?: unknown; failures?: unkno
     const name = sanitizeLine(check, NAME_MAX);
     const tests = open.tests.get(name) ?? new Set<string>();
     open.tests.set(name, tests);
+    open.stillRed.add(name);
     return tests;
   };
   for (const check of strings(payload.red)) testsOf(check);
@@ -194,41 +196,45 @@ function breakCorrection(b: MainBreak): Correction {
   return { id: `e${b.seq}`, source: "main-ci", at: b.at, task: null, text: clean(text), names: clean(names), checks: [...b.tests.keys()] };
 }
 
+/** Whether a result closes its open break: every job that went red there is green in it. An older green result names no jobs and closes it. */
+function closes(open: MainBreak, payload: { state?: unknown; green?: unknown }): boolean {
+  if (!Array.isArray(payload.green)) return payload.state === "green";
+  for (const check of strings(payload.green)) open.stillRed.delete(sanitizeLine(check, NAME_MAX));
+  return payload.state === "green" && open.stillRed.size === 0;
+}
+
 /**
- * The breaks on a project's main in [since, until): a red CI result after a green one (or none)
- * opens a break, counted once until a green result closes it, its later red results' failures
- * joining it. A fix filed for main while a break is open joins that break; one filed while main
- * is green, or never read, is a break of its own. A break opened before `since` is left out, with
- * all that joined it: an earlier list had it. Plain code over the events both already append.
+ * The breaks on a project's main in [since, until): a red CI result while none is open opens a
+ * break, counted once until every job that went red in it is green again (a green push does not
+ * close a break of a nightly it never ran), its later red results' failures joining it. A fix
+ * filed for main while a break is open joins that break; one filed while none is, or for a main
+ * never read, is a break of its own. A break opened before `since` is left out, with all that
+ * joined it: an earlier list had it. Plain code over the events both already append.
  */
 export function mainBreaksOf(db: Db, project: string, since: number, until: number): Correction[] {
-  const before = db
-    .query("SELECT json_extract(payload, '$.state') AS state FROM events WHERE kind = ?1 AND ts < ?3 AND json_extract(payload, '$.project') = ?2 ORDER BY seq DESC LIMIT 1")
-    .get(MAIN_CI_EVENT, project, since) as { state: string | null } | null;
   const rows = db
-    .query("SELECT seq, ts, kind, payload FROM events WHERE kind IN (?1, ?2) AND ts >= ?4 AND ts < ?5 AND json_extract(payload, '$.project') = ?3 ORDER BY seq")
-    .all(MAIN_CI_EVENT, MAIN_FIX_EVENT, project, since, until) as { seq: number; ts: number; kind: string; payload: string }[];
+    .query("SELECT seq, ts, kind, payload FROM events WHERE kind IN (?1, ?2) AND ts < ?4 AND json_extract(payload, '$.project') = ?3 ORDER BY seq")
+    .all(MAIN_CI_EVENT, MAIN_FIX_EVENT, project, until) as { seq: number; ts: number; kind: string; payload: string }[];
   const breaks: MainBreak[] = [];
   const out: Correction[] = [];
-  let open: MainBreak | "earlier" | null = before?.state === "red" ? "earlier" : null;
+  let open: MainBreak | null = null;
   for (const row of rows) {
     const payload = JSON.parse(row.payload) as Record<string, unknown>;
     if (row.kind === MAIN_FIX_EVENT) {
       const fix = fixOf(payload);
-      if (open === "earlier") continue;
       if (open) open.fixes.push(fix);
-      else out.push({ id: `e${row.seq}`, source: "main-fix", at: row.ts, task: fix.task || null, text: clean(`fix for main: ${fix.broke} · ${fix.title}`), names: clean(`${fix.broke} ${fix.title}`) });
+      else if (row.ts >= since) out.push({ id: `e${row.seq}`, source: "main-fix", at: row.ts, task: fix.task || null, text: clean(`fix for main: ${fix.broke} · ${fix.title}`), names: clean(`${fix.broke} ${fix.title}`) });
       continue;
     }
-    if (payload.state === "green") open = null;
+    if (open && closes(open, payload)) open = null;
     if (payload.state !== "red") continue;
     if (open === null) {
-      open = { seq: row.seq, at: row.ts, sha: typeof payload.sha === "string" ? payload.sha : "", tests: new Map(), fixes: [] };
+      open = { seq: row.seq, at: row.ts, sha: typeof payload.sha === "string" ? payload.sha : "", tests: new Map(), stillRed: new Set(), fixes: [] };
       breaks.push(open);
     }
-    if (open !== "earlier") addFailures(open, payload);
+    addFailures(open, payload);
   }
-  return [...breaks.map(breakCorrection), ...out];
+  return [...breaks.filter((b) => b.at >= since).map(breakCorrection), ...out];
 }
 
 const SOURCE_LABEL: Record<CorrectionSource, string> = {
@@ -260,7 +266,7 @@ export function correctionsList(project: string, since: number, until: number, a
   const lines = [
     `# Corrections in ${project}, ${day(since)} to ${day(until)}`,
     "",
-    `${all.length} corrections${cut > 0 ? ` (the oldest ${cut} left out)` : ""}: the user's answers to questions, steers from the leader or the user, the user's review-page words, review gates sent back, lessons recorded from the user's chat corrections (a lesson learned again is one correction made twice and counts as two), and breaks on main (a red CI result until main is green again, with the fixes filed for it, or a fix filed for main on its own). Each line: id · source · date · task · words. A check to ship cites these ids.`,
+    `${all.length} corrections${cut > 0 ? ` (the oldest ${cut} left out)` : ""}: the user's answers to questions, steers from the leader or the user, the user's review-page words, review gates sent back, lessons recorded from the user's chat corrections (a lesson learned again is one correction made twice and counts as two), and breaks on main (a red CI result until its red jobs are green again, with the fixes filed for it, or a fix filed for main on its own). Each line: id · source · date · task · words. A check to ship cites these ids.`,
     "",
     ...kept.map((c) => `- ${c.id} · ${c.again ? AGAIN_LABEL : SOURCE_LABEL[c.source]} · ${day(c.at)} · ${c.task ?? "-"} · ${c.text}`),
   ];
