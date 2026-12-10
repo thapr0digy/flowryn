@@ -138,7 +138,7 @@ function events(db: Db, kind: string): Record<string, unknown>[] {
 async function settled(db: Db, ids: string[]): Promise<void> {
   const deadline = Date.now() + 15_000;
   while (ids.some((id) => getVerification(db, id)?.state === "running" || isVerifying(id))) {
-    if (Date.now() > deadline) throw new Error("verifications did not finish");
+    if (Date.now() > deadline) throw new Error(`verifications did not finish ${JSON.stringify(ids.map((id) => [id, getVerification(db, id)?.state, isVerifying(id)]))}`);
     await Bun.sleep(20);
   }
 }
