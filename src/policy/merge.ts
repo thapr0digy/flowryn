@@ -39,7 +39,7 @@ import { batchRef, landingBatchOfRun } from "../verify/batch-store.ts";
 import { shortPolicy } from "../verify/policy.ts";
 import { finishedAtHead, finishedAtHeadUnderOther, lastPassed, type Verification } from "../verify/store.ts";
 import { readLoosening, requireCountersign, type LooseningFacts } from "./countersign.ts";
-import { mergeCheckNote, readMergeCheck, type MergeCheckFacts } from "./merge-check.ts";
+import { checkMergeResult, mergeCheckNote, readMergeCheck, type MergeCheckFacts } from "./merge-check.ts";
 
 /**
  * The merge gate (design section 7, policy/merge), in order: the canonical PR
@@ -532,6 +532,8 @@ export function checkGate(facts: MergeFacts, chosen: ChoiceResult): GateResult {
   if (run.sensitive && chosen.choice.kind === "yolo") {
     throw new FlowrynError("approval_required", "merge refused: sensitive work needs a human approval even under yolo", `approve in your shell: flowryn approve ${task}`);
   }
+  // 6 · main moved since the PR's last green run: its merge with today's main passed the merge check. Last, so a re-test runs only for a merge nothing else holds.
+  checkMergeResult(facts.mergeCheck, task, project.default_branch);
   return { waived, alreadyMerged: false, localGreen };
 }
 
