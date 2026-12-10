@@ -344,7 +344,8 @@ export function applyPrObservation(
     if (isHeld(run) && !heldBySharedFailure(db, run.id)) return carried ? { landed: false, carried: true } : { landed: false };
     const last = lastChecksRed(db, run.id);
     if (!last || !raisedAlready(last, pr.headSha, red)) {
-      if (last?.open) resolveRunItems(db, run.id, ["checks_red"], last.head === pr.headSha ? "new failing check" : "new head", now);
+      // Any open one goes, even one raised before a release: one open item per run.
+      resolveRunItems(db, run.id, ["checks_red"], last?.head === pr.headSha ? "new failing check" : "new head", now);
       const mains = [...shared.entries()].map(([check, s]) => `${check} as main's ${sharedName(s.id)}`);
       const line = `PR checks failed at ${pr.headSha.slice(0, 8)}: ${title} (${run.project_id}): ${red.join(", ")}${mains.length > 0 ? ` (${mains.join(", ")})` : ""}`;
       const event = appendEvent(db, { source: "github", kind: "pr.checks_red", runId: run.id, taskId: run.task_id, payload: { pr: pr.url, head: pr.headSha, red }, ts: now });
