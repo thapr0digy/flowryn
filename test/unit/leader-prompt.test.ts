@@ -295,7 +295,11 @@ describe("sedScriptReadOnly", () => {
     ["/[/]/w /tmp/pwn", false],
     ["s/a/[/]/", false],
     [":a;w /tmp/out", false],
-    [":a;N;ba", true],
+    [":a w /tmp/out", false],
+    ["b a w /tmp/out", false],
+    ["t a w /tmp/out", false],
+    [":a", false],
+    [":a;N;ba", false],
   ])("%s", (script, expected) => {
     expect(sedScriptReadOnly(script)).toBe(expected);
   });

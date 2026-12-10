@@ -744,7 +744,7 @@ function filterSafe(spec: FilterSpec): SafeCheck {
   };
 }
 
-/** sed commands that only read and print; `w`, `W`, `e`, `r`, `R` and anything unknown are refused. */
+/** sed commands that only read and print; `w`, `W`, `e`, `r`, `R`, labels, branches and anything unknown are refused. */
 const SED_READ_COMMANDS = new Set("pPdDnNgGhHxlz=qQF");
 
 /** The end of the `[...]` bracket expression opening at `i`, as BSD sed's compile_ccl reads it (`[]x]`, `[[:alpha:]]`). */
@@ -802,10 +802,8 @@ export function sedScriptReadOnly(script: string): boolean {
         while (i < script.length && /[gpiImM0-9]/.test(script[i]!)) i++;
         if (script[i] === "w" || script[i] === "W" || script[i] === "e") return false;
       }
-    } else if (c === "#" || c === ":" || c === "b" || c === "t" || c === "T") {
-      // A comment runs to the end of its line; a label also ends at `;`, as GNU sed reads it.
-      const stops = c === "#" ? "\n" : "\n;";
-      while (i < script.length && !stops.includes(script[i]!)) i++;
+    } else if (c === "#") {
+      while (i < script.length && script[i] !== "\n") i++;
     } else if (c === "a" || c === "i" || c === "c") {
       // Text to print runs to the end of its line.
       while (i < script.length && script[i] !== "\n") i++;
