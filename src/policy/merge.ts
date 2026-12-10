@@ -13,7 +13,7 @@ import { branchCommits, findAiAttribution } from "./ai-attribution.ts";
 import { getSession, leaseOfSession } from "../lease/lease.ts";
 import { approvalRef, deliveredOf, prEvidenceFrom, recordPrEvidence, remoteHead, type Delivered } from "../lifecycle/delivery.ts";
 import { landRun, type LandedBy } from "../lifecycle/landing.ts";
-import type { ProjectRow } from "../lifecycle/projects.ts";
+import { requireLocalLanding, type ProjectRow } from "../lifecycle/projects.ts";
 import { isTerminal, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import {
   consumeApproval,
@@ -526,6 +526,7 @@ function verifierProof(facts: MergeFacts, gate: GateResult): string | null {
  * (src/policy/countersign.ts), asked once the rest of the gate passed and a verifier proved the head.
  */
 export function checkGateAndCountersign(db: Db, facts: MergeFacts, chosen: ChoiceResult, now: number): GateResult {
+  if (facts.delivered.kind === "local") requireLocalLanding(db, facts.run.task_id);
   const gate = checkGate(facts, chosen);
   if (!gate.alreadyMerged) requireCountersign(db, { run: facts.run, head: facts.head, loosening: facts.loosening, proof: verifierProof(facts, gate), now });
   return gate;

@@ -3,6 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { waitUntil } from "../helpers/harness.ts";
+import { sh } from "../helpers/scratch-git.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
@@ -143,5 +144,32 @@ describe("a task follows its project's delivery mode", () => {
     const [delivered] = await e.replies(pinned.task, 1);
     expect(delivered!.code).toBe(0);
     await e.fleet.waitRun(pinned.run, (r) => r.state === "ready", "the pinned task delivered locally");
+  });
+
+  test("a local delivery made while local-only is refused at landing once its project delivers by PR, unless overridden", async () => {
+    ship = await makeShipEnv({ mode: "local-only" });
+    const e = ship;
+    const plain = await fileLocalShip(e);
+    const pinned = await fileLocalShip(e, ["--mode", "local-only", "--mode-reason", "fixture repo, no PR flow"]);
+    for (const t of [plain, pinned]) {
+      await go(e, t.task);
+      await e.fleet.waitRun(t.run, (r) => r.state === "ready", `${t.task} delivered locally`);
+    }
+    const db = e.fleet.h.db();
+    db.query("UPDATE projects SET delivery_mode = 'direct-PR' WHERE id = 'web'").run();
+    db.close();
+    const mainBefore = sh(e.fleet.repo, ["rev-parse", "main"]);
+
+    expect((await e.approve(plain.task)).ok).toBe(true);
+    const refused = await e.call("merge", { task: plain.task });
+    expect(refused.error).toMatchObject({ code: "delivery_refused" });
+    expect(refused.error!.message).toContain(`${plain.task} delivered a local branch but web now ships through direct-PR`);
+    expect(sh(e.fleet.repo, ["rev-parse", "main"])).toBe(mainBefore);
+    expect(e.fleet.run(plain.run).state).toBe("ready");
+
+    expect((await e.approve(pinned.task)).ok).toBe(true);
+    expect((await e.call("merge", { task: pinned.task })).ok).toBe(true);
+    await e.fleet.waitRun(pinned.run, (r) => r.state === "landed" || r.state === "cleaned", "the pinned task landed");
+    expect(sh(e.fleet.repo, ["show", "main:one.txt"])).toBe("one");
   });
 });

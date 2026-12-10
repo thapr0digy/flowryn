@@ -170,6 +170,19 @@ export function deliveryModeNow(db: Db, run: { task_id: string; delivery_mode: s
   return staleTaskModes(db, { taskId: run.task_id })[0]?.mode ?? run.delivery_mode;
 }
 
+/**
+ * A delivered local branch lands only on a local-only project, or under the task's own
+ * override: a local delivery made before its project moved to a PR mode is refused at
+ * the merge gate and stays ready (docs/notes/2026-12-09-a-task-s-55.md).
+ */
+export function requireLocalLanding(db: Db, taskId: string): void {
+  const row = db
+    .query("SELECT tp.project_id, tp.mode_reason, p.delivery_mode AS mode FROM task_policy tp JOIN projects p ON p.id = tp.project_id WHERE tp.task_id = ?1")
+    .get(taskId) as { project_id: string; mode_reason: string | null; mode: ProjectRow["delivery_mode"] } | null;
+  if (!row || row.mode === "local-only" || row.mode_reason !== null) return;
+  throw new FlowrynError("delivery_refused", `${taskId} delivered a local branch but ${row.project_id} now ships through ${row.mode}`, `send it back so it delivers a PR: flowryn decline ${taskId}`);
+}
+
 /** The projects live work runs on; `removed: true` adds the ones `project rm` removed. */
 export function listProjects(db: Db, opts: { removed?: boolean } = {}): ProjectRow[] {
   const where = opts.removed ? "" : "WHERE removed_at IS NULL ";
