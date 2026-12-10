@@ -9,6 +9,48 @@ afterEach(async () => {
   for (const env of envs.splice(0)) await env.cleanup();
 });
 
+describe("dispatch --fixes-main (a break on main is a correction)", () => {
+  test("a ship that fixes main records what broke with its task and title, now or queued; the corrections list shows it", async () => {
+    const env = await makeFleetEnv({ mode: "no-mistakes", origin: true });
+    envs.push(env);
+    const now = await env.json(["dispatch", "web", "--kind", "ship", "--fixes-main", "nightly: TestScanWorker timeout", "--body-file", "-"], { stdin: "Fix the nightly scan worker timeout\nFAKE: sleep 60000" });
+    expect(now.code).toBe(0);
+    const task = (now.reply.data as { task: string }).task;
+    const queued = await env.json(["dispatch", "web", "--kind", "ship", "--blocked-by", task, "--fixes-main", "lint", "--body-file", "-"], { stdin: "Fix lint on main" });
+    expect(queued.code).toBe(0);
+    const db = env.h.db();
+    const events = (db.query("SELECT task_id, payload FROM events WHERE kind = 'main.fix_filed' ORDER BY seq").all() as { task_id: string; payload: string }[]).map((e) => ({ task: e.task_id, ...JSON.parse(e.payload) }));
+    db.close();
+    expect(events).toEqual([
+      { task, project: "web", title: "Fix the nightly scan worker timeout", broke: "nightly: TestScanWorker timeout", by: "leader" },
+      { task: (queued.reply.data as { task: string }).task, project: "web", title: "Fix lint on main", broke: "lint", by: "leader" },
+    ]);
+    const list = await env.json(["corrections", "web"]);
+    expect((list.reply.data as { corrections: { source: string; task: string }[] }).corrections.map((c) => [c.source, c.task])).toEqual([
+      ["main-fix", task],
+      ["main-fix", (queued.reply.data as { task: string }).task],
+    ]);
+  });
+
+  test("a scout or an ask fixes nothing, and what broke must be said, in one line: refused before anything is filed", async () => {
+    const env = await makeFleetEnv({ mode: "no-mistakes", origin: true });
+    envs.push(env);
+    for (const [kind, broke] of [
+      ["scout", "lint"],
+      ["ask", "lint"],
+      ["ship", "  "],
+      ["ship", "x".repeat(201)],
+    ] as const) {
+      const refused = await env.json(["dispatch", "web", "--kind", kind, "--fixes-main", broke, "--body-file", "-"], { stdin: "Look at lint" });
+      expect(refused.code).toBe(3);
+      expect(JSON.stringify(refused.reply)).toContain("--fixes-main");
+    }
+    const db = env.h.db();
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind IN ('main.fix_filed', 'run.dispatched')").get()).toEqual({ n: 0 });
+    db.close();
+  });
+});
+
 describe("dispatch --mode", () => {
   test("a no-mistakes project sends internal work direct-PR with a reason", async () => {
     const env = await makeFleetEnv({ mode: "no-mistakes", origin: true });

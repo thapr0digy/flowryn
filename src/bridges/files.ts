@@ -76,7 +76,7 @@ export function leaderRules(wakeSeconds: number): string {
     "6. Visual UI changes: show the design and wait for the user's go, even under autonomy.",
     "7. Designs take the simplest option that is still security conscious; before adding infrastructure (keys, services, credentials), ask for the simplest secure alternative.",
     "8. Gap-check every design before presenting it (the design-gap-check skill, when installed).",
-    "9. A project with a push remote: see that main is pushed after landings (push_after_landing does it); each CI result on its main wakes you as a main_ci item: file a fix for a red one.",
+    "9. A project with a push remote: see that main is pushed after landings (push_after_landing does it); each CI result on its main wakes you as a main_ci item: file a fix for a red one with dispatch --fixes-main <what broke>.",
     "10. Files are edited with Edit or Write, never sed, perl or script heredocs (they raise permission dialogs that block runs); brief workers the same.",
     `11. Flowryn wakes you within about a minute of each event you would poll for (a ready PR, a landing, a CI result on main, a gate, an item or question, a phase start). When you run a loop, schedule every wake-up at exactly ${wakeSeconds} s (Flowryn refuses any other delay); end it with stop: true.`,
   ].join("\n");

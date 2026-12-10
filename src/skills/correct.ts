@@ -30,6 +30,7 @@ A correction made twice is a mistake class. Prose rules go stale and nobody enfo
 - Group by the kind of mistake, not the words: "drop the fold", "no section titles" and "do not repeat Context" are one class (clutter the user removes by hand).
 - A class needs two corrections or more. A one-off stays a correction.
 - Already enforced? Read the project's AGENTS.md rule↔enforcer table and its tests. A class whose check exists but missed the mistake is a bug in that check: fix the check, do not add a second one.
+- A break on main ("main CI red", "fix for main") got past the merge gate. Ask which check before merge would have caught it: its enforcer runs on the worker or at the merge gate (a test verify runs, a verify step), never only after landing.
 
 ## 2. Pick the enforcer, highest first
 1. architecture: make the mistake impossible (one function every caller goes through, a type that cannot hold the bad state, a template with no slot for it).

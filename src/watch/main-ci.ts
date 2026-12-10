@@ -105,10 +105,12 @@ export function recordMainCi(db: Db, project: Pick<ProjectRow, "id" | "default_b
   setMeta(db, key, signature(summary));
   const sha = summary.headSha!;
   const short = sha.slice(0, 8);
+  // The red checks' names and failing lines make a break on main a correction (src/leader/corrections.ts, mainBreaksOf).
+  const red = summary.state === "red" ? summary.checks.filter((c) => c.state === "red").map((c) => c.name) : [];
   const event = appendEvent(db, {
     source: "github",
     kind: MAIN_CI_EVENT,
-    payload: { project: project.id, branch: project.default_branch, sha, state: summary.state, checks: summary.checks.length, failures: failures.map((f) => ({ check: f.check, key: f.key })) },
+    payload: { project: project.id, branch: project.default_branch, sha, state: summary.state, checks: summary.checks.length, red, failures: failures.map((f) => ({ check: f.check, key: f.key, lines: f.lines })) },
     ts: now,
   });
   // Main's red checks' signatures, for the shared red checks (src/reconcile/shared-failures.ts).
@@ -116,7 +118,7 @@ export function recordMainCi(db: Db, project: Pick<ProjectRow, "id" | "default_b
   if (last === null && summary.state === "green") return null;
   const older = openMainCiItem(db, project.id);
   if (older) resolveItem(db, older, MAIN_CI_EVENT, now);
-  const next = summary.state === "red" ? "; file a fix ship unless one is in flight" : "";
+  const next = summary.state === "red" ? "; file a fix ship (--fixes-main) unless one is in flight" : "";
   const line = sanitizeLine(`CI on ${project.id} ${project.default_branch} at ${short}: ${checksLine(summary)}${next}`, LINE_CHARS);
   return openItem(db, { kind: "main_ci", eventSeq: event.seq, taskId: newestLanding(db, project.id)?.task_id ?? null, line, now });
 }
