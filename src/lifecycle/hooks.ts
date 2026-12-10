@@ -198,7 +198,12 @@ interface IsolationFacts {
   worktree: string | null;
   primary: string | null;
   violations: string[];
+  /** The facts git could not read on any try: not yet verified, never verified (the run neither fails nor starts on them). */
+  unreadable: string[];
 }
+
+/** More tries of a git read that failed (a non-zero exit, or 124/125 when a loaded host cut it off) before its fact counts as unreadable. */
+const GIT_READ_RETRIES = 2;
 
 function realOrNull(path: string | null | undefined): string | null {
   if (!path) return null;
@@ -213,45 +218,63 @@ function inside(path: string, root: string): boolean {
   return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
+/** Git's trimmed answer, tried again on a failure; null when every try failed. */
 async function gitOut(ctx: HandlerCtx, cwd: string, args: string[]): Promise<string | null> {
-  const result = await ctx.runTool("git", ["-C", cwd, ...args]);
-  return result.exitCode === 0 ? result.stdout.trim() : null;
+  for (let attempt = 0; attempt <= GIT_READ_RETRIES; attempt++) {
+    const result = await ctx.runTool("git", ["-C", cwd, ...args]);
+    if (result.exitCode === 0) return result.stdout.trim();
+  }
+  return null;
 }
 
-async function commonDir(ctx: HandlerCtx, cwd: string): Promise<string | null> {
-  const out = await gitOut(ctx, cwd, ["rev-parse", "--git-common-dir"]);
-  if (!out) return null;
-  return realOrNull(isAbsolute(out) ? out : join(cwd, out));
-}
+const TOP_FACT = "git top level";
+const COMMON_FACT = "git common dir";
+const PROJECT_COMMON_FACT = "the project's git common dir";
+const BRANCH_FACT = "branch";
 
 /**
  * Design section 14, isolation assertion: the worker-start report must show a
  * cwd inside the run's worktree, the project's git common dir, a top level that
  * is not the primary checkout, and the run's branch. The daemon reads git
- * itself, from the cwd the harness reported.
+ * itself, from the cwd the harness reported. A read git failed on every try
+ * is an unreadable fact, not a violation: a check that needs it is skipped,
+ * and the facts name it, so the run can neither fail nor start on it.
  */
 export async function isolationFacts(ctx: HandlerCtx, run: RunWithPolicy, reportedCwd: string | null | undefined): Promise<IsolationFacts> {
   const project = getProject(ctx.db, run.project_id);
+  const unreadable: string[] = [];
+  const read = async (fact: string, cwd: string, args: string[]): Promise<string | null> => {
+    const out = await gitOut(ctx, cwd, args);
+    if (out === null) unreadable.push(fact);
+    return out;
+  };
+  const commonDir = async (fact: string, cwd: string): Promise<string | null> => {
+    const out = await read(fact, cwd, ["rev-parse", "--git-common-dir"]);
+    return out ? realOrNull(isAbsolute(out) ? out : join(cwd, out)) : null;
+  };
+  const known = (fact: string) => !unreadable.includes(fact);
   const facts: IsolationFacts = {
     cwd: realOrNull(reportedCwd),
     top: null,
     common: null,
-    projectCommon: project ? await commonDir(ctx, project.path) : null,
+    projectCommon: project ? await commonDir(PROJECT_COMMON_FACT, project.path) : null,
     branch: null,
     worktree: realOrNull(run.worktree_path),
     primary: realOrNull(project?.path),
     violations: [],
+    unreadable,
   };
   if (!facts.cwd) facts.violations.push(`the reported cwd ${reportedCwd ?? "(none)"} does not exist`);
   else {
-    facts.top = realOrNull(await gitOut(ctx, facts.cwd, ["rev-parse", "--show-toplevel"]));
-    facts.common = await commonDir(ctx, facts.cwd);
-    facts.branch = await gitOut(ctx, facts.cwd, ["branch", "--show-current"]);
+    facts.top = realOrNull(await read(TOP_FACT, facts.cwd, ["rev-parse", "--show-toplevel"]));
+    facts.common = await commonDir(COMMON_FACT, facts.cwd);
+    facts.branch = await read(BRANCH_FACT, facts.cwd, ["branch", "--show-current"]);
     if (!facts.worktree || !inside(facts.cwd, facts.worktree)) facts.violations.push(`cwd ${facts.cwd} is not inside the run's worktree ${run.worktree_path}`);
-    if (!facts.top || facts.top !== facts.worktree) facts.violations.push(`git top level ${facts.top ?? "(none)"} is not the run's worktree`);
+    if (known(TOP_FACT) && (!facts.top || facts.top !== facts.worktree)) facts.violations.push(`git top level ${facts.top ?? "(none)"} is not the run's worktree`);
     if (facts.top && facts.primary && facts.top === facts.primary) facts.violations.push("the worker is in the project's primary checkout");
-    if (!facts.common || facts.common !== facts.projectCommon) facts.violations.push(`git common dir ${facts.common ?? "(none)"} is not the project's ${facts.projectCommon ?? "(unknown)"}`);
-    if (facts.branch !== run.branch) facts.violations.push(`branch ${facts.branch || "(detached)"} is not ${run.branch}`);
+    if (known(COMMON_FACT) && known(PROJECT_COMMON_FACT) && (!facts.common || facts.common !== facts.projectCommon))
+      facts.violations.push(`git common dir ${facts.common ?? "(none)"} is not the project's ${facts.projectCommon ?? "(unknown)"}`);
+    if (known(BRANCH_FACT) && facts.branch !== run.branch) facts.violations.push(`branch ${facts.branch || "(detached)"} is not ${run.branch}`);
   }
   return facts;
 }
@@ -281,12 +304,19 @@ const workerStart: VerbSpec = {
       return { data: { run: run.id, isolation: "failed", violations: facts.violations } };
     }
     const session = typeof input.session_id === "string" && input.session_id.length > 0 ? input.session_id : null;
+    const verified = facts.unreadable.length === 0;
+    // An unverified worker keeps its session, for the resume, but is not started.
     ctx.db
       .query(
-        `UPDATE runs SET worker_started_at = ?2, last_hook_at = ?2, updated_at = ?2,
+        `UPDATE runs SET worker_started_at = CASE WHEN ?5 = 1 THEN ?2 ELSE worker_started_at END, last_hook_at = ?2, updated_at = ?2,
            agent_session = COALESCE(?3, agent_session), transcript_path = COALESCE(?4, transcript_path) WHERE id = ?1`,
       )
-      .run(run.id, now, session, typeof input.transcript_path === "string" ? input.transcript_path : null);
+      .run(run.id, now, session, typeof input.transcript_path === "string" ? input.transcript_path : null, verified ? 1 : 0);
+    if (!verified) {
+      // Unreadable is not verified: the worker goes (settle), and the reconciler's death path resumes it once from its session, which asserts again.
+      appendEvent(ctx.db, { source: "hook", kind: "run.isolation_unverified", runId: run.id, taskId: run.task_id, payload: { ...facts }, ts: now });
+      return { data: { run: run.id, isolation: "unverified", unreadable: facts.unreadable } };
+    }
     recordEvidence(ctx.db, run.id, "hook", 3, { signal: "started", at: now, session }, now);
     appendEvent(ctx.db, {
       source: "hook",
@@ -306,8 +336,8 @@ const workerStart: VerbSpec = {
   },
   async settle(ctx, result) {
     const runId = String(result.data.run ?? "");
-    if (result.data.isolation === "failed" && runId) {
-      // Design section 14: otherwise interrupt, exit, fail. The run is already failed; the process goes now.
+    if ((result.data.isolation === "failed" || result.data.isolation === "unverified") && runId) {
+      // Design section 14: otherwise interrupt, exit, fail. A failed run is already failed; an unverified one is left to the reconciler. The process goes now.
       void (async () => {
         await ctx.fleet.interruptRun(runId, 2_000).catch(() => null);
         await ctx.fleet.exitRun(runId).catch(() => null);
