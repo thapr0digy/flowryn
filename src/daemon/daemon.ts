@@ -667,11 +667,13 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     });
     // Yolo auto-merge (src/verify/auto-merge.ts): an opted-in project's deliveries verified and merged with no leader turn.
     // The landing queue (src/verify/landing-queue.ts): a queue project's PRs brought up to date and landed in turn, inside the auto-merger's pass.
+    // Both merge the base into a delivered head and push it (src/verify/catch-up.ts): one network git runner.
+    const netGit = gitRunner(resolveTool(config, "git") ?? "git", LANDING_NET_TIMEOUT_MS);
     const landing = new LandingQueue({
       db: database,
       config: () => config,
       git: deliveryGit,
-      netGit: gitRunner(resolveTool(config, "git") ?? "git", LANDING_NET_TIMEOUT_MS),
+      netGit,
       now: Date.now,
       log,
       kickScheduler: () => scheduler?.kick(),
@@ -688,7 +690,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       noCiRead.set(projectId, { at: Date.now(), value });
       return value;
     };
-    autoMerger = new AutoMerger({ db: database, config: () => config, delivery, now: Date.now, log, kickScheduler: () => scheduler?.kick(), landing, noCi, notify: (runId) => bus.notify(runId) });
+    autoMerger = new AutoMerger({ db: database, config: () => config, delivery, now: Date.now, log, kickScheduler: () => scheduler?.kick(), landing, netGit, noCi, notify: (runId) => bus.notify(runId) });
     const sched: SchedServices = {
       kick: () => scheduler?.kick(),
       explainWaits: () => scheduler?.kickWaits(),

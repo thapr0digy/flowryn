@@ -4,24 +4,26 @@ import { findOpenRunItem, itemLines, openItem, resolveRunItems } from "../attent
 import type { FlowrynConfig } from "../config/config.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
-import { deliveredOf, prEvidence, type PrEvidence } from "../lifecycle/delivery.ts";
+import { carryLanding, deliveredOf, prEvidence, type PrEvidence } from "../lifecycle/delivery.ts";
 import { autonomyForRun } from "../policy/autonomy.ts";
 import { findAwayApproval } from "../attention/away-merge.ts";
 import type { ChecksSummary } from "../forge/types.ts";
-import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { getRunWithPolicy, isTerminal, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import type { GitRunner } from "../policy/landed.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import { DAEMON_CALLER, latestMerge, type MergeRow } from "../policy/merge.ts";
 import { applyMerge, prepareDaemonMerge, settleMerge, type MergeServices } from "../policy/merge-path.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { mergeCheckPolicy, mergeCheckRef } from "../policy/merge-check.ts";
-import { sendConflictBack } from "../reconcile/delivery.ts";
+import { sendConflictBack, settleHeadMove } from "../reconcile/delivery.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
+import { catchUpWithBase, mergeMessage } from "./catch-up.ts";
 import { mergeInStore } from "./object-merge.ts";
-import { autoMergeEnabled, autoVerifyEnabled, verifyConfig } from "./config.ts";
+import { autoMergeEnabled, autoVerifyEnabled, landingMode, verifyConfig } from "./config.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { autoVerifyPath, findQueued, getRequest, insertRequest, positionOf, requeuedFrom, type VerifyRequest } from "./queue.ts";
 import { judgeTaskFlake } from "./flake.ts";
-import { queueAutoRerun, recordEscalation, rerunFailingTests, routeManualVerifies, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload } from "./route.ts";
+import { behindBaseOnly, queueAutoRerun, recordEscalation,rerunFailingTests, routeManualVerifies, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload } from "./route.ts";
 import { cancelIsFinal, headMovedTo, staleRead } from "./start.ts";
 import { finishedAtHead, getVerification, interruptedByStop, runningVerifications, type Verification } from "./store.ts";
 
@@ -59,6 +61,14 @@ import { finishedAtHead, getVerification, interruptedByStop, runningVerification
  * No verify steps (docs/notes/2026-12-02-a-yolo-pr-kc.md): a yolo direct-PR
  * delivery's row starts at waiting_checks (ciOnly) and merges once GitHub
  * reports its checks, all green.
+ *
+ * Behind its base (docs/notes/2026-12-10-an-auto-merge-3i.md): a PR's verify
+ * that failed only because its gate refused a head behind the base
+ * (behindBaseOnly) has the base merged into it by the daemon, as the landing
+ * queue merges it (src/verify/catch-up.ts): pushed, carried, and verified
+ * again on a new row, with no send-back. A conflict goes back to the worker
+ * with the files; anything else, or a task past MAX_BASE_MERGES, is routed as
+ * any failure.
  */
 
 export const AUTO_MERGE_STATES = ["queued", "verifying", "waiting_checks", "merge_checking", "merging", "merged", "held", "superseded", "sent_back", "verified"] as const;
@@ -76,6 +86,19 @@ export function mergeCheckCount(db: Db, autoMergeId: string): number {
 
 /** Verifies one auto-merge queues again for lost ones (cancelled, gone, cut off by a stop) before it holds: the loss keeps happening. */
 export const MAX_VERIFY_REQUEUES = 3;
+
+/**
+ * Merges of the base the daemon makes for one task's behind-base verifies before one goes back to the worker as
+ * today. Main moves during one re-verify about 14% of the time at appsec-signal's busiest hour (about 2 landings
+ * an hour, a verify of about 4.5 min with its wait), so three in a row fail to settle about 0.3% of the time; each
+ * try costs a verify slot, a fallback a worker relaunch (docs/notes/2026-12-10-an-auto-merge-3i.md).
+ */
+export const MAX_BASE_MERGES = 3;
+export const BASE_MERGED_KIND = "auto_merge.base_merged";
+
+export function baseMergeCount(db: Db, taskId: string): number {
+  return (db.query(`SELECT COUNT(*) AS n FROM events WHERE task_id = ?1 AND kind = '${BASE_MERGED_KIND}'`).get(taskId) as { n: number }).n;
+}
 
 /** How many verifies the row queued again for lost ones. */
 export function requeueCount(db: Db, autoMergeId: string): number {
@@ -521,6 +544,8 @@ export interface AutoMergerDeps extends MergeServices {
   /** A sent-back ship's last stage waits for a grant: the scheduler looks now. */
   kickScheduler(): void;
   landing?: LandingHooks;
+  /** A fetch or push of a merge of the base (src/verify/catch-up.ts): the network, with a longer deadline. */
+  netGit: GitRunner;
   /** Whether the project's default branch declares `no_ci: true` (.no-mistakes.yaml); absent or unreadable: no. */
   noCi?(projectId: string): Promise<boolean>;
   /** A steer was made for this run (a leader's failed verify sent to a working ship): carry it now. */
@@ -635,8 +660,16 @@ export class AutoMerger {
     switch (fresh.state) {
       case "queued":
         return tx(db, () => this.fromQueued(fresh, now));
-      case "verifying":
-        return tx(db, () => this.fromVerifying(fresh, now));
+      case "verifying": {
+        const merged = await this.mergeBaseIfBehind(fresh);
+        if (merged && "row" in merged) return merged.row;
+        if (!merged) return tx(db, () => this.fromVerifying(fresh, now, null));
+        // The merge was tried and not made: the row is read again, since git ran outside the transaction.
+        return tx(db, () => {
+          const current = getAutoMerge(db, fresh.id);
+          return current?.state === "verifying" ? this.fromVerifying(current, this.deps.now(), merged.skipped) : (current ?? fresh);
+        });
+      }
       case "waiting_checks":
         return this.fromWaitingChecks(fresh, now);
       case "merge_checking":
@@ -778,8 +811,79 @@ export class AutoMerger {
     return move(db, row, verified.state, { request_id: verified.requestId, verification_id: verified.verificationId }, now).row;
   }
 
-  private fromVerifying(row: AutoMergeRow, now: number): AutoMergeRow {
+  /**
+   * A PR's verify failed only because its gate refused a head behind the base (behindBaseOnly): merge the base into
+   * the run's worktree and push it (catchUpWithBase), carry the delivery to the merge and verify it on a new row, with
+   * no send-back. Null: not such a failure, today's route as it stands. `skipped`: such a failure the daemon did not
+   * merge (and why); today's route, with the reason on its event. `row`: what the row became.
+   * A landing-queue project is left out: the queue merges the base at each entry's turn.
+   */
+  private async mergeBaseIfBehind(row: AutoMergeRow): Promise<{ row: AutoMergeRow } | { skipped: string } | null> {
     const { db } = this.deps;
+    const v = row.verification_id ? getVerification(db, row.verification_id) : null;
+    const run = getRunWithPolicy(db, row.run_id);
+    const project = run ? getProject(db, run.project_id) : null;
+    const delivered = deliveredOf(db, row.task_id);
+    if (v?.state !== "failed" || !run || !project || delivered?.kind !== "pr" || delivered.head !== row.head_sha) return null;
+    const base = runBase(run, project);
+    if (!behindBaseOnly(v, base)) return null;
+    try {
+      if (landingMode(this.deps.config(), project.id, run.delivery_mode) !== "manual") return null;
+    } catch {
+      // The daemon keeps the last good config; an invalid one is today's route.
+      return null;
+    }
+    const done = baseMergeCount(db, row.task_id);
+    if (done >= MAX_BASE_MERGES) return { skipped: `after ${done} merges of origin/${base} for this task` };
+    const headRef = prEvidence(db, run.id)?.head_ref || run.branch;
+    const caught = await catchUpWithBase(
+      { git: this.deps.delivery.git, netGit: this.deps.netGit, log: (message) => this.deps.log(`auto-merge ${row.id}: ${message}`) },
+      { run, deliveredHead: row.head_sha, base, headRef, message: mergeMessage(base, run.branch, "auto-merge") },
+    );
+    if (caught.kind === "current") return { skipped: `the head already holds origin/${base}` };
+    if (caught.kind === "not_ready" || caught.kind === "failed") return { skipped: caught.why };
+    return tx(db, () => {
+      const now = this.deps.now();
+      const fresh = getAutoMerge(db, row.id);
+      const current = getRunWithPolicy(db, row.run_id);
+      const deliveredNow = deliveredOf(db, row.task_id);
+      if (caught.kind === "conflict") {
+        if (fresh?.state !== "verifying" || fresh.verification_id !== v.id) return { row: fresh ?? row };
+        const merge = { what: `its merge of origin/${base}`, seen: `verify ${v.id} found ${row.head_sha.slice(0, 8)} behind origin/${base}, and the auto-merge's merge of it conflicted` };
+        return { row: this.conflictBack(fresh, base, caught.files, merge, now) };
+      }
+      const event = { auto_merge: row.id, from: row.head_sha, to: caught.head, base, verification: v.id, attempt: done + 1 };
+      // The watcher saw the pushed merge first and carried it (its hook superseded this row): it still counts.
+      if (deliveredNow?.head === caught.head && deliveredNow.carriedFrom === row.head_sha) {
+        appendEvent(db, { source: "daemon", kind: BASE_MERGED_KIND, runId: row.run_id, taskId: row.task_id, payload: { ...event, request: null, carried_by: "watcher" }, ts: now });
+        return { row: fresh ?? row };
+      }
+      if (fresh?.state !== "verifying" || fresh.verification_id !== v.id || current?.state !== "ready" || deliveredNow?.head !== row.head_sha) return { row: fresh ?? row };
+      const config = this.deps.config();
+      const steps = verifyConfig(config, current.project_id);
+      const evidence = prEvidence(db, current.id);
+      const carried = carryLanding(
+        db,
+        current,
+        deliveredNow,
+        { headSha: caught.head, number: evidence?.number ?? 0, headRef },
+        { from: row.head_sha, steps: caught.steps, verifyPolicy: steps ? verifyPolicyId(steps) : null },
+        now,
+        "auto_merge",
+      );
+      settleHeadMove(db, current, row.head_sha, caught.head, now);
+      move(db, fresh, "superseded", { reason: "base_merged", detail: `verify ${v.id} found it behind origin/${base}; merged with it at ${caught.head.slice(0, 8)}` }, now);
+      appendEvent(db, { source: "daemon", kind: BASE_MERGED_KIND, runId: row.run_id, taskId: row.task_id, payload: { ...event, request: carried.request }, ts: now });
+      const next = createAutoMerge(db, config, current, { ref: deliveredNow.ref, head: caught.head, prNumber: evidence?.number ?? null, headRef, worktree: null, source: "daemon" }, now, { merge: fresh.merge === 1 });
+      this.deps.kickScheduler();
+      return { row: next };
+    });
+  }
+
+  /** `baseMerge`: why a verify that failed only behind its base was not merged with it (mergeBaseIfBehind), for the record. */
+  private fromVerifying(row: AutoMergeRow, now: number, baseMerge: string | null): AutoMergeRow {
+    const { db } = this.deps;
+    const noted = baseMerge === null ? {} : { base_merge: baseMerge };
     const v = row.verification_id ? getVerification(db, row.verification_id) : null;
     if (!v) return this.requeueLost(row, "verify_error", `its verification ${row.verification_id ?? "-"} is gone`, null, now);
     if (v.state === "running") return row;
@@ -811,7 +915,7 @@ export class AutoMerger {
       }
     }
     if (route.route === "escalate") {
-      recordEscalation(db, v, route, row.run_id, "auto_merge", now, { auto_merge: row.id });
+      recordEscalation(db, v, route, row.run_id, "auto_merge", now, { auto_merge: row.id, ...noted });
       return this.hold(row, route.code, route.detail, next, now);
     }
     const step = route.step;
@@ -822,7 +926,7 @@ export class AutoMerger {
         text: sendBackText(v, step, row.merge === 0 ? "Auto-verify" : "Auto-merge"),
         feedback: `${label} verify ${v.id} failed`,
         why: `the ${label}'s verify ${v.id} failed`,
-        event: { source: "daemon", kind: SENT_BACK_KIND, payload: sentBackPayload(v, step, "auto_merge", { auto_merge: row.id }) },
+        event: { source: "daemon", kind: SENT_BACK_KIND, payload: sentBackPayload(v, step, "auto_merge", { auto_merge: row.id, ...noted }) },
       },
       now,
     );
@@ -932,7 +1036,10 @@ export class AutoMerger {
       if (fresh?.state !== "waiting_checks") return fresh ?? row;
       const now = this.deps.now();
       if ("error" in built) return this.hold(fresh, "merge_check_error", `${why}, and its merge with main ${main.slice(0, 8)} could not be built: ${built.error}`, `flowryn show ${row.task_id}`, now);
-      if ("conflict" in built) return this.mergeCheckConflict(fresh, project.default_branch, main, built.conflict, now);
+      if ("conflict" in built) {
+        const merge = { what: `its merge with main ${main.slice(0, 8)}`, seen: `the merge check's merge of origin/${project.default_branch} at ${main.slice(0, 8)} into ${row.head_sha.slice(0, 8)} conflicted` };
+        return this.conflictBack(fresh, project.default_branch, built.conflict, merge, now);
+      }
       const request = insertRequest(db, {
         project_id: row.project_id,
         pr_url: mergeCheckRef(row.ref),
@@ -966,14 +1073,16 @@ export class AutoMerger {
     return this.hold(fresh, reason, detail, next, this.deps.now());
   }
 
-  /** The PR head does not merge cleanly into today's main: sent back as a conflicting PR is. Call inside a transaction. */
-  private mergeCheckConflict(row: AutoMergeRow, base: string, main: string, files: string[], now: number): AutoMergeRow {
+  /**
+   * The PR head does not merge cleanly with its base (the merge check's or a behind-base merge, `merge.what`): sent
+   * back as a conflicting PR is. Call inside a transaction.
+   */
+  private conflictBack(row: AutoMergeRow, base: string, files: string[], merge: { what: string; seen: string }, now: number): AutoMergeRow {
     const { db } = this.deps;
     const run = getRunWithPolicy(db, row.run_id)!;
     const delivered = deliveredOf(db, row.task_id)!;
-    const detail = `its merge with main ${main.slice(0, 8)} conflicts${files.length > 0 ? ` in ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}` : ""}`;
-    const seen = `the merge check's merge of origin/${base} at ${main.slice(0, 8)} into ${row.head_sha.slice(0, 8)} conflicted`;
-    const sent = sendConflictBack(db, run, delivered, { url: row.ref, base, head: row.head_sha, files, source: "daemon", seen }, taskTitle(db, row.task_id), now);
+    const detail = `${merge.what} conflicts${files.length > 0 ? ` in ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}` : ""}`;
+    const sent = sendConflictBack(db, run, delivered, { url: row.ref, base, head: row.head_sha, files, source: "daemon", seen: merge.seen }, taskTitle(db, row.task_id), now);
     if (!sent) return this.hold(row, "merge_conflict", detail, `flowryn show ${row.task_id}`, now);
     const moved = move(db, row, "sent_back", { reason: "merge_conflict", detail }, now).row;
     this.deps.kickScheduler();

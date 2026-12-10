@@ -13,12 +13,14 @@ import { gitRunner } from "../../src/policy/git.ts";
 import { MERGE_REF_PREFIX, mergeCheckPolicy, mergeCheckRef } from "../../src/policy/merge-check.ts";
 import { prepareDaemonMerge, type MergeServices } from "../../src/policy/merge-path.ts";
 import { inertDelivery } from "../../src/policy/services.ts";
-import { AutoMerger, createAutoMerge, getAutoMerge, MAX_MERGE_CHECKS, type AutoMergeRow } from "../../src/verify/auto-merge.ts";
+import type { GitRunner } from "../../src/policy/landed.ts";
+import { AutoMerger, BASE_MERGED_KIND, createAutoMerge, getAutoMerge, liveAutoMerge, MAX_BASE_MERGES, MAX_MERGE_CHECKS, type AutoMergeRow } from "../../src/verify/auto-merge.ts";
+import { behindBaseOnly } from "../../src/verify/route.ts";
 import { verifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { getRequest, markStarted } from "../../src/verify/queue.ts";
 import { initialSteps } from "../../src/verify/runner.ts";
-import { finishVerification, insertVerification, type Verification } from "../../src/verify/store.ts";
+import { finishVerification, insertVerification, type Verification, type VerifyStep } from "../../src/verify/store.ts";
 import { FakeGitHub } from "../helpers/fake-github.ts";
 import { GIT_ENV, mergeOnOrigin, scratchRepos, sh } from "../helpers/scratch-git.ts";
 
@@ -96,7 +98,7 @@ function services(): MergeServices {
 
 function merger(): { auto: AutoMerger; kicks: number[] } {
   const kicks: number[] = [];
-  return { auto: new AutoMerger({ ...services(), kickScheduler: () => kicks.push(1) }), kicks };
+  return { auto: new AutoMerger({ ...services(), netGit: git, kickScheduler: () => kicks.push(1) }), kicks };
 }
 
 /** The head's own verify passed (the local green the gate asks of a project with verify steps), and its auto-merge waits on checks. */
@@ -305,5 +307,164 @@ describe("[projects.<id>] merge_verify", () => {
     expect(policy).not.toBeNull();
     expect(policy).not.toBe(verifyPolicyId(verifyConfig(parseConfig('[projects.web]\nverify = ["make ui-build"]\n', dir), "web")!));
     expect(mergeCheckPolicy(parseConfig('[projects.web]\nverify = ["true"]\n', dir), "web")).toBeNull();
+  });
+});
+
+/**
+ * A verify that failed only behind main merges main itself (docs/notes/2026-12-10-an-auto-merge-3i.md): the same
+ * real-git fixture, with the gate's own line in the failed step's log.
+ */
+describe("a verify that failed only because main moved", () => {
+  const GATE = "make gitleaks-changed BASE=main";
+  const behindLine = (n: number) => `make gitleaks-changed: HEAD lacks ${n} commits of origin/main: git merge origin/main (never rebase), then rerun\n`;
+
+  /** The row's own verify, started from its request and finished failed with each step's log. */
+  function failVerify(row: AutoMergeRow, logs: Record<string, string>): Verification {
+    const request = getRequest(db, row.request_id!)!;
+    return tx(db, () => {
+      const v = insertVerification(db, { project_id: "web", pr_url: request.pr_url, task_id: "t1", head_sha: request.head_sha, steps: initialSteps(Object.keys(logs)), policy_id: request.policy_id, dir: (id) => join(dir, "v", id), worktree: (id) => join(dir, `vwt-${id}`), project_path: primary, source: "daemon", now });
+      markStarted(db, request, v.id, now);
+      mkdirSync(v.dir, { recursive: true });
+      const steps = v.steps.map((s) => {
+        writeFileSync(join(v.dir, s.log), logs[s.name]!);
+        return logs[s.name] === "" ? { ...s, state: "passed" as const, exit: 0 } : { ...s, state: "failed" as const, exit: 2 };
+      });
+      finishVerification(db, v, { state: "failed", steps, tests: null, detail: `\`${GATE}\` exited 2`, binary: null }, now + 1);
+      return v;
+    });
+  }
+
+  function delivered(): AutoMergeRow {
+    configText = WITHOUT_CHECK;
+    return tx(db, () => createAutoMerge(db, config(), getRunWithPolicy(db, "r1")!, { ref: prUrl, head, prNumber: 1, headRef: "flowryn/t1", worktree: null }, now));
+  }
+
+  function events(kind: string): Record<string, unknown>[] {
+    return (db.query("SELECT payload FROM events WHERE kind = ?1 AND task_id = 't1' ORDER BY seq").all(kind) as { payload: string }[]).map((e) => JSON.parse(e.payload) as Record<string, unknown>);
+  }
+
+  function originHead(): string {
+    return sh(primary, ["ls-remote", "origin", "refs/heads/flowryn/t1"]).split(/\s+/)[0]!;
+  }
+
+  test("a verify that failed only behind main is merged with main, pushed and verified again with no send-back", async () => {
+    const main = mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    const row = delivered();
+    const v = failVerify(row, { [GATE]: behindLine(1) });
+    const { auto, kicks } = merger();
+    await auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "superseded", reason: "base_merged" });
+    const merged = originHead();
+    expect(merged).not.toBe(head);
+    expect(sh(wt, ["rev-parse", "HEAD"])).toBe(merged);
+    sh(primary, ["fetch", "-q", "origin"]);
+    expect(sh(primary, ["rev-parse", `${merged}^1`, `${merged}^2`]).split("\n")).toEqual([head, main]);
+    expect(events(BASE_MERGED_KIND)).toEqual([expect.objectContaining({ auto_merge: row.id, from: head, to: merged, base: "main", verification: v.id, attempt: 1 })]);
+    expect(events("run.head_carried")).toEqual([expect.objectContaining({ from: head, to: merged, via: "auto_merge" })]);
+    expect(db.query("SELECT carried_from FROM artifacts WHERE task_id = 't1' AND head_sha = ?1").get(merged)).toEqual({ carried_from: head });
+    expect(events("verify.sent_back")).toEqual([]);
+    expect(events("run.sent_back")).toEqual([]);
+    expect(getRunWithPolicy(db, "r1")!.state).toBe("ready");
+    const next = liveAutoMerge(db, "r1")!;
+    expect(next).toMatchObject({ head_sha: merged, state: "queued", merge: 1 });
+    expect(getRequest(db, next.request_id!)).toMatchObject({ head_sha: merged, pr_url: prUrl, state: "queued" });
+    expect(kicks.length).toBeGreaterThan(0);
+  });
+
+  test("a behind-main failure whose merge conflicts is undone and sent back with the files", async () => {
+    mergeOnOrigin(other, "b.txt", "main's own b\n");
+    const row = delivered();
+    failVerify(row, { [GATE]: behindLine(1) });
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "merge_conflict" });
+    expect(events("run.conflict_nudged")).toEqual([expect.objectContaining({ files: ["b.txt"] })]);
+    expect(sh(wt, ["status", "--porcelain"])).toBe("");
+    expect(sh(wt, ["rev-parse", "HEAD"])).toBe(head);
+    expect(originHead()).toBe(head);
+    expect(events(BASE_MERGED_KIND)).toEqual([]);
+  });
+
+  test(`after ${MAX_BASE_MERGES} merges of main for a task the next behind-main failure is sent back as today`, async () => {
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    const row = delivered();
+    tx(db, () => {
+      for (let i = 0; i < MAX_BASE_MERGES; i++) appendEvent(db, { source: "daemon", kind: BASE_MERGED_KIND, runId: "r1", taskId: "t1", payload: {}, ts: now });
+    });
+    failVerify(row, { [GATE]: behindLine(1) });
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
+    expect(events("verify.sent_back")).toEqual([expect.objectContaining({ step: GATE, base_merge: `after ${MAX_BASE_MERGES} merges of origin/main for this task` })]);
+    expect(originHead()).toBe(head);
+  });
+
+  test("a failure with another step red takes today's route, with no merge", async () => {
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    const row = delivered();
+    failVerify(row, { [GATE]: behindLine(1), "make lint": "lint: a.ts:1 unused\n" });
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
+    expect(events("verify.sent_back")[0]).not.toHaveProperty("base_merge");
+    expect(originHead()).toBe(head);
+  });
+
+  test("a head that already holds main takes today's route, saying why", async () => {
+    const row = delivered();
+    failVerify(row, { [GATE]: behindLine(2) });
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
+    expect(events("verify.sent_back")).toEqual([expect.objectContaining({ base_merge: "the head already holds origin/main" })]);
+  });
+
+  test("a worktree with uncommitted changes is not moved: today's route, saying why", async () => {
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    const row = delivered();
+    failVerify(row, { [GATE]: behindLine(1) });
+    writeFileSync(join(wt, "b.txt"), "half-done\n");
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
+    expect(events("verify.sent_back")).toEqual([expect.objectContaining({ base_merge: "the worktree has 1 uncommitted change(s)" })]);
+    expect(originHead()).toBe(head);
+  });
+
+  test("a pushed merge the watcher carried first still counts toward the cap, and is carried once", async () => {
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    const row = delivered();
+    failVerify(row, { [GATE]: behindLine(1) });
+    // The watcher sees the pushed head before the auto-merger's transaction: its carry and its hook's supersede land first.
+    const watcherFirst: GitRunner = async (args, cwd) => {
+      const result = await git(args, cwd);
+      if (args[0] === "push" && result.code === 0) {
+        const to = sh(wt, ["rev-parse", "HEAD"]);
+        tx(db, () => {
+          db.query("INSERT INTO artifacts (id, task_id, kind, ref, head_sha, created_at, carried_from) VALUES ('a2', 't1', 'pr', ?1, ?2, ?3, ?4)").run(prUrl, to, now, head);
+          db.query("UPDATE auto_merges SET state = 'superseded', reason = 'redelivered' WHERE id = ?1").run(row.id);
+        });
+      }
+      return result;
+    };
+    await new AutoMerger({ ...services(), netGit: watcherFirst, kickScheduler: () => {} }).pass();
+    const merged = originHead();
+    expect(events(BASE_MERGED_KIND)).toEqual([expect.objectContaining({ to: merged, attempt: 1, carried_by: "watcher" })]);
+    expect(db.query("SELECT COUNT(*) AS n FROM artifacts WHERE task_id = 't1' AND head_sha = ?1").get(merged)).toEqual({ n: 1 });
+    expect(events("run.head_carried")).toEqual([]);
+    expect(events("verify.sent_back")).toEqual([]);
+  });
+
+  test("assumption: the gate's line counts only for the run's own base, every failed step, and a step that ended on its own", () => {
+    const at = (logs: string[], over: Partial<VerifyStep> = {}): Verification => {
+      const vdir = mkdtempSync(join(dir, "behind-"));
+      const steps = logs.map((text, i) => {
+        writeFileSync(join(vdir, `${i}.log`), text);
+        return { name: `s${i}`, state: "failed" as const, exit: 2, ms: 1, log: `${i}.log`, tests: null, detail: null, ...over };
+      });
+      return { state: "failed", steps, dir: vdir } as unknown as Verification;
+    };
+    expect(behindBaseOnly(at([behindLine(3)]), "main")).toBe(true);
+    expect(behindBaseOnly(at(["make x: HEAD lacks 1 commit of main: git merge main\n"]), "main")).toBe(true);
+    expect(behindBaseOnly(at([behindLine(3)]), "release")).toBe(false);
+    expect(behindBaseOnly(at(["make x: HEAD lacks 1 commits of origin/feature: merge it\n"]), "main")).toBe(false);
+    expect(behindBaseOnly(at([behindLine(3), "FAIL a.test.ts\n"]), "main")).toBe(false);
+    expect(behindBaseOnly(at([behindLine(3)], { hangs: 1, attempts: 1 }), "main")).toBe(false);
+    expect(behindBaseOnly(at([""]), "main")).toBe(false);
   });
 });

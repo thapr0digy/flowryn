@@ -301,7 +301,7 @@ describe("a failing review goes back to the worker", () => {
     const v = await verifyWithReview(r, async () => result(claudeReply("VERDICT: FAIL\n- a.ts:1: wrong value")), verifyConfig(cfg, "web")!.review!);
     tx(r.db, () => markStarted(r.db, request, v.id, 4));
     const kicks: number[] = [];
-    const merger = new AutoMerger({ db: r.db, config: () => cfg, delivery: inertDelivery(), now: () => 10_000, log: () => {}, kickScheduler: () => kicks.push(1) });
+    const merger = new AutoMerger({ db: r.db, config: () => cfg, delivery: inertDelivery(), netGit: gitRunner("git"), now: () => 10_000, log: () => {}, kickScheduler: () => kicks.push(1) });
     await merger.pass();
     expect(getAutoMerge(r.db, row.id)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
     // The steer the ship stage starts again with.

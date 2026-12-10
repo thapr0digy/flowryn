@@ -12,6 +12,7 @@ import { appendEvent } from "../../src/db/events.ts";
 import { getRunWithPolicy, type RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { insertApproval } from "../../src/policy/approvals.ts";
 import { recordMergeResult } from "../../src/policy/merge.ts";
+import { gitRunner } from "../../src/policy/git.ts";
 import { inertDelivery } from "../../src/policy/services.ts";
 import {
   AutoMerger,
@@ -125,7 +126,7 @@ function finish(f: Fixture, v: Verification, state: "passed" | "failed" | "error
 function merger(f: Fixture, cfg: FlowrynConfig, now = 10_000): { auto: AutoMerger; kicks: number[]; logs: string[] } {
   const kicks: number[] = [];
   const logs: string[] = [];
-  const auto = new AutoMerger({ db: f.db, config: () => cfg, delivery: inertDelivery(), now: () => now, log: (m) => logs.push(m), kickScheduler: () => kicks.push(1) });
+  const auto = new AutoMerger({ db: f.db, config: () => cfg, delivery: inertDelivery(), netGit: gitRunner("git"), now: () => now, log: (m) => logs.push(m), kickScheduler: () => kicks.push(1) });
   return { auto, kicks, logs };
 }
 
@@ -678,7 +679,7 @@ describe("the controller, without GitHub", () => {
         .query("INSERT OR REPLACE INTO run_evidence (run_id, source, rank, value, observed_at) VALUES ('r1', 'github', 1, ?1, 1)")
         .run(JSON.stringify({ url: PR_URL, number: 7, title: "t", state: "open", draft: false, head: HEAD, head_ref: "flowryn/t1", merge_sha: null, checks: { state: "pending", line: "x", red: [], pending: ["ci/test"], total: 1 }, observed_at: 1 })),
     );
-    const at = (now: number, noCi: boolean) => new AutoMerger({ db: g.db, config: () => cfg, delivery: inertDelivery(), now: () => now, log: () => {}, kickScheduler: () => {}, noCi: async () => noCi });
+    const at = (now: number, noCi: boolean) => new AutoMerger({ db: g.db, config: () => cfg, delivery: inertDelivery(), netGit: gitRunner("git"), now: () => now, log: () => {}, kickScheduler: () => {}, noCi: async () => noCi });
     await at(5_000 + NO_CI_CHECKS_WAIT_MS + 1, false).pass();
     expect(getAutoMerge(g.db, other.id)?.state).toBe("waiting_checks");
     await at(5_000 + NO_CI_CHECKS_WAIT_MS, true).pass();
@@ -815,7 +816,7 @@ describe("shutdown", () => {
         return new Promise((resolve) => (release = resolve));
       }
     }
-    const auto = new Held({ db: f.db, config: () => config(OPTED_IN), delivery: inertDelivery(), now: () => 0, log: () => {}, kickScheduler: () => {} });
+    const auto = new Held({ db: f.db, config: () => config(OPTED_IN), delivery: inertDelivery(), netGit: gitRunner("git"), now: () => 0, log: () => {}, kickScheduler: () => {} });
     auto.kick();
     auto.kick(); // a pass is running: this one would follow it
     let stopped = false;

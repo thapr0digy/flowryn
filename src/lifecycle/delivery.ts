@@ -303,19 +303,29 @@ export function carryDelivery(db: Db, run: RunWithPolicy, delivered: Delivered, 
 }
 
 /**
- * The landing queue merged the run's base into its delivered head itself and
- * pushed it, or, local-only, fast-forwarded the worktree to its merge
- * (src/verify/landing-queue.ts): the delivery moves to the new head as the
- * watcher's carry moves it, for any work, since the daemon made the merge (the
- * queue decides what becomes of a human approval). Standing records are
- * voided; the new head's verify is queued when `carry.verifyPolicy` is set (a
- * local merge's was queued when the queue built it). Call inside a
- * transaction, with a proof of exactly delivered.head to pr.headSha.
+ * The daemon merged the run's base into its delivered head itself and pushed
+ * it: the landing queue at the entry's turn, or, local-only, fast-forwarded
+ * the worktree to its merge (src/verify/landing-queue.ts); or the auto-merge
+ * after a verify found the head behind its base (src/verify/auto-merge.ts,
+ * `via` auto_merge). The delivery moves to the new head as the watcher's carry
+ * moves it, for any work, since the daemon made the merge (the queue decides
+ * what becomes of a human approval). Standing records are voided; the new
+ * head's verify is queued when `carry.verifyPolicy` is set (a local merge's
+ * was queued when the queue built it). Call inside a transaction, with a
+ * proof of exactly delivered.head to pr.headSha.
  */
-export function carryLanding(db: Db, run: RunWithPolicy, delivered: Delivered, pr: Pick<PullRequest, "headSha" | "number" | "headRef">, carry: Carry, now: number): { request: string | null } {
+export function carryLanding(
+  db: Db,
+  run: RunWithPolicy,
+  delivered: Delivered,
+  pr: Pick<PullRequest, "headSha" | "number" | "headRef">,
+  carry: Carry,
+  now: number,
+  via: "landing" | "auto_merge" = "landing",
+): { request: string | null } {
   db.query("INSERT INTO artifacts (id, task_id, kind, ref, head_sha, created_at, carried_from) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)").run(artifactId(now), run.task_id, delivered.kind, delivered.ref, pr.headSha, now, delivered.head);
-  voidApprovals(db, run.task_id, now, `the landing queue merged the base into it at ${pr.headSha.slice(0, 8)}`);
-  const { request, note, seq } = noteCarried(db, run, { ref: delivered.ref, pr, carry, source: "daemon", via: "landing" }, now);
+  voidApprovals(db, run.task_id, now, `the ${via === "landing" ? "landing queue" : "auto-merge"} merged the base into it at ${pr.headSha.slice(0, 8)}`);
+  const { request, note, seq } = noteCarried(db, run, { ref: delivered.ref, pr, carry, source: "daemon", via }, now);
   const title = taskTitle(db, run.task_id);
   const thing = delivered.kind === "pr" ? "PR" : "Branch";
   const what = run.sensitive ? `Sensitive ${delivered.kind === "pr" ? "PR" : "local-only branch"} waits for your approval: ${title} (${run.project_id})` : `${thing} ready: ${title} (${run.project_id})`;

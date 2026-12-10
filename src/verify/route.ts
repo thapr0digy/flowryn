@@ -82,6 +82,32 @@ export function verifyVerdict(v: Verification): VerifyVerdict {
   return { sendBack: step };
 }
 
+/**
+ * The line a project's gate prints when it refuses a head behind its base (appsec-signal's `base-merged`:
+ * "make build-changed: HEAD lacks 3 commits of origin/main: git merge origin/main (never rebase), then rerun").
+ * The contract a gate follows for the auto-merge to merge the base itself (docs/notes/2026-12-10-an-auto-merge-3i.md).
+ */
+export const BEHIND_BASE_LINE = /\bHEAD lacks \d+ commits? of ([^\s:;,]+)/g;
+/** How much of a failed step's log the behind-base test reads: the gate's line is its last. */
+const BEHIND_BASE_TAIL_BYTES = 4 * 1024;
+
+/**
+ * Whether a failed verify failed only because its head is behind `base`: every failed step exited non-zero on its
+ * own (not cut off at a deadline) and printed BEHIND_BASE_LINE naming `base` or `origin/<base>`. A step that failed
+ * for anything else (no such line) means real work for the worker. Reads the steps' logs only.
+ */
+export function behindBaseOnly(v: Verification, base: string): boolean {
+  if (v.state !== "failed") return false;
+  const failed = v.steps.filter((s) => s.state === "failed");
+  if (failed.length === 0) return false;
+  const refs = new Set([base, `origin/${base}`]);
+  return failed.every((s) => s.exit !== null && s.exit !== 0 && !endedAtDeadline(s) && namesBehind(readTail(join(v.dir, s.log), BEHIND_BASE_TAIL_BYTES), refs));
+}
+
+function namesBehind(log: string, refs: ReadonlySet<string>): boolean {
+  return [...log.matchAll(BEHIND_BASE_LINE)].some((m) => refs.has(m[1]!));
+}
+
 /** Whether a verify of this ref and head was already run again automatically. */
 export function autoRerunAt(db: Db, ref: string, head: string): boolean {
   return !!db
