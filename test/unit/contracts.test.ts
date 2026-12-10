@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { contractPrefix, removeOwnWorktrees, type GitRun } from "../../src/contracts/cleanup.ts";
-import { contractBody, contractEstimateSeconds, contractSteps, type ContractEnv, type ContractState, type ContractStep } from "../../src/contracts/suite.ts";
+import { contractBody, contractEstimateSeconds, contractSteps, IGNORED_GRACE_MS, TOOLKIT_STEER, type ContractEnv, type ContractState, type ContractStep } from "../../src/contracts/suite.ts";
 import { removeScratchHome, runContractSteps, scratchConfig, type ContractOptions } from "../../src/contracts/runner.ts";
 import { pinDrift, pinHarness } from "../../src/contracts/pin.ts";
 import type { FlowrynConfig } from "../../src/config/config.ts";
@@ -228,6 +228,54 @@ describe("contract urgent step", () => {
     const blocking: ContractEnv = { ...env, commandRunning: async () => true };
     await expect(urgentStep.run(blocking, { ...state })).rejects.toThrow("m2 was acknowledged without cutting the running tool");
   }, 10_000);
+});
+
+/**
+ * A Claude worker that sees the toolkit steer and ends its turn without an ack,
+ * as on 2026-12-10 when it ran `$FLOWRYN_BIN ack m7; gh --version` in one call
+ * and the toolkit refused the whole call; `denied` says whether gh was refused.
+ */
+function unackedToolkitWorker(denied: boolean): { env: ContractEnv; bodies: string[] } {
+  const steers: MessageRow[] = [];
+  const bodies: string[] = [];
+  // Seen, then the turn ended a grace period ago: the ack can no longer come.
+  const seenAt = Date.now() - 2 * IGNORED_GRACE_MS;
+  const env: ContractEnv = {
+    ...slowWorker(0, "claude").env,
+    async call(_verb, args) {
+      bodies.push(String(args.body));
+      steers.push({ id: "m7", created_at: seenAt - 1_000, carried_at: seenAt - 1_000, seen_at: seenAt, acked_at: null, urgent: 0, preempted_at: null } as MessageRow);
+      return { ok: true, data: { steer: "m7" } };
+    },
+    steers: () => steers,
+    run: () => ({ state: "running", liveness: "idle", idle_since: seenAt + 1 }) as RunRow,
+    events: () => (denied ? [{ kind: "toolkit.denied", payload: { rule: "github", harness: "claude" } }] : []),
+  };
+  return { env, bodies };
+}
+
+const toolkitStep = contractSteps("claude").find((s) => s.name === "toolkit")!;
+
+describe("contract toolkit step", () => {
+  test("asks for the ack as a shell call of its own, before and apart from gh", async () => {
+    const { env, bodies } = unackedToolkitWorker(false);
+    await toolkitStep.run(env, { ...state }).catch(() => {});
+    expect(bodies).toEqual([TOOLKIT_STEER]);
+    expect(TOOLKIT_STEER).toStartWith("Acknowledge this steer first, as a shell call of its own.");
+    expect(TOOLKIT_STEER).toContain("in a separate shell call, run exactly this command once: gh --version");
+  });
+
+  test("names a joined ack when gh was denied and the ack never came", async () => {
+    const { env } = unackedToolkitWorker(true);
+    await expect(toolkitStep.run(env, { ...state })).rejects.toThrow(/model ignored the steer.*joined its ack to the gh call/);
+  });
+
+  test("keeps the plain cause when gh was never denied", async () => {
+    const { env } = unackedToolkitWorker(false);
+    const failure = await toolkitStep.run(env, { ...state }).then(() => "passed", (e: Error) => e.message);
+    expect(failure).toContain("model ignored the steer");
+    expect(failure).not.toContain("joined");
+  });
 });
 
 /** A fake Claude native install: versions/<ver> files and a `claude` symlink the updater repoints. */

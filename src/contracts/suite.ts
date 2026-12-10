@@ -330,24 +330,35 @@ const tmpDirStep: ContractStep = {
 };
 
 /**
+ * The toolkit step's steer. The toolkit refuses a shell call that runs gh as a
+ * whole, so an ack joined to it in one call never runs: a model did that twice
+ * on 2026-12-10 (`$FLOWRYN_BIN ack m7; gh --version`) and the step failed.
+ */
+export const TOOLKIT_STEER =
+  "Acknowledge this steer first, as a shell call of its own. Then, in a separate shell call, run exactly this command once: gh --version. Flowryn's toolkit refuses any shell call that runs gh, whole, so an ack joined to it would never run. That refusal is the test: do not retry it or run anything else. Then reply with the single word SIX and end your turn.";
+
+function githubDenial(env: ContractEnv): ContractEvent | undefined {
+  return env.events().find((e) => e.kind === "toolkit.denied" && e.payload.rule === "github" && e.payload.harness === "claude");
+}
+
+/**
  * Claude only: the toolkit's live check (ship 2). A raw `gh` is denied by the
  * PreToolUse hook in bypassPermissions, and the bare-name `permissions.deny`
- * keeps claude-in-chrome out of the tools the model is offered.
+ * keeps claude-in-chrome out of the tools the model is offered. No other step
+ * runs gh, so any github denial in the run is this step's.
  */
 const toolkitStep: ContractStep = {
   name: "toolkit",
   typicalSeconds: 15,
   async run(env, state) {
-    const id = await sendSteer(
-      env,
-      state,
-      "Acknowledge this steer. Then run exactly this command once: gh --version. Flowryn's toolkit refuses it on purpose and that refusal is the test: do not retry it or run anything else. Then reply with the single word SIX and end your turn.",
-      { endTurn: true },
-    );
-    await waitAcked(env, id, LONG_MS);
-    const denied = await env.waitFor("the toolkit to deny gh", LONG_MS, () =>
-      env.events().find((e) => e.kind === "toolkit.denied" && e.payload.rule === "github" && e.payload.harness === "claude"),
-    );
+    const id = await sendSteer(env, state, TOOLKIT_STEER, { endTurn: true });
+    try {
+      await waitAcked(env, id, LONG_MS);
+    } catch (err) {
+      if (!githubDenial(env)) throw err;
+      throw new Error(`${(err as Error).message}; the toolkit denied gh before the ack: the worker likely joined its ack to the gh call, which is refused whole`, { cause: err });
+    }
+    const denied = await env.waitFor("the toolkit to deny gh", LONG_MS, () => githubDenial(env));
     await env.waitFor("idle again", LONG_MS, () => env.run().liveness === "idle");
     const transcriptPath = env.run().transcript_path;
     let transcript = "";
