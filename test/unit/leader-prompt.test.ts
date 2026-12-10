@@ -128,6 +128,10 @@ describe("leader-prompt: allowed shapes", () => {
     ["a valued flag with its value attached", `head -n5 ${SIGNAL}/README.md`],
     ["a pattern flag ending a cluster", `rg -ie foo ${SIGNAL}/src`],
     ["jq --slurp, which jq matches exactly", `jq --slurp . ${SIGNAL}/README.md`],
+    ["a quoted heredoc keeps its body literal", "cat <<'EOF'\n$(x)\nEOF"],
+    ["a double-quoted heredoc delimiter", 'cat <<"EOF"\n`x` $Y\nEOF'],
+    ["an escaped heredoc delimiter", "cat <<\\EOF\n$(x)\nEOF"],
+    ["an unquoted heredoc with no expansion", "cat <<EOF\nplain text\nEOF"],
   ])("%s", (_name, command) => {
     expect(allows(command)).toBe(true);
   });
@@ -181,6 +185,10 @@ describe("leader-prompt: never allowed", () => {
     ["a pipe into a shell", "echo ls | bash"],
     ["xargs", "ls | xargs rm"],
     ["command substitution", "echo $(git log -1)"],
+    ["a command substitution in a heredoc body", "cat <<EOF\n$(touch x)\nEOF"],
+    ["backticks in a heredoc body", "jq . <<EOF\n`touch x`\nEOF"],
+    ["arithmetic in a heredoc body", "cat <<EOF\n$((1+1))\nEOF"],
+    ["a variable in a heredoc body", "cat <<-EOF\n\t$X\n\tEOF"],
     ["backticks", "echo `git log -1`"],
     ["a variable word", "cat $FILE"],
     ["a double-quoted variable", 'git log "$REF"'],
@@ -323,5 +331,11 @@ describe("shell reader: what leader-prompt needs", () => {
     expect(cmd!.expanding).toEqual(["$X", "$Y", "${Z}"]);
     expect(rawCommands("cat > $OUT").raw[0]!.expanding).toEqual(["$OUT"]);
     expect(rawCommands('cat <<< "$X"').raw[0]!.expanding).toEqual([]);
+  });
+
+  test("an unquoted heredoc's substitutions are read as commands; a quoted one's are not", () => {
+    expect(rawCommands("cat <<EOF\na $(touch x) `rm y`\nEOF").nested).toEqual(["touch x", "rm y"]);
+    expect(rawCommands("cat <<'EOF'\na $(touch x)\nEOF").nested).toEqual([]);
+    expect(rawCommands("cat <<EOF\na \\$(touch x)\nEOF").nested).toEqual([]);
   });
 });

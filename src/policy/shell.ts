@@ -51,7 +51,7 @@ const MAX_DEPTH = 4;
 const LITERAL_SOURCES = new Set(["echo", "printf"]);
 const KEYWORDS = new Set(["{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "case", "esac", "in", "for", "select", "function"]);
 
-type Token = { kind: "word"; text: string; glob: boolean; expand: boolean } | { kind: "op"; text: string } | { kind: "redir"; text: string } | { kind: "heredoc"; text: string };
+type Token = { kind: "word"; text: string; glob: boolean; expand: boolean } | { kind: "op"; text: string } | { kind: "redir"; text: string } | { kind: "heredoc"; text: string; expand: boolean };
 
 interface Scan {
   tokens: Token[];
@@ -107,6 +107,7 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
     }
     if (token.kind === "heredoc") {
       current.stdin += (current.stdin ? "\n" : "") + token.text;
+      if (token.expand) current.expanding.push(token.text);
       continue;
     }
     if (token.kind === "redir") {
@@ -136,7 +137,7 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
 function scan(src: string): Scan {
   const tokens: Token[] = [];
   const nested: string[] = [];
-  const pendingHeredocs: { delimiter: string; strip: boolean }[] = [];
+  const pendingHeredocs: Heredoc[] = [];
   let i = 0;
   let word: string | null = null;
   let glob = false;
@@ -159,7 +160,7 @@ function scan(src: string): Scan {
       pushWord();
       i++;
       // Heredoc bodies belong to the command before the newline.
-      if (pendingHeredocs.length > 0) i = readHeredocs(src, i, pendingHeredocs.splice(0), tokens);
+      if (pendingHeredocs.length > 0) i = readHeredocs(src, i, pendingHeredocs.splice(0), tokens, nested);
       tokens.push({ kind: "op", text: "\n" });
       continue;
     }
@@ -229,8 +230,8 @@ function scan(src: string): Scan {
       i = redirect.end;
       if (redirect.op === "<<" || redirect.op === "<<-") {
         while (src[i] === " " || src[i] === "\t") i++;
-        const { text, end } = readDelimiter(src, i);
-        pendingHeredocs.push({ delimiter: text, strip: redirect.op === "<<-" });
+        const { text, quoted, end } = readDelimiter(src, i);
+        pendingHeredocs.push({ delimiter: text, strip: redirect.op === "<<-", literal: quoted });
         i = end;
       }
       continue;
@@ -298,17 +299,27 @@ function readRedirect(src: string, i: number, word: string | null): { op: string
   return null;
 }
 
-function readDelimiter(src: string, i: number): { text: string; end: number } {
-  let text = "";
-  while (i < src.length && !/[\s;&|<>()]/.test(src[i]!)) {
-    const c = src[i]!;
-    if (c !== "'" && c !== '"' && c !== "\\") text += c;
-    i++;
-  }
-  return { text, end: i };
+/** A heredoc's delimiter; `literal` when any of it is quoted, so the body is not expanded. */
+interface Heredoc {
+  delimiter: string;
+  strip: boolean;
+  literal: boolean;
 }
 
-function readHeredocs(src: string, i: number, docs: { delimiter: string; strip: boolean }[], tokens: Token[]): number {
+function readDelimiter(src: string, i: number): { text: string; quoted: boolean; end: number } {
+  let text = "";
+  let quoted = false;
+  while (i < src.length && !/[\s;&|<>()]/.test(src[i]!)) {
+    const c = src[i]!;
+    if (c === "'" || c === '"' || c === "\\") quoted = true;
+    else text += c;
+    i++;
+  }
+  return { text, quoted, end: i };
+}
+
+/** Heredoc bodies; an unexpanded-delimiter body's substitutions go to `nested`, as bash runs them. */
+function readHeredocs(src: string, i: number, docs: Heredoc[], tokens: Token[], nested: string[]): number {
   for (const doc of docs) {
     const lines: string[] = [];
     while (i < src.length) {
@@ -319,9 +330,34 @@ function readHeredocs(src: string, i: number, docs: { delimiter: string; strip: 
       if ((doc.strip ? line.replace(/^\t+/, "") : line) === doc.delimiter) break;
       lines.push(line);
     }
-    tokens.push({ kind: "heredoc", text: lines.join("\n") });
+    const text = lines.join("\n");
+    const expand = !doc.literal && /[$`]/.test(text);
+    if (expand) nested.push(...bodySubstitutions(text));
+    tokens.push({ kind: "heredoc", text, expand });
   }
   return i;
+}
+
+/** The commands inside `$(…)` and backticks in an expanded heredoc body. */
+function bodySubstitutions(body: string): string[] {
+  const found: string[] = [];
+  let i = 0;
+  while (i < body.length) {
+    if (body[i] === "\\") {
+      i += 2;
+    } else if (body[i] === "`") {
+      const end = closingBacktick(body, i + 1);
+      found.push(body.slice(i + 1, end));
+      i = end + 1;
+    } else if (body.startsWith("$(", i) && body[i + 2] !== "(") {
+      const end = closingParen(body, i + 2);
+      found.push(body.slice(i + 2, end));
+      i = end + 1;
+    } else {
+      i++;
+    }
+  }
+  return found;
 }
 
 function readAnsiC(src: string, i: number): { text: string; end: number } {

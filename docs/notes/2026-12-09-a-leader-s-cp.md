@@ -19,7 +19,7 @@ The real paths of every registered project's checkout (`listProjects`, flowryn.d
 
 ### The line
 
-- No command or process substitution, no backtick; operators only `&&`, `||`, `;`, `|`, newline (no `&`, no subshell).
+- No command or process substitution, no backtick, and no `$` or backtick in a heredoc body unless its delimiter is quoted (`<<'EOF'`); operators only `&&`, `||`, `;`, `|`, newline (no `&`, no subshell).
 - No assignment, no path-named binary (`./dist/flowryn`), no glob, no expansion but a leading `$HOME/` (a `$` in single quotes, a regex anchor, is fine).
 - Redirects only fd duplication (`2>&1`, `>&-`), `<` from a file in a known folder, and output to `/dev/null`. `>&word` with a word that is not an fd writes that file, as `&>` does.
 - Only the first command may be `cd <dir>`, into a known folder.
