@@ -6,7 +6,8 @@
  * records toolkit.denied, and with the daemon unreachable the denial holds.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { globalLawsPath } from "../../src/config/paths.ts";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
@@ -247,6 +248,44 @@ describe("global laws (src/policy/global-laws.ts): one deny each through a Claud
     expect(await preTool(env, token, "Bash", { command: `cd ${notes} && git push origin HEAD` })).toBeNull();
     for (const command of ["git merge origin/main", "git rebase --abort", "git tag v1.2.0", "PORT=8082 make dev", "curl -s http://127.0.0.1:8081/health"]) expect(await preTool(env, token, "Bash", { command }), command).toBeNull();
   }, 60_000);
+});
+
+describe("leader-prompt (docs/notes/2026-12-09-a-leader-s-cp.md)", () => {
+  test("Claude: a known-safe read in a registered checkout runs without a prompt; one outside the known folders still asks", async () => {
+    ship = await makeShipEnv({ mode: "local-only" });
+    const leader = await ship.claude();
+    await leader.start();
+    const allowed = await leader.runBash(`cd ${ship.fleet.repo} && git log -1 --format=%s`, { approve: false });
+    expect(allowed).toMatchObject({ denied: false, prompted: false, ran: true, code: 0 });
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "fl-outside-")));
+    try {
+      expect(await leader.runBash(`make -C ${outside}`, { approve: false })).toMatchObject({ prompted: true, ran: false });
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("the leader hook denies a read-only cd outside the known folders with its fix; a worker gets no allow", async () => {
+    const env = await fleet();
+    // The user's Claude settings: an empty folder, so the test never reads this machine's.
+    const claudeDir = mkdtempSync(join(tmpdir(), "fl-claude-"));
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "fl-outside-")));
+    try {
+      const extra = { CLAUDE_CONFIG_DIR: claudeDir };
+      const allowed = await preTool(env, env.leader, "Bash", { command: `cd ${env.repo} && git status --short` }, extra);
+      expect(allowed).toMatchObject({ permissionDecision: "allow" });
+      expect(allowed!.permissionDecisionReason).toContain("leader-prompt");
+      const denied = await preTool(env, env.leader, "Bash", { command: `cd ${outside} && git log -1` }, extra);
+      expect(denied?.permissionDecision).toBe("deny");
+      expect(denied!.permissionDecisionReason).toContain("(leader-prompt)");
+      expect(denied!.permissionDecisionReason).toContain("git -C");
+      const { token } = await worker(env);
+      expect(await preTool(env, token, "Bash", { command: `cd ${env.repo} && git status --short` }, extra)).toBeNull();
+    } finally {
+      rmSync(claudeDir, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("leaders", () => {
