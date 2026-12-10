@@ -27,7 +27,7 @@ import { MAX_BACKLOG_BODY, mintTaskId } from "./ids.ts";
 import { autoChecksOn, autoWaitLine, gateHarness, harnessRefusal, unverifiedVersion, waitsOnAutoCheck } from "./harness-gate.ts";
 import { checkPhaseAccounts, getPlan, hasLanded, parsePlan, phaseOfTask, phasesOf, planNodes, planWaves, recordPlan, takenIds, unguardedHint, waitingOn, type PhaseRow, type PlanNode, type PlanRow } from "./plans.ts";
 import { inStackedPlan, phaseReadiness, type StackBase } from "./stacks.ts";
-import { DELIVERY_MODES, requireActiveProject, type ProjectRow } from "./projects.ts";
+import { DELIVERY_MODES, followProjectMode, requireActiveProject, type ProjectRow } from "./projects.ts";
 import { queuedTaskOf } from "./queued.ts";
 import { modelView, openRunForTask, taskTitle } from "./runs.ts";
 import { dropRecord, isDropped } from "./drop.ts";
@@ -270,6 +270,9 @@ export function createRun(db: Db, config: FlowrynConfig, r: NewRun): string {
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9)
      ON CONFLICT(task_id) DO UPDATE SET workflow = excluded.workflow, sensitive = MAX(sensitive, excluded.sensitive)`,
   ).run(r.taskId, r.project.id, r.kind, r.project.delivery_mode, r.project.yolo, r.sensitive ? 1 : 0, r.workflow.id, r.now, r.baseBranch ?? null);
+  const source: EventSource = r.by === "scheduler" ? "daemon" : "cli";
+  // A task filed under an earlier project mode (a plan phase, a queued task) starts under the mode as it is now.
+  followProjectMode(db, { taskId: r.taskId }, "start", r.now, source);
   // The run token is minted at launch and kept in the run's private directory; this hash is a placeholder no token matches.
   db.query(
     `INSERT INTO runs (id, task_id, harness, harness_version, model, effort, state, liveness, workflow, stage,
@@ -277,7 +280,6 @@ export function createRun(db: Db, config: FlowrynConfig, r: NewRun): string {
        stage_state, waiting_since, pending_launch, account, model_pin, effort_pin, base_branch, stacked_on)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'launching', 'starting', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 'waiting', ?14, 'fresh', ?15, ?16, ?17, ?18, ?19)`,
   ).run(runId, r.taskId, harness, r.version, choice.model, choice.effort, r.workflow.id, first.id, randomUUID(), worktree, `${workers.branch_prefix}${r.taskId}`, r.base, hashToken(mintToken("run")), r.now, r.account.id, pins.model, pins.effort, r.baseBranch ?? null, r.stackedOn ?? null);
-  const source: EventSource = r.by === "scheduler" ? "daemon" : "cli";
   dismissEarlierRunsQuestions(db, r.taskId, runId, r.now, source);
   const intent = r.existing
     ? recordIntent(db, { file: "backlog", verb: "start", taskId: r.taskId, positional: [r.taskId], now: r.now })

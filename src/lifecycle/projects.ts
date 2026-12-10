@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import { FlowrynError } from "../api/errors.ts";
-import { appendEvent } from "../db/events.ts";
+import { appendEvent, type EventSource } from "../db/events.ts";
 import type { Db } from "../db/db.ts";
 import { boolArg, intArg, stringArg, type Args, type HandlerCtx, type VerbSpec } from "../api/verbs.ts";
 import { slugify } from "./ids.ts";
@@ -119,6 +119,55 @@ export function insertProject(db: Db, row: ProjectRow): void {
 export function deliveryModes(db: Db): Record<string, string> {
   const rows = db.query("SELECT id, delivery_mode FROM projects WHERE removed_at IS NULL").all() as { id: string; delivery_mode: string }[];
   return Object.fromEntries(rows.map((r) => [r.id, r.delivery_mode]));
+}
+
+/** Which tasks a mode follow looks at: one project's, or one task. */
+export type ModeScope = { projectId: string } | { taskId: string };
+
+export interface StaleTaskMode {
+  task_id: string;
+  project_id: string;
+  stored: string;
+  mode: ProjectRow["delivery_mode"];
+}
+
+/**
+ * Ship tasks whose stored delivery mode is not their project's, with no
+ * override (`dispatch --mode` keeps its reason in `mode_reason`) and no run
+ * that has delivered: a delivered run keeps the mode it delivered under, so a
+ * landing in flight is never reshaped (docs/notes/2026-12-09-a-task-s-55.md).
+ */
+export function staleTaskModes(db: Db, scope: ModeScope): StaleTaskMode[] {
+  const [column, value] = "taskId" in scope ? ["tp.task_id", scope.taskId] : ["tp.project_id", scope.projectId];
+  return db
+    .query(
+      `SELECT tp.task_id, tp.project_id, tp.delivery_mode AS stored, p.delivery_mode AS mode
+         FROM task_policy tp JOIN projects p ON p.id = tp.project_id
+        WHERE ${column} = ?1 AND tp.kind = 'ship' AND tp.mode_reason IS NULL AND tp.delivery_mode != p.delivery_mode
+          AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.task_id = tp.task_id AND r.state IN ('ready', 'merging', 'landed', 'cleaned'))
+        ORDER BY tp.task_id`,
+    )
+    .all(value) as StaleTaskMode[];
+}
+
+/**
+ * A task with no override delivers by its project's mode as it is now, not as
+ * it was when the task was filed. Brings each stale task in `scope` up to its
+ * project's mode, one `task.mode_followed` event each (call inside a
+ * transaction). Returns the task ids it changed.
+ */
+export function followProjectMode(db: Db, scope: ModeScope, by: "deliver" | "start" | "project set", now: number, source: EventSource): string[] {
+  const stale = staleTaskModes(db, scope);
+  for (const task of stale) {
+    db.query("UPDATE task_policy SET delivery_mode = ?2 WHERE task_id = ?1").run(task.task_id, task.mode);
+    appendEvent(db, { source, kind: "task.mode_followed", taskId: task.task_id, payload: { project: task.project_id, from: task.stored, to: task.mode, by }, ts: now });
+  }
+  return stale.map((task) => task.task_id);
+}
+
+/** The mode a run delivers by now: its project's when its task follows it, else the task's own. Reads only. */
+export function deliveryModeNow(db: Db, run: { task_id: string; delivery_mode: string }): string {
+  return staleTaskModes(db, { taskId: run.task_id })[0]?.mode ?? run.delivery_mode;
 }
 
 /** The projects live work runs on; `removed: true` adds the ones `project rm` removed. */
@@ -326,6 +375,8 @@ const projectSet: VerbSpec = {
       payload: { id, changes: Object.fromEntries(changed.map(([key, value]) => [key, { from: current[key as keyof ProjectRow], to: value }])) },
     });
     const data: Record<string, unknown> = { project: projectView(next), changed: changed.map(([key]) => key) };
+    // --mode, changed or restated, brings the project's undelivered tasks without an override up to it.
+    if (mode) data.followed = followProjectMode(ctx.db, { projectId: id }, "project set", ctx.now(), "cli");
     if (moved) data.relink = { from: current.path, to: moved.path };
     return { data, hints: ["flowryn project list"] };
   },
