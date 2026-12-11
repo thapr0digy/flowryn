@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import type { Args, HandlerCtx } from "../../src/api/verbs.ts";
 import { ESCALATED_AWAY_WHY, ESCALATED_WHY, USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY, autonomyPass } from "../../src/attention/autonomy-pass.ts";
-import { endAway, startAway } from "../../src/attention/away.ts";
+import { endAway, SCHEDULE_AWAY_BY, startAway } from "../../src/attention/away.ts";
 import { inertAttention } from "../../src/attention/services.ts";
 import { ATTENTION_VERBS } from "../../src/attention/verbs.ts";
 import { openSession } from "../../src/lease/lease.ts";
@@ -246,13 +246,16 @@ describe("the daemon's passes leave a user-kept design review open", () => {
 
 describe("while the user is away, a user-kept design review is the leader's to decide (docs/notes/2026-11-23-phase-gates-pass-8f.md)", () => {
   const verb = GATE_VERBS.find((v) => v.name === "gate pass")!;
-  /** A live grant on web (the run started after the autonomy migration), and, unless `away` is false, an away the user started. `verify`: the gate is a verifier's escalation, not a design review. */
-  function covered(opts: { away?: boolean; awayBy?: string; expiresIn?: number; verify?: boolean } = {}): void {
+  /**
+   * A live grant on web (the run started after the autonomy migration), and, unless `away` is false, an away the user started.
+   * `verify`: the gate is a verifier's escalation, not a design review. `consent`: the grant is the one the standing consent started.
+   */
+  function covered(opts: { away?: boolean; awayBy?: string; expiresIn?: number; verify?: boolean; consent?: boolean } = {}): void {
     if (opts.verify) setupVerify();
     else setup(USERS);
     tx(db, () => {
       db.query("UPDATE schema_migrations SET applied_at = 0 WHERE name = 'autonomy'").run();
-      db.query("INSERT INTO autonomy_grants (id, channel, actor, projects, terms_hash, started_at, expires_at) VALUES ('u1', 'cli-tty', 'you', '[\"web\"]', 'h', 0, ?1)").run(Date.now() + (opts.expiresIn ?? 8 * HOUR));
+      db.query("INSERT INTO autonomy_grants (id, channel, actor, projects, terms_hash, started_at, expires_at, from_consent) VALUES ('u1', 'cli-tty', 'you', '[\"web\"]', 'h', 0, ?1, ?2)").run(Date.now() + (opts.expiresIn ?? 8 * HOUR), opts.consent ? 1 : 0);
       if (opts.away !== false) startAway(db, { until: Date.now() + 8 * HOUR, words: null, by: opts.awayBy ?? "human", now: Date.now() - HOUR });
     });
   }
@@ -389,7 +392,19 @@ describe("while the user is away, a user-kept design review is the leader's to d
     expect(preToolUse(ctxAs({ role: "leader", session }), { ...input, tool_use_id: "t2" }).data).toMatchObject({ permission: "ask" });
   });
 
-  test("refused, with nothing recorded, without the away, under the leader's own or an automatic away, past the grant's end, after back, or for a worker or reader", () => {
+  test("a work-hours away beside the grant the standing consent started is the user's word too: parked for the leader, not prompted, passed on autonomous as the leader's", async () => {
+    covered({ awayBy: SCHEDULE_AWAY_BY, consent: true });
+    await daemonPass();
+    expect(findOpenRunItem(db, "autonomy_parked", runId)!.line).toContain(`flowryn gate pass ${taskId} --gate-id g1`);
+    const session = leader();
+    const input = { tool_name: "Bash", tool_use_id: "t1", tool_input: { command: `flowryn gate pass ${taskId} --gate-id g1` } };
+    expect(preToolUse(ctxAs({ role: "leader", session }), input).data).not.toHaveProperty("permission");
+    expect(passAs({ role: "leader", session }).data).toMatchObject({ gate: "g1", channel: "autonomous" });
+    expect((db.query("SELECT actor FROM approvals").get() as { actor: string }).actor).toContain(`judged by leader ${session}`);
+    expect(db.query("SELECT COUNT(*) AS n FROM decisions WHERE answered_by = 'captain'").get()).toEqual({ n: 0 });
+  });
+
+  test("refused, with nothing recorded, without the away, under the leader's own or an automatic away (consent or not), a work-hours away without the consent's grant, past the grant's end, after back, or for a worker or reader", () => {
     const refusedFor = (caller: () => Record<string, unknown>) => {
       expect(thrown(() => passAs(caller())).code).toBe("approval_required");
       expect(approvals()).toBe(0);
@@ -411,6 +426,17 @@ describe("while the user is away, a user-kept design review is the leader's to d
     covered();
     refusedFor(() => ({ role: "worker", runId, taskId }));
     covered();
+    refusedFor(() => ({ role: "reader", session: leader() }));
+    // The standing consent widens only the work-hours away: not one without its grant, the leader's own, or inactivity's.
+    covered({ awayBy: SCHEDULE_AWAY_BY });
+    refusedFor(() => ({ role: "leader", session: leader() }));
+    covered({ awayBy: "leader", consent: true });
+    refusedFor(() => ({ role: "leader", session: leader() }));
+    covered({ awayBy: "auto", consent: true });
+    refusedFor(() => ({ role: "leader", session: leader() }));
+    covered({ awayBy: SCHEDULE_AWAY_BY, consent: true });
+    refusedFor(() => ({ role: "worker", runId, taskId }));
+    covered({ awayBy: SCHEDULE_AWAY_BY, consent: true });
     refusedFor(() => ({ role: "reader", session: leader() }));
   });
 

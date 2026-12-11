@@ -27,7 +27,7 @@ import { isVerifier } from "../config/workflows.ts";
 import { DESIGN_GATE_REVIEW, DESIGN_GATE_USER, designGateSetting } from "../verify/config.ts";
 import { consumeApproval, findAttempt, HUMAN_CHANNELS, insertApproval, matchAttempt, type Channel, type HumanChannel } from "./approvals.ts";
 import { grantActor, prepareCaptainGrant, takeGrant, voidItemGrants } from "./grants.ts";
-import { userStartedAway } from "../attention/away.ts";
+import { getAway, SCHEDULE_AWAY_BY, userStarted } from "../attention/away.ts";
 import { AUTONOMOUS_CHANNEL, autonomyActor, autonomyForRun, type AutonomyRow } from "./autonomy.ts";
 import { runAndProject } from "./verbs.ts";
 
@@ -122,13 +122,17 @@ export function verifierEscalated(db: Db, run: Pick<RunWithPolicy, "id" | "workf
 /**
  * While the user is away with unattended mode on, a design review they keep, or a verifier's escalated gate, is the
  * leader's to judge (docs/notes/2026-11-23-phase-gates-pass-8f.md, "While the user is away"): the grant in force
- * covering the run, while an away the user started is on, for a gate designGateIsUsers or verifierEscalated. Null
- * otherwise. The gate pass verb, the Claude leader's ask hook and the parked item all read this one rule.
+ * covering the run, for a gate designGateIsUsers or verifierEscalated, while the away carries the user's word: one
+ * they started (their terminal or chat answer), or the work-hours schedule's beside the grant their standing consent
+ * started. Never the leader's own `away` or inactivity. Null otherwise. The gate pass verb, the Claude leader's ask
+ * hook and the parked item all read this one rule.
  */
 export function leaderAwayGrant(db: Db, config: FlowrynConfig, run: DesignGateRun & Pick<RunWithPolicy, "started_at">, gate: Pick<GateRow, "kind" | "stage">, now: number): AutonomyRow | null {
-  // Only an away the user started (their terminal or chat answer): never the leader's own `away` or inactivity.
-  if (!userStartedAway(db, now) || !(designGateIsUsers(db, config, run, gate) || verifierEscalated(db, run, gate))) return null;
-  return autonomyForRun(db, run, now);
+  const away = getAway(db, now);
+  if (!away || !(designGateIsUsers(db, config, run, gate) || verifierEscalated(db, run, gate))) return null;
+  const grant = autonomyForRun(db, run, now);
+  if (!grant) return null;
+  return userStarted(away) || (away.by === SCHEDULE_AWAY_BY && grant.from_consent === 1) ? grant : null;
 }
 
 /** A design review the user keeps passes only on their word, or the leader's while they are away; any pass the leader judged needs its grant still in force (leaderAwayGrant). */
