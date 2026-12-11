@@ -1,8 +1,7 @@
 # Corrections become laws without a reminder; laws are re-proved weekly
 
 - Status: done
-- Open: the setup's live run (appsec-signal's `make test-changed` bringing up its test Postgres) is proven only by the fixture test; the next weekly re-prove is its first live run
-- Open: a proof can count for the wrong reason. A Go package's `*_test.go` from HEAD laid over an old commit can fail to compile, and a helper defined in a test file is HEAD's. Follow-up: record per law the test its proof commit must fail on, and report a failure that is only a compile error as "proven for another reason". Not built: it needs a Proven on syntax change and per-runner output parsing
+- Open: the setup's live run (appsec-signal's `make test-changed` bringing up its test Postgres) is proven only by the fixture test; the next weekly re-prove is its first live run. And a proof can count for the wrong reason. A Go package's `*_test.go` from HEAD laid over an old commit can fail to compile, and a helper defined in a test file is HEAD's. Follow-up: record per law the test its proof commit must fail on, and report a failure that is only a compile error as "proven for another reason". Not built: it needs a Proven on syntax change and per-runner output parsing
 
 Phase 3 of plan p152. Phase 1 (docs/notes/2026-11-27-phase-the-laws-ib.md) made each project's AGENTS.md `## Rules and their checks` table its laws. Phase 2 (docs/notes/2026-11-27-phase-global-laws-iq.md) added the global laws. This phase does three things. A mistake corrected twice gets a law filed without the leader remembering to. Every project's old lessons are sorted once into law, fact or stale. And every law is re-proved each week. It extends the corrections pass (docs/notes/2026-11-22-phase-corrections-become-7t.md) and adds no new registry.
 
