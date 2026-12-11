@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { openItem, resolveItem } from "../attention/items.ts";
 import { tx, type Db } from "../db/db.ts";
@@ -93,11 +93,33 @@ export function setupSteps(verify: Pick<VerifyConfig, "steps" | "when_changed"> 
     .map((s) => s.name);
 }
 
-/** Make the checkout exactly `ref`, keeping ignored files (the setup's products); why not, or null. */
-async function reset(deps: ReproveDeps, checkout: string, ref: string): Promise<string | null> {
+/** One path `git ls-files` listed as a gitignore line that matches only that path: anchored, its wildcards and trailing spaces escaped. */
+export function ignorePattern(path: string): string {
+  const escaped = path.replace(/[\\*?[]/g, "\\$&").replace(/ +$/, (spaces) => "\\ ".repeat(spaces.length));
+  return `/${escaped}`;
+}
+
+/**
+ * Write to `keep` what the setup left that HEAD ignores (a wholly ignored directory is one entry), so a
+ * checkout of an old commit, whose .gitignore may lack them, never cleans them away; why not, or null.
+ */
+async function keepIgnored(deps: ReproveDeps, checkout: string, keep: string): Promise<string | null> {
+  const listed = await deps.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], checkout);
+  if (listed.code !== 0) return `the setup's ignored files cannot be listed: ${(listed.stderr || listed.stdout).trim().split("\n")[0]}`;
+  const paths = listed.stdout.split("\0").filter((p) => p !== "");
+  try {
+    writeFileSync(keep, paths.map((p) => `${ignorePattern(p)}\n`).join(""));
+  } catch (error) {
+    return `the setup's ignored files cannot be recorded: ${(error as Error).message}`;
+  }
+  return null;
+}
+
+/** Make the checkout exactly `ref`, keeping ignored files and those `keep` lists (the setup's products); why not, or null. */
+async function reset(deps: ReproveDeps, checkout: string, ref: string, keep: string | null): Promise<string | null> {
   const out = await deps.git(["checkout", "--quiet", "--force", "--detach", ref], checkout);
   if (out.code !== 0) return `${ref.slice(0, 12)} cannot be checked out: ${(out.stderr || out.stdout).trim().split("\n")[0]}`;
-  const cleaned = await deps.git(["clean", "-ffdq"], checkout);
+  const cleaned = await deps.git([...(keep ? ["-c", `core.excludesFile=${keep}`] : []), "clean", "-ffdq"], checkout);
   if (cleaned.code !== 0) return `the checkout cannot be cleaned at ${ref.slice(0, 12)}`;
   return null;
 }
@@ -126,13 +148,13 @@ async function runOne(deps: ReproveDeps, checkout: string, r: Runnable): Promise
   return { result: out.code === 0 ? "passed" : "failed" };
 }
 
-/** Re-prove one law in the checkout: at HEAD, then at each commit its row names. `unready`: why the setup failed, or null. */
-async function reproveLaw(deps: ReproveDeps, checkout: string, head: string, law: Law, unready: string | null): Promise<LawReproof> {
+/** Re-prove one law in the checkout: at HEAD, then at each commit its row names. `unready`: why the setup failed, or null; `keep`: the setup's products to keep (keepIgnored), or null. */
+async function reproveLaw(deps: ReproveDeps, checkout: string, head: string, law: Law, unready: string | null, keep: string | null): Promise<LawReproof> {
   const unproven = (detail: string): LawReproof => ({ rule: law.rule, state: "unproven", detail });
   const parsed = parseEnforcers(law.enforced_by);
   if ("error" in parsed) return unproven(`Enforced by: ${parsed.error}`);
   if (parsed.enforcers.length === 0) return unproven("Enforced by names nothing that can be run or confirmed");
-  const atHead = await reset(deps, checkout, head);
+  const atHead = await reset(deps, checkout, head, keep);
   if (atHead) return unproven(atHead);
   const runnable: Runnable[] = [];
   const confirmed: string[] = [];
@@ -157,7 +179,7 @@ async function reproveLaw(deps: ReproveDeps, checkout: string, head: string, law
   if (runnable.length === 0) return { rule: law.rule, state: "holds", detail: `${confirmed.join("; ")} at HEAD; nothing runs to re-prove at a commit` };
   if (commits.length === 0) return { rule: law.rule, state: "holds", detail: "passes at HEAD; no commit recorded to re-prove it on" };
   for (const commit of commits) {
-    const at = await reset(deps, checkout, commit);
+    const at = await reset(deps, checkout, commit, keep);
     if (at) return unproven(at);
     const laid = await deps.git(["checkout", head, "--", ...runnable.map((r) => r.overlay)], checkout);
     if (laid.code !== 0) return unproven(`HEAD's enforcer files cannot be laid over ${commit}: ${(laid.stderr || laid.stdout).trim().split("\n")[0]}`);
@@ -196,17 +218,19 @@ export async function reproveProject(deps: ReproveDeps, project: ProjectRow): Pr
   if (table === null) return skip(`no ${LAWS_HEADING} table`, head);
   if ("error" in table) return { project: project.id, head, skipped: null, laws: [{ rule: LAWS_FILE, state: "unproven", detail: table.error }] };
   const checkout = join(deps.dir, project.id);
+  const keep = `${checkout}.keep`;
   const added = await withRepoLock(project.path, () => addCheckout(deps.git, project.path, checkout, head));
   if (added) return skip(added, head);
   try {
-    const unready = await setUp(deps, checkout);
+    const unready = (await setUp(deps, checkout)) ?? (await keepIgnored(deps, checkout, keep));
     const laws: LawReproof[] = [];
     for (const law of table.laws) {
       if (deps.signal?.aborted) break;
-      laws.push(await reproveLaw(deps, checkout, head, law, unready));
+      laws.push(await reproveLaw(deps, checkout, head, law, unready, unready ? null : keep));
     }
     return { project: project.id, head, skipped: null, laws };
   } finally {
+    rmSync(keep, { force: true });
     // Never throws: a failed release is logged, and the checkout goes regardless.
     await runRelease([...deps.teardown], { cwd: checkout, env: deps.env, label: `reprove ${project.id}`, log: deps.log });
     await withRepoLock(project.path, async () => {

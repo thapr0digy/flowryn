@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { ProjectRow } from "../../src/lifecycle/projects.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import type { CommandRunner } from "../../src/verify/laws.ts";
-import { reproveProject, setupSteps, unprovenLine, type ReproveDeps } from "../../src/verify/reprove.ts";
+import { ignorePattern, reproveProject, setupSteps, unprovenLine, type ReproveDeps } from "../../src/verify/reprove.ts";
 
 /**
  * Laws re-proved on a schedule (docs/notes/2026-11-27-phase-corrections-become-jx.md): each law's
@@ -174,6 +174,47 @@ describe("re-proving a project's laws", () => {
     expect(existsSync(released)).toBe(true);
     expect(lines).toEqual([`reprove web: release touch ${released} done`]);
     expect(existsSync(join(deps(f).dir, "web"))).toBe(false);
+  });
+
+  test("an old proof commit whose .gitignore lacks a build dir does not delete what HEAD's setup built: the next law still passes", async () => {
+    const f = fixture();
+    // appsec-signal's 2026-11-12 proof commit lacked /ui/dist/ in .gitignore: visiting it cleaned away the UI build every later law needed.
+    const built = 'import { existsSync } from "node:fs";\nimport { expect, test } from "bun:test";\ntest("the build is there", () => expect(existsSync("dist/out")).toBe(true));\n';
+    const rows = `| sum adds | test/sum.test.ts | fails at ${f.mistake.slice(0, 8)}, passes at HEAD |\n| The build is there | test/built.test.ts | - |\n`;
+    f.land({ ".gitignore": "/dist/\n", "test/built.test.ts": built, "AGENTS.md": `# Agents\n\n## Rules and their checks\n\n| Rule | Enforced by | Proven on |\n|---|---|---|\n${rows}` });
+    const d = deps(f);
+    const out = await reproveProject({ ...d, setup: ["mkdir -p dist && printf ok > dist/out"] }, f.project);
+    expect(out.laws).toEqual([
+      { rule: "sum adds", state: "proven", detail: `fails at ${f.mistake.slice(0, 8)}, passes at HEAD` },
+      { rule: "The build is there", state: "holds", detail: "passes at HEAD; no commit recorded to re-prove it on" },
+    ]);
+    expect(existsSync(join(d.dir, "web.keep"))).toBe(false);
+  });
+
+  test("what a law's test leaves, not ignored at HEAD, is still cleaned before the next law", async () => {
+    const f = fixture();
+    const stray = 'import { existsSync, writeFileSync } from "node:fs";\nimport { expect, test } from "bun:test";\ntest("starts clean", () => {\n  expect(existsSync("stray.txt")).toBe(false);\n  writeFileSync("stray.txt", "x");\n});\n';
+    const rows = "| Starts clean | test/stray.test.ts | - |\n| Starts clean again | test/stray.test.ts | - |\n";
+    f.land({ ".gitignore": "/dist/\n", "test/stray.test.ts": stray, "AGENTS.md": `# Agents\n\n## Rules and their checks\n\n| Rule | Enforced by | Proven on |\n|---|---|---|\n${rows}` });
+    const out = await reproveProject({ ...deps(f), setup: ["mkdir -p dist && printf ok > dist/out"] }, f.project);
+    expect(out.laws.map((l) => l.state)).toEqual(["holds", "holds"]);
+  });
+
+  test("when the setup's ignored files cannot be listed, a law with a command to run could not run, never unproven", async () => {
+    const f = fixture();
+    const d = deps(f);
+    const unlistable: ReproveDeps["git"] = async (args, cwd, input) => (args[0] === "ls-files" ? { code: 128, stdout: "", stderr: "fatal: index unreadable" } : d.git(args, cwd, input));
+    const out = await reproveProject({ ...d, git: unlistable }, f.project);
+    expect(out.laws[0]).toEqual({ rule: "sum adds", state: "unrun", detail: "could not run: the setup's ignored files cannot be listed: fatal: index unreadable" });
+    expect(out.laws.slice(1).map((l) => l.state)).toEqual(["holds", "holds"]);
+  });
+
+  test("a kept path is one anchored gitignore line that matches only itself", () => {
+    expect(ignorePattern("ui/dist/")).toBe("/ui/dist/");
+    expect(ignorePattern("a*b?/[x]\\y")).toBe("/a\\*b\\?/\\[x]\\\\y");
+    expect(ignorePattern("#notes")).toBe("/#notes");
+    expect(ignorePattern("!keep")).toBe("/!keep");
+    expect(ignorePattern("trailing  ")).toBe("/trailing\\ \\ ");
   });
 
   test("when the setup fails, a law with a command to run could not run, with why, and is never reported as no longer proven; the teardown still runs", async () => {
