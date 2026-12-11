@@ -265,8 +265,7 @@ describe("after a shared failure's fix lands", () => {
     tx(db, () => db.query("UPDATE runs SET state = 'ready' WHERE id = 'r-a1'").run());
     observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
     expect(releasedFor("a1")).toHaveLength(1);
-    // c3's is from its read while the leader held it.
-    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["c3", "a1"]);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["a1"]);
     expect(sharedRows()).toHaveLength(1);
   });
 
@@ -276,7 +275,7 @@ describe("after a shared failure's fix lands", () => {
     // One fresh head beside two stale ones is not evidence.
     observe("a1", [UI], [failure(UI, POSTURE_LOG)], head("a1", 2));
     expect(sharedRows()).toHaveLength(1);
-    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["c3", "a1"]);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["a1"]);
     observe("b2", [UI], [failure(UI, POSTURE_LOG)], head("b2", 2));
     expect(sharedRows()).toEqual([
       { id: 1, state: "fixed", fix_task: "fix9", on_main: 0 },
@@ -380,6 +379,101 @@ function readMain(state: "red" | "green", at: string): void {
   tx(db, () => recordMainCi(db, { id: "web", default_branch: "main" }, summary, clock, state === "red" ? [failureSignature(UI, POSTURE_LOG)!] : []));
   clock += 1_000;
 }
+
+/** The leader's `flowryn dismiss` of a task's open checks_red item, as src/attention/verbs.ts writes it. */
+function dismiss(task: string): void {
+  db.query("UPDATE items SET state = 'dismissed', resolved_by = 'dismissed by leader', resolved_at = ?2 WHERE kind = 'checks_red' AND task_id = ?1 AND state IN ('open','presented')").run(task, clock);
+}
+
+function itemStates(task: string): { state: string; resolved_by: string | null }[] {
+  return db.query("SELECT state, resolved_by FROM items WHERE kind = 'checks_red' AND task_id = ?1 ORDER BY opened_at, id").all(task) as { state: string; resolved_by: string | null }[];
+}
+
+/** The leader's `flowryn hold`. */
+function hold(task: string): void {
+  tx(db, () => holdRun(db, getRun(db, `r-${task}`)!, "resume when: task:fix9 lands", "leader", clock));
+}
+
+/**
+ * A PR's own red checks (docs/notes/2026-12-10-a-held-task-bz.md): one item per head and failing set, a dismissal
+ * sticks while the head, the set and the hold are unchanged, and a held task raises none until it is released.
+ */
+describe("a PR's own red checks", () => {
+  test("same head and checks after a dismiss raise nothing", () => {
+    observe("a1", ["unit"], []);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["a1"]);
+    dismiss("a1");
+    observe("a1", ["unit"], []);
+    observe("a1", ["unit"], []);
+    expect(openItems("checks_red")).toEqual([]);
+    expect(eventCount("pr.checks_red")).toBe(1);
+  });
+
+  test("an open item is kept at the same head, and a set that only shrinks keeps it", () => {
+    observe("a1", ["unit", "e2e"], []);
+    observe("a1", ["unit", "e2e"], []);
+    observe("a1", ["unit"], []);
+    expect(itemStates("a1")).toEqual([{ state: "open", resolved_by: null }]);
+  });
+
+  test("a new failing check or a new head raises again after a dismiss", () => {
+    observe("a1", ["unit"], []);
+    dismiss("a1");
+    observe("a1", ["unit", "e2e"], []);
+    expect(openItems("checks_red")[0]!.line).toContain("unit, e2e");
+    observe("a1", ["unit", "e2e"], [], head("a1", 2));
+    expect(itemStates("a1")).toEqual([
+      { state: "dismissed", resolved_by: "dismissed by leader" },
+      { state: "resolved", resolved_by: "new head" },
+      { state: "open", resolved_by: null },
+    ]);
+  });
+
+  test("checks read green, then red again at the same head, raise again", () => {
+    observe("a1", ["unit"], []);
+    observe("a1", [], []);
+    observe("a1", ["unit"], []);
+    expect(itemStates("a1").map((i) => i.state)).toEqual(["resolved", "open"]);
+  });
+
+  test("a green read ends a dismissal: red again at the same head raises one item", () => {
+    observe("a1", ["unit"], []);
+    dismiss("a1");
+    observe("a1", [], []);
+    observe("a1", [], []);
+    observe("a1", ["unit"], []);
+    observe("a1", ["unit"], []);
+    expect(itemStates("a1").map((i) => i.state)).toEqual(["dismissed", "open"]);
+    expect(eventCount("pr.checks_green")).toBe(1);
+  });
+
+  test("a held task raises no item, and holding it resolves the open one", () => {
+    observe("a1", ["lint"], []);
+    hold("a1");
+    expect(itemStates("a1")).toEqual([{ state: "resolved", resolved_by: "run.held" }]);
+    observe("a1", ["lint"], []);
+    observe("a1", ["lint"], [], head("a1", 2));
+    expect(openItems("checks_red")).toEqual([]);
+  });
+
+  test("a PR held for main's shared failure still raises a red check of its own", () => {
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(getRun(db, "r-b2")!.held_at).not.toBeNull();
+    observe("b2", [UI, "unit"], [failure(UI, POSTURE_LOG), failure("unit", OWN_LOG)], head("b2", 2));
+    expect(openItems("checks_red").map((i) => i.task_id)).toContain("b2");
+  });
+
+  test("releasing the hold looks again: the same red raises once, even after a dismiss", () => {
+    observe("a1", ["lint"], []);
+    dismiss("a1");
+    hold("a1");
+    tx(db, () => releaseRun(db, getRun(db, "r-a1")!, "carry on", "leader", clock));
+    observe("a1", ["lint"], []);
+    observe("a1", ["lint"], []);
+    expect(itemStates("a1").map((i) => i.state)).toEqual(["dismissed", "open"]);
+  });
+});
 
 describe("a red check on main", () => {
   const sha = "d".repeat(40);

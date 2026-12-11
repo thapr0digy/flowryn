@@ -3,6 +3,7 @@ import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import type { ChecksSummary, PullRequest } from "../forge/types.ts";
 import { carryDelivery, deliveredOf, prEvidenceFrom, recordPrEvidence, type Delivered } from "../lifecycle/delivery.ts";
+import { isHeld } from "../lifecycle/hold.ts";
 import { landRun } from "../lifecycle/landing.ts";
 import { askedCiWait, closeCiWaits } from "../lifecycle/ci-wait.ts";
 import { isTerminal, recordEvidence, runBase, taskTitle, type RunRow, type RunWithPolicy } from "../lifecycle/runs.ts";
@@ -15,7 +16,17 @@ import type { CleanMerge } from "../policy/clean-merge.ts";
 import type { HeadHistory } from "../policy/head-history.ts";
 import { closeDivergence, openDivergence, type DivergenceRow } from "./divergence.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
-import { askMainMerge, clearPrFailures, holdForShared, releaseOnGreen, sharedName, sharedRedChecks, type RedCheckFailure, type SharedFailureRow } from "./shared-failures.ts";
+import {
+  askMainMerge,
+  clearPrFailures,
+  heldBySharedFailure,
+  holdForShared,
+  releaseOnGreen,
+  sharedName,
+  sharedRedChecks,
+  type RedCheckFailure,
+  type SharedFailureRow,
+} from "./shared-failures.ts";
 
 /**
  * What the delivery watchers saw, applied to the runs (design section 6: the
@@ -217,6 +228,55 @@ function mergedOffBase(db: Db, run: RunWithPolicy, pr: PullRequest, now: number)
   return true;
 }
 
+/** The newest checks_red item a run has raised since its last release or green read, with the head and failing checks it was raised for. */
+interface LastChecksRed {
+  /** Still open, or presented. */
+  open: boolean;
+  dismissed: boolean;
+  head: string | null;
+  red: readonly string[] | null;
+}
+
+function lastChecksRed(db: Db, runId: string): LastChecksRed | null {
+  const row = db
+    .query(
+      `SELECT i.state, json_extract(e.payload, '$.head') AS head, json_extract(e.payload, '$.red') AS red
+       FROM items i JOIN events e ON e.seq = i.event_seq
+       WHERE i.kind = 'checks_red' AND i.run_id = ?1
+         AND i.event_seq > COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?1 AND kind IN ('run.released', 'pr.checks_green')), 0)
+       ORDER BY i.event_seq DESC LIMIT 1`,
+    )
+    .get(runId) as { state: string; head: unknown; red: unknown } | null;
+  if (!row) return null;
+  return {
+    open: row.state === "open" || row.state === "presented",
+    dismissed: row.state === "dismissed",
+    head: typeof row.head === "string" ? row.head : null,
+    red: redChecksOf(row.red),
+  };
+}
+
+function redChecksOf(json: unknown): string[] | null {
+  if (typeof json !== "string") return null;
+  try {
+    const red: unknown = JSON.parse(json);
+    return Array.isArray(red) && red.every((c) => typeof c === "string") ? red : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a red read at this head is already raised: the last item is open or was dismissed, for the same head, and no
+ * check outside its set fails now (a set that only shrank is not news). An item closed any other way (a send-back, a
+ * delivery) or one whose event cannot be read is no match, so the read raises again.
+ */
+function raisedAlready(last: LastChecksRed, head: string, red: readonly string[]): boolean {
+  if (!(last.open || last.dismissed) || last.head !== head || last.red === null) return false;
+  const known = new Set(last.red);
+  return red.every((check) => known.has(check));
+}
+
 /** Apply one observation of a run's PR. Call inside a transaction. */
 export function applyPrObservation(
   db: Db,
@@ -297,15 +357,23 @@ export function applyPrObservation(
       if (open.length > 0 && holdForShared(db, run, pr.url, pr.headSha, open, title, now)) return carried ? { landed: false, carried: true } : { landed: false };
       if (open.length === 0 && askMainMerge(db, run, pr.headSha, distinctFailures(needsMain), now)) return carried ? { landed: false, nudged: true, carried: true } : { landed: false, nudged: true };
     }
-    const mains = [...shared.entries()].map(([check, s]) => `${check} as main's ${sharedName(s.id)}`);
-    const line = `PR checks failed at ${pr.headSha.slice(0, 8)}: ${title} (${run.project_id}): ${red.join(", ")}${mains.length > 0 ? ` (${mains.join(", ")})` : ""}`;
-    const open = findOpenRunItem(db, "checks_red", run.id);
-    if (!open || !open.line.includes(pr.headSha.slice(0, 8))) {
-      if (open) resolveRunItems(db, run.id, ["checks_red"], "new head", now);
+    // A held task's red checks wait for its release: the hold, and the parked-work item, already say it waits. A hold for
+    // main's shared failure is the exception: a red check of the PR's own is news it would not otherwise get.
+    if (isHeld(run) && !heldBySharedFailure(db, run.id)) return carried ? { landed: false, carried: true } : { landed: false };
+    const last = lastChecksRed(db, run.id);
+    if (!last || !raisedAlready(last, pr.headSha, red)) {
+      // Any open one goes, even one raised before a release: one open item per run.
+      resolveRunItems(db, run.id, ["checks_red"], last?.head === pr.headSha ? "new failing check" : "new head", now);
+      const mains = [...shared.entries()].map(([check, s]) => `${check} as main's ${sharedName(s.id)}`);
+      const line = `PR checks failed at ${pr.headSha.slice(0, 8)}: ${title} (${run.project_id}): ${red.join(", ")}${mains.length > 0 ? ` (${mains.join(", ")})` : ""}`;
       const event = appendEvent(db, { source: "github", kind: "pr.checks_red", runId: run.id, taskId: run.task_id, payload: { pr: pr.url, head: pr.headSha, red }, ts: now });
       openItem(db, { kind: "checks_red", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line, now });
     }
   } else if (checks?.state === "green" || checks?.state === "none") {
+    const last = lastChecksRed(db, run.id);
+    if (last && (last.open || last.dismissed)) {
+      appendEvent(db, { source: "github", kind: "pr.checks_green", runId: run.id, taskId: run.task_id, payload: { pr: pr.url, head: pr.headSha }, ts: now });
+    }
     resolveRunItems(db, run.id, ["checks_red"], "checks green", now);
     clearPrFailures(db, run, pr.url, now);
     releaseOnGreen(db, run, now);

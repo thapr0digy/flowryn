@@ -2,6 +2,7 @@ import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
+import { prEvidence } from "../lifecycle/delivery.ts";
 import { isDropped } from "../lifecycle/drop.ts";
 import { heldBy, heldRuns, resumeNoteOf, resumeTaskOf } from "../lifecycle/hold.ts";
 import { blockersOf, hasLanded } from "../lifecycle/plans.ts";
@@ -32,6 +33,8 @@ export interface ParkedTask {
   reason: string;
   /** The command that brings it back. */
   resume: string;
+  /** A held task's red PR checks as last read ("PR checks red at <head>: <checks>"), else null: they raise no item while held. */
+  checks: string | null;
 }
 
 /** A leader park before its blockers are checked. */
@@ -58,7 +61,7 @@ function leaderCancelled(db: Db): Park[] {
     if (resume === null || note === null) continue;
     const run = db.query("SELECT id, ended_at FROM runs WHERE task_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1").get(q.id) as { id: string; ended_at: number | null } | null;
     if (!run || run.ended_at === null || cancelledBy(db, run.id) !== "leader") continue;
-    out.push({ taskId: q.id, title: q.title, how: "cancelled", since: run.ended_at, reason: q.hold!.reason!, note, resume, waits: q.waits });
+    out.push({ taskId: q.id, title: q.title, how: "cancelled", since: run.ended_at, reason: q.hold!.reason!, note, resume, checks: null, waits: q.waits });
   }
   return out;
 }
@@ -70,9 +73,15 @@ function leaderHeld(db: Db, backlog: BacklogTask[] | null): Park[] {
     if (isTerminal(r.state) || note === null || heldBy(db, r.id) !== "leader") continue;
     const task = backlog?.find((t) => t.id === r.task_id);
     const waits = task ? blockersOf(task).filter((dep) => !hasLanded(db, dep, backlog)) : [];
-    out.push({ taskId: r.task_id, title: taskTitle(db, r.task_id), how: "held", since: r.held_at!, reason: r.held_reason!, note, resume: `flowryn release ${r.task_id} --body-file -`, waits });
+    out.push({ taskId: r.task_id, title: taskTitle(db, r.task_id), how: "held", since: r.held_at!, reason: r.held_reason!, note, resume: `flowryn release ${r.task_id} --body-file -`, checks: redChecks(db, r.id), waits });
   }
   return out;
+}
+
+/** The run's PR checks as last read, when they were red. */
+function redChecks(db: Db, runId: string): string | null {
+  const pr = prEvidence(db, runId);
+  return pr?.checks?.state === "red" ? `PR checks red at ${pr.head.slice(0, 8)}: ${pr.checks.red.join(", ")}` : null;
 }
 
 /**
@@ -95,7 +104,7 @@ export function resumableParks(db: Db, now: number, minAgeMs: number): ParkedTas
   return [...cancelled, ...leaderHeld(db, backlog).filter((p) => !seen.has(p.taskId))]
     .filter((p) => now - p.since >= minAgeMs && ready(db, p, backlog))
     .toSorted((a, b) => b.since - a.since || a.taskId.localeCompare(b.taskId))
-    .map(({ taskId, title, how, since, reason, resume }) => ({ taskId, title, how, since, reason, resume }));
+    .map(({ taskId, title, how, since, reason, resume, checks }) => ({ taskId, title, how, since, reason, resume, checks }));
 }
 
 interface LastRaise {
@@ -131,7 +140,10 @@ function pauseKey(park: ParkedTask): string {
 }
 
 function line(parked: readonly ParkedTask[], free: number, cap: number, now: number): string {
-  const each = parked.map((p) => `[${p.taskId}] ${sanitizeLine(p.title, 80)} (${p.how} ${ageLabel(now, p.since)} ago: ${sanitizeLine(p.reason, 160)}) → ${p.resume}`);
+  const each = parked.map((p) => {
+    const checks = p.checks === null ? "" : `; ${sanitizeLine(p.checks, 120)}`;
+    return `[${p.taskId}] ${sanitizeLine(p.title, 80)} (${p.how} ${ageLabel(now, p.since)} ago: ${sanitizeLine(p.reason, 160)}${checks}) → ${p.resume}`;
+  });
   return `${parked.length} parked task(s) ready to resume while ${free} of ${cap} worker slots are free: ${each.join("; ")}`;
 }
 
