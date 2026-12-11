@@ -8,7 +8,7 @@ import { failureSignature } from "../../src/forge/failure-signature.ts";
 import { GitHubForge } from "../../src/forge/github.ts";
 import type { ChecksSummary, PullRequest } from "../../src/forge/types.ts";
 import { recordDelivery } from "../../src/lifecycle/delivery.ts";
-import { releaseRun } from "../../src/lifecycle/hold.ts";
+import { holdRun, releaseRun } from "../../src/lifecycle/hold.ts";
 import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { applyPrObservation } from "../../src/reconcile/delivery.ts";
 import { linkFix, settleSharedFailures, sharedFailureLines, type RedCheckFailure } from "../../src/reconcile/shared-failures.ts";
@@ -206,6 +206,93 @@ describe("a red check two PRs share", () => {
     expect(run.held_at).toBeNull();
     expect(run.state).toBe("ready");
     expect(openItems("checks_held").map((i) => i.task_id)).toEqual(["a1"]);
+  });
+});
+
+/** The incident of 2026-12-10: a1 and b2 make sf1; c3, held by the leader then, is red at its old head too; fix9 lands. */
+function landFixWithLeaderHeldPr(): void {
+  tx(db, () => holdRun(db, getRunWithPolicy(db, "r-c3")!, "waiting on review", "leader", clock, { steer: false }));
+  observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+  observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+  observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+  observe("c3", [UI], [failure(UI, POSTURE_LOG)]);
+  tx(db, () => linkFix(db, 1, "fix9", "leader", clock));
+  tx(db, () => db.query("UPDATE runs SET state = 'cleaned' WHERE id = 'r-fix9'").run());
+  expect(tx(db, () => settleSharedFailures(db, [], clock)).toSorted()).toEqual(["r-a1", "r-b2"]);
+  clock += 1_000;
+  tx(db, () => releaseRun(db, getRunWithPolicy(db, "r-c3")!, "carry on", "leader", clock, { steer: false }));
+}
+
+/** The task's send-backs to merge origin/main for a fixed shared failure. */
+function releasedFor(task: string): { via: string | null; head: string | null }[] {
+  return db.query("SELECT json_extract(payload, '$.via') AS via, json_extract(payload, '$.head') AS head FROM events WHERE kind = 'run.shared_released' AND task_id = ?1 ORDER BY seq").all(task) as {
+    via: string | null;
+    head: string | null;
+  }[];
+}
+
+describe("after a shared failure's fix lands", () => {
+  const E2E_LOG = "(fail) web/tests/checkout.spec.ts > pays\n";
+
+  test("a PR red at a head seen before the fix landed opens no new shared failure and is sent back once to merge origin/main", () => {
+    landFixWithLeaderHeldPr();
+    observe("c3", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(sharedRows()).toEqual([{ id: 1, state: "fixed", fix_task: "fix9", on_main: 0 }]);
+    const run = getRun(db, "r-c3")!;
+    expect(run.held_at).toBeNull();
+    expect(run.state).toBe("running");
+    expect(run.stage_note).toContain("git merge origin/main");
+    expect(run.stage_note).toContain("Never rebase or force-push");
+    expect(releasedFor("c3")).toEqual([{ via: "needs_main", head: head("c3") }]);
+    expect(openItems("shared_failure")).toEqual([]);
+    expect(openItems("checks_held")).toEqual([]);
+    expect(openItems("checks_red")).toEqual([]);
+  });
+
+  test("delivered again red at the same head, the PR is the leader's: checks_red, no second send-back", () => {
+    landFixWithLeaderHeldPr();
+    observe("c3", [UI], [failure(UI, POSTURE_LOG)]);
+    tx(db, () => db.query("UPDATE runs SET state = 'ready' WHERE id = 'r-c3'").run());
+    observe("c3", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(releasedFor("c3")).toHaveLength(1);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["c3"]);
+    expect(sharedRows()).toHaveLength(1);
+  });
+
+  test("the fix-landing send-back counts as the once: a released PR polled red at its old head is the leader's", () => {
+    landFixWithLeaderHeldPr();
+    expect(releasedFor("a1")).toEqual([{ via: null, head: head("a1") }]);
+    tx(db, () => db.query("UPDATE runs SET state = 'ready' WHERE id = 'r-a1'").run());
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(releasedFor("a1")).toHaveLength(1);
+    // c3's is from its read while the leader held it.
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["c3", "a1"]);
+    expect(sharedRows()).toHaveLength(1);
+  });
+
+  test("PR heads first seen after the fix still failing the same way open a new shared failure; stale heads do not count toward it", () => {
+    landFixWithLeaderHeldPr();
+    tx(db, () => db.query("UPDATE runs SET state = 'ready' WHERE id IN ('r-a1', 'r-b2')").run());
+    // One fresh head beside two stale ones is not evidence.
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)], head("a1", 2));
+    expect(sharedRows()).toHaveLength(1);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["c3", "a1"]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)], head("b2", 2));
+    expect(sharedRows()).toEqual([
+      { id: 1, state: "fixed", fix_task: "fix9", on_main: 0 },
+      { id: 2, state: "open", fix_task: null, on_main: 0 },
+    ]);
+    expect(getRun(db, "r-b2")!.held_at).not.toBeNull();
+    expect(openItems("shared_failure")).toHaveLength(1);
+  });
+
+  test("a different failing check after the fix opens a new shared failure at the old heads", () => {
+    landFixWithLeaderHeldPr();
+    tx(db, () => db.query("UPDATE runs SET state = 'ready' WHERE id IN ('r-a1', 'r-b2')").run());
+    observe("a1", ["e2e"], [failure("e2e", E2E_LOG)]);
+    observe("b2", ["e2e"], [failure("e2e", E2E_LOG)]);
+    expect(sharedRows().map((r) => r.state)).toEqual(["fixed", "open"]);
+    expect(getRun(db, "r-b2")!.held_at).not.toBeNull();
   });
 });
 

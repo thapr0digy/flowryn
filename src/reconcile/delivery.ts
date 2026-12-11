@@ -15,7 +15,7 @@ import type { CleanMerge } from "../policy/clean-merge.ts";
 import type { HeadHistory } from "../policy/head-history.ts";
 import { closeDivergence, openDivergence, type DivergenceRow } from "./divergence.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
-import { clearPrFailures, holdForShared, releaseOnGreen, sharedName, sharedRedChecks, type RedCheckFailure } from "./shared-failures.ts";
+import { askMainMerge, clearPrFailures, holdForShared, releaseOnGreen, sharedName, sharedRedChecks, type RedCheckFailure, type SharedFailureRow } from "./shared-failures.ts";
 
 /**
  * What the delivery watchers saw, applied to the runs (design section 6: the
@@ -40,7 +40,7 @@ export interface PrObservation {
 export interface Applied {
   /** The run landed in this observation: its cleanup should follow. */
   landed: boolean;
-  /** The run was sent back to merge its base (the conflict nudge): the scheduler should look. */
+  /** The run was sent back to merge its base (the conflict nudge, or a shared failure's fix its head predates): the scheduler should look. */
   nudged?: boolean;
   /** The head moved by a clean merge of main and the delivery carried over, with a verify queued: the scheduler should look. */
   carried?: boolean;
@@ -53,6 +53,11 @@ export interface ObservationOptions {
   history?: HeadHistory;
   /** Whether the moved head is the delivered one plus only clean merges of main (cleanMainMerge), asked when it descends. */
   carry?: { proof: CleanMerge; verifyPolicy: string | null; autoMerge?(run: RunWithPolicy, pr: PullRequest, now: number): void };
+}
+
+/** The shared failures behind a PR's red checks, once each (two checks can share one). */
+function distinctFailures(byCheck: ReadonlyMap<string, SharedFailureRow>): SharedFailureRow[] {
+  return [...new Map([...byCheck.values()].map((s) => [s.id, s])).values()];
 }
 
 /** The start every summary of one head move shares, whatever its history tag. */
@@ -284,10 +289,13 @@ export function applyPrObservation(
   }
   if (checks?.state === "red") {
     const red = checks.checks.filter((c) => c.state === "red").map((c) => c.name);
-    // A red check that is main's, not this PR's, holds the PR until its fix lands instead of sending it back.
-    const shared = sharedRedChecks(db, run, pr.url, pr.headSha, red, obs.failures ?? [], now);
-    if (shared.size === red.length && holdForShared(db, run, pr.url, pr.headSha, [...new Map([...shared.values()].map((s) => [s.id, s])).values()], title, now)) {
-      return carried ? { landed: false, carried: true } : { landed: false };
+    // A red check that is main's, not this PR's, holds the PR until its fix lands instead of sending it back; one whose
+    // fix landed after this head was read red sends the PR back once to merge main.
+    const { shared, needsMain } = sharedRedChecks(db, run, pr.url, pr.headSha, red, obs.failures ?? [], now);
+    if (shared.size + needsMain.size === red.length) {
+      const open = distinctFailures(shared);
+      if (open.length > 0 && holdForShared(db, run, pr.url, pr.headSha, open, title, now)) return carried ? { landed: false, carried: true } : { landed: false };
+      if (open.length === 0 && askMainMerge(db, run, pr.headSha, distinctFailures(needsMain), now)) return carried ? { landed: false, nudged: true, carried: true } : { landed: false, nudged: true };
     }
     const mains = [...shared.entries()].map(([check, s]) => `${check} as main's ${sharedName(s.id)}`);
     const line = `PR checks failed at ${pr.headSha.slice(0, 8)}: ${title} (${run.project_id}): ${red.join(", ")}${mains.length > 0 ? ` (${mains.join(", ")})` : ""}`;
