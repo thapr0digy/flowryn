@@ -28,6 +28,9 @@ import { MAIN_CI_EVENT } from "../watch/main-ci.ts";
  * - when the fix task lands (or main reads green again after the failure was on main), each held PR is released and
  *   sent back to merge origin/main, so its checks run again on the new head; a green run auto-merges as any
  *   delivery does. Holding never merges anything.
+ * - after the fix, a PR head polled red before it landed predates it: it opens no new shared failure and does not count
+ *   toward one; its PR is sent back once to merge origin/main (askMainMerge). Heads first seen after the fix that still
+ *   fail the same way are a new shared failure.
  */
 
 /** Who a shared failure's hold is recorded by: the daemon's own, released by it. */
@@ -134,14 +137,39 @@ function mainGreenSince(db: Db, projectId: string, since: number): string | null
   return row && row.state === "green" && row.ts >= since ? row.sha : null;
 }
 
-/** The open shared failure for a signature, recorded now when it is on main or on two open PRs that do not touch it. */
-function sharedFor(db: Db, run: RunWithPolicy, f: RedCheckFailure, now: number): SharedFailureRow | null {
+/** The newest fixed shared failure for a signature: a red read recorded at or before its fix predates the fix. */
+function latestFix(db: Db, projectId: string, key: string): SharedFailureRow | null {
+  return db
+    .query("SELECT * FROM shared_failures WHERE project_id = ?1 AND failure_key = ?2 AND state = 'fixed' ORDER BY fixed_at DESC, id DESC LIMIT 1")
+    .get(projectId, key) as SharedFailureRow | null;
+}
+
+/** What a PR's red check is to main: an open shared failure to hold for, or a fixed one its head predates. */
+interface SharedVerdict {
+  kind: "open" | "needs_main";
+  failure: SharedFailureRow;
+}
+
+/**
+ * The shared failure behind a PR's red check: the open one for its signature; else, when its head was recorded red
+ * before that signature's last fix landed, the fix (the PR needs main); else one recorded now when the signature is on
+ * main or on two open PRs that do not touch it, counting only reads recorded after the last fix.
+ */
+function sharedFor(db: Db, run: RunWithPolicy, prUrl: string, f: RedCheckFailure, now: number): SharedVerdict | null {
   const open = openShared(db, run.project_id, f.key);
-  if (open) return open;
-  const onMain = db.query("SELECT 1 FROM check_failures WHERE source = ?1 AND project_id = ?2 AND failure_key = ?3").get(MAIN, run.project_id, f.key) !== null;
+  if (open) return { kind: "open", failure: open };
+  const fix = latestFix(db, run.project_id, f.key);
+  const fixedAt = fix?.fixed_at ?? null;
+  if (fix && fixedAt !== null && db.query("SELECT 1 FROM check_failures WHERE source = ?1 AND check_name = ?2 AND seen_at <= ?3").get(prUrl, f.check, fixedAt)) {
+    return { kind: "needs_main", failure: fix };
+  }
+  const onMain = db.query("SELECT 1 FROM check_failures WHERE source = ?1 AND project_id = ?2 AND failure_key = ?3 AND (?4 IS NULL OR seen_at > ?4)").get(MAIN, run.project_id, f.key, fixedAt) !== null;
   const prs = db
-    .query(`SELECT cf.source, r.task_id FROM check_failures cf JOIN runs r ON r.id = cf.run_id WHERE cf.project_id = ?1 AND cf.failure_key = ?2 AND cf.source != ?3 AND cf.touched = 0 AND ${OPEN_RUN} ORDER BY cf.seen_at`)
-    .all(run.project_id, f.key, MAIN) as { source: string; task_id: string }[];
+    .query(
+      `SELECT cf.source, r.task_id FROM check_failures cf JOIN runs r ON r.id = cf.run_id
+       WHERE cf.project_id = ?1 AND cf.failure_key = ?2 AND cf.source != ?3 AND cf.touched = 0 AND (?4 IS NULL OR cf.seen_at > ?4) AND ${OPEN_RUN} ORDER BY cf.seen_at`,
+    )
+    .all(run.project_id, f.key, MAIN, fixedAt) as { source: string; task_id: string }[];
   if (!onMain && prs.length < 2) return null;
   const { lastInsertRowid } = db
     .query("INSERT INTO shared_failures (project_id, check_name, failure_key, lines, first_seen, on_main) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
@@ -164,7 +192,7 @@ function sharedFor(db: Db, run: RunWithPolicy, f: RedCheckFailure, now: number):
     line: `Shared red check ${sharedName(row.id)} ${where}: file one fix ship, then flowryn shared-failure link ${sharedName(row.id)} <task>; its PRs are held, not sent back. ${labelOf(row, 80)}`,
     now,
   });
-  return row;
+  return { kind: "open", failure: row };
 }
 
 /** The run's unreleased shared-failure holds, oldest first. */
@@ -195,12 +223,18 @@ function rewordSharedHold(db: Db, runId: string, now: number): void {
   if (run) rewordHold(db, run, holdReason(holdsOf(db, runId)), now);
 }
 
+/** A PR's red checks that are main's, by check name: `shared` behind an open shared failure, `needsMain` behind a fixed one its head predates. */
+export interface SharedChecks {
+  shared: Map<string, SharedFailureRow>;
+  needsMain: Map<string, SharedFailureRow>;
+}
+
 /**
  * A delivered PR's red checks, as applyPrObservation reads them (src/reconcile/delivery.ts): records their
- * signatures and returns the shared failure behind each red check that is one. A check with no signature, or one
- * this PR's diff touches, is never shared for it. Call inside a transaction.
+ * signatures and returns the shared failure behind each red check that is one (sharedFor). A check with no
+ * signature, or one this PR's diff touches, is never shared for it. Call inside a transaction.
  */
-export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head: string, red: readonly string[], failures: readonly RedCheckFailure[], now: number): Map<string, SharedFailureRow> {
+export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head: string, red: readonly string[], failures: readonly RedCheckFailure[], now: number): SharedChecks {
   const ofRed = failures.filter((f) => red.includes(f.check));
   const signed = ofRed.map((f) => f.check);
   const { changes } = db
@@ -213,13 +247,13 @@ export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head:
     const recorded = ofRed.map((f) => ({ check: f.check, key: f.key, touched: f.touched }));
     appendEvent(db, { source: "github", kind: FAILURES_EVENT, runId: run.id, taskId: run.task_id, payload: { pr: prUrl, head, failures: recorded }, ts: now });
   }
-  const shared = new Map<string, SharedFailureRow>();
+  const checks: SharedChecks = { shared: new Map(), needsMain: new Map() };
   for (const f of ofRed) {
     if (f.touched) continue;
-    const row = sharedFor(db, run, f, now);
-    if (row) shared.set(f.check, row);
+    const verdict = sharedFor(db, run, prUrl, f, now);
+    if (verdict) (verdict.kind === "open" ? checks.shared : checks.needsMain).set(f.check, verdict.failure);
   }
-  return shared;
+  return checks;
 }
 
 /**
@@ -305,25 +339,58 @@ function fixShared(db: Db, failure: SharedFailureRow, fixedBy: string, now: numb
       rewordSharedHold(db, run.id, now);
       continue;
     }
-    const checks = (db.query("SELECT check_name FROM check_failures WHERE run_id = ?1 ORDER BY check_name").all(run.id) as { check_name: string }[]).map((c) => c.check_name).join(", ") || failure.check_name;
-    const text = releaseText(failure, fixedBy, checks);
+    const red = redRecord(db, run.id, failure);
+    const text = releaseText(failure, fixedBy, red.checks);
     resolveRunItems(db, run.id, ["checks_held"], FIXED_EVENT, now);
     if (run.state === "ready") {
       releaseRun(db, run, text, SHARED_HOLD_BY, now, { steer: false });
-      const fresh = getRunWithPolicy(db, run.id)!;
-      sendBack(
-        db,
-        fresh,
-        { text, feedback: `main's shared failure ${sharedName(failure.id)} is fixed`, why: `the fix for ${sharedName(failure.id)} landed`, event: { source: "daemon", kind: RELEASED_EVENT, payload: { failure: failure.id, fix: failure.fix_task, fixed_seq: event.seq } } },
-        now,
-      );
+      sendBackToMerge(db, getRunWithPolicy(db, run.id)!, failure, text, { fixed_seq: event.seq, head: red.head }, now);
     } else {
       releaseRun(db, run, text, SHARED_HOLD_BY, now);
-      appendEvent(db, { source: "daemon", kind: RELEASED_EVENT, runId: run.id, taskId: run.task_id, payload: { failure: failure.id, fix: failure.fix_task, fixed_seq: event.seq, via: "steer" }, ts: now });
+      appendEvent(db, { source: "daemon", kind: RELEASED_EVENT, runId: run.id, taskId: run.task_id, payload: { failure: failure.id, fix: failure.fix_task, fixed_seq: event.seq, head: red.head, via: "steer" }, ts: now });
     }
     released.push(run.id);
   }
   return released;
+}
+
+/** The run's PR's recorded red checks, named for the worker, and the head they were read at (null when none is recorded). */
+function redRecord(db: Db, runId: string, failure: SharedFailureRow): { checks: string; head: string | null } {
+  const rows = db.query("SELECT check_name, head_sha FROM check_failures WHERE run_id = ?1 ORDER BY check_name").all(runId) as { check_name: string; head_sha: string }[];
+  return { checks: rows.map((c) => c.check_name).join(", ") || failure.check_name, head: rows[0]?.head_sha ?? null };
+}
+
+/** Send a ready run back to merge origin/main for a fixed shared failure, recorded as RELEASED_EVENT with `extra` and the head it was red at. */
+function sendBackToMerge(db: Db, run: RunWithPolicy, failure: SharedFailureRow, text: string, extra: { head: string | null } & Record<string, unknown>, now: number): void {
+  const name = sharedName(failure.id);
+  sendBack(
+    db,
+    run,
+    { text, feedback: `main's shared failure ${name} is fixed`, why: `the fix for ${name} landed`, event: { source: "daemon", kind: RELEASED_EVENT, payload: { failure: failure.id, fix: failure.fix_task, ...extra } } },
+    now,
+  );
+}
+
+/** Whether the run was already sent back or steered to merge origin/main for a fixed shared failure at this head. */
+function toldToMergeAt(db: Db, runId: string, head: string): boolean {
+  return db.query(`SELECT 1 FROM events WHERE run_id = ?1 AND kind = '${RELEASED_EVENT}' AND json_extract(payload, '$.head') = ?2 LIMIT 1`).get(runId, head) !== null;
+}
+
+/**
+ * A delivered PR whose only red checks are shared failures already fixed, at a head recorded red before the fix
+ * landed (sharedRedChecks' needsMain): the head predates the fix, so the PR is sent back once to merge origin/main,
+ * marked by RELEASED_EVENT with `via: needs_main`, instead of opening a new shared failure. Returns false, and does
+ * nothing, for a held run or one already told to merge at this head (here or by fixShared): the PR is handled as
+ * before, so a PR delivered red again at the same head reaches the leader. Call inside a transaction, on a run in
+ * state `ready`; the caller kicks the scheduler after the commit.
+ */
+export function askMainMerge(db: Db, run: RunWithPolicy, head: string, fixed: readonly SharedFailureRow[], now: number): boolean {
+  const fresh = getRunWithPolicy(db, run.id) ?? run;
+  const failure = fixed[0];
+  if (!failure || fresh.held_at !== null || toldToMergeAt(db, run.id, head)) return false;
+  const text = releaseText(failure, failure.fixed_by ?? "its fix landed", redRecord(db, run.id, failure).checks);
+  sendBackToMerge(db, fresh, failure, text, { head, via: "needs_main" }, now);
+  return true;
 }
 
 /** The open shared_failure items asking for this failure's fix. */
