@@ -32,7 +32,7 @@ F3 of the gate speed-up scout (speed-up-signal-a3). On 2026-11-24 the host was 2
 `flowryn capacity`'s host line names the hold and the needs, and `host_readings` gives every reading, for example:
 
 ```
-host: blocked: swapping out 12.3 MB/s, over 5 MB/s (since 2m ago; needs 2 GB free, load per core under 1.25, system-wide memory free over 20%, Docker VM CPU under 30%; heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free; research: memory only)
+host: blocked: swapping out 12.3 MB/s, over 5 MB/s (since 2m ago; needs 2 GB free, load per core under 1.25, system-wide memory free over 20%, Docker VM CPU under 30%; heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free)
 host_readings: 7.9 GB available, load 0.28 per core, memory free 43%, swap-out 12.3 MB/s (9.2 GB swap used), Docker VM CPU pressure 12.3% (read 4s ago)
 ```
 

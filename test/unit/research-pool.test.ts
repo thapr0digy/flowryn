@@ -13,6 +13,7 @@ import { grantWeight, neededPools, positionOf, slotPool } from "../../src/lifecy
 import { holdsFor, hostNeeds, type HostHold, type HostVerdict } from "../../src/sched/host.ts";
 import { FREED_WHILE_HELD, freeHeldWorkers, MOVED_TO_WORKER, releaseLeases, workerSlot, workersToRetire } from "../../src/sched/pools.ts";
 import { Scheduler } from "../../src/sched/scheduler.ts";
+import { hostRefusal } from "../../src/sched/wait-reasons.ts";
 
 /**
  * Research slots (docs/notes/2026-12-11-research-scouts-take-we.md): a scout's stage, or a design stage, takes its
@@ -165,7 +166,7 @@ describe("the scheduler's grant", () => {
 
   test("the research cap holds: the third scout waits for a research slot and starts once one ends", async () => {
     const config = parseConfig(CONFIG("research = 2\n"), HOME);
-    for (const [id, at] of [["r1", 1], ["r2", 2], ["r3", 3]] as const) waiting(id, { at });
+    for (const [id, minute] of [["r1", 1], ["r2", 2], ["r3", 3]] as const) waiting(id, { at: minute });
     expect(await pass(OK, config)).toEqual(["r1:fresh", "r2:fresh"]);
     expect(rules("r3")).toEqual(["capacity.pools_full"]);
     expect(reasons("r3")[0]).toContain("research");
@@ -261,8 +262,12 @@ describe("host holds and config", () => {
     expect(holdsFor({ reason: "x", holds: all }, "heavy")).toEqual(all);
   });
 
-  test("assumption: the stated needs stay under the 200 characters a wait's unblock shows", () => {
-    expect(hostNeeds(capacityConfig(parseConfig(CONFIG(), HOME)).host).length).toBeLessThanOrEqual(200);
+  test("assumption: a host wait's unblock line, needs included, stays under the 200 characters an explanation keeps", () => {
+    const cfg = capacityConfig(parseConfig(CONFIG(), HOME)).host;
+    expect(hostNeeds(cfg)).not.toContain("research");
+    for (const weight of ["heavy", "research"] as const) {
+      for (const { action } of hostRefusal(null, cfg, failing("memory"), now(), weight).unblock) expect(action.length).toBeLessThanOrEqual(200);
+    }
   });
 
   test("[capacity] research defaults to 4 and is set like any pool", () => {

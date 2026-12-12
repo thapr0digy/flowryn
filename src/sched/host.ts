@@ -474,7 +474,7 @@ export function hostNeeds(cfg: HostCheckConfig): string {
   const base = `${cfg.min_free_mem_gb} GB free, load per core under ${cfg.max_load_per_core}`;
   if (!cfg.pressure) return base;
   // Kept under the 200 characters a wait's unblock action shows (src/attention/explanations.ts).
-  return `${base}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%, Docker VM CPU under ${VM_CPU_HOLD_PCT}%; heavy starts: swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s, Mac disk over ${HOST_DISK_HOLD_GB} GB free; research: memory only`;
+  return `${base}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%, Docker VM CPU under ${VM_CPU_HOLD_PCT}%; heavy starts: swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s, Mac disk over ${HOST_DISK_HOLD_GB} GB free`;
 }
 
 /** What `sample` read, for `flowryn capacity` and doctor: every reading it has, in the order the check judges them. */

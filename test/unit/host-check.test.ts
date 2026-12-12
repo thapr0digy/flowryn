@@ -331,7 +331,7 @@ describe("the probe and the stated needs", () => {
   });
 
   test("the needs name the memory free level, swap-out, VM pressure and the Mac disk only while pressure is on", () => {
-    expect(hostNeeds(HOST)).toBe("8 GB free, load per core under 1.5, system-wide memory free over 20%, Docker VM CPU under 30%; heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free; research: memory only");
+    expect(hostNeeds(HOST)).toBe("8 GB free, load per core under 1.5, system-wide memory free over 20%, Docker VM CPU under 30%; heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free");
     expect(hostNeeds({ ...HOST, pressure: false })).toBe("8 GB free, load per core under 1.5");
   });
 

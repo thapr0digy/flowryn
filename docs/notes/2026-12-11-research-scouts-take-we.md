@@ -34,7 +34,7 @@ Why 4: each research session is one Claude process with no builds, tests or Dock
 
 ## The host check
 
-A research grant (`GrantWeight` "research", `src/sched/host.ts`) waits only on `memory` (`[capacity.host] min_free_mem_gb`), `mem_free` (macOS system-wide memory free under 20%) and `probe` (a failed reading). It does not wait on load, swap-out, Docker VM CPU or the Mac disk. `hostNeeds` adds "research: memory only"; a research wait's cause never names load.
+A research grant (`GrantWeight` "research", `src/sched/host.ts`) waits only on `memory` (`[capacity.host] min_free_mem_gb`), `mem_free` (macOS system-wide memory free under 20%) and `probe` (a failed reading). It does not wait on load, swap-out, Docker VM CPU or the Mac disk. A research wait's reason and cause name only those holds, never load. The stated needs (`hostNeeds`) are unchanged: a research clause pushed the wait's unblock line past the 200 characters an explanation keeps (verify v2465).
 
 ## What shows it
 
