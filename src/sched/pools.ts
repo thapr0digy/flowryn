@@ -72,7 +72,7 @@ export function workerSlot(db: Db, runId: string): string | null {
 /** Why a research slot is released when its run takes a worker slot. */
 export const MOVED_TO_WORKER = "moved to a worker slot";
 
-/** The project's runs that hold a live worker slot, oldest grant first: scouts and ships alike; a job (a verify) is never a worker. */
+/** The project's runs that hold a live slot of the worker pool, oldest grant first; a research slot and a job (a verify) never count. */
 export function projectWorkerHolders(db: Db, projectId: string): string[] {
   const rows = db
     .query(
