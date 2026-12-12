@@ -7,14 +7,14 @@ import { openItem, resolveRunItems, settleAutonomyParked } from "../attention/it
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
 import { stageEffort, stageModel } from "../config/model-choice.ts";
 import { reviewConfig } from "../config/leader.ts";
-import { buildStageBefore, capacityConfig, DEFAULT_WORKFLOWS, DESIGN_SKILL, forDelivery, isVerifier, projectMaxWorkers, readsDesign, sendsBack, WORKER_POOL, type StageDef, type WorkflowDef } from "../config/workflows.ts";
+import { buildStageBefore, capacityConfig, DEFAULT_WORKFLOWS, DESIGN_SKILL, forDelivery, isVerifier, projectMaxWorkers, readsDesign, RESEARCH_POOL, sendsBack, WORKER_POOL, type StageDef, type WorkflowDef } from "../config/workflows.ts";
 import { prDiff, smallChange } from "../verify/review.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta, tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { deliveryLines, type ContractDelivery } from "../harness/contract-text.ts";
 import type { GrantWeight } from "../sched/host.ts";
-import { grantLeases, holdsLease, releaseLeases, runLeases, type ProjectLimit } from "../sched/pools.ts";
+import { grantLeases, releaseLeases, runLeases, workerSlot, type ProjectLimit } from "../sched/pools.ts";
 import { answersProblems, DESIGN_TEMPLATE_FILE, designPageProblems } from "../skills/design-template.ts";
 import { QA_CHECKLIST, QA_CHECKLIST_MAX_BYTES, QA_PAGE_MAX_BYTES, QA_TEMPLATE_FILE, qaChecklistProblems, qaNothingVisible, qaPageProblems } from "../skills/qa-template.ts";
 import { skillPath } from "../skills/stages.ts";
@@ -462,19 +462,37 @@ export function projectLimit(config: FlowrynConfig, projectId: string): ProjectL
   return max === null ? null : { project: projectId, max };
 }
 
-/** The pools a run needs granted now: its stage's (while the stage waits), and a worker slot for a launch it has none for. */
-export function neededPools(db: Db, run: RunRow, pos: StagePos): string[] {
-  const needs = run.stage_state === "waiting" ? [...pos.stage.pools] : [];
-  if (run.pending_launch && !holdsLease(db, run.id, WORKER_POOL)) needs.unshift(WORKER_POOL);
+/**
+ * The pool a run's worker slot comes from in its current stage (docs/notes/2026-12-11-research-scouts-take-we.md):
+ * research for a stage that holds no pools of its own in a scout (every scout workflow) or with the design skill,
+ * since it runs one Claude session with no builds, tests or Docker; worker for every other stage.
+ */
+export function slotPool(run: Pick<RunWithPolicy, "kind">, pos: Pick<StagePos, "stage">): string {
+  return pos.stage.pools.length === 0 && (run.kind === "scout" || pos.stage.skill === DESIGN_SKILL) ? RESEARCH_POOL : WORKER_POOL;
+}
+
+/**
+ * The pools a run needs granted now: its stage's (while the stage waits), and a worker slot for a launch it has
+ * none for. A run on a research slot whose stage needs a worker slot needs one (grantLeases releases the research
+ * slot); a worker slot is never traded back for a research one.
+ */
+export function neededPools(db: Db, run: Pick<RunWithPolicy, "id" | "kind" | "stage_state" | "pending_launch">, pos: StagePos): string[] {
+  const waiting = run.stage_state === "waiting";
+  const needs = waiting ? [...pos.stage.pools] : [];
+  const held = workerSlot(db, run.id);
+  const wanted = slotPool(run, pos);
+  if (held === null ? run.pending_launch : held === RESEARCH_POOL && wanted === WORKER_POOL && (waiting || run.pending_launch)) needs.unshift(wanted);
   return needs;
 }
 
 /**
  * How heavy the run's grant is on the host (src/sched/host.ts GrantWeight): light only for a ship's last stage
  * on a direct-PR or local-only run that launches no worker, which pushes and opens a PR (its verify, if any, is a
- * job with its own host check). A launch, a no-mistakes ship (its pipeline runs here) and every other stage are heavy.
+ * job with its own host check); research for a research stage (slotPool), whose grant is at most its research slot.
+ * A launch, a no-mistakes ship (its pipeline runs here) and every other stage are heavy.
  */
 export function grantWeight(run: Pick<RunWithPolicy, "kind" | "delivery_mode" | "pending_launch">, pos: StagePos): GrantWeight {
+  if (slotPool(run, pos) === RESEARCH_POOL) return "research";
   return run.kind === "ship" && pos.last && run.delivery_mode !== "no-mistakes" && !run.pending_launch ? "light" : "heavy";
 }
 

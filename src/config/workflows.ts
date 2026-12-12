@@ -22,7 +22,7 @@ export interface StageDef {
   /** The skill that holds this stage's know-how, if any. */
   skill: string | null;
   gate: GateKind;
-  /** Capacity pools the stage holds while it runs; every run also holds "worker". */
+  /** Capacity pools the stage holds while it runs; every run also holds a worker slot ("worker" or "research"). */
   pools: string[];
   /** Start this stage with a new worker session in the same worktree. */
   fresh: boolean;
@@ -222,14 +222,19 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
   },
 };
 
-/** Every run holds a slot of this pool for as long as it has a live worker. */
+/** A run's worker slot for a stage that builds or tests: every stage but a research one (slotPool, src/lifecycle/stages.ts). */
 export const WORKER_POOL = "worker";
+/** A run's worker slot for a research stage, a scout's or a design's (docs/notes/2026-12-11-research-scouts-take-we.md). */
+export const RESEARCH_POOL = "research";
+/** The pools a live worker's one slot comes from: a run holds at most one lease of them. */
+export const WORKER_SLOT_POOLS: readonly string[] = [WORKER_POOL, RESEARCH_POOL];
 
 /**
  * What a real fleet settled on (docs/notes/2026-11-28-phase-tuned-defaults-5w.md): 8 workers and
  * 2 validation slots on one machine, so verifies are not starved by builders or by each other.
+ * Research sessions are one Claude process each, with no builds, tests or Docker: 4 at once.
  */
-export const DEFAULT_POOLS: Record<string, number> = { worker: 8, validation: 2, docker_env: 5, browser: 5 };
+export const DEFAULT_POOLS: Record<string, number> = { worker: 8, validation: 2, docker_env: 5, browser: 5, research: 4 };
 
 export interface HostCheckConfig {
   /** No new grant while the host has less memory available than this (GB). */
@@ -411,7 +416,7 @@ function parseStage(raw: unknown, where: string, pools: Record<string, number>):
   const stagePools = t.pools ?? [];
   if (!Array.isArray(stagePools) || !stagePools.every((p) => typeof p === "string")) throw new FlowrynError("config_invalid", `${where} pools must be a list of pool names`);
   for (const pool of stagePools as string[]) {
-    if (pool === WORKER_POOL) throw new FlowrynError("config_invalid", `${where}: every run holds the worker pool already; do not list it`);
+    if (WORKER_SLOT_POOLS.includes(pool)) throw new FlowrynError("config_invalid", `${where}: every run holds a worker slot (${pool}) already; do not list it`);
     if (!(pool in pools)) throw new FlowrynError("config_invalid", `${where}: pool ${pool} is not in [capacity]`);
   }
   if (t.fresh !== undefined && typeof t.fresh !== "boolean") throw new FlowrynError("config_invalid", `${where} fresh must be true or false`);

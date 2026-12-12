@@ -35,8 +35,8 @@ import { createSteer, recentSteers, steerBrief, steerStatus } from "./steers.ts"
 import { openActionable } from "../attention/router.ts";
 import { awayConfig, leaderTiming } from "../config/leader.ts";
 import { approvalRef, deliveredOf, prEvidence } from "./delivery.ts";
-import { capacityConfig, WORKER_POOL } from "../config/workflows.ts";
-import { holdsLease, liveCounts, runLeases, workerFreedAtDelivery } from "../sched/pools.ts";
+import { capacityConfig } from "../config/workflows.ts";
+import { liveCounts, runLeases, workerFreedAtDelivery, workerSlot } from "../sched/pools.ts";
 import { phaseOfTask, shownPhase } from "./plans.ts";
 import { dropRecord, isDropped } from "./drop.ts";
 import { watchById, watchLabel, watchOfTask, type WatchRow } from "./watches.ts";
@@ -310,7 +310,7 @@ const resume: VerbSpec = {
       .run(run.id, now);
     // A dead worker holds no slot (design section 11): the scheduler grants its worker slot, and its stage's pools, first.
     // So does one waiting on the contract check: only the grant launches it, once the version passes.
-    const viaScheduler = replacement !== null || waitsOnCheck || !holdsLease(ctx.db, run.id, WORKER_POOL);
+    const viaScheduler = replacement !== null || waitsOnCheck || workerSlot(ctx.db, run.id) === null;
     if (replacement) ctx.db.query("UPDATE runs SET waiting_since = ?2 WHERE id = ?1").run(run.id, now);
     else if (viaScheduler) ctx.db.query("UPDATE runs SET pending_launch = 'resume', waiting_since = ?2 WHERE id = ?1").run(run.id, now);
     if (run.state === "failed" || run.state === "cancelled") {

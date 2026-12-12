@@ -52,7 +52,8 @@ interface RunSeed {
 
 /** A run waiting for a grant: a first launch by default. */
 function waiting(run: string, seed: RunSeed = {}): void {
-  const { project = "web", kind = "scout", launch = "fresh", at = 1 } = seed;
+  // A ship by default: a scout's worker slot is a research one, which no project limit counts.
+  const { project = "web", kind = "ship", launch = "fresh", at = 1 } = seed;
   const task = run.replace("r", "t");
   tx(db, () => {
     db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, ?2, ?3, 'local-only', 0, 'scout', 0)").run(task, project, kind);
@@ -134,15 +135,17 @@ describe("[projects.<id>] max_workers in config", () => {
 });
 
 describe("counting a project's workers", () => {
-  test("assumption: scouts and ships count; released slots, other projects' slots and job slots do not", () => {
+  test("assumption: worker slots count, whatever the run's kind; research slots, released slots, other projects' slots and job slots do not", () => {
     holding("r1");
-    waiting("r2", { kind: "ship", launch: null });
+    waiting("r2", { kind: "scout", launch: null });
     tx(db, () => db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('worker', 'r2', 'scout', 1)").run());
     holding("r3", "api");
     waiting("r4", { launch: null });
+    waiting("r5", { kind: "scout", launch: null });
     tx(db, () => {
       db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at, released_at, released_by) VALUES ('worker', 'r4', 'scout', 0, 5, 'test')").run();
       db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('validation', 'r4', 'ship', 0)").run();
+      db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('research', 'r5', 'investigate', 0)").run();
       grantJobLease(db, { kind: "verify", id: "v1", taskId: "t1" }, "worker", { worker: 20 }, 0);
     });
     expect(projectWorkerHolders(db, "web")).toEqual(["t1", "t2"]);

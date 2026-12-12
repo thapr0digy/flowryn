@@ -1,7 +1,6 @@
 import { FlowrynError } from "../api/errors.ts";
 import { stringArg, type VerbSpec } from "../api/verbs.ts";
 import { findOpenRunItem, openItem, resolveItem, resolveRunItems } from "../attention/items.ts";
-import { WORKER_POOL } from "../config/workflows.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { signatureLabel, type FailureSignature } from "../forge/failure-signature.ts";
@@ -11,7 +10,7 @@ import { hasLanded, takenIds } from "../lifecycle/plans.ts";
 import { getRunWithPolicy, isTerminal, TASK_ENDED, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import type { ScopeLens } from "../leader/scope.ts";
-import { holdsLease } from "../sched/pools.ts";
+import { workerSlot } from "../sched/pools.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { MAIN_CI_EVENT } from "../watch/main-ci.ts";
 
@@ -278,7 +277,7 @@ export function holdForShared(db: Db, run: RunWithPolicy, prUrl: string, head: s
   if (fresh.held_at !== null && added.length === 0 && fresh.held_reason === storedHoldReason(reason) && !newHead) return true;
   const event = appendEvent(db, { source: "github", kind: HELD_EVENT, runId: run.id, taskId: run.task_id, payload: { pr: prUrl, head, failures: failures.map((f) => f.id), added: added.map((f) => f.id) }, ts: now });
   if (fresh.held_at === null) {
-    const live = fresh.liveness !== "dead" && holdsLease(db, run.id, WORKER_POOL);
+    const live = fresh.liveness !== "dead" && workerSlot(db, run.id) !== null;
     holdRun(db, fresh, reason, SHARED_HOLD_BY, now, { steer: live });
   } else rewordHold(db, fresh, reason, now);
   resolveRunItems(db, run.id, ["checks_red"], "held for a shared failure", now);

@@ -1,0 +1,286 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FlowrynError } from "../../src/api/errors.ts";
+import { openExplanations } from "../../src/attention/explanations.ts";
+import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
+import { capacityConfig, DEFAULT_WORKFLOWS, workflowsConfig, type StageDef } from "../../src/config/workflows.ts";
+import { contractRevision } from "../../src/contracts/revision.ts";
+import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
+import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { grantWeight, neededPools, positionOf, slotPool } from "../../src/lifecycle/stages.ts";
+import { holdsFor, hostNeeds, type HostHold, type HostVerdict } from "../../src/sched/host.ts";
+import { FREED_WHILE_HELD, freeHeldWorkers, MOVED_TO_WORKER, releaseLeases, workerSlot, workersToRetire } from "../../src/sched/pools.ts";
+import { Scheduler } from "../../src/sched/scheduler.ts";
+
+/**
+ * Research slots (docs/notes/2026-12-11-research-scouts-take-we.md): a scout's stage, or a design stage, takes its
+ * worker slot from the `research` pool, outside `[capacity] worker` and the project's `max_workers`, and its host
+ * check waits only on memory and a failed reading. Driven through the real scheduler with the account, harness and
+ * host checks stood in, as test/unit/project-worker-limit.test.ts does.
+ */
+
+const HOME = "/tmp/fw-research-pool";
+const CONFIG = (extra = "") => `[tools]\nclaude = "/bin/true"\n[capacity]\nworker = 1\n${extra}`;
+
+let dir: string;
+let db: Db;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "fw-research-"));
+  db = openDb(join(dir, "flowryn.db"));
+  migrate(db);
+  tx(db, () => {
+    for (const p of ["web", "api"]) db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES (?1, '', ?2, 'main', 'local-only')").run(p, join(dir, p));
+    db.query("INSERT INTO harness_contracts (harness, version, revision, passed_at) VALUES ('claude', '1', ?1, 0)").run(contractRevision("claude"));
+  });
+});
+
+afterEach(() => {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+interface RunSeed {
+  project?: string;
+  kind?: "scout" | "ship";
+  workflow?: string;
+  stage?: string;
+  /** The launch the run waits for; null: a live worker waiting for its next stage. */
+  launch?: "fresh" | "resume" | "relaunch" | null;
+  at?: number;
+}
+
+/** A run waiting for a grant: a scout's first launch by default. */
+function waiting(run: string, seed: RunSeed = {}): void {
+  const { project = "web", kind = "scout", workflow = kind === "scout" ? "scout" : "auto", stage = kind === "scout" ? "investigate" : "build", launch = "fresh", at = 1 } = seed;
+  const task = run.replace("r", "t");
+  tx(db, () => {
+    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, ?2, ?3, 'local-only', 0, ?4, 0)").run(task, project, kind, workflow);
+    db.query(
+      `INSERT INTO runs (id, task_id, harness, harness_version, model, state, liveness, workflow, stage, agent_session, worktree_path, branch, base_sha,
+         token_hash, started_at, updated_at, stage_state, waiting_since, pending_launch)
+       VALUES (?1, ?2, 'claude', '1', 'opus', 'launching', ?5, ?7, ?8, 'sess', ?3, 'b', 'abc', 'h', ?4, ?4, 'waiting', ?4, ?6)`,
+    ).run(run, task, join(dir, task), at, launch === null ? "busy" : "starting", launch, workflow, stage);
+  });
+}
+
+/** A run with a live worker on a slot of `pool`, its stage active. */
+function holding(run: string, pool: "worker" | "research", seed: RunSeed = {}): void {
+  waiting(run, { ...seed, launch: null });
+  tx(db, () => {
+    db.query("UPDATE runs SET stage_state = 'active', waiting_since = NULL WHERE id = ?1").run(run);
+    db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES (?1, ?2, 'x', 0)").run(pool, run);
+  });
+}
+
+const now = () => 1_000_000;
+
+const OK: HostVerdict = { ok: true, sample: null, reason: "ok", holds: [] };
+
+/** A host verdict holding on `holds`, each with its own problem, as judgeHost writes them. */
+function failing(...holds: HostHold[]): HostVerdict {
+  const problems = Object.fromEntries(holds.map((h) => [h, `${h} over its line`]));
+  return { ok: false, sample: null, reason: holds.map((h) => problems[h]).join("; "), holds, problems };
+}
+
+async function pass(host: HostVerdict = OK, config: FlowrynConfig = parseConfig(CONFIG(), HOME)): Promise<string[]> {
+  const launches: string[] = [];
+  const s = new Scheduler({
+    db,
+    config: () => config,
+    now,
+    log: () => {},
+    launch: (runId, mode) => {
+      launches.push(`${runId}:${mode}`);
+      db.query("UPDATE runs SET pending_launch = NULL WHERE id = ?1").run(runId);
+    },
+    isLaunching: () => false,
+    exitWorker: async () => ({ ok: true }),
+    notify: () => {},
+    startDeps: { db, config: () => config, runtime: () => null, harnessVersion: async () => "1", git: async () => null, signIn: async () => null, now },
+    kickJournal: () => {},
+    host: async () => host,
+    quota: async () => ({ state: "known", percent: 80, window: "five_hour", resets_at: null }),
+  });
+  await s.passNow();
+  await s.stop();
+  return launches;
+}
+
+const rules = (id: string) => openExplanations(db, id).map((r) => r.rule);
+const reasons = (id: string) => openExplanations(db, id).map((r) => r.reason);
+const liveSlots = (id: string) => (db.query("SELECT pool FROM pool_leases WHERE run_id = ?1 AND released_at IS NULL ORDER BY id").all(id) as { pool: string }[]).map((r) => r.pool);
+const stageState = (id: string) => (db.query("SELECT stage_state FROM runs WHERE id = ?1").get(id) as { stage_state: string }).stage_state;
+const run = (id: string) => getRunWithPolicy(db, id)!;
+
+/** A built-in workflow's stage, as slotPool reads it. */
+const at = (workflow: string, id: string) => ({ stage: DEFAULT_WORKFLOWS[workflow]!.stages.find((s) => s.id === id)! });
+
+describe("which slot a stage takes (slotPool)", () => {
+  test("every scout workflow's stage and every built-in design stage is research", () => {
+    for (const wf of ["scout", "deep-scout", "corrections"]) expect(slotPool({ kind: "scout" }, at(wf, "investigate"))).toBe("research");
+    for (const wf of ["auto", "feature", "feature-ui"]) expect(slotPool({ kind: "ship" }, at(wf, "design"))).toBe("research");
+  });
+
+  test("building, reviewing, QA, drafting and shipping stages take a worker slot", () => {
+    for (const [wf, id] of [["auto", "build"], ["fix", "build"], ["fix", "review"], ["feature-ui", "review"], ["feature-ui", "qa"], ["auto", "ship"], ["draft", "draft"], ["draft", "final"]] as const) {
+      expect(slotPool({ kind: "ship" }, at(wf, id))).toBe("worker");
+    }
+  });
+
+  test("assumption: a scout stage that holds pools of its own is heavy work, on a worker slot", () => {
+    const docker = { id: "investigate", skill: null, gate: "none", pools: ["docker_env"], fresh: false } as StageDef;
+    expect(slotPool({ kind: "scout" }, { stage: docker })).toBe("worker");
+  });
+});
+
+describe("the scheduler's grant", () => {
+  test("a scout starts while the worker pool is full and the Docker VM CPU and swap-out are over their lines", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    waiting("r2");
+    expect(await pass(failing("vm_cpu", "swap_out", "load", "disk"))).toEqual(["r2:fresh"]);
+    expect(liveSlots("r2")).toEqual(["research"]);
+    expect(rules("r2")).toEqual([]);
+  });
+
+  test("a ship in the same state waits, as today", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    waiting("r2", { kind: "ship", workflow: "fix", stage: "build" });
+    expect(await pass(failing("vm_cpu", "swap_out"))).toEqual([]);
+    expect(rules("r2")).toEqual(["capacity.host_check"]);
+    expect(await pass()).toEqual([]);
+    expect(reasons("r2")[0]).toContain("worker");
+  });
+
+  test("a research start still waits on memory and on a failed reading", async () => {
+    waiting("r1");
+    expect(await pass(failing("memory", "vm_cpu"))).toEqual([]);
+    expect(reasons("r1")).toEqual(["the host check fails: memory over its line"]);
+    expect(await pass(failing("probe"))).toEqual([]);
+    expect(await pass(failing("mem_free"))).toEqual([]);
+    expect(await pass()).toEqual(["r1:fresh"]);
+  });
+
+  test("the research cap holds: the third scout waits for a research slot and starts once one ends", async () => {
+    const config = parseConfig(CONFIG("research = 2\n"), HOME);
+    for (const [id, at] of [["r1", 1], ["r2", 2], ["r3", 3]] as const) waiting(id, { at });
+    expect(await pass(OK, config)).toEqual(["r1:fresh", "r2:fresh"]);
+    expect(rules("r3")).toEqual(["capacity.pools_full"]);
+    expect(reasons("r3")[0]).toContain("research");
+    expect(reasons("r3")[0]).not.toContain("worker");
+    tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: false }, "test", now()));
+    expect(await pass(OK, config)).toEqual(["r3:fresh"]);
+  });
+
+  test("a research slot does not count toward the project's worker limit", async () => {
+    const config = parseConfig(CONFIG("[projects.web]\nmax_workers = 1\n"), HOME);
+    holding("r1", "research");
+    waiting("r2", { kind: "ship", workflow: "fix", stage: "build" });
+    expect(await pass(OK, config)).toEqual(["r2:fresh"]);
+    expect(liveSlots("r2")).toEqual(["worker"]);
+  });
+});
+
+describe("moving from research to building", () => {
+  test("a ship's design stage keeps its research slot; its build stage trades it for a worker slot in one grant", async () => {
+    holding("r1", "research", { kind: "ship", workflow: "auto", stage: "design" });
+    expect(neededPools(db, run("r1"), positionOf(db, run("r1"), "ship"))).toEqual([]);
+    tx(db, () => db.query("UPDATE runs SET stage = 'build', stage_state = 'waiting', waiting_since = 1 WHERE id = 'r1'").run());
+    expect(neededPools(db, run("r1"), positionOf(db, run("r1"), "ship"))).toEqual(["worker"]);
+    expect(await pass()).toEqual([]);
+    expect(stageState("r1")).toBe("active");
+    expect(liveSlots("r1")).toEqual(["worker"]);
+    const events = db.query("SELECT kind, payload FROM events WHERE run_id = 'r1' AND kind LIKE 'pool.%' ORDER BY seq").all() as { kind: string; payload: string }[];
+    expect(events.map((e) => [e.kind, JSON.parse(e.payload).pools])).toEqual([["pool.granted", ["worker"]], ["pool.released", ["research"]]]);
+    expect(JSON.parse(events[1]!.payload).reason).toBe(MOVED_TO_WORKER);
+  });
+
+  test("with no worker slot free the build stage waits and the worker keeps its research slot", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    holding("r2", "research", { kind: "ship", workflow: "auto", stage: "build" });
+    tx(db, () => db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = 1 WHERE id = 'r2'").run());
+    expect(await pass()).toEqual([]);
+    expect(stageState("r2")).toBe("waiting");
+    expect(liveSlots("r2")).toEqual(["research"]);
+    expect(rules("r2")).toEqual(["capacity.pools_full"]);
+    tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: false }, "test", now()));
+    await pass();
+    expect(stageState("r2")).toBe("active");
+    expect(liveSlots("r2")).toEqual(["worker"]);
+  });
+
+  test("assumption: the trade takes the host check a build start takes", async () => {
+    holding("r1", "research", { kind: "ship", workflow: "auto", stage: "build" });
+    tx(db, () => db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = 1 WHERE id = 'r1'").run());
+    expect(grantWeight(run("r1"), positionOf(db, run("r1"), "ship"))).toBe("heavy");
+    expect(await pass(failing("vm_cpu"))).toEqual([]);
+    expect(liveSlots("r1")).toEqual(["research"]);
+  });
+
+  test("a scout promoted to a ship needs a worker slot to build, but not for a design first", () => {
+    holding("r1", "research", { kind: "ship", workflow: "fix", stage: "build" });
+    holding("r2", "research", { kind: "ship", workflow: "auto", stage: "design" });
+    tx(db, () => db.query("UPDATE runs SET pending_launch = 'relaunch', stage_state = 'waiting' WHERE id IN ('r1','r2')").run());
+    expect(neededPools(db, run("r1"), positionOf(db, run("r1"), "ship"))).toEqual(["worker"]);
+    expect(neededPools(db, run("r2"), positionOf(db, run("r2"), "ship"))).toEqual([]);
+  });
+
+  test("a worker slot is never traded back: a send-back to design keeps it", () => {
+    holding("r1", "worker", { kind: "ship", workflow: "auto", stage: "design" });
+    tx(db, () => db.query("UPDATE runs SET stage_state = 'waiting' WHERE id = 'r1'").run());
+    expect(neededPools(db, run("r1"), positionOf(db, run("r1"), "ship"))).toEqual([]);
+  });
+});
+
+describe("a research slot is a worker slot everywhere else", () => {
+  test("a stage end keeps it; a run end releases it", () => {
+    holding("r1", "research");
+    tx(db, () => db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('browser', 'r1', 'x', 0)").run());
+    tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: true }, "stage done", now()));
+    expect(liveSlots("r1")).toEqual(["research"]);
+    expect(workerSlot(db, "r1")).toBe("research");
+    tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: false }, "run.failed", now()));
+    expect(workerSlot(db, "r1")).toBeNull();
+  });
+
+  test("a held idle scout's research slot is freed and its worker retired, as a worker slot's is", () => {
+    holding("r1", "research");
+    tx(db, () => db.query("UPDATE runs SET held_at = 1, liveness = 'idle', proc_pid = 4242 WHERE id = 'r1'").run());
+    expect(tx(db, () => freeHeldWorkers(db, now()))).toEqual(["r1"]);
+    expect(workerSlot(db, "r1")).toBeNull();
+    expect(workersToRetire(db, "r1").map((w) => w.reason)).toEqual([FREED_WHILE_HELD]);
+  });
+});
+
+describe("host holds and config", () => {
+  test("a research grant waits on memory, system memory free and a failed reading only", () => {
+    const all: HostHold[] = ["memory", "load", "mem_free", "swap_out", "vm_cpu", "disk", "probe"];
+    expect(holdsFor({ reason: "x", holds: all }, "research")).toEqual(["memory", "mem_free", "probe"]);
+    expect(holdsFor({ reason: "x", holds: all }, "heavy")).toEqual(all);
+  });
+
+  test("assumption: the stated needs stay under the 200 characters a wait's unblock shows", () => {
+    expect(hostNeeds(capacityConfig(parseConfig(CONFIG(), HOME)).host).length).toBeLessThanOrEqual(200);
+  });
+
+  test("[capacity] research defaults to 4 and is set like any pool", () => {
+    expect(capacityConfig(parseConfig(`[tools]\nclaude = "/bin/true"\n`, HOME)).pools.research).toBe(4);
+    expect(capacityConfig(parseConfig(CONFIG("research = 7\n"), HOME)).pools.research).toBe(7);
+    expect(() => capacityConfig(parseConfig(CONFIG("research = 0\n"), HOME))).toThrow(FlowrynError);
+  });
+
+  test("a stage cannot list a worker slot's pool", () => {
+    for (const pool of ["worker", "research"]) {
+      const config = parseConfig(`[tools]\nclaude = "/bin/true"\n[workflows.mine]\nstages = [{ id = "build", pools = ["${pool}"] }]\n`, HOME);
+      let code: string | null = null;
+      try {
+        workflowsConfig(config);
+      } catch (error) {
+        code = (error as FlowrynError).code;
+      }
+      expect(code).toBe("config_invalid");
+    }
+  });
+});
