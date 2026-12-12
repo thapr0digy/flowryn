@@ -1,7 +1,7 @@
 # Research runs take a research slot
 
 - Status: done
-- Open: not yet seen live with the worker pool full; panel lenses still borrow only a worker slot; a design waiting on its review keeps its research slot
+- Open: not yet seen live with the worker pool full; a design waiting on its review keeps its research slot
 - Config: `[capacity] research`
 
 Seen 2026-12-11: a deep scout (read-only research, one Claude session) waited 7+ minutes, first for a slot of `[capacity] worker` (6, sized for builds with dev instances, Postgres tests and Go builds), then on the host check's Docker VM CPU pressure (32%). Neither limit protects anything a research session uses. The user: "Only when we're committing code and doing testing should we worry about that." Plain code; no model.
@@ -46,9 +46,10 @@ A research grant (`GrantWeight` "research", `src/sched/host.ts`) waits only on `
 - Design stages count as research: a design neither commits code nor tests, and the trade to a worker slot is needed anyway for a promoted scout.
 - Not the existing "light" weight: light still waits on Docker VM CPU and load, the holds that kept the scout waiting.
 - No migration (`pool_leases.pool` is text), no `PROTO` bump (`flowryn capacity` only gains a pool row), no contract revision (`stage_waiting` on `stage begin` already exists).
-- Design-panel lenses are jobs on the worker pool and borrow only a real worker slot (`src/panel/runner.ts`), unchanged: a follow-up could put them on research too.
+- Design-panel lenses stay jobs on the worker pool; with that pool full, a run holding either slot, research included, lends it to one lens at a time (`src/panel/runner.ts`), so a design panel never waits on build capacity.
 
 ## Tests
 
 - `test/unit/research-pool.test.ts`: which stages are research; a scout starts with the worker pool full and Docker CPU, swap-out, load and disk over their lines; a ship in that state waits; a research start still waits on memory, system memory free and a failed reading; the research cap holds and frees; research slots do not count toward `max_workers`; design to build trades the slot in one grant (both events), waits holding research with no worker slot free, and takes the heavy host check; a promoted scout needs a worker slot to build first; no trade back; keep, free and retire paths; the hold filter, the needs' length, the config key and the stage pools refusal.
+- `test/unit/panel.test.ts`: with the worker pool full, a run holding a research slot starts one lens over the cap.
 - `test/unit/project-worker-limit.test.ts`, `test/unit/host-check.test.ts`, `test/unit/workflows.test.ts`: updated to the rule (a scout no longer counts toward a project's limit; a scout's grant weighs research; the default pools include research).

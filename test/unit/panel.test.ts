@@ -620,6 +620,18 @@ describe("the runner", () => {
     expect(liveCounts(db).worker).toBe(20);
   });
 
+  test("a full worker pool still starts a lens over the cap for a run holding a research slot", async () => {
+    const { git } = fakeGit("+x\n");
+    const d = deps(async () => result(claude('{"findings": []}')), git);
+    db.query("INSERT INTO job_leases (pool, kind, job_id, task_id, granted_at) SELECT 'worker', 'verify', 'v' || value, NULL, 0 FROM json_each('[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]')").run();
+    db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('research', ?1, 'design', 0)").run(RUN);
+    const round = enterReview();
+    expect(await drainPanels(d)).toBe(1);
+    expect(roundLenses(db, round.id).filter((l) => l.state === "running")).toHaveLength(1);
+    expect(liveCounts(db).worker).toBe(21);
+    await settledPanels();
+  });
+
   test("a run sent back and entering the stage again before a drain: the next drain cancels the old round and aborts its calls", async () => {
     const { git } = fakeGit("+x\n");
     const aborted: string[] = [];
