@@ -1,7 +1,7 @@
 import { resolveRunItems } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
-import { WORKER_POOL } from "../config/workflows.ts";
+import { RESEARCH_POOL, WORKER_POOL, WORKER_SLOT_POOLS } from "../config/workflows.ts";
 import type { ProcIdentity } from "../runtime/proc.ts";
 
 /** The pool the ship stage's no-mistakes pipeline runs under (src/config/workflows.ts). */
@@ -58,7 +58,21 @@ export function holdsLease(db: Db, runId: string, pool: string): boolean {
   return db.query("SELECT 1 FROM pool_leases WHERE run_id = ?1 AND pool = ?2 AND released_at IS NULL").get(runId, pool) !== null;
 }
 
-/** The project's runs that hold a live worker slot, oldest grant first: scouts and ships alike; a job (a verify) is never a worker. */
+/** The worker slots' pools as an SQL list: constants, never input. */
+const SLOT_POOLS_SQL = WORKER_SLOT_POOLS.map((pool) => `'${pool}'`).join(", ");
+
+/** The pool of the run's live worker slot (a worker one wins, should it hold both), or null while it holds none. */
+export function workerSlot(db: Db, runId: string): string | null {
+  const row = db
+    .query(`SELECT pool FROM pool_leases WHERE run_id = ?1 AND pool IN (${SLOT_POOLS_SQL}) AND released_at IS NULL ORDER BY pool = ?2 DESC, id LIMIT 1`)
+    .get(runId, WORKER_POOL) as { pool: string } | null;
+  return row?.pool ?? null;
+}
+
+/** Why a research slot is released when its run takes a worker slot. */
+export const MOVED_TO_WORKER = "moved to a worker slot";
+
+/** The project's runs that hold a live slot of the worker pool, oldest grant first; a research slot and a job (a verify) never count. */
 export function projectWorkerHolders(db: Db, projectId: string): string[] {
   const rows = db
     .query(
@@ -84,6 +98,8 @@ export function fullPools(db: Db, caps: Record<string, number>, wanted: readonly
  * Take one slot of each pool for the run's stage. Call inside a transaction;
  * throws OverCapacity (and takes nothing) when any pool is full, and
  * ProjectAtLimit when a worker slot would put the run's project over its limit.
+ * A worker slot granted to a run on a research slot replaces it: the research
+ * slot is released here, in the same transaction.
  */
 export function grantLeases(db: Db, runId: string, taskId: string, stage: string, pools: readonly string[], caps: Record<string, number>, now: number, limit: ProjectLimit | null = null): void {
   const wanted = pools.filter((pool) => !holdsLease(db, runId, pool));
@@ -95,16 +111,20 @@ export function grantLeases(db: Db, runId: string, taskId: string, stage: string
     db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES (?1, ?2, ?3, ?4)").run(pool, runId, stage, now);
   }
   appendEvent(db, { source: "daemon", kind: "pool.granted", runId, taskId, payload: { stage, pools: wanted }, ts: now });
+  if (wanted.includes(WORKER_POOL)) releasePools(db, runId, taskId, runLeases(db, runId).filter((l) => l.pool === RESEARCH_POOL), MOVED_TO_WORKER, now);
 }
 
 /**
- * Release a run's live leases: its stage pools (keepWorker) or every one.
+ * Release a run's live leases: its stage pools (keepWorker keeps its worker slot, a worker or a research one) or every one.
  * A released validation slot resolves the run's validation_stuck item: the
  * delivery, a failure, a cancel or a dead worker ends that episode.
  * Call inside a transaction. Returns the pools released.
  */
 export function releaseLeases(db: Db, runId: string, taskId: string | null, opts: { keepWorker: boolean }, reason: string, now: number): string[] {
-  const live = runLeases(db, runId).filter((l) => !(opts.keepWorker && l.pool === WORKER_POOL));
+  return releasePools(db, runId, taskId, runLeases(db, runId).filter((l) => !(opts.keepWorker && WORKER_SLOT_POOLS.includes(l.pool))), reason, now);
+}
+
+function releasePools(db: Db, runId: string, taskId: string | null, live: LeaseRow[], reason: string, now: number): string[] {
   if (live.length === 0) return [];
   for (const lease of live) db.query("UPDATE pool_leases SET released_at = ?2, released_by = ?3 WHERE id = ?1").run(lease.id, now, reason);
   const pools = live.map((l) => l.pool);
@@ -125,9 +145,9 @@ export const FREED_AT_LANDING = "run.landed";
 export const FREED_WHILE_HELD = "held by the leader";
 const FREED_WHILE_WAITING = [FREED_AT_DELIVERY, FREED_AT_LANDING, FREED_WHILE_HELD] as const;
 
-/** Why the run's latest worker slot was released, or null while it is live (or the run never had one). */
+/** Why the run's latest worker slot (a worker or a research one) was released, or null while it is live (or the run never had one). */
 function latestWorkerRelease(db: Db, runId: string): string | null {
-  const row = db.query("SELECT released_by FROM pool_leases WHERE run_id = ?1 AND pool = ?2 ORDER BY id DESC LIMIT 1").get(runId, WORKER_POOL) as { released_by: string | null } | null;
+  const row = db.query(`SELECT released_by FROM pool_leases WHERE run_id = ?1 AND pool IN (${SLOT_POOLS_SQL}) ORDER BY id DESC LIMIT 1`).get(runId) as { released_by: string | null } | null;
   return row?.released_by ?? null;
 }
 
@@ -156,10 +176,10 @@ export function freeHeldWorkers(db: Db, now: number): string[] {
     .query(
       `SELECT r.id, r.task_id FROM runs r
        WHERE r.held_at IS NOT NULL AND r.state NOT IN ('cleaned','failed','cancelled') AND r.proc_pid IS NOT NULL AND r.liveness = 'idle' AND ${SETTLED_WORKER}
-         AND EXISTS (SELECT 1 FROM pool_leases l WHERE l.run_id = r.id AND l.pool = ?1 AND l.released_at IS NULL)
+         AND EXISTS (SELECT 1 FROM pool_leases l WHERE l.run_id = r.id AND l.pool IN (${SLOT_POOLS_SQL}) AND l.released_at IS NULL)
        ORDER BY r.id`,
     )
-    .all(WORKER_POOL) as { id: string; task_id: string }[];
+    .all() as { id: string; task_id: string }[];
   for (const run of rows) {
     releaseLeases(db, run.id, run.task_id, { keepWorker: false }, FREED_WHILE_HELD, now);
     db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = NULL, stage_note = NULL WHERE id = ?1 AND stage_state = 'active'").run(run.id);
@@ -172,15 +192,15 @@ export function freeHeldWorkers(db: Db, now: number): string[] {
  * and the worker is settled (SETTLED_WORKER).
  */
 export function workersToRetire(db: Db, runId: string | null = null): { id: string; task_id: string; proc_pid: number; reason: string }[] {
-  const reasons = FREED_WHILE_WAITING.map((_, i) => `?${i + 3}`).join(", ");
+  const reasons = FREED_WHILE_WAITING.map((_, i) => `?${i + 2}`).join(", ");
   return db
     .query(
       `SELECT id, task_id, proc_pid, reason FROM (
-         SELECT r.id, r.task_id, r.proc_pid, (SELECT l.released_by FROM pool_leases l WHERE l.run_id = r.id AND l.pool = ?1 ORDER BY l.id DESC LIMIT 1) AS reason FROM runs r
-         WHERE (?2 IS NULL OR r.id = ?2) AND r.state NOT IN ('cleaned','failed','cancelled') AND r.proc_pid IS NOT NULL AND r.liveness = 'idle' AND ${SETTLED_WORKER})
+         SELECT r.id, r.task_id, r.proc_pid, (SELECT l.released_by FROM pool_leases l WHERE l.run_id = r.id AND l.pool IN (${SLOT_POOLS_SQL}) ORDER BY l.id DESC LIMIT 1) AS reason FROM runs r
+         WHERE (?1 IS NULL OR r.id = ?1) AND r.state NOT IN ('cleaned','failed','cancelled') AND r.proc_pid IS NOT NULL AND r.liveness = 'idle' AND ${SETTLED_WORKER})
        WHERE reason IN (${reasons}) ORDER BY id`,
     )
-    .all(WORKER_POOL, runId, ...FREED_WHILE_WAITING) as { id: string; task_id: string; proc_pid: number; reason: string }[];
+    .all(runId, ...FREED_WHILE_WAITING) as { id: string; task_id: string; proc_pid: number; reason: string }[];
 }
 
 /**

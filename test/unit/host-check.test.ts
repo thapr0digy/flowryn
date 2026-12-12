@@ -28,6 +28,7 @@ import {
   type HostSample,
   type HostVerdict,
 } from "../../src/sched/host.ts";
+import type { StageDef } from "../../src/config/workflows.ts";
 import { grantWeight, type StagePos } from "../../src/lifecycle/stages.ts";
 
 // The memory free level, the swap-out rate and Docker VM CPU pressure in the host check
@@ -366,14 +367,16 @@ describe("light grants", () => {
   });
 
   test("only a ship's last stage on a direct-PR or local-only run that launches no worker is light", () => {
-    const last = { last: true } as StagePos;
+    const stage = { id: "ship", skill: null, gate: "merge", pools: [], fresh: false } as StageDef;
+    const last = { last: true, stage } as StagePos;
     const ship = { kind: "ship" as const, delivery_mode: "direct-PR", pending_launch: null };
     expect(grantWeight(ship, last)).toBe("light");
     expect(grantWeight({ ...ship, delivery_mode: "local-only" }, last)).toBe("light");
     expect(grantWeight({ ...ship, delivery_mode: "no-mistakes" }, last)).toBe("heavy");
     expect(grantWeight({ ...ship, pending_launch: "stage" }, last)).toBe("heavy");
     expect(grantWeight({ ...ship, pending_launch: "fresh" }, last)).toBe("heavy");
-    expect(grantWeight(ship, { last: false } as StagePos)).toBe("heavy");
-    expect(grantWeight({ ...ship, kind: "scout" }, last)).toBe("heavy");
+    expect(grantWeight(ship, { last: false, stage } as StagePos)).toBe("heavy");
+    // A scout's stage, or a design stage, is research (slotPool): see test/unit/research-pool.test.ts.
+    expect(grantWeight({ ...ship, kind: "scout" }, last)).toBe("research");
   });
 });

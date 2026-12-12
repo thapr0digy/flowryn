@@ -565,7 +565,8 @@ export class Scheduler {
       if (dockerHold) return this.refuse(c, dockerDiskRefusal(hostState(db), dockerHold, now()));
       const full = fullPools(db, capacity.pools, c.needs);
       if (full.length > 0) return this.refuse(c, poolsRefusal(db, capacity.pools, full, now()));
-      // A worker slot also counts against the project's own limit; a live worker's next stage keeps its slot, so it is never held here.
+      // A worker slot also counts against the project's own limit; a live worker's next stage keeps its slot, so it is never held here,
+      // unless it trades a research slot for a worker one (neededPools), which is held like any start.
       if (limit && projectAtLimit(db, limit, c.needs)) return this.refuse(c, projectLimitRefusal(db, limit, now()));
     }
     let activated;

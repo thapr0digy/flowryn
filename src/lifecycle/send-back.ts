@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
 import { resolveRunItems } from "../attention/items.ts";
-import { WORKER_POOL, type StageDef } from "../config/workflows.ts";
+import type { StageDef } from "../config/workflows.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
 import { voidApprovals } from "../policy/approvals.ts";
-import { holdsLease, workerFreedAtDelivery } from "../sched/pools.ts";
+import { workerFreedAtDelivery, workerSlot } from "../sched/pools.ts";
 import { deliveredOf } from "./delivery.ts";
 import type { RunRow, RunWithPolicy } from "./runs.ts";
 import { closeMergeGate, positionOf, requestStage } from "./stages.ts";
@@ -21,7 +21,7 @@ export const RUN_SENT_BACK_KIND = "run.sent_back";
  * fresh (a verifier never sees the builder's session). Any other gone worker resumes as it was.
  */
 export function workerReturnLaunch(db: Db, run: RunWithPolicy, target: StageDef): "stage" | "relaunch" | "resume" | null {
-  if (run.liveness !== "dead" && holdsLease(db, run.id, WORKER_POOL)) return null;
+  if (run.liveness !== "dead" && workerSlot(db, run.id) !== null) return null;
   if (!workerFreedAtDelivery(db, run.id)) return "resume";
   return resumableSession(run, target) ? "relaunch" : "stage";
 }

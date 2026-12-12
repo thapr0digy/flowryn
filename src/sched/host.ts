@@ -47,6 +47,8 @@ export type HostHold = "memory" | "load" | "mem_free" | "swap_out" | "vm_cpu" | 
 export const PRESSURE_HOLDS = ["mem_free", "swap_out", "vm_cpu", "disk"] as const satisfies readonly HostHold[];
 /** The holds a light grant does not wait on (GrantWeight): neither swapping nor a low disk is made worse by a push. */
 const HEAVY_ONLY_HOLDS: readonly HostHold[] = ["swap_out", "disk"];
+/** The only holds a research grant waits on: memory a Claude session needs, and a reading that failed (docs/notes/2026-12-11-research-scouts-take-we.md). */
+const RESEARCH_HOLDS: readonly HostHold[] = ["memory", "mem_free", "probe"];
 
 /** Host swap: the swap-out rate macOS writes now (held on) and the swap in use (shown only). */
 export interface SwapReading {
@@ -176,8 +178,10 @@ export const SWAP_HOLD_WINDOWS = 2;
  * What a grant weighs on the host. A light one starts nothing that loads it (the ship stage of a direct-PR or
  * local-only run whose worker carries on: it pushes and opens a PR); a heavy one does (a verify, a build or QA
  * stage, a no-mistakes pipeline, a worker launch). A light grant does not wait on swap-out or a low Mac disk; every other hold applies.
+ * A research one starts a scout's or a design's worker on a research slot: one Claude session with no builds, tests
+ * or Docker, so it waits only on memory and a failed reading (RESEARCH_HOLDS).
  */
-export type GrantWeight = "light" | "heavy";
+export type GrantWeight = "light" | "heavy" | "research";
 
 const READ_TIMEOUT_MS = 5_000;
 const GB = 1024 ** 3;
@@ -443,10 +447,12 @@ export function problemOf(held: Held, what: HostHold): string {
   return held.problems?.[what] ?? what;
 }
 
-/** The holds a grant of `weight` waits on: a light grant does not wait on swap-out or a low Mac disk. */
+/** The holds a grant of `weight` waits on: a light grant does not wait on swap-out or a low Mac disk, a research one only on memory and a failed reading. */
 export function holdsFor(held: Held, weight: GrantWeight): HostHold[] {
   const all = held.holds ?? [];
-  return weight === "light" ? all.filter((what) => !HEAVY_ONLY_HOLDS.includes(what)) : [...all];
+  if (weight === "light") return all.filter((what) => !HEAVY_ONLY_HOLDS.includes(what));
+  if (weight === "research") return all.filter((what) => RESEARCH_HOLDS.includes(what));
+  return [...all];
 }
 
 /** Why a grant of `weight` waits on `held`: its whole reason, or for a light grant the problems of the holds it waits on. */
@@ -456,7 +462,7 @@ export function reasonFor(held: Held, weight: GrantWeight): string {
   return holds.length === 0 ? "ok" : holds.map((what) => problemOf(held, what)).join("; ");
 }
 
-/** The verdict as a grant of `weight` sees it: a light grant does not wait on swap-out or a low Mac disk. */
+/** The verdict as a grant of `weight` sees it (holdsFor). */
 export function verdictFor(verdict: HostVerdict, weight: GrantWeight): HostVerdict {
   const holds = holdsFor(verdict, weight);
   if (holds.length === (verdict.holds ?? []).length) return verdict;

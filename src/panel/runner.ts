@@ -18,7 +18,7 @@ import { positionOf } from "../lifecycle/stages.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import type { BoundedOptions, BoundedResult } from "../runtime/bounded.ts";
 import type { HostVerdict } from "../sched/host.ts";
-import { fullPools, holdsLease, OverCapacity } from "../sched/pools.ts";
+import { fullPools, OverCapacity, workerSlot } from "../sched/pools.ts";
 import { usageGate } from "../sched/usage.ts";
 import { DESIGN_LENS_CONTRACT, DESIGN_LENS_REPLY, LEAD_CONTRACT, LENS_CONTRACT, LENS_REPLY, lensText } from "../skills/lenses.ts";
 import { block, cut, MAX_DIFF_BYTES, prDiff, smallChange } from "../verify/review.ts";
@@ -161,7 +161,7 @@ export async function drainPanels(deps: PanelDeps, stopped: () => boolean = () =
     if (await harnessUntested(deps, run!.harness, untested)) continue;
     const caps = capacityConfig(deps.config()).pools;
     let lend = fullPools(db, caps, [WORKER_POOL]).length > 0;
-    if (lend && (lenses.some((l) => l.state === "running") || !holdsLease(db, run!.id, WORKER_POOL))) continue;
+    if (lend && (lenses.some((l) => l.state === "running") || workerSlot(db, run!.id) === null)) continue;
     host ??= await deps.host();
     if (!host.ok) break;
     for (const lens of startable) {
