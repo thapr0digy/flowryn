@@ -2,6 +2,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { decode } from "@toon-format/toon";
 import { runBounded } from "../runtime/bounded.ts";
+import { pidExists } from "../runtime/proc.ts";
 
 /** One task as Flowryn reads it back from tasks-axi (list TOON or mutation JSON). */
 export interface BacklogTask {
@@ -68,7 +69,7 @@ export function releaseDeadLock(filePath: string): number | null {
   const lockPath = `${filePath}.lock`;
   const token = readIfPresent(lockPath);
   const pid = Number(/^(\d+):/.exec(token ?? "")?.[1]);
-  if (!Number.isSafeInteger(pid) || pid <= 1 || processExists(pid)) return null;
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pidExists(pid)) return null;
   // Compare, then delete: only the dead holder's own token goes, as tasks-axi's release does.
   if (readIfPresent(lockPath) !== token) return null;
   rmSync(lockPath, { force: true });
@@ -80,15 +81,6 @@ function readIfPresent(path: string): string | null {
     return readFileSync(path, "utf8");
   } catch {
     return null;
-  }
-}
-
-function processExists(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
 }
 

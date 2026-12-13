@@ -6,6 +6,7 @@ import { configPath, flowrynHome, globalLawsPath, socketPath, stateFiles } from 
 import { pushedPathsArgv, pushSources, type PushFacts } from "../../policy/global-laws.ts";
 import { shellCommands } from "../../policy/shell.ts";
 import { runBounded } from "../../runtime/bounded.ts";
+import { pidExists } from "../../runtime/proc.ts";
 import { leaderAllow, opensLavishPageIn, toolkitVerdict, writesConfig, type LeaderAllowance, type LeaderFacts, type ToolCall, type ToolkitPaths, type ToolkitVerdict, type UserAllows } from "../../policy/toolkit.ts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -75,15 +76,7 @@ async function readInput(io: CliIo): Promise<string> {
  */
 function orphanCheck(): () => boolean {
   const parent = process.ppid;
-  return () => {
-    if (parent <= 1) return true;
-    try {
-      process.kill(parent, 0);
-      return false;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code !== "EPERM";
-    }
-  };
+  return () => parent <= 1 || !pidExists(parent);
 }
 
 function harnessOf(value: string | undefined): Harness {

@@ -120,6 +120,20 @@ export async function readIdentities(pids: number[], ps: PsRunner = psRunner): P
   return found;
 }
 
+/**
+ * Does any process hold this pid? `kill(pid, 0)`: one this process may not
+ * signal (EPERM) exists. Only for a pid that never outlives its recorded owner
+ * (a lock token, a parent): it cannot tell a reuse, as readIdentity can.
+ */
+export function pidExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 /** The pid's identity, or null when it is not running. Throws PsUnavailable when ps cannot say. */
 export async function readIdentity(pid: number, ps: PsRunner = psRunner): Promise<ProcIdentity | null> {
   return (await readIdentities([pid], ps)).get(pid) ?? null;
