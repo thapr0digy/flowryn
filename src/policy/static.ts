@@ -15,7 +15,9 @@ import { KILL_BY_NAME } from "./toolkit.ts";
  * denying one, which Claude's settings cannot say. Nor does review-page-away: it denies
  * `lavish-axi <page>` only while `flowryn away` is on, a state Claude's settings cannot read.
  * Nor does leader-prompt: its allows and its one deny need real paths (a registered checkout,
- * a symlink resolved), which a Claude settings prefix cannot check.
+ * a symlink resolved), which a Claude settings prefix cannot check, and its away gate pass needs the
+ * away flag and the daemon's answer. No static `Bash(flowryn gate pass *)` rule either way: an ask
+ * would prompt while the user is away (M0 c08), an allow would skip them at the Mac.
  */
 
 /** MCP servers the browser, jira, github and sqlite rules deny, by their known names; the hook's patterns catch the rest. */
