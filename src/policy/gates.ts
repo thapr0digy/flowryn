@@ -123,16 +123,21 @@ export function verifierEscalated(db: Db, run: Pick<RunWithPolicy, "id" | "workf
  * While the user is away with unattended mode on, a design review they keep, or a verifier's escalated gate, is the
  * leader's to judge (docs/notes/2026-11-23-phase-gates-pass-8f.md, "While the user is away"): the grant in force
  * covering the run, for a gate designGateIsUsers or verifierEscalated, while the away carries the user's word: one
- * they started (their terminal or chat answer), or the work-hours schedule's beside the grant their standing consent
- * started. Never the leader's own `away` or inactivity. Null otherwise. The gate pass verb, the Claude leader's ask
- * hook and the parked item all read this one rule.
+ * they started (their terminal or chat answer), or the work-hours schedule's. Every grant is the user's own (their
+ * terminal code, chat answer or standing consent), so any one counts beside the schedule's away. Never the leader's
+ * own `away` or inactivity. Null otherwise. The gate pass verb, the Claude leader's ask hook and the parked item all
+ * read this one rule.
  */
 export function leaderAwayGrant(db: Db, config: FlowrynConfig, run: DesignGateRun & Pick<RunWithPolicy, "started_at">, gate: Pick<GateRow, "kind" | "stage">, now: number): AutonomyRow | null {
   const away = getAway(db, now);
-  if (!away || !(designGateIsUsers(db, config, run, gate) || verifierEscalated(db, run, gate))) return null;
-  const grant = autonomyForRun(db, run, now);
-  if (!grant) return null;
-  return userStarted(away) || (away.by === SCHEDULE_AWAY_BY && grant.from_consent === 1) ? grant : null;
+  if (!away || !(userStarted(away) || away.by === SCHEDULE_AWAY_BY)) return null;
+  if (!(designGateIsUsers(db, config, run, gate) || verifierEscalated(db, run, gate))) return null;
+  return autonomyForRun(db, run, now);
+}
+
+/** The leader's next step on a gate it judges while the user is away (leaderAwayGrant): its pass carries its reason. */
+export function leaderJudgesNext(task: string, gate: string): string {
+  return `the leader judges it: flowryn gate pass ${task} --gate-id ${gate} --rationale -, or flowryn gate changes ${task} --body-file -`;
 }
 
 /** A design review the user keeps passes only on their word, or the leader's while they are away; any pass the leader judged needs its grant still in force (leaderAwayGrant). */
@@ -181,12 +186,13 @@ interface PassPrepared {
 
 const gatePass: VerbSpec = {
   name: "gate pass",
-  summary: "Pass a task's open review gate: Claude asks the user first; Pi uses the flowryn_gate_pass tool; in your shell use flowryn approve --gate",
+  summary: "Pass a task's open review gate: Claude asks the user first (while they are away under unattended mode, the leader judges their design review with --rationale); Pi uses the flowryn_gate_pass tool; in your shell use flowryn approve --gate",
   positionals: [{ name: "task", required: true, help: "task or run id", complete: "task" }],
   flags: {
     stage: { type: "string", help: "the gate's stage, as a check (design, qa, ...)", placeholder: "stage", complete: "stage" },
     "gate-id": { type: "string", help: "the gate you were shown (g<n>), as a check: refused when another gate is open", placeholder: "id" },
     "key-file": { type: "string", help: "Pi leader extension only: its approval key, from stdin", fileFor: "approval_key" },
+    rationale: { type: "string", help: "the leader's reason, required when it judges the gate while the user is away; - reads it from stdin", stdin: true, placeholder: "text" },
   },
   kind: "mutation",
   roles: ["leader", "human"],
@@ -212,6 +218,9 @@ const gatePass: VerbSpec = {
     // The user is away under unattended mode, and this is a design review they keep or a verifier's escalation: the leader judges it (leaderAwayGrant).
     // The user's own word, when the leader brings one (a chat answer, Pi's confirm key), is still recorded as theirs.
     const away = session && !grant && !stringArg(args, "approval_key") ? leaderAwayGrant(ctx.db, ctx.config(), run, gate, now) : null;
+    // The leader's own judgement carries its reason, for the event and the user's return brief.
+    const rationale = sanitizeBlock(stringArg(args, "rationale") ?? "").trim();
+    if (away && !rationale) throw new FlowrynError("bad_args", "a pass you judge while the user is away needs your reason", leaderJudgesNext(run.task_id, gate.id));
     if (session && away) {
       approval = { channel: AUTONOMOUS_CHANNEL, actor: `${autonomyActor(away)}, judged by leader ${session.session_id}`, head, config: ctx.config(), leaderAway: away.id };
     } else if (session?.harness === "claude" && grant) {
@@ -238,7 +247,7 @@ const gatePass: VerbSpec = {
     const passed = recordGatePass(ctx.db, run, gate, approval, now);
     if (!away) return { data: { ...passed }, hints: [`flowryn show ${run.task_id}`] };
     // The unattended-mode report lists it with the daemon's passes, for the user to look at on return.
-    appendEvent(ctx.db, { source: "cli", kind: "autonomy.gate_passed", runId: run.id, taskId: run.task_id, payload: { autonomy: away.id, by: "leader", session: session!.session_id, gate: gate.id, stage: gate.stage, approval: passed.approval, review_url: gate.review_url, page: gate.page_path ?? null, spec_path: gate.spec_path ?? null, spec_digest: gate.spec_digest ?? null, head }, ts: now });
+    appendEvent(ctx.db, { source: "cli", kind: "autonomy.gate_passed", runId: run.id, taskId: run.task_id, payload: { autonomy: away.id, by: "leader", session: session!.session_id, gate: gate.id, stage: gate.stage, approval: passed.approval, review_url: gate.review_url, page: gate.page_path ?? null, spec_path: gate.spec_path ?? null, spec_digest: gate.spec_digest ?? null, head, rationale }, ts: now });
     return { data: { ...passed }, hints: [`passed for the user under ${away.id} while they are away: their return brief lists it`, `flowryn show ${run.task_id}`] };
   },
   async settle(ctx, result) {

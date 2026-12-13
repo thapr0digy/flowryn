@@ -17,7 +17,7 @@ import { getRunWithPolicy, holdReason, isTerminal, taskTitle, type RunWithPolicy
 import { isHeld } from "../lifecycle/hold.ts";
 import { DESIGN_SKILL, openGate, stageSkill, type GateRow } from "../lifecycle/stages.ts";
 import { AUTONOMOUS_CHANNEL, autonomyActor, autonomyForRun, getAutonomy, liveAutonomy, startedUnderAutonomy, projectsOf, type AutonomyRow } from "../policy/autonomy.ts";
-import { designGateIsUsers, leaderAwayGrant, recordGatePass, verifierEscalated } from "../policy/gates.ts";
+import { designGateIsUsers, leaderAwayGrant, leaderJudgesNext, recordGatePass, verifierEscalated } from "../policy/gates.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { createAutoMerge, supersedeAutoMerge } from "../verify/auto-merge.ts";
 import { landingQueued, verifyConfig } from "../verify/config.ts";
@@ -153,11 +153,6 @@ export const ESCALATED_WHY = "the verifier escalated it: read its claims (flowry
 /** Why it is parked while the user is away: the leader judges it, as it does a user-kept design review. */
 export const ESCALATED_AWAY_WHY = "the user is away: judge the verifier's claims after a second pass (flowryn show)";
 
-/** The leader's next step on a gate it judges while the user is away (a user-kept design review, a verifier's escalation). */
-export function leaderJudgesNext(task: string, gate: string): string {
-  return `the leader judges it: flowryn gate pass ${task} --gate-id ${gate}, or flowryn gate changes ${task}`;
-}
-
 /** `next`: the parked item's next step, when it is not the user's `flowryn approve`. */
 export type GateVerdict = { action: "pass" } | { action: "park"; why: string; next?: string } | { action: "skip"; why: string };
 
@@ -234,9 +229,10 @@ function park(db: Db, row: AutonomyRow, run: RunWithPolicy, what: { decision?: D
   // A gate's step always gets its own item, even beside another park of the run.
   if (what.gate || !findOpenRunItem(db, "autonomy_parked", run.id)) {
     const next = what.next ?? (what.decision ? `flowryn decide ${what.decision.id} <choice> --by captain` : `flowryn approve ${run.task_id} --gate ${what.gate?.stage ?? ""}`.trim());
-    // The leader's own next step leads, so the item's short line never cuts it off.
-    const said = what.next ? `${next}; ${sanitizeLine(why, 120)}` : `${sanitizeLine(why, 120)}; ${next}`;
-    openItem(db, { kind: "autonomy_parked", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `Parked under unattended mode: ${sanitizeLine(taskTitle(db, run.task_id), 60)} (${run.task_id}) on ${ref}: ${said}`, now });
+    const title = `${sanitizeLine(taskTitle(db, run.task_id), 60)} (${run.task_id})`;
+    // The leader's own next step (it names the task) leads, before the title, so the item's short line keeps the pass command whole.
+    const line = what.next ? `Parked under unattended mode on ${ref}: ${next}; ${title}; ${sanitizeLine(why, 120)}` : `Parked under unattended mode: ${title} on ${ref}: ${sanitizeLine(why, 120)}; ${next}`;
+    openItem(db, { kind: "autonomy_parked", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line, now });
   }
 }
 
