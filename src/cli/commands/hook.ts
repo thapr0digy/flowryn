@@ -6,7 +6,7 @@ import { configPath, flowrynHome, globalLawsPath, socketPath, stateFiles } from 
 import { pushedPathsArgv, pushSources, type PushFacts } from "../../policy/global-laws.ts";
 import { shellCommands } from "../../policy/shell.ts";
 import { runBounded } from "../../runtime/bounded.ts";
-import { leaderAllow, opensLavishPageIn, toolkitVerdict, writesConfig, type LeaderFacts, type ToolCall, type ToolkitPaths, type ToolkitVerdict, type UserAllows } from "../../policy/toolkit.ts";
+import { leaderAllow, opensLavishPageIn, toolkitVerdict, writesConfig, type LeaderAllowance, type LeaderFacts, type ToolCall, type ToolkitPaths, type ToolkitVerdict, type UserAllows } from "../../policy/toolkit.ts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { openDb, type Db } from "../../db/db.ts";
@@ -151,9 +151,9 @@ function hookToolCall(io: CliIo, harness: Harness, raw: string): ToolCall | null
 /**
  * The toolkit verdict for a hook's tool call, made here in the hook process so it holds with the daemon
  * down or slow (src/policy/toolkit.ts), and, for a Claude leader's Bash call that no rule denies, the
- * leader-prompt rule's reason to allow it (null: leave it to Claude).
+ * leader-prompt rule's allowance (null: leave it to Claude).
  */
-async function localVerdict(io: CliIo, harness: Harness, raw: string): Promise<{ verdict: ToolkitVerdict | null; allow: string | null }> {
+async function localVerdict(io: CliIo, harness: Harness, raw: string): Promise<{ verdict: ToolkitVerdict | null; allow: LeaderAllowance | null }> {
   const toolCall = hookToolCall(io, harness, raw);
   if (!toolCall) return { verdict: null, allow: null };
   const paths = toolkitPaths(io);
@@ -173,13 +173,13 @@ function realpathOrNull(path: string): string | null {
   }
 }
 
-/** What the leader-prompt rule reads: the known folders (registered checkouts and Flowryn's home) and the user's own Claude allows. */
+/** What the leader-prompt rule reads: the known folders (registered checkouts and Flowryn's home), the user's own Claude allows, and, for the away gate pass only, the away flag. */
 function leaderFacts(io: CliIo, paths: ToolkitPaths, cwd: string | null): LeaderFacts {
   const home = flowrynHome(io.env);
   const roots = [home, ...registeredCheckouts(paths.flowrynDb)].map(realpathOrNull).filter((p): p is string => p !== null);
   const claudeDir = io.env.CLAUDE_CONFIG_DIR ?? join(paths.home, ".claude");
   const settings = [join(claudeDir, "settings.json"), join(leaderDir(home), "claude-settings.json"), ...(cwd ? [join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")] : [])];
-  return { roots, realpath: realpathOrNull, userAllows: readUserAllows(settings, paths.home) };
+  return { roots, realpath: realpathOrNull, userAllows: readUserAllows(settings, paths.home), userAway: () => userAway(paths.flowrynDb) };
 }
 
 /** The registered projects' checkouts, read-only from flowryn.db; none when it cannot be read (Flowryn's home stays known). */
@@ -227,8 +227,9 @@ export function readUserAllows(files: readonly string[], home: string): UserAllo
 }
 
 /**
- * The review-page-away rule's fact: `flowryn away` is on, read from flowryn.db (one meta row, no
- * ioreg probe in a hook). Unreadable counts as here: the rule is a convenience, so it fails open.
+ * The review-page-away rule's fact, and the away gate pass's: `flowryn away` is on, read from flowryn.db
+ * (one meta row, no ioreg probe in a hook). Unreadable counts as here: the page rule fails open, and
+ * the gate pass is not allowed, so it prompts as before.
  */
 function userAway(dbPath: string): boolean {
   return readAwayFlag(dbPath, Date.now()) === true;
@@ -330,9 +331,10 @@ function signalHook(name: string, summary: string): VerbSpec {
       }
       // leader-prompt: a known-safe leader call runs without a prompt, unless the daemon has its own answer (an ask, a deny).
       const allow = (reason: string) => io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: reason } }) + "\n");
-      const allowReason = local?.allow && !io.json ? local.allow : null;
+      const allowance = local?.allow && !io.json ? local.allow : null;
       if (!reply || !reply.ok) {
-        if (allowReason) allow(allowReason);
+        // An allow that stands on the daemon's answer (the away gate pass) has none: Claude decides, as before.
+        if (allowance && !allowance.needsDaemon) allow(allowance.reason);
         return 0;
       }
       const data = (reply.data ?? {}) as Record<string, unknown>;
@@ -345,8 +347,8 @@ function signalHook(name: string, summary: string): VerbSpec {
         io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: data.permission, permissionDecisionReason: String(data.reason ?? "") } }) + "\n");
         return 0;
       }
-      if (allowReason) {
-        allow(allowReason);
+      if (allowance) {
+        allow(allowance.reason);
         return 0;
       }
       const event = HOOK_EVENT[name];

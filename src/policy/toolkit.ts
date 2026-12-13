@@ -81,6 +81,7 @@ export interface HookFacts {
 // Over-matches by design (the controller's ruling): a precise `decide ... --by captain` anchor
 // misses `--by=captain`, quoted `captain`, reordered flags and a backslash-newline continuation.
 const LEADER_SHELL_GATE = /\bflowryn\s+(merge|approve|hook|gate\s+pass|leader\s+repin)\b|flowryn\b[\s\S]*\bdecide\b[\s\S]*captain/;
+/** Shown to a Pi leader only (its tools); a Claude leader runs these verbs in its shell, where the daemon asks the user or, while away, leaderAllow passes its gate pass. */
 const LEADER_SHELL_REASON =
   "flowryn: merge, gate pass, approve and a captain decision need the user (use the flowryn_merge, flowryn_gate_pass and flowryn_decide tools), leader repin is the user's own terminal, and hook verbs belong to the harness; this session cannot run them from the shell";
 
@@ -502,6 +503,18 @@ export interface LeaderFacts {
   realpath(path: string): string | null;
   /** Null when a settings file could not be read: the rule cannot tell what the user allows, so it denies nothing. */
   userAllows: UserAllows | null;
+  /** `flowryn away` is on (awayFlagOn), read only for a line shaped as the away gate pass. Absent: not away. */
+  userAway?: () => boolean;
+}
+
+/** leaderAllow's answer: its reason, and whether it holds only once the daemon answered the call without a permission of its own. */
+export interface LeaderAllowance {
+  reason: string;
+  /**
+   * The away gate pass: the daemon's PreToolUse asks unless the gate is the leader's to judge
+   * (leaderAwayGate, src/leader/hooks.ts), so the allow stands only on its answer. Down or slow, no allow.
+   */
+  needsDaemon: boolean;
 }
 
 const LEADER_PROMPT_GUIDANCE =
@@ -533,10 +546,14 @@ interface SafeContext {
   piped: boolean;
 }
 
+function claudeLeaderBash(call: ToolCall): boolean {
+  return call.role === "leader" && call.harness === "claude" && SHELL_TOOLS.has(call.toolName.toLowerCase());
+}
+
 /** A leader line's commands, with its leading `cd <dir>` taken off; null when the line cannot be known-safe. */
 function leaderLine(command: string, call: ToolCall): { cdWord: string | null; commands: RawCommand[] } | null {
-  if (call.role !== "leader" || call.harness !== "claude" || !SHELL_TOOLS.has(call.toolName.toLowerCase())) return null;
-  // Merges, approvals, gate passes, captain answers and hook verbs keep their own path (the daemon's ask, static asks).
+  if (!claudeLeaderBash(call)) return null;
+  // Merges, approvals, gate passes, captain answers and hook verbs keep their own path (the daemon's ask, static asks); awayGatePass is the one exception.
   if (LEADER_SHELL_GATE.test(command)) return null;
   const { raw, nested, operators } = rawCommands(command);
   if (raw.length === 0 || nested.length > 0 || operators.some((op) => !SAFE_OPERATORS.has(op))) return null;
@@ -931,11 +948,15 @@ export function bashRuleMatches(rule: string, text: string): boolean {
  * to leave it to Claude. Every command of the line must be a known-safe shape (reads, or fast-forward
  * git, in a known folder), joined only by `&&`, `||`, `;`, `|`; only a leading `cd` into a known
  * folder; no substitution, expansion (but `$HOME/`), glob, or redirection but to /dev/null. Run it
- * after the deny rules. Never throws.
+ * after the deny rules. Also the leader's away gate pass (awayGatePass), which holds only on the
+ * daemon's answer. Never throws.
  */
-export function leaderAllow(call: ToolCall, paths: ToolkitPaths, facts: LeaderFacts): string | null {
+export function leaderAllow(call: ToolCall, paths: ToolkitPaths, facts: LeaderFacts): LeaderAllowance | null {
   try {
     const command = typeof call.toolInput.command === "string" ? call.toolInput.command : "";
+    if (claudeLeaderBash(call) && awayGatePass(command, facts)) {
+      return { reason: "Flowryn (leader-prompt): the leader's reasoned pass of a review it judges while the user is away under unattended mode; allowed without a prompt.", needsDaemon: true };
+    }
     const line = leaderLine(command, call);
     if (!line || line.commands.length === 0) return null;
     let cwd = call.cwd;
@@ -947,10 +968,50 @@ export function leaderAllow(call: ToolCall, paths: ToolkitPaths, facts: LeaderFa
     const contextOf = contextFor(cwd, facts.roots, facts, paths);
     if (!line.commands.every((c) => safeCommand(c, contextOf(c), paths))) return null;
     const names = [...new Set(line.commands.map((c) => c.words[0]!))].join(", ");
-    return `Flowryn (leader-prompt): a known-safe call (${names}) in Flowryn's known folders; allowed without a prompt.`;
+    return { reason: `Flowryn (leader-prompt): a known-safe call (${names}) in Flowryn's known folders; allowed without a prompt.`, needsDaemon: false };
   } catch {
     return null;
   }
+}
+
+const GATE_PASS_TASK = /^[A-Za-z0-9][\w.-]*$/;
+const GATE_ID = /^g\d+$/;
+/** The gate pass flags that take a value and may appear in the allowed line; `--key-file` (Pi's) never. */
+const GATE_PASS_VALUED = new Set(["gate-id", "rationale", "stage"]);
+
+/**
+ * The away gate pass (docs/notes/2026-11-23-phase-gates-pass-8f.md, task a-leader-s-qi): exactly
+ * `flowryn gate pass <task> --gate-id g<N> --rationale <text|->` (`--stage`, `--json` allowed), alone
+ * on its line with every word literal, a `-` reason read from a heredoc or here-string, while
+ * `flowryn away` is on. Whether the gate is the leader's to judge is the daemon's rule (leaderAwayGrant),
+ * and the verb checks it again before recording anything.
+ */
+function awayGatePass(command: string, facts: LeaderFacts): boolean {
+  const { raw, nested, operators } = rawCommands(command);
+  if (raw.length !== 1 || nested.length > 0 || operators.some((op) => op !== "\n")) return false;
+  const c = raw[0]!;
+  if (c.redirects.length > 0 || c.pipedOpaque || !literalWords(c)) return false;
+  const [argv0, verb, sub, task, ...flags] = c.words;
+  if (argv0 !== "flowryn" || verb !== "gate" || sub !== "pass" || task === undefined || !GATE_PASS_TASK.test(task)) return false;
+  const values = gatePassFlags(flags);
+  if (!values || !GATE_ID.test(values.get("gate-id") ?? "")) return false;
+  const rationale = values.get("rationale") === "-" ? c.stdin : (values.get("rationale") ?? "");
+  return rationale.trim() !== "" && facts.userAway?.() === true;
+}
+
+/** The allowed flags' values, each given once (`--flag value` or `--flag=value`); null for any other word. */
+function gatePassFlags(words: readonly string[]): Map<string, string> | null {
+  const values = new Map<string, string>();
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "--json") continue;
+    const flag = /^--([a-z-]+)(?:=([\s\S]*))?$/.exec(word);
+    if (!flag || !GATE_PASS_VALUED.has(flag[1]!) || values.has(flag[1]!)) return null;
+    const value = flag[2] ?? words[++i];
+    if (value === undefined) return null;
+    values.set(flag[1]!, value);
+  }
+  return values;
 }
 
 /**

@@ -85,7 +85,89 @@ describe("leader-prompt: the 2026-12-09 shapes", () => {
   });
 
   test("the allow names the rule", () => {
-    expect(leaderAllow(leaderCall("cd ~/.flowryn/data && tasks-axi list"), PATHS, facts())).toContain("leader-prompt");
+    const read = leaderAllow(leaderCall("cd ~/.flowryn/data && tasks-axi list"), PATHS, facts());
+    expect(read?.reason).toContain("leader-prompt");
+    // A known-safe read holds with the daemon down: it does not wait on the daemon's answer.
+    expect(read?.needsDaemon).toBe(false);
+  });
+});
+
+/**
+ * The away gate pass (docs/notes/2026-11-23-phase-gates-pass-8f.md, task a-leader-s-qi): while the
+ * user is away, the leader's one plain, reasoned `flowryn gate pass` is allowed, on the daemon's word
+ * that the gate is the leader's to judge (needsDaemon). At the Mac, or in any other shape, it is not.
+ */
+const PASS = "flowryn gate pass landscape-rollup-threat-gb --gate-id g2342";
+
+function away(on: boolean): LeaderFacts {
+  return { ...facts(), userAway: () => on };
+}
+
+/** The hook's answer to a leader line: no deny rule, then leaderAllow. */
+function allowance(command: string, on = true, over: Partial<ToolCall> = {}) {
+  const call = leaderCall(command, over);
+  return toolkitVerdict(call, PATHS, { leader: away(on) }) === null ? leaderAllow(call, PATHS, away(on)) : null;
+}
+
+describe("leader-prompt: the away gate pass", () => {
+  test("2026-12-12's line, a reason inline, is allowed while away, on the daemon's answer", () => {
+    const allowed = allowance(`${PASS} --rationale "Leader verdict (user away, unattended): approve as drawn; q374 as drawn."`);
+    expect(allowed).toEqual({ reason: expect.stringContaining("leader-prompt"), needsDaemon: true });
+  });
+
+  test.each([
+    ["a quoted heredoc reason", `${PASS} --rationale - <<'EOF'\nMatches the brief; second look done.\nEOF`],
+    ["a here-string reason", `${PASS} --rationale - <<< 'matches the brief'`],
+    ["--flag=value forms", "flowryn gate pass a-task --gate-id=g7 --rationale='matches the brief'"],
+    ["--stage and --json", `${PASS} --stage design --rationale 'ok' --json`],
+  ])("%s is allowed while away", (_name, command) => {
+    expect(allowance(command)?.needsDaemon).toBe(true);
+  });
+
+  test("at the Mac (away off, or the flag unread) it is not allowed", () => {
+    expect(allowance(`${PASS} --rationale 'ok'`, false)).toBeNull();
+    const call = leaderCall(`${PASS} --rationale 'ok'`);
+    expect(leaderAllow(call, PATHS, facts())).toBeNull();
+  });
+
+  test.each([
+    ["no reason", PASS],
+    ["an empty reason", `${PASS} --rationale ''`],
+    ["a stdin reason with no stdin", `${PASS} --rationale -`],
+    ["an empty heredoc", `${PASS} --rationale - <<'EOF'\nEOF`],
+    ["no gate id", "flowryn gate pass a-task --rationale 'ok'"],
+    ["a malformed gate id", "flowryn gate pass a-task --gate-id 2342 --rationale 'ok'"],
+    ["a flag given twice", `${PASS} --gate-id g1 --rationale 'ok'`],
+    ["Pi's key file", `${PASS} --rationale 'ok' --key-file k`],
+    ["an unknown flag", `${PASS} --rationale 'ok' --by captain`],
+    ["a second positional", `${PASS} other --rationale 'ok'`],
+    ["a global flag before the verb", `flowryn --json gate pass a-task --gate-id g1 --rationale 'ok'`],
+    ["a leading cd", `cd ~/flowryn; ${PASS} --rationale 'ok'`],
+    ["a chained command", `${PASS} --rationale 'ok' && rm -rf ~/x`],
+    ["a second line", `${PASS} --rationale 'ok'\nrm -rf ~/x`],
+    ["a pipe", `${PASS} --rationale 'ok' 2>&1 | tail -5`],
+    ["a piped reason", `echo ok | ${PASS} --rationale -`],
+    ["a redirect", `${PASS} --rationale 'ok' > /tmp/out`],
+    ["a command substitution", `${PASS} --rationale "$(cat /etc/passwd)"`],
+    ["a variable", `${PASS} --rationale "$REASON"`],
+    ["an unquoted heredoc that expands", `${PASS} --rationale - <<EOF\n$(touch /tmp/pwned)\nEOF`],
+    ["a background job", `${PASS} --rationale 'ok' &`],
+    ["the binary by path", `$FLOWRYN_BIN gate pass a-task --gate-id g1 --rationale 'ok'`],
+    ["a quoted task that is not a task id", `flowryn gate pass 'a task' --gate-id g1 --rationale 'ok'`],
+  ])("%s: not allowed", (_name, command) => {
+    expect(allowance(command)).toBeNull();
+  });
+
+  test("a worker, a Pi leader or another tool gets no allow", () => {
+    const line = `${PASS} --rationale 'ok'`;
+    expect(allowance(line, true, { role: "worker" })).toBeNull();
+    expect(leaderAllow(leaderCall(line, { harness: "pi" }), PATHS, away(true))).toBeNull();
+    expect(leaderAllow(leaderCall(line, { toolName: "Monitor" }), PATHS, away(true))).toBeNull();
+  });
+
+  test.each(["flowryn merge a-task", "flowryn approve a-task --gate design", "flowryn hook pre-tool", "flowryn cleanup a-task", "flowryn leader repin", "flowryn decide q1 yes --by captain"])("%s stays unsafe while away", (command) => {
+    expect(allowance(command)).toBeNull();
+    expect(allowance(`${command} --rationale 'ok'`)).toBeNull();
   });
 });
 
