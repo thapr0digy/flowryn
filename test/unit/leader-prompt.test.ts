@@ -118,8 +118,6 @@ describe("leader-prompt: the away gate pass", () => {
   test.each([
     ["a quoted heredoc reason", `${PASS} --rationale - <<'EOF'\nMatches the brief; second look done.\nEOF`],
     ["a here-string reason", `${PASS} --rationale - <<< 'matches the brief'`],
-    ["--flag=value forms", "flowryn gate pass a-task --gate-id=g7 --rationale='matches the brief'"],
-    ["--stage and --json", `${PASS} --stage design --rationale 'ok' --json`],
   ])("%s is allowed while away", (_name, command) => {
     expect(allowance(command)?.needsDaemon).toBe(true);
   });
@@ -138,6 +136,9 @@ describe("leader-prompt: the away gate pass", () => {
     ["no gate id", "flowryn gate pass a-task --rationale 'ok'"],
     ["a malformed gate id", "flowryn gate pass a-task --gate-id 2342 --rationale 'ok'"],
     ["a flag given twice", `${PASS} --gate-id g1 --rationale 'ok'`],
+    ["a --flag=value form", "flowryn gate pass a-task --gate-id=g7 --rationale='matches the brief'"],
+    ["--stage", `${PASS} --stage design --rationale 'ok'`],
+    ["--json", `${PASS} --rationale 'ok' --json`],
     ["Pi's key file", `${PASS} --rationale 'ok' --key-file k`],
     ["an unknown flag", `${PASS} --rationale 'ok' --by captain`],
     ["a second positional", `${PASS} other --rationale 'ok'`],

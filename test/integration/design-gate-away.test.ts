@@ -58,7 +58,7 @@ test(
     const { task, run } = (await e.fleet.json(["dispatch", "web", "--kind", "ship", "--body-file", "-"], { env: { FLOWRYN_TOKEN: e.leaderToken() }, stdin: steps })).reply.data as { task: string; run: string };
     await e.fleet.waitRun(run, (r) => r.stage_state === "review", "the design review");
     const gate = rows<{ id: string }>(e, "SELECT id FROM gates WHERE run_id = ?1 AND state = 'open'", run)[0]!;
-    const command = `flowryn gate pass ${task} --gate-id ${gate.id} --rationale 'matches the brief' --json`;
+    const command = `flowryn gate pass ${task} --gate-id ${gate.id} --rationale 'matches the brief'`;
 
     const present = await leader.runBash(command, { approve: false });
     expect(present).toMatchObject({ prompted: true, ran: false });

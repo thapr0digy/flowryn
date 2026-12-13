@@ -976,14 +976,13 @@ export function leaderAllow(call: ToolCall, paths: ToolkitPaths, facts: LeaderFa
 
 const GATE_PASS_TASK = /^[A-Za-z0-9][\w.-]*$/;
 const GATE_ID = /^g\d+$/;
-/** The gate pass flags that take a value and may appear in the allowed line; `--key-file` (Pi's) never. */
-const GATE_PASS_VALUED = new Set(["gate-id", "rationale", "stage"]);
+/** The only flags the allowed line carries, each as `--flag value`; `--key-file` (Pi's) never. */
+const GATE_PASS_VALUED = new Set(["gate-id", "rationale"]);
 
 /**
  * The away gate pass (docs/notes/2026-11-23-phase-gates-pass-8f.md, task a-leader-s-qi): exactly
- * `flowryn gate pass <task> --gate-id g<N> --rationale <text|->` (`--stage`, `--json` allowed), alone
- * on its line with every word literal, a `-` reason read from a heredoc or here-string, while
- * `flowryn away` is on. Whether the gate is the leader's to judge is the daemon's rule (leaderAwayGrant),
+ * `flowryn gate pass <task> --gate-id g<N> --rationale <text|->`, alone on its line with every word
+ * literal, a `-` reason read from a heredoc or here-string, while `flowryn away` is on. Whether the gate is the leader's to judge is the daemon's rule (leaderAwayGrant),
  * and the verb checks it again before recording anything.
  */
 function awayGatePass(command: string, facts: LeaderFacts): boolean {
@@ -999,17 +998,14 @@ function awayGatePass(command: string, facts: LeaderFacts): boolean {
   return rationale.trim() !== "" && facts.userAway?.() === true;
 }
 
-/** The allowed flags' values, each given once (`--flag value` or `--flag=value`); null for any other word. */
+/** The allowed flags' values, each given once as `--flag value`; null for any other word. */
 function gatePassFlags(words: readonly string[]): Map<string, string> | null {
   const values = new Map<string, string>();
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i]!;
-    if (word === "--json") continue;
-    const flag = /^--([a-z-]+)(?:=([\s\S]*))?$/.exec(word);
-    if (!flag || !GATE_PASS_VALUED.has(flag[1]!) || values.has(flag[1]!)) return null;
-    const value = flag[2] ?? words[++i];
-    if (value === undefined) return null;
-    values.set(flag[1]!, value);
+  for (let i = 0; i < words.length; i += 2) {
+    const name = words[i]!.startsWith("--") ? words[i]!.slice(2) : "";
+    const value = words[i + 1];
+    if (!GATE_PASS_VALUED.has(name) || values.has(name) || value === undefined) return null;
+    values.set(name, value);
   }
   return values;
 }
