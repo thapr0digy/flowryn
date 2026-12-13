@@ -25,7 +25,7 @@ import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
 import { cancelRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import type { GateRow } from "../../src/lifecycle/stages.ts";
 import type { Channel } from "../../src/policy/approvals.ts";
-import { designGateIsUsers, GATE_VERBS, recordGatePass, type GateApproval } from "../../src/policy/gates.ts";
+import { designGateIsUsers, GATE_VERBS, leaderAwayGrant, recordGatePass, type GateApproval } from "../../src/policy/gates.ts";
 import { DESIGN_TEMPLATE, DESIGN_PLACEHOLDERS } from "../../src/skills/design-template.ts";
 import { designGateSetting, verifyConfig } from "../../src/verify/config.ts";
 import { cleanGapCheck } from "../helpers/design-page.ts";
@@ -261,7 +261,10 @@ describe("while the user is away, a user-kept design review is the leader's to d
   }
   const leader = () => tx(db, () => openSession(db, { harness: "claude", pane: "w1:p1", cwd: null, now: Date.now() })).session;
   const ctxAs = (caller: Record<string, unknown>) => ({ db, now: () => Date.now(), config, caller: { runId: null, taskId: null, ...caller }, attention: inertAttention() }) as unknown as HandlerCtx;
-  const passAs = (caller: Record<string, unknown>) => tx(db, () => verb.apply!(ctxAs(caller), { task: taskId, "gate-id": "g1" }, { runId, gateId: "g1", head: HEAD, grant: null }));
+  const WHY = "second pass: the page and spec match the brief";
+  /** `rationale: null` sends none. */
+  const passAs = (caller: Record<string, unknown>, rationale: string | null = WHY) =>
+    tx(db, () => verb.apply!(ctxAs(caller), { task: taskId, "gate-id": "g1", ...(rationale === null ? {} : { rationale }) }, { runId, gateId: "g1", head: HEAD, grant: null }));
   const daemonPass = () => autonomyPass({ db, config, decisions: () => decisionsConfig(config()), git: async () => ({ code: 0, stdout: `${HEAD}\n`, stderr: "" }), now: () => Date.now(), log: () => {} });
 
   test("unattended mode still parks it, but its item tells the leader to judge it and pass it with gate pass, never that only the user can", async () => {
@@ -351,6 +354,7 @@ describe("while the user is away, a user-kept design review is the leader's to d
     const parkedOnG1 = lines.filter((l) => l.includes(" on g1: "));
     expect(parkedOnG1).toHaveLength(1);
     expect(parkedOnG1[0]).toContain("the leader passed it while you were away");
+    expect(lines.find((l) => l.includes("review g1 passed by the leader"))).toContain(`why: ${WHY}`);
     expect(lines.join("\n")).not.toContain("flowryn approve");
   });
 
@@ -380,7 +384,7 @@ describe("while the user is away, a user-kept design review is the leader's to d
     expect(approval.actor).toContain(`judged by leader ${session}`);
     expect(db.query("SELECT COUNT(*) AS n FROM decisions WHERE answered_by = 'captain'").get()).toEqual({ n: 0 });
     const event = db.query("SELECT payload FROM events WHERE kind = 'autonomy.gate_passed'").get() as { payload: string };
-    expect(JSON.parse(event.payload)).toMatchObject({ autonomy: "u1", by: "leader", gate: "g1" });
+    expect(JSON.parse(event.payload)).toMatchObject({ autonomy: "u1", by: "leader", gate: "g1", rationale: WHY });
   });
 
   test("the Claude leader's hook does not ask the user for that pass, and still asks once away is off", () => {
@@ -392,19 +396,54 @@ describe("while the user is away, a user-kept design review is the leader's to d
     expect(preToolUse(ctxAs({ role: "leader", session }), { ...input, tool_use_id: "t2" }).data).toMatchObject({ permission: "ask" });
   });
 
-  test("a work-hours away beside the grant the standing consent started is the user's word too: parked for the leader, not prompted, passed on autonomous as the leader's", async () => {
-    covered({ awayBy: SCHEDULE_AWAY_BY, consent: true });
-    await daemonPass();
-    expect(findOpenRunItem(db, "autonomy_parked", runId)!.line).toContain(`flowryn gate pass ${taskId} --gate-id g1`);
-    const session = leader();
-    const input = { tool_name: "Bash", tool_use_id: "t1", tool_input: { command: `flowryn gate pass ${taskId} --gate-id g1` } };
-    expect(preToolUse(ctxAs({ role: "leader", session }), input).data).not.toHaveProperty("permission");
-    expect(passAs({ role: "leader", session }).data).toMatchObject({ gate: "g1", channel: "autonomous" });
-    expect((db.query("SELECT actor FROM approvals").get() as { actor: string }).actor).toContain(`judged by leader ${session}`);
-    expect(db.query("SELECT COUNT(*) AS n FROM decisions WHERE answered_by = 'captain'").get()).toEqual({ n: 0 });
+  test("a work-hours away beside any grant the user made (their standing consent's, or one they started in chat) is the user's word too: parked for the leader, not prompted, passed on autonomous as the leader's", async () => {
+    // Direct: g2342 on 2026-12-12, a schedule away beside the user's own chat grant (from_consent 0), was refused before this.
+    for (const consent of [true, false]) {
+      covered({ awayBy: SCHEDULE_AWAY_BY, consent });
+      if (!consent) db.query("UPDATE autonomy_grants SET channel = 'claude-chat' WHERE id = 'u1'").run();
+      await daemonPass();
+      expect(findOpenRunItem(db, "autonomy_parked", runId)!.line).toContain(`flowryn gate pass ${taskId} --gate-id g1 --rationale -`);
+      const session = leader();
+      const input = { tool_name: "Bash", tool_use_id: "t1", tool_input: { command: `flowryn gate pass ${taskId} --gate-id g1 --rationale -` } };
+      expect(preToolUse(ctxAs({ role: "leader", session }), input).data).not.toHaveProperty("permission");
+      expect(passAs({ role: "leader", session }).data).toMatchObject({ gate: "g1", channel: "autonomous" });
+      expect((db.query("SELECT actor FROM approvals").get() as { actor: string }).actor).toContain(`judged by leader ${session}`);
+      expect(db.query("SELECT COUNT(*) AS n FROM decisions WHERE answered_by = 'captain'").get()).toEqual({ n: 0 });
+      db.close();
+      h.cleanup();
+    }
   });
 
-  test("refused, with nothing recorded, without the away, under the leader's own or an automatic away (consent or not), a work-hours away without the consent's grant, past the grant's end, after back, or for a worker or reader", () => {
+  test("the leader's own pass needs its reason: none, or blank, is refused with nothing recorded", () => {
+    for (const rationale of [null, "  \n "]) {
+      covered();
+      const error = thrown(() => passAs({ role: "leader", session: leader() }, rationale));
+      expect(error.code).toBe("bad_args");
+      expect(error.help).toContain(`flowryn gate pass ${taskId} --gate-id g1 --rationale -`);
+      expect(approvals()).toBe(0);
+      expect(gate().state).toBe("open");
+      expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'autonomy.gate_passed'").get()).toEqual({ n: 0 });
+      db.close();
+      h.cleanup();
+    }
+  });
+
+  test("a merge gate, or a review gate that is not the user's design review or a verifier's escalation, is never the leader's, away and grant or not", () => {
+    covered({ awayBy: SCHEDULE_AWAY_BY });
+    const run = getRunWithPolicy(db, runId)!;
+    const judges = (g: Pick<GateRow, "kind" | "stage">) => leaderAwayGrant(db, config(), run, g, Date.now());
+    expect(judges({ kind: "review", stage: "design" })?.id).toBe("u1");
+    expect(judges({ kind: "merge", stage: "design" })).toBeNull();
+    expect(judges({ kind: "merge", stage: "ship" })).toBeNull();
+    // A QA review gate: the leader's pass still needs the user's word.
+    db.query("UPDATE gates SET stage = 'qa' WHERE id = 'g1'").run();
+    db.query("UPDATE runs SET stage = 'qa' WHERE id = ?1").run(runId);
+    expect(judges(gate())).toBeNull();
+    expect(thrown(() => passAs({ role: "leader", session: leader() })).code).toBe("approval_required");
+    expect(approvals()).toBe(0);
+  });
+
+  test("refused, with nothing recorded, without the away, under the leader's own or an automatic away (consent or not), a work-hours away without a grant, past the grant's end, after back, or for a worker or reader", () => {
     const refusedFor = (caller: () => Record<string, unknown>) => {
       expect(thrown(() => passAs(caller())).code).toBe("approval_required");
       expect(approvals()).toBe(0);
@@ -427,8 +466,8 @@ describe("while the user is away, a user-kept design review is the leader's to d
     refusedFor(() => ({ role: "worker", runId, taskId }));
     covered();
     refusedFor(() => ({ role: "reader", session: leader() }));
-    // The standing consent widens only the work-hours away: not one without its grant, the leader's own, or inactivity's.
-    covered({ awayBy: SCHEDULE_AWAY_BY });
+    // A grant widens only the work-hours away: not one without a grant, the leader's own, or inactivity's.
+    covered({ awayBy: SCHEDULE_AWAY_BY, expiresIn: -HOUR });
     refusedFor(() => ({ role: "leader", session: leader() }));
     covered({ awayBy: "leader", consent: true });
     refusedFor(() => ({ role: "leader", session: leader() }));
