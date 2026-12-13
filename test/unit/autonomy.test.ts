@@ -386,7 +386,7 @@ describe("which review gates autonomy passes", () => {
 
   test("while the user is away it still parks, for the leader to judge and pass with gate pass, never saying only the user can", () => {
     const verdict = autonomyGateVerdict(run, pinned(), { ...good, usersDesign: true, leaderJudges: true });
-    expect(verdict).toEqual({ action: "park", why: USERS_DESIGN_AWAY_WHY, next: "the leader judges it: flowryn gate pass t --gate-id g1, or flowryn gate changes t" });
+    expect(verdict).toEqual({ action: "park", why: USERS_DESIGN_AWAY_WHY, next: "the leader judges it: flowryn gate pass t --gate-id g1 --rationale -, or flowryn gate changes t --body-file -" });
     expect(USERS_DESIGN_AWAY_WHY).not.toContain("only they pass it");
     expect(USERS_DESIGN_AWAY_WHY.length).toBeLessThanOrEqual(120);
   });
@@ -394,7 +394,7 @@ describe("which review gates autonomy passes", () => {
   test("a verifier's escalated gate parks for the user, and while the user is away for the leader to judge", () => {
     const escalated = { ...good, designStage: false, escalated: true };
     expect(autonomyGateVerdict(run, pinned(), escalated)).toEqual({ action: "park", why: ESCALATED_WHY });
-    expect(autonomyGateVerdict(run, pinned(), { ...escalated, leaderJudges: true })).toEqual({ action: "park", why: ESCALATED_AWAY_WHY, next: "the leader judges it: flowryn gate pass t --gate-id g1, or flowryn gate changes t" });
+    expect(autonomyGateVerdict(run, pinned(), { ...escalated, leaderJudges: true })).toEqual({ action: "park", why: ESCALATED_AWAY_WHY, next: "the leader judges it: flowryn gate pass t --gate-id g1 --rationale -, or flowryn gate changes t --body-file -" });
     expect(ESCALATED_WHY.length).toBeLessThanOrEqual(120);
     expect(ESCALATED_AWAY_WHY.length).toBeLessThanOrEqual(120);
   });

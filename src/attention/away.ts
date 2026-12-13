@@ -53,7 +53,7 @@ export type AwayEndReason = "back" | "expired" | "returned" | "schedule";
 export const AUTO_AWAY_BY = "auto";
 /**
  * The `by` of an away the daemon started outside `[away] work_hours` (scheduleAway). Not yours on its own: a leader can
- * edit the config. Beside the grant your standing consent started, it lets the leader judge your gates (leaderAwayGrant).
+ * edit the config. Beside an unattended-mode grant (only your word makes one), it lets the leader judge your gates (leaderAwayGrant).
  */
 export const SCHEDULE_AWAY_BY = "schedule";
 /** The `by` of an away the Claude leader started on your chat answer (a grant its own hooks minted). */
@@ -62,7 +62,7 @@ export const CHAT_AWAY_BY = "captain-chat";
  * The `by` values of an away you started yourself: your terminal (the human role) or your chat
  * answer. Automatic away (`auto`), the work-hours schedule's (`schedule`) and a leader's own
  * `away` (`leader`) never count (docs/notes/2026-11-08-unattended-loops-answer-4y.md); only for the leader's gate
- * judgement does the schedule's count, and only beside the grant your standing consent started (leaderAwayGrant).
+ * judgement does the schedule's count, and only beside an unattended-mode grant (leaderAwayGrant).
  */
 export const USER_AWAY_BYS: readonly string[] = ["human", CHAT_AWAY_BY];
 
