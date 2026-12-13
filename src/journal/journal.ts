@@ -6,7 +6,7 @@ import { findOpenItem, openItem, resolveItems } from "../attention/items.ts";
 import { ulid } from "../util/ulid.ts";
 import { KeyedMutex } from "./file-locks.ts";
 import { hashFile, patchTasks, readSnapshot, writeSnapshot, JOURNAL_FILES, type JournalFile } from "./snapshot.ts";
-import { classifyMutation, listTasks, taskFromJson, type BacklogTask, type TasksAxiOutcome, type TasksAxiRunner } from "./tasks-axi.ts";
+import { classifyMutation, listTasks, releaseDeadLock, taskFromJson, type BacklogTask, type TasksAxiOutcome, type TasksAxiRunner } from "./tasks-axi.ts";
 
 /**
  * The tasks-axi verbs the journal issues. `mv` is deliberately absent: a repeat
@@ -275,7 +275,7 @@ export class Journal {
       if (!runner) {
         outcome = { ok: false, kind: "transient", code: "TOOL_MISSING", message: "tasks-axi was not found; set [tools] tasks_axi in config.toml", exitCode: null };
       } else {
-        outcome = classifyMutation(await runner.run(intentArgv(fresh, filePath)));
+        outcome = await this.mutate(runner, fresh, filePath);
         if (!outcome.ok && outcome.kind === "permanent" && fresh.verb === "add" && fresh.task_id) {
           outcome = await this.addAlreadyApplied(runner, fresh.task_id, filePath, outcome);
         }
@@ -293,6 +293,17 @@ export class Journal {
       const settled = getIntent(this.db, fresh.id);
       if (settled) this.notify(settled);
     });
+  }
+
+  /** Run the intent's mutation; a lock left by a tasks-axi that is gone is removed and the mutation run once more. */
+  private async mutate(runner: TasksAxiRunner, intent: IntentRow, filePath: string): Promise<TasksAxiOutcome> {
+    const argv = intentArgv(intent, filePath);
+    const outcome = classifyMutation(await runner.run(argv));
+    if (outcome.ok || outcome.code !== "LOCKED") return outcome;
+    const holder = releaseDeadLock(filePath);
+    if (holder === null) return outcome;
+    this.deps.log?.(`journal: removed ${filePath}.lock, left by tasks-axi pid ${holder}, which is gone`);
+    return classifyMutation(await runner.run(argv));
   }
 
   /** An add that failed permanently may have landed on an earlier attempt; `show` decides. */

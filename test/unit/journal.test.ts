@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { findOpenItem, openItems } from "../../src/attention/items.ts";
 import { tx } from "../../src/db/db.ts";
 import { BACKOFF_MS, FAILURES_BEFORE_ITEM, getIntent, recordIntent } from "../../src/journal/journal.ts";
@@ -87,6 +87,28 @@ describe("intent journal", () => {
     await env.journal.drain();
     expect(getIntent(env.db, intent.id)!.state).toBe("applied");
     expect(findOpenItem(env.db, "backlog_out_of_sync", "a-a1")).toBeNull();
+  });
+
+  test("a lock left by a tasks-axi that is gone (ended mid-write by a restart's recovery) is removed and the intent applies", async () => {
+    env = makeJournalEnv();
+    const ended = Bun.spawnSync(["true"]);
+    writeFileSync(`${env.files.todos}.lock`, `${ended.pid}:nonce:${Date.now()}:1\n`);
+    const intent = addTodo("a-a1", "first");
+    await env.journal.drain();
+    expect(getIntent(env.db, intent.id)!.state).toBe("applied");
+    expect(existsSync(`${env.files.todos}.lock`)).toBe(false);
+    expect(env.logs.some((l) => l.includes(`left by tasks-axi pid ${ended.pid}, which is gone`))).toBe(true);
+  });
+
+  test("a lock whose holder still exists is kept, and the intent waits on it", async () => {
+    env = makeJournalEnv();
+    const token = `${process.pid}:nonce:${Date.now()}:1\n`;
+    writeFileSync(`${env.files.todos}.lock`, token);
+    env.runner.intercept = (args) => (args[0] === "add" ? LOCKED : null);
+    const intent = addTodo("a-a1", "first");
+    await env.journal.drain();
+    expect(getIntent(env.db, intent.id)!).toMatchObject({ state: "pending", attempts: 1 });
+    expect(readFileSync(`${env.files.todos}.lock`, "utf8")).toBe(token);
   });
 
   test("a permanent failure marks the intent failed, opens an item and lets the next intent run", async () => {

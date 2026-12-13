@@ -1,3 +1,4 @@
+import { readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { decode } from "@toon-format/toon";
 import { runBounded } from "../runtime/bounded.ts";
@@ -51,6 +52,43 @@ function decodeToon(text: string): Record<string, unknown> | null {
     return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Remove `<file>.lock` when the tasks-axi that took it is gone, and return that
+ * holder's pid; null when nothing was removed. tasks-axi 0.2.5 writes
+ * `<pid>:<nonce>:<ms>:<n>` into its lock and releases it in a finally block,
+ * which SIGTERM and SIGKILL skip: a mutation ended by a timeout, or by a
+ * restarted daemon's owned-process recovery, leaves the lock, and tasks-axi
+ * never breaks one itself (M0 t03). A holder that still exists, or that this
+ * process may not signal, keeps its lock.
+ */
+export function releaseDeadLock(filePath: string): number | null {
+  const lockPath = `${filePath}.lock`;
+  const token = readIfPresent(lockPath);
+  const pid = Number(/^(\d+):/.exec(token ?? "")?.[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 1 || processExists(pid)) return null;
+  // Compare, then delete: only the dead holder's own token goes, as tasks-axi's release does.
+  if (readIfPresent(lockPath) !== token) return null;
+  rmSync(lockPath, { force: true });
+  return pid;
+}
+
+function readIfPresent(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function processExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
 }
 
