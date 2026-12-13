@@ -23,7 +23,7 @@ The real paths of every registered project's checkout (`listProjects`, flowryn.d
 - No assignment, no path-named binary (`./dist/flowryn`), no glob, no expansion but a leading `$HOME/` (a `$` in single quotes, a regex anchor, is fine).
 - Redirects only fd duplication (`2>&1`, `>&-`), `<` from a file in a known folder, and output to `/dev/null`. `>&word` with a word that is not an fd writes that file, as `&>` does.
 - Only the first command may be `cd <dir>`, into a known folder.
-- No gated flowryn verb (merge, approve, hook, gate pass, leader repin, a captain decide: `LEADER_SHELL_GATE`) and no `flowryn cleanup`, read from the verb words with the CLI's anywhere flags (`--json`, `--help`, `-h`) taken out, so `flowryn --json cleanup` and `flowryn gate --json pass` are not allowed.
+- No gated flowryn verb (merge, approve, hook, gate pass, leader repin, a captain decide: `LEADER_SHELL_GATE`) and no `flowryn cleanup`, read from the verb words with the CLI's anywhere flags (`--json`, `--help`, `-h`) taken out, so `flowryn --json cleanup` and `flowryn gate --json pass` are not allowed. The one exception, the leader's lone away gate pass, is in docs/notes/2026-11-23-phase-gates-pass-8f.md (task a-leader-s-qi).
 
 ### The commands
 
