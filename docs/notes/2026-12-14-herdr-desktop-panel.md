@@ -3,16 +3,20 @@
 - Status: done
 - Open: the copied layout and tab bar (`flowryn`, `flowryn-tabs`) live only in `~/.config/herdr-app` and miss Herdr's later changes to `main` and `sheet-tabs`
 
-`integrations/herdr-app/mods/flowryn/` is a Herdr Desktop mod: a native panel beside Files and Changes that lists what needs you and the work in flight. It reads `flowryn fleet --json` every 10 s while the window is visible. Clicking a row opens a tab running `flowryn show <id>`.
+`integrations/herdr-app/mods/flowryn/` is a Herdr Desktop mod: a native panel beside Files and Changes. Top to bottom: count chips, "Decisions for you" (reserved decisions), "Needs you" (each item's kind, title, project and check state, P0 marked) and "In flight" (workers by project, a spinner while busy, stage and age). It reads `flowryn brief --json` and `flowryn fleet --json` every 10 s while the window is visible. Clicking a row opens a tab running `flowryn show <id>`.
+
+`brief --json` now carries `needs` (every actionable item, uncut: `id`, `lane`, `kind`, `task`, `line`, `opened_at`) and `decisions` (reserved: `id`, `task`, `question`, `reason`) beside the text `briefing`.
 
 Herdr Desktop runs its own core (`herdr-core`, `hc`), separate from the `herdr` terminal client, and its panels are mods (GPUI JavaScript, documented in `~/.config/herdr-app/AGENTS.md`). The terminal client's plugins never reach it, so the first attempt (a `herdr` plugin wrapping `flowryn board`) was removed.
 
-`fleet` now also answers an anonymous caller (no token, no terminal): the mod's `exec` has no terminal, and the daemon socket is only reachable by the user's own processes, which could open a terminal anyway. It stays read-only.
+`fleet` and `brief` now also answer an anonymous caller (no token, no terminal): the mod's `exec` has no terminal, and the daemon socket is only reachable by the user's own processes, which could open a terminal anyway. It stays read-only.
 
 ## Setup
 
 ```sh
-ln -s "$PWD/integrations/herdr-app/mods/flowryn" ~/.config/herdr-app/mods/flowryn
+# a copy, not a symlink: Herdr's hot reload does not follow a linked folder
+mkdir -p ~/.config/herdr-app/mods/flowryn
+cp integrations/herdr-app/mods/flowryn/{main.js,mod.json,flowryn.svg} ~/.config/herdr-app/mods/flowryn/
 herdr-app do mod.clone '{"name":"sheet-tabs","as":"flowryn-tabs"}'
 herdr-app do layout.clone '{"name":"main","as":"flowryn"}'
 ```

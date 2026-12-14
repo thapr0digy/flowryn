@@ -5,6 +5,7 @@ import { getMeta, setMeta } from "../db/db.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import { localDate, localYesterday as yesterday } from "../lifecycle/dates.ts";
 import { openDecisions } from "../lifecycle/decision-verbs.ts";
+import type { DecisionRow } from "../lifecycle/decisions.ts";
 import { DEADLINE_VIA, LEADER_AWAY_VIA, VALIDATOR_VIA } from "../lifecycle/decisions.ts";
 import { awayMergeLines, evidenceGateLines, taskLabel, validatorRoundLines } from "./validator-report.ts";
 import { todoViews } from "../lifecycle/todos.ts";
@@ -64,6 +65,10 @@ export interface Briefing {
   /** Actionable items the briefing lists, so a session start can record them as carried. */
   listed: RankedItem[];
   morning: boolean;
+  /** Every actionable item in "Needs you", uncut, for structured readers (the Herdr panel). */
+  needs: RankedItem[];
+  /** Open decisions only the user may answer. */
+  reserved: DecisionRow[];
 }
 
 function shortDate(iso: string): string {
@@ -176,8 +181,12 @@ function todoFacts(db: Db, today: string, lens: ScopeLens): TodoFacts {
 }
 
 /** Reserved decisions waiting on you (cutover C1). */
+function reservedFor(db: Db, now: number, lens: ScopeLens): DecisionRow[] {
+  return openDecisions({ db, now }, "reserved").filter((d) => lens.task(d.task_id));
+}
+
 function reservedLines(db: Db, now: number, lens: ScopeLens): string[] {
-  const reserved = openDecisions({ db, now }, "reserved").filter((d) => lens.task(d.task_id));
+  const reserved = reservedFor(db, now, lens);
   if (reserved.length === 0) return [];
   const lines = [`Decisions for you (${reserved.length}):`];
   for (const d of reserved.slice(0, MAX_DECISION_LINES)) lines.push(`- [${d.id}] ${sanitizeLine(d.question, 120)} (${d.reserved_reason})`);
@@ -242,16 +251,16 @@ function ruleLines(db: Db, since: number, until: number, heading: string, lens: 
 }
 
 /** Every open actionable item, P0 first, at most MAX_NEEDS_LINES, under `heading`. */
-function needsLines(db: Db, now: number, ageMs: number, heading: string, lens: ScopeLens): { lines: string[]; listed: RankedItem[] } {
+function needsLines(db: Db, now: number, ageMs: number, heading: string, lens: ScopeLens): { lines: string[]; listed: RankedItem[]; needs: RankedItem[] } {
   const needs = openActionable(db, now, ageMs)
     .filter((i) => lens.item(i))
     .map((i) => lens.redact(i));
   const listed = needs.slice(0, MAX_NEEDS_LINES);
-  if (needs.length === 0) return { lines: [`${heading}: nothing.`], listed };
+  if (needs.length === 0) return { lines: [`${heading}: nothing.`], listed, needs };
   const lines = [`${heading} (${needs.length}):`];
   for (const item of listed) lines.push(`- [${item.id}] ${item.lane === "P0" ? "P0 · " : ""}${item.line}`);
   if (needs.length > listed.length) lines.push(`+${needs.length - listed.length} more: flowryn fleet`);
-  return { lines, listed };
+  return { lines, listed, needs };
 }
 
 /** Why each waiting run waits, from its recorded explanation; no section when nothing waits (docs/notes/2026-10-13-next-steps-md-wq.md). */
@@ -447,7 +456,7 @@ export function composeBriefing(db: Db, input: BriefingInput): Briefing {
   lines.push(COMMANDS_LINE);
   let text = lines.join("\n");
   if (text.length > BRIEFING_MAX_CHARS) text = `${text.slice(0, BRIEFING_MAX_CHARS - 40)}\n… (truncated: flowryn fleet)`;
-  return { text, listed, morning };
+  return { text, listed, morning, needs: needs.needs, reserved: reservedFor(db, input.now, lens) };
 }
 
 /**

@@ -31,7 +31,8 @@ const brief: VerbSpec = {
   positionals: [],
   flags: {},
   kind: "read",
-  roles: ["leader", "reader", "human"],
+  // anonymous: Herdr Desktop's Flowryn panel reads it with no terminal, as it reads fleet.
+  roles: ["leader", "reader", "human", "anonymous"],
   scope: { kind: "list" },
   read(ctx) {
     if (ctx.caller.role === "reader") return { data: { briefing: [readOnlyBanner(ctx.db, ctx.caller.session ?? "")] }, hints: ["flowryn leader claim"] };
@@ -44,7 +45,9 @@ const brief: VerbSpec = {
       config: ctx.config,
       lens: lensFor(ctx.db, ctx.config, ctx.caller.scope),
     });
-    return { data: { briefing: briefing.text.split("\n") }, hints: ["flowryn fleet", "flowryn show <id>"] };
+    const needs = briefing.needs.map((i) => ({ id: i.id, lane: i.lane, kind: i.kind, task: i.task_id, line: i.full_line ?? i.line, opened_at: i.opened_at }));
+    const decisions = briefing.reserved.map((d) => ({ id: d.id, task: d.task_id, question: d.question, reason: d.reserved_reason }));
+    return { data: { briefing: briefing.text.split("\n"), needs, decisions }, hints: ["flowryn fleet", "flowryn show <id>"] };
   },
 };
 
