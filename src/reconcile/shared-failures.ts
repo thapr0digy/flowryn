@@ -228,12 +228,14 @@ export interface SharedChecks {
   needsMain: Map<string, SharedFailureRow>;
 }
 
-/** Whether the PR's newest red-check record is of this head with exactly these red check names (sorted). */
-function recordedRedAt(db: Db, runId: string, prUrl: string, head: string, red: readonly string[]): boolean {
+/** Whether the PR's newest red-check record is of this head with exactly these red and pending check names (sorted). */
+function recordedRedAt(db: Db, runId: string, prUrl: string, head: string, red: readonly string[], pending: readonly string[]): boolean {
   const last = db
-    .query(`SELECT json_extract(payload, '$.head') AS head, json_extract(payload, '$.red') AS red FROM events WHERE run_id = ?1 AND kind = '${FAILURES_EVENT}' AND json_extract(payload, '$.pr') = ?2 ORDER BY seq DESC LIMIT 1`)
-    .get(runId, prUrl) as { head: string | null; red: string | null } | null;
-  return last?.head === head && last.red === JSON.stringify(red);
+    .query(
+      `SELECT json_extract(payload, '$.head') AS head, json_extract(payload, '$.red') AS red, json_extract(payload, '$.pending') AS pending FROM events WHERE run_id = ?1 AND kind = '${FAILURES_EVENT}' AND json_extract(payload, '$.pr') = ?2 ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(runId, prUrl) as { head: string | null; red: string | null; pending: string | null } | null;
+  return last?.head === head && last.red === JSON.stringify(red) && last.pending === JSON.stringify(pending);
 }
 
 /**
@@ -241,7 +243,7 @@ function recordedRedAt(db: Db, runId: string, prUrl: string, head: string, red: 
  * signatures and returns the shared failure behind each red check that is one (sharedFor). A check with no
  * signature, or one this PR's diff touches, is never shared for it. Call inside a transaction.
  */
-export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head: string, red: readonly string[], failures: readonly RedCheckFailure[], now: number): SharedChecks {
+export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head: string, red: readonly string[], pending: readonly string[], failures: readonly RedCheckFailure[], now: number): SharedChecks {
   const ofRed = failures.filter((f) => red.includes(f.check));
   const signed = ofRed.map((f) => f.check);
   const { changes } = db
@@ -251,9 +253,10 @@ export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head:
     .run(prUrl, JSON.stringify(red), head, JSON.stringify(signed));
   const changed = ofRed.filter((f) => upsertFailure(db, prUrl, run.project_id, run.id, head, f, now));
   const redNames = [...new Set(red)].toSorted();
-  if (changes > 0 || changed.length > 0 || !recordedRedAt(db, run.id, prUrl, head, redNames)) {
+  const pendingNames = [...new Set(pending)].toSorted();
+  if (changes > 0 || changed.length > 0 || !recordedRedAt(db, run.id, prUrl, head, redNames, pendingNames)) {
     const recorded = ofRed.map((f) => ({ check: f.check, key: f.key, touched: f.touched }));
-    appendEvent(db, { source: "github", kind: FAILURES_EVENT, runId: run.id, taskId: run.task_id, payload: { pr: prUrl, head, red: redNames, failures: recorded }, ts: now });
+    appendEvent(db, { source: "github", kind: FAILURES_EVENT, runId: run.id, taskId: run.task_id, payload: { pr: prUrl, head, red: redNames, pending: pendingNames, failures: recorded }, ts: now });
   }
   const checks: SharedChecks = { shared: new Map(), needsMain: new Map() };
   for (const f of ofRed) {

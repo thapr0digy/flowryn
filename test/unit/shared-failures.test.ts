@@ -42,11 +42,11 @@ function head(task: string, n = 1): string {
 }
 
 /** One poll of a delivered PR: red on `red`, with the signatures its logs gave. */
-function observe(task: string, red: string[], failures: RedCheckFailure[], sha = head(task), carriedFrom?: string): void {
+function observe(task: string, red: string[], failures: RedCheckFailure[], sha = head(task), carriedFrom?: string, pending: string[] = []): void {
   const run = getRunWithPolicy(db, `r-${task}`)!;
   const url = `https://github.com/acme/web/pull/${task}`;
   const pr: PullRequest = { number: 1, url, title: `work ${task}`, state: "open", draft: false, headSha: sha, headRef: task, headRepo: "acme/web", baseRef: "main", mergeSha: null, mergedAt: null, mergeable: true };
-  const checks: ChecksSummary = { state: red.length > 0 ? "red" : "green", checks: [...red.map((name) => ({ name, state: "red" as const, detail: "failure" })), { name: "lint", state: "green", detail: "success" }] };
+  const checks: ChecksSummary = { state: red.length > 0 ? "red" : "green", checks: [...red.map((name) => ({ name, state: "red" as const, detail: "failure" })), ...pending.map((name) => ({ name, state: "pending" as const, detail: "in_progress" })), { name: "lint", state: "green", detail: "success" }] };
   const delivered = { kind: "pr" as const, ref: url, head: sha, at: clock - 60_000, ...(carriedFrom ? { carriedFrom } : {}) };
   tx(db, () => applyPrObservation(db, run, delivered, { pr, checks, failures }, new Set(), clock, { nudgeConflicts: false }));
   clock += 1_000;
@@ -607,6 +607,31 @@ describe("two strikes on a PR's own red checks", () => {
     observe("a1", ["unit"], own(), head("a1", 2));
     expect(heldBy("a1")).toBeNull();
     expect(openItems("failed_twice")).toEqual([]);
+  });
+
+  test("a second head read red while another check is still pending is not a strike yet; its settled read is", () => {
+    observe("a1", ["unit"], own());
+    observe("a1", ["unit"], own(), head("a1", 2), undefined, ["e2e"]);
+    expect(heldBy("a1")).toBeNull();
+    expect(openItems("failed_twice")).toEqual([]);
+    observe("a1", ["unit", "e2e"], [...own(), failure("e2e", "(fail) web/tests/checkout.spec.ts > pays\n")], head("a1", 2));
+    expect(heldBy("a1")).toBeNull();
+    expect(openItems("checks_red")).toHaveLength(1);
+  });
+
+  test("a previous head last read while a check was still pending is not comparable", () => {
+    observe("a1", ["unit"], own(), head("a1"), undefined, ["e2e"]);
+    observe("a1", ["unit"], own(), head("a1", 2));
+    expect(heldBy("a1")).toBeNull();
+    expect(openItems("failed_twice")).toEqual([]);
+  });
+
+  test("a pending check that settles green at the second head makes the read a strike", () => {
+    observe("a1", ["unit"], own());
+    observe("a1", ["unit"], own(), head("a1", 2), undefined, ["e2e"]);
+    observe("a1", ["unit"], own(), head("a1", 2));
+    expect(heldBy("a1")).toBe("two-strikes");
+    expect(openItems("failed_twice")).toHaveLength(1);
   });
 
   test("a green re-run while held lifts the hold with nothing to redo", () => {
