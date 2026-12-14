@@ -9,9 +9,10 @@ On 2026-11-21 the leader found 49 processes from test runs adopted by launchd (P
 
 `test/helpers/process-guard-preload.ts` is a second `[test] preload`. Each bun test process gets one reaper sidecar (`test/helpers/reaper.ts`), started detached so a Ctrl-C to the terminal does not reach it.
 
-- Every second the reaper reads `ps -axo pid=,ppid=,lstart=,command=` and remembers each process under the test process by pid and start time; it forgets one once it exits. It keeps what it remembers in `$TMPDIR/flowryn-process-guard/<test pid>.json`.
+- Every second the reaper reads `ps -axo pid=,ppid=,stat=,lstart=,command=` and remembers each process under the test process by pid and start time; it forgets one once it exits. It keeps what it remembers in `$TMPDIR/flowryn-process-guard/<test pid>.json`.
 - Every 200 ms it checks that the test process is still its parent. Once it is not (the run ended, Ctrl-C, a verify deadline's SIGKILL), it sends SIGTERM to each remembered process still alive as itself, waits up to 4 s (a daemon under test then ends its own children: its stop grace is 2 s), sends SIGKILL to the rest, and exits.
 - After each file (after the whole run, without `--parallel`), once the file's own teardown has run, the preload's `afterAll` looks for processes the tests started that are still alive: those under the test process, and those the reaper remembered that launchd has since adopted. It waits 3 s for stragglers, then ends them and fails the run, naming each with its command line.
+- A zombie (ps stat `Z`, shown as `<defunct>`) is never counted, by the reaper or the preload. It has exited and cannot be signalled. Only its parent's wait removes it, and for a test's own child that wait is Bun's, so no teardown could end it. Before this, one child that Bun had not yet waited for failed every later file in its worker. Verify v2546 failed 8 unit files on one `<defunct>` row (fix-flaky-test-aq). `test/unit/process-guard.test.ts` checks this on a real zombie (perl forks a child that exits and never waits for it).
 
 Under `--parallel` the preload runs again for each file in the same worker, with fresh globals and a fresh `process.env`, so the state file is what says a reaper already runs (its pid, a child of this process, running `reaper.ts`).
 
