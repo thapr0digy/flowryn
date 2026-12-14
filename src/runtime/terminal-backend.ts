@@ -164,8 +164,8 @@ export class TerminalHosts {
     return [...used].toSorted();
   }
 
-  /** The open hosts among those in use, for the orphan scan. */
+  /** The reachable hosts among those in use, for the orphan scan. */
   openInUse(): TerminalRuntime[] {
-    return this.inUse().flatMap((backend) => this.open.get(backend) ?? []);
+    return this.inUse().flatMap((backend) => this.host(backend) ?? []);
   }
 }

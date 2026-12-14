@@ -18,7 +18,7 @@ It picks the host that worker terminals run in. Any other value fails config loa
 
 - `src/runtime/terminal.ts` holds the interface, `TerminalError`, `Subscription`, `RUN_TOKEN`, and the pane, process and launch types that used to live in `src/runtime/herdr/runtime.ts`. Callers import from here and never from a host's own module.
 - `HerdrError` extends `TerminalError` and keeps its codes. Callers that react to a host failure check `TerminalError`: the reconciler (liveness unknown), operation recovery (unknown), and the launcher (transient on `unreachable` or `timeout`).
-- `src/runtime/terminal-backend.ts`: `openTerminalRuntime(config, log)` is the one place a host is chosen and built. The daemon calls it at start and again while it looks for Herdr with backoff. It is a separate file because it imports the hosts, and the hosts import `terminal.ts`.
+- `src/runtime/terminal-backend.ts` is the one place a host is chosen and built. Since phase 4 that is `TerminalHosts`, with one host per backend, and a run is reached on its own host (docs/notes/2026-12-14-opt-in-live-db.md). It is a separate file because it imports the hosts, and the hosts import `terminal.ts`.
 - Callers that take the interface: the daemon, launcher, reconciler, operation recovery, control, idle carry, urgent steers, leader rewake, the notifier, the event watcher, dispatch and fleet services (which hand it on to safeguard and divergences), plus the harness adapters' `PaneProcess`.
 - Herdr-only on purpose, because each one checks Herdr itself: doctor's Herdr check, `setup --herdr-socket`, and the contract evidence and owned-cleanup code. Phase 3 gives each an hc branch.
 
