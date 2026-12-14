@@ -11,6 +11,7 @@ import type { SteerBus } from "../../src/lifecycle/steers.ts";
 import { herdrEpisode, noteHerdrDown } from "../../src/reconcile/herdr-health.ts";
 import { Reconciler } from "../../src/reconcile/reconciler.ts";
 import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
+import type { HostKey } from "../../src/runtime/terminal-backend.ts";
 import { PsUnavailable } from "../../src/runtime/proc.ts";
 
 const dirs: string[] = [];
@@ -104,38 +105,46 @@ describe("reconciler", () => {
     expect(launches).toEqual([]);
   });
 
-  test("a run on the other host ([workers] terminal changed under it) is unknown, never read through this host as gone and resumed", async () => {
+  test("a run on Herdr while its project's new terminals go to hc is read on Herdr; its own host unreachable is unknown, never resumed", async () => {
     const db = deadRunDb();
-    db.query("UPDATE runs SET herdr_session = '/s/herdr.sock' WHERE id = 'r1'").run();
+    // The worker is alive (ps knows it), so the only thing that could relaunch it is a read through the wrong host.
+    db.query("UPDATE runs SET herdr_session = '/s/herdr.sock', proc_start = ?1 WHERE id = 'r1'").run(new Date(2026, 9, 12, 10, 0, 0).getTime());
     const launches: string[] = [];
-    let reads = 0;
-    const runtime = {
-      endpoint: "hc:/s/hc.sock",
-      processes: () => {
-        reads++;
-        return Promise.resolve(null);
-      },
-      snapshotPanes: () => Promise.resolve([]),
-      agentStatus: () => Promise.resolve(null),
-    } as unknown as TerminalRuntime;
+    const reads: string[] = [];
+    const host = (endpoint: string) =>
+      ({
+        endpoint,
+        processes: (paneId: string) => {
+          reads.push(endpoint);
+          return Promise.resolve({ paneId, shellPid: 1, foregroundGroup: null, processes: [] });
+        },
+        snapshotPanes: () => Promise.resolve([]),
+        agentStatus: () => Promise.resolve(null),
+      }) as unknown as TerminalRuntime;
+    const herdr = host("/s/herdr.sock");
+    const hc = host("hc:/s/hc.sock");
+    let herdrUp = true;
     const reconciler = new Reconciler({
       db,
-      runtime: () => runtime,
-      hostsInUse: () => (runtime ? [runtime] : []),
+      runtime: (at: HostKey) => ("project_id" in at || at.herdr_session?.startsWith("hc:") ? hc : herdrUp ? herdr : null),
+      hostsInUse: () => (herdrUp ? [herdr, hc] : [hc]),
       launch: (runId, mode) => launches.push(`${runId}:${mode}`),
       isLaunching: () => false,
       bus: { notify() {} } as unknown as SteerBus,
       timing: () => DEFAULT_TIMING,
       log: () => {},
       now: Date.now,
-      ps: () => Promise.resolve(""),
+      ps: () => Promise.resolve("999999 Mon Oct 12 10:00:00 2026 claude\n"),
     });
 
+    await reconciler.reconcileRun(getRun(db, "r1")!, "steady");
+    expect(reads).toEqual(["/s/herdr.sock"]);
+
+    herdrUp = false;
     const outcome = await reconciler.reconcileRun(getRun(db, "r1")!, "steady");
     reconciler.stop();
-
     expect(outcome).toBe("unknown");
-    expect(reads).toBe(0);
+    expect(reads).toEqual(["/s/herdr.sock"]);
     expect(db.query("SELECT liveness FROM runs WHERE id = 'r1'").get()).toEqual({ liveness: "unknown" });
     expect(launches).toEqual([]);
   });
