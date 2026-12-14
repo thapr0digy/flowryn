@@ -41,5 +41,5 @@ The daemon never reads transcripts while composing a brief: the brief only reads
 
 ## Tests
 
-- `test/unit/cost.test.ts`, "the weekly cost receipt": recorded once on the first work day with `buildReport`'s numbers for the same window; a `tue-sat` schedule records on Tuesday; a week with no runs records `runs: 0`; the first return brief after it carries the recorded numbers; cache share checked against a hand-priced week.
+- `test/unit/cost.test.ts`, "the weekly cost receipt": recorded once on the first work day with `buildReport`'s numbers for the same window; a `tue-sat` schedule records on Tuesday; a week with no runs records `runs: 0`; the first return brief of that week carries the recorded numbers; cache share checked against a hand-priced week.
 - `test/unit/away.test.ts`: `firstWorkDay` per schedule; in "the return brief", the first brief carries the block and a reprint does too, the next does not; a receipt recorded after the first away ended still goes to that brief; nothing with no runs, before the receipt or a week after; a scoped reader sees only its own tasks.

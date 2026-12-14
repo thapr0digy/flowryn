@@ -19,7 +19,7 @@ import { TranscriptReader } from "./transcript.ts";
  * - Once a day, yesterday's cost and its costliest tasks, recorded as one
  *   `cost.day` event; the morning briefing shows it (src/attention/briefing.ts).
  * - On the first work day of a week, the 7 days before it, recorded as one
- *   `cost.week` event; the first return brief after it shows it
+ *   `cost.week` event; the first return brief of that week shows it
  *   (docs/notes/2026-12-14-weekly-cost-receipt-mb.md).
  * - Each task with a run live now or ended since the last pass whose whole cost
  *   passes `[upkeep] task_cost_alert_usd` raises one `task_cost_high` item,

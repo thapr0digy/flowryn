@@ -397,7 +397,7 @@ describe("the weekly cost receipt (docs/notes/2026-12-14-weekly-cost-receipt-mb.
     expect((await w.pass()).week).toBeNull();
   });
 
-  test("the first return brief after it carries the receipt's numbers", async () => {
+  test("the first return brief of that week carries the receipt's numbers", async () => {
     seedWeek();
     const week = (await watchAt(MONDAY).pass()).week!;
     const brief = composeReturnBrief(db, { since: MONDAY - 12 * HOUR, until: MONDAY + HOUR, now: MONDAY + HOUR, ageMs: HOUR, reason: "schedule" });
