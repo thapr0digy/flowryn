@@ -57,6 +57,7 @@ function reconcilerAt(db: Db, now: number): Reconciler {
   return new Reconciler({
     db,
     runtime: () => runtime,
+    hostsInUse: () => (runtime ? [runtime] : []),
     launch: () => {},
     isLaunching: () => false,
     bus: { notify() {}, hasWaiter: () => false } as unknown as SteerBus,

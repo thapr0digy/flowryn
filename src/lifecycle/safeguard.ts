@@ -187,7 +187,7 @@ function hold(db: Db, run: RunWithPolicy, seen: { via: "dialog" | "turn_end"; so
 
 /** The pane's last lines for a hook, given up on after 1.5 s: a hook must answer fast. */
 export async function readHookScreen(ctx: HandlerCtx, run: RunWithPolicy): Promise<string | null> {
-  const runtime = ctx.fleet.runtime();
+  const runtime = ctx.fleet.runtime(run);
   if (!run.pane_id || !runtime) return null;
   return Promise.race([
     runtime.readPane(run.pane_id, SCREEN_LINES).catch((error: unknown) => {

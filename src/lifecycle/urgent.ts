@@ -5,6 +5,7 @@ import { appendEvent } from "../db/events.ts";
 import { findOpenRunItem } from "../attention/items.ts";
 import type { Verified } from "../harness/types.ts";
 import type { TerminalRuntime } from "../runtime/terminal.ts";
+import type { HostKey } from "../runtime/terminal-backend.ts";
 import { knownDialogRefusal } from "./control.ts";
 import { clearPrompt } from "./prompt-wedge.ts";
 import { observedTransition } from "./observed.ts";
@@ -108,7 +109,8 @@ export interface PreempterDeps {
   db: Db;
   timing(): Timing;
   now(): number;
-  runtime(): TerminalRuntime | null;
+  /** The host a run lives on (src/runtime/terminal-backend.ts TerminalHosts.lookup). */
+  runtime(at: HostKey): TerminalRuntime | null;
   /** The verified interrupt (src/lifecycle/control.ts interruptRun), gated on no dialog; its refusals are this preempter's deferrals to record. */
   interrupt(runId: string): Promise<Verified>;
   log(message: string): void;
@@ -219,7 +221,7 @@ export class UrgentPreempter implements UrgentServices {
    */
   private async releasedPrompt(run: RunRow): Promise<boolean> {
     const { db, now } = this.deps;
-    const runtime = this.deps.runtime();
+    const runtime = this.deps.runtime(run);
     if (!runtime || !run.pane_id || !findOpenRunItem(db, "blocked_prompt", run.id)) return false;
     let status: string | null;
     try {

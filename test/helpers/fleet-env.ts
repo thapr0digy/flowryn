@@ -25,6 +25,8 @@ export interface FleetEnv {
   h: TestHome;
   /** The workers' terminal host: the fake Herdr, or with `terminal: "hc"` the same fake speaking herdr-core's API. */
   readonly herdr: FakeHerdr;
+  /** With `hcBeside`: a second fake host speaking herdr-core's API on `[hc] socket`. */
+  readonly hc: FakeHerdr | null;
   repo: string;
   /** The bare origin, when the fleet has one. */
   origin: string | null;
@@ -179,6 +181,11 @@ export interface FleetOptions {
   daemonEnv?: Record<string, string>;
   /** [workers] terminal (default herdr). hc: the fake speaks herdr-core's API on `[hc] socket`, and no Herdr runs for the leader. */
   terminal?: "herdr" | "hc";
+  /**
+   * With workers on Herdr: also run a fake herdr-core on `[hc] socket` (`fleet.hc`), for a project moved there by
+   * `[projects.<id>] terminal = "hc"` (docs/notes/2026-12-14-opt-in-live-db.md). Nothing uses it until the config says so.
+   */
+  hcBeside?: boolean;
 }
 
 export async function makeFleetEnv(options: FleetOptions = {}): Promise<FleetEnv> {
@@ -197,7 +204,7 @@ export async function makeFleetEnv(options: FleetOptions = {}): Promise<FleetEnv
         "[herdr]",
         `socket = ${JSON.stringify(join(home, "herdr.sock"))}`,
         ...(options.herdrAlertMs ? [`unreachable_alert_ms = ${options.herdrAlertMs}`] : []),
-        ...(hc ? ["[hc]", `socket = ${JSON.stringify(hostSocket(home))}`] : []),
+        ...(hc || options.hcBeside ? ["[hc]", `socket = ${JSON.stringify(join(home, "hc.sock"))}`] : []),
         "[workers]",
         ...(hc ? ['terminal = "hc"'] : []),
         `worktree_root = ${JSON.stringify(join(home, "wt"))}`,
@@ -221,6 +228,7 @@ export async function makeFleetEnv(options: FleetOptions = {}): Promise<FleetEnv
   const herdrOptions: FakeHerdrOptions = { env: h.env, logDir, harnessScripts: options.harnessScripts, serverShellPrompt: options.herdrShellPrompt, dialect: options.terminal };
   let herdr = await FakeHerdr.start(hostSocket(home), herdrOptions);
   if (options.herdrSubscribe) herdr.subscribeReply = options.herdrSubscribe;
+  const hcBeside = options.hcBeside && !hc ? await FakeHerdr.start(join(home, "hc.sock"), { ...herdrOptions, dialect: "hc" }) : null;
   let herdrUp = true;
   const leader = seedLeader(h, options.leaderScope);
   if (options.contracts !== false) {
@@ -256,6 +264,7 @@ export async function makeFleetEnv(options: FleetOptions = {}): Promise<FleetEnv
     get herdr() {
       return herdr;
     },
+    hc: hcBeside,
     repo,
     origin: origin?.origin ?? null,
     leader,
@@ -310,6 +319,7 @@ export async function makeFleetEnv(options: FleetOptions = {}): Promise<FleetEnv
       } finally {
         // Even when a group would not end: Herdr's harnesses and the home still go.
         if (herdrUp) await herdr.stop().catch(() => {});
+        await hcBeside?.stop().catch(() => {});
         if (process.env.FLOWRYN_TEST_KEEP === "1") process.stderr.write(`kept test home: ${h.home}\n`);
         else h.cleanup();
       }

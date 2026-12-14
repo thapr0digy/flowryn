@@ -96,6 +96,11 @@ export type TerminalBackend = (typeof TERMINAL_BACKENDS)[number];
 
 export interface WorkersConfig {
   terminal: TerminalBackend;
+  /**
+   * `[projects.<id>] terminal` (docs/notes/2026-12-14-opt-in-live-db.md): a project's own host while the move
+   * to herdr-core lasts, so one project runs on hc beside the rest. Only projects that set it; read with terminalFor.
+   */
+  project_terminals: Readonly<Record<string, TerminalBackend>>;
   worktree_root: string;
   worktree_provider: WorktreeProvider;
   /** Each run's private temp directory (its TMPDIR) is made under it (src/lifecycle/run-tmp.ts); short, for Claude's 44-byte limit. */
@@ -210,6 +215,25 @@ export function plannedWorktree(workers: Pick<WorkersConfig, "worktree_root">, p
   return join(workers.worktree_root, projectId, taskId);
 }
 
+function projectTerminals(config: FlowrynConfig): Record<string, TerminalBackend> {
+  const out: Record<string, TerminalBackend> = {};
+  for (const [id, raw] of Object.entries(table(config.extra.projects, "[projects]"))) {
+    const terminal = table(raw, `[projects.${id}]`).terminal;
+    if (terminal !== undefined) out[id] = oneOf(terminal, TERMINAL_BACKENDS, `[projects.${id}] terminal`, "herdr");
+  }
+  return out;
+}
+
+/** The host a project's new worker terminals open in: its `[projects.<id>] terminal`, else `[workers] terminal`. */
+export function terminalFor(workers: Pick<WorkersConfig, "terminal" | "project_terminals">, projectId: string): TerminalBackend {
+  return workers.project_terminals[projectId] ?? workers.terminal;
+}
+
+/** Every host the config names: the global one and each project's own. */
+export function configuredTerminals(workers: Pick<WorkersConfig, "terminal" | "project_terminals">): Set<TerminalBackend> {
+  return new Set([workers.terminal, ...Object.values(workers.project_terminals)]);
+}
+
 function subagentModel(value: unknown): string {
   const model = optString(value, "[workers.claude] subagent_model");
   return model === null ? DEFAULT_SUBAGENT_MODEL : checkModelName(model, "[workers.claude] subagent_model", "config_invalid");
@@ -222,6 +246,7 @@ export function workersConfig(config: FlowrynConfig): WorkersConfig {
   const configDir = absPath(optString(claude.config_dir, "[workers.claude] config_dir"), config.home);
   return {
     terminal: oneOf(raw.terminal, TERMINAL_BACKENDS, "[workers] terminal", "herdr"),
+    project_terminals: projectTerminals(config),
     worktree_root: absPath(optString(raw.worktree_root, "[workers] worktree_root"), config.home) ?? join(config.data_dir, "worktrees"),
     worktree_provider: oneOf(raw.worktree_provider, WORKTREE_PROVIDERS, "[workers] worktree_provider", "treehouse"),
     tmp_root: tmpRoot(config),

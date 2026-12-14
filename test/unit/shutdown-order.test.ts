@@ -52,6 +52,7 @@ function reconcilerWithSlowHerdr(db: Db, errors: unknown[]) {
   const reconciler = new Reconciler({
     db,
     runtime: () => runtime,
+    hostsInUse: () => (runtime ? [runtime] : []),
     launch: () => {},
     isLaunching: () => false,
     bus: { notify() {} } as unknown as SteerBus,
@@ -111,6 +112,7 @@ describe("shutdown order", () => {
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
+    hostsInUse: () => (runtime ? [runtime] : []),
       launch: () => {},
       isLaunching: () => false,
       bus: { notify() {} } as unknown as SteerBus,

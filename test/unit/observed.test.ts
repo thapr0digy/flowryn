@@ -85,6 +85,7 @@ function reconcilerFor(db: Db, fakes: Fakes, launches: string[] = []): Reconcile
   const reconciler = new Reconciler({
     db,
     runtime: () => runtime,
+    hostsInUse: () => (runtime ? [runtime] : []),
     launch: (runId, mode) => launches.push(`${runId}:${mode}`),
     isLaunching: () => false,
     bus: { notify() {}, hasWaiter: () => false } as unknown as SteerBus,

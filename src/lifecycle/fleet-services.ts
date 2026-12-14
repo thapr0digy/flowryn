@@ -4,6 +4,7 @@ import { DEFAULT_TIMING, type Timing } from "../config/workers.ts";
 import { adapterFor } from "../harness/registry.ts";
 import type { HarnessId, Verified } from "../harness/types.ts";
 import type { TerminalRuntime } from "../runtime/terminal.ts";
+import type { HostKey } from "../runtime/terminal-backend.ts";
 import { INCOMPLETE, runBounded, SPAWN_FAILED, TIMED_OUT } from "../runtime/bounded.ts";
 import { selfCommand } from "../service/launchd.ts";
 import { pinnedLink, unpinForScript } from "../daemon/caller-binary.ts";
@@ -18,7 +19,8 @@ import type { CancelOutcome } from "./operation-recovery.ts";
  * it as `ctx.fleet`; tests without Herdr use `inertFleet()`.
  */
 export interface FleetServices {
-  runtime(): TerminalRuntime | null;
+  /** The host a run lives on, or a project's next terminal opens on (src/runtime/terminal-backend.ts TerminalHosts.lookup). */
+  runtime(at: HostKey): TerminalRuntime | null;
   bus: SteerBus;
   timing(): Timing;
   /** Start or resume a run in the background, for the named requested operation (src/lifecycle/operations.ts). */

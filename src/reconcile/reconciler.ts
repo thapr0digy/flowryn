@@ -10,7 +10,7 @@ import { observedTransition, observeLiveness } from "../lifecycle/observed.ts";
 import { claimAutoResume, deathFacts, deferAutoResume } from "../lifecycle/auto-resume.ts";
 import { flagUnackedSteers, unackedSteers, type MessageRow, type SteerBus } from "../lifecycle/steers.ts";
 import { RUN_TOKEN, TerminalError, type PaneProcesses, type TerminalRuntime } from "../runtime/terminal.ts";
-import { otherHost } from "../runtime/terminal-backend.ts";
+import { hostOf, type HostKey } from "../runtime/terminal-backend.ts";
 import { aliveOrUnknown, type PsRunner } from "../runtime/proc.ts";
 import { openDivergence } from "./divergence.ts";
 import { clearPrompt, idleByDesign, openBlockedPrompt } from "../lifecycle/prompt-wedge.ts";
@@ -48,7 +48,10 @@ import { contractRevision } from "../contracts/revision.ts";
 
 export interface ReconcilerDeps {
   db: Db;
-  runtime(): TerminalRuntime | null;
+  /** The host a run lives on (src/runtime/terminal-backend.ts TerminalHosts.lookup). */
+  runtime(at: HostKey): TerminalRuntime | null;
+  /** Every reachable host in use (TerminalHosts.openInUse): the orphan scan reads each. */
+  hostsInUse(): TerminalRuntime[];
   launch(runId: string, mode: OperationMode, operation?: string): void;
   isLaunching(runId: string): boolean;
   /**
@@ -270,7 +273,7 @@ export class Reconciler {
     if (held && held.kind !== "cancel") return "operation";
     // A launch the scheduler owns: waiting for its grant, or a fresh stage worker being started.
     if (run.pending_launch) return "launching";
-    const runtime = this.deps.runtime();
+    const runtime = this.deps.runtime(run);
     if (!runtime) {
       this.setLive(run, "unknown", "unknown", { reason: "Herdr is not configured or not reachable" });
       return "unknown";
@@ -298,20 +301,14 @@ export class Reconciler {
       return op ? this.recoverOperation(run, op) : "launching";
     }
 
-    // A run started on the other terminal host (`[workers] terminal` changed since) cannot be read here:
-    // unknown, never gone, so no second worker starts beside one that may still run there.
-    const elsewhere = otherHost(run.herdr_session, runtime);
-    if (elsewhere) {
-      this.setLive(run, "unknown", "unknown", { reason: elsewhere });
-      return "unknown";
-    }
-
+    // Read on the host the run started on (`runtime(run)`), whatever new terminals use now: a host that does
+    // not answer is unknown, never gone, so no second worker starts beside one that may still run there.
     let panes: PaneProcesses | null = null;
     try {
       panes = run.pane_id ? await runtime.processes(run.pane_id) : null;
     } catch (error) {
       if (error instanceof TerminalError) {
-        this.setLive(run, "unknown", "unknown", { reason: `Herdr: ${error.code}` });
+        this.setLive(run, "unknown", "unknown", { reason: `${hostOf(runtime) === "hc" ? "hc" : "Herdr"}: ${error.code}` });
         return "unknown";
       }
       throw error;
@@ -327,7 +324,7 @@ export class Reconciler {
     const cwdMatches = !leader || leader.cwd === "" || realOrSelf(leader.cwd) === realOrSelf(run.worktree_path);
     const t = now();
     tx(db, () => {
-      if (run.pane_id) noteHerdrUp(db, "reconciler", t);
+      if (run.pane_id) noteHerdrUp(db, hostOf(runtime), "reconciler", t);
       recordEvidence(db, run.id, "process", 2, { pid: identity?.pid ?? null, alive, in_pane: inPane, pane: run.pane_id, pane_exists: panes !== null }, t);
     });
 
@@ -678,8 +675,13 @@ export class Reconciler {
    * is left alone. A run is never adopted by label.
    */
   private async scanOrphans(): Promise<void> {
-    const runtime = this.deps.runtime();
-    if (!runtime) return;
+    for (const runtime of this.deps.hostsInUse()) {
+      if (this.stopped) return;
+      await this.scanHost(runtime);
+    }
+  }
+
+  private async scanHost(runtime: TerminalRuntime): Promise<void> {
     let panes;
     try {
       panes = await runtime.snapshotPanes();

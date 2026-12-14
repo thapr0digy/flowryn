@@ -1,7 +1,7 @@
 import { accessSync, constants, copyFileSync, existsSync, renameSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { configProblems, loadConfig, resolveTool, TOOL_NAMES, whichTool, type FlowrynConfig, type ToolName } from "../config/config.ts";
-import { workersConfig, type WorkersConfig } from "../config/workers.ts";
+import { configuredTerminals, workersConfig, type WorkersConfig } from "../config/workers.ts";
 import { treehouseVersion } from "../runtime/treehouse.ts";
 import { flowrynHome, runDir, socketPath, stateFiles } from "../config/paths.ts";
 import { divergedMigrations, integrityProblems, LATEST_SCHEMA_VERSION, openDb, schemaVersion, type Db } from "../db/db.ts";
@@ -328,24 +328,25 @@ async function herdrCheck(config: FlowrynConfig): Promise<Check> {
 }
 
 /**
- * With `[workers] terminal = "hc"`: does the herdr-core socket answer `hello` in generation 1? A
- * socket connect only, never the hc CLI, which would start a stopped core (spike finding 2).
+ * With `[workers] terminal = "hc"`, or any `[projects.<id>] terminal = "hc"`: does the herdr-core socket answer
+ * `hello` in generation 1? A socket connect only, never the hc CLI, which would start a stopped core (spike finding 2).
  */
-async function hcCheck(config: FlowrynConfig): Promise<Check | null> {
-  let backend;
+export async function hcCheck(config: FlowrynConfig): Promise<Check | null> {
+  let workers;
   try {
-    backend = workersConfig(config).terminal;
+    workers = workersConfig(config);
   } catch {
     return null;
   }
-  if (backend !== "hc") return null;
+  if (!configuredTerminals(workers).has("hc")) return null;
+  const who = workers.terminal === "hc" ? "workers" : `workers of ${Object.keys(workers.project_terminals).filter((id) => workers.project_terminals[id] === "hc").join(", ")}`;
   const resolution = resolveHcSocket(config);
-  if (!resolution.socket) return { check: "hc", status: "warn", detail: `${resolution.reason}; workers cannot start` };
+  if (!resolution.socket) return { check: "hc", status: "warn", detail: `${resolution.reason}; ${who} cannot start` };
   try {
     const hello = await new HcRuntime(new HcClient(resolution.socket)).hello();
     return { check: "hc", status: "ok", detail: `${resolution.socket}: hc ${hello.version ?? "?"}, generation ${String(hello.generation)}` };
   } catch (error) {
-    return { check: "hc", status: "warn", detail: `${resolution.socket} does not answer hello in generation 1 (${(error as Error).message}); workers cannot start` };
+    return { check: "hc", status: "warn", detail: `${resolution.socket} does not answer hello in generation 1 (${(error as Error).message}); ${who} cannot start` };
   }
 }
 

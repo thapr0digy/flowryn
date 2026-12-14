@@ -157,6 +157,7 @@ function daemon(options: DaemonOptions = {}): Daemon {
   const reconciler = new Reconciler({
     db,
     runtime: () => runtime,
+    hostsInUse: () => (runtime ? [runtime] : []),
     launch: (runId, mode, operation) => launches.push(`${runId}:${mode}:${operation ?? "-"}`),
     recoverOperation: (run, op) => ops.recover(run, op),
     isLaunching: (runId) => launching.has(runId),

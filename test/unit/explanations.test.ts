@@ -88,6 +88,7 @@ function reconciler(opts: { now: () => number; launches?: string[]; harnessGate?
   return new Reconciler({
     db,
     runtime: () => runtime,
+    hostsInUse: () => (runtime ? [runtime] : []),
     launch: (runId, mode) => opts.launches?.push(`${runId}:${mode}`),
     isLaunching: () => false,
     bus: { notify() {} } as unknown as SteerBus,

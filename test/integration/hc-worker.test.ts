@@ -4,6 +4,8 @@
  * pane shell, journal and process table are real; no real hc is reached.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { waitUntil } from "../helpers/harness.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
@@ -51,8 +53,9 @@ describe("a worker on hc", () => {
         if (c.method === "terminal.list" || c.method === "events.subscribe") expect(c.params.labels).toEqual({ flowryn: "worker" });
         else if (c.method.startsWith("terminal.")) expect(String(c.params.terminal ?? c.params.name)).toMatch(FLOWRYN_TERMINAL);
       }
-      expect(env.herdr.calls.map((c) => c.method)).toContain("terminal.rm");
+      // Cleanup commits `cleaned` before it closes the workspace (src/lifecycle/landing.ts), so wait for the close.
       await waitUntil(() => !env.herdr.panes.has(cleaned.pane_id!), 5_000, "the terminal removed");
+      expect(env.herdr.calls.map((c) => c.method)).toContain("terminal.rm");
     },
     { timeout: 30_000 },
   );
@@ -88,5 +91,56 @@ describe("a worker on hc", () => {
       expect(ready.pane_id).toBe(busy.pane_id);
     },
     { timeout: 60_000 },
+  );
+});
+
+/** Edit config.toml and have the daemon read it (SIGHUP), as you would. */
+async function editConfig(env: FleetEnv, edit: (text: string) => string): Promise<void> {
+  const file = join(env.h.home, "config.toml");
+  const before = ((await env.json(["config"])).reply.data as { daemon_reload?: string }).daemon_reload;
+  writeFileSync(file, edit(readFileSync(file, "utf8")));
+  process.kill(env.daemon.pid, "SIGHUP");
+  await waitUntil(async () => {
+    const reload = ((await env.json(["config"])).reply.data as { daemon_reload?: string }).daemon_reload;
+    return reload !== undefined && reload !== before;
+  }, 10_000, "the daemon to read the edited config");
+}
+
+describe("one project on hc beside the rest on Herdr ([projects.<id>] terminal)", () => {
+  test(
+    "a reload moves the project's next launch to hc; the run already on Herdr stays there, and losing the hc holder resumes only the hc run",
+    async () => {
+      const env = await makeFleetEnv({ hcBeside: true });
+      envs.push(env);
+      const hc = env.hc!;
+      const first = await env.dispatch("Scout\nFAKE: wait-file go\nFAKE: deliver a.md on herdr");
+      const onHerdr = await env.waitRun(first.run, (r) => r.liveness === "busy", "the first run busy on Herdr");
+      expect(onHerdr.herdr_session).not.toStartWith("hc:");
+      // Nothing uses hc yet: Flowryn has not called it.
+      expect(hc.calls).toEqual([]);
+
+      await editConfig(env, (text) => `${text}\n[projects.web]\nterminal = "hc"\n`);
+      const second = await env.dispatch("Scout\nFAKE: sleep 3000\nFAKE: deliver b.md on hc");
+      const onHc = await env.waitRun(second.run, (r) => r.liveness === "busy", "the second run busy on hc");
+      expect(onHc.herdr_session).toStartWith("hc:");
+      expect(onHc.pane_id).toMatch(FLOWRYN_TERMINAL);
+      await waitUntil(() => hc.subscriberCount() > 0, 10_000, "hc's event subscription up");
+
+      hc.loseHolder(onHc.pane_id!);
+      const resumed = await env.waitRun(second.run, delivered, "the hc run resumed and delivered", 30_000);
+      expect(resumed.resume_count).toBe(1);
+      expect(resumed.herdr_session).toStartWith("hc:");
+
+      // The Herdr run was read on Herdr throughout: never unsure, never relaunched.
+      const still = env.run(first.run);
+      expect(still.resume_count).toBe(0);
+      expect(still.pane_id).toBe(onHerdr.pane_id);
+      expect(still.liveness).toBe("busy");
+      await Bun.write(`${env.h.dataDir}/${onHerdr.task_id}/go`, "");
+      const done = await env.waitRun(first.run, delivered, "the Herdr run delivered", 20_000);
+      expect(done.herdr_session).toBe(onHerdr.herdr_session);
+      expect(env.events(first.run)).not.toContain("run.auto_resumed");
+    },
+    { timeout: 75_000 },
   );
 });

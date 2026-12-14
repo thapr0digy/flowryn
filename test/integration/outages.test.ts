@@ -7,6 +7,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tx } from "../../src/db/db.ts";
+import { alertHerdrIfDue, herdrEpisode, noteHerdrNeeded } from "../../src/reconcile/herdr-health.ts";
 import { DEFAULT_HANDSHAKE_MS } from "../../src/runtime/herdr/client.ts";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { waitUntil } from "../helpers/harness.ts";
@@ -98,6 +100,36 @@ describe("Herdr unreachable: one P1 per episode", () => {
       const refused = await env.json(["dispatch", "web", "--kind", "scout", "--body-file", "-"], { stdin: "Scout it" });
       expect(refused.reply.error).toMatchObject({ code: "herdr_unavailable" });
       await waitUntil(() => itemsOf(env, "herdr_unreachable").length === 1, 5_000, "the Herdr P1");
+    },
+    { timeout: 45_000 },
+  );
+});
+
+describe("a host no longer in use", () => {
+  test(
+    "an hc outage left open across a restart, with hc out of use, is ended by the restarted daemon and its P1 resolved",
+    async () => {
+      const env = await fleet();
+      await env.daemon.kill9();
+      const db = env.h.db();
+      try {
+        tx(db, () => {
+          noteHerdrNeeded(db, "hc", "connect ECONNREFUSED", "daemon", 1_000);
+          alertHerdrIfDue(db, "hc", 0, 2_000);
+        });
+      } finally {
+        db.close();
+      }
+      expect(itemsOf(env, "herdr_unreachable").map((i) => i.state)).toEqual(["open"]);
+      await env.restartDaemon();
+      await waitUntil(() => itemsOf(env, "herdr_unreachable")[0]!.state === "resolved", 10_000, "the hc P1 resolved");
+      expect(eventCount(env, "herdr.unused")).toBe(1);
+      const check = env.h.db();
+      try {
+        expect(herdrEpisode(check, "hc")).toBeNull();
+      } finally {
+        check.close();
+      }
     },
     { timeout: 45_000 },
   );

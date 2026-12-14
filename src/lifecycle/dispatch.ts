@@ -7,7 +7,7 @@ import { decisionsConfig } from "../attention/decisions-policy.ts";
 import { findOpenItem, openItem } from "../attention/items.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
 import { resolveAccount, type Account } from "../config/accounts.ts";
-import { herdrConfig, plannedWorktree, workersConfig } from "../config/workers.ts";
+import { herdrConfig, plannedWorktree, workersConfig, type TerminalBackend } from "../config/workers.ts";
 import { accountSignIn } from "../harness/sign-in.ts";
 import { alertHerdrIfDue, noteHerdrNeeded, noteHerdrUp } from "../reconcile/herdr-health.ts";
 import { freezeWorkflow, phaseKind, projectReviewModel, workflowFor, type WorkflowDef } from "../config/workflows.ts";
@@ -20,6 +20,7 @@ import { readSnapshot } from "../journal/snapshot.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { durationLabel } from "../util/age.ts";
 import type { TerminalRuntime } from "../runtime/terminal.ts";
+import { hostOf, newTerminal, type HostKey } from "../runtime/terminal-backend.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { ulid } from "../util/ulid.ts";
 import { reserveDecision } from "./decisions.ts";
@@ -72,7 +73,8 @@ export function taskTitleFrom(explicit: string | undefined, body: string): strin
 export interface StartDeps {
   db: Db;
   config(): FlowrynConfig;
-  runtime(): TerminalRuntime | null;
+  /** The host a project's next terminal opens on, or a run's (src/runtime/terminal-backend.ts TerminalHosts.lookup). */
+  runtime(at: HostKey): TerminalRuntime | null;
   harnessVersion(harness: HarnessId, binary: string): Promise<string | null>;
   /** `git -C <cwd> <args>`: stdout trimmed, or null on failure. */
   git(cwd: string, args: string[]): Promise<string | null>;
@@ -93,7 +95,7 @@ export function startDepsOf(ctx: HandlerCtx): StartDeps {
   return {
     db: ctx.db,
     config: ctx.config,
-    runtime: () => ctx.fleet.runtime(),
+    runtime: (at) => ctx.fleet.runtime(at),
     harnessVersion: (harness, binary) => ctx.fleet.harnessVersion(harness, binary),
     git: async (cwd, args) => {
       const result = await ctx.runTool("git", ["-C", cwd, ...args]);
@@ -126,13 +128,13 @@ function recordTangle(deps: StartDeps, project: ProjectRow, branch: string | nul
 }
 
 /**
- * Herdr is unreachable, so nothing can start (design section 16): the refusal,
- * with the episode noted as holding work up, and its P1 if it is due.
+ * The project's terminal host is unreachable, so nothing can start there (design section 16): the refusal,
+ * with that host's episode noted as holding work up, and its P1 if it is due.
  */
-function herdrRefusal(deps: StartDeps, message: string, detail: string): FlowrynError {
+function herdrRefusal(deps: StartDeps, host: TerminalBackend, message: string, detail: string): FlowrynError {
   tx(deps.db, () => {
-    noteHerdrNeeded(deps.db, detail, "cli", deps.now());
-    alertHerdrIfDue(deps.db, herdrConfig(deps.config()).unreachable_alert_ms, deps.now());
+    noteHerdrNeeded(deps.db, host, detail, "cli", deps.now());
+    alertHerdrIfDue(deps.db, host, herdrConfig(deps.config()).unreachable_alert_ms, deps.now());
   });
   return new FlowrynError("herdr_unavailable", message, "flowryn doctor");
 }
@@ -149,14 +151,16 @@ function herdrRefusal(deps: StartDeps, message: string, detail: string): Flowryn
  */
 export async function checkStart(deps: StartDeps, project: ProjectRow, account: Account, baseBranch: string | null = null): Promise<{ version: string; base: string; baseBranch: string | null }> {
   const harness = account.harness;
-  const runtime = deps.runtime();
-  if (!runtime) throw herdrRefusal(deps, "Herdr is not configured or its socket was not found, so no worker can start", "no Herdr socket");
+  const runtime = deps.runtime(newTerminal(project.id));
+  const host = hostOf(runtime);
+  if (!runtime) throw herdrRefusal(deps, host, "Herdr is not configured or its socket was not found, so no worker can start", "no Herdr socket");
   try {
     await runtime.ping();
   } catch (error) {
-    throw herdrRefusal(deps, `Herdr is not reachable (${(error as Error).message}), so no worker can start`, (error as Error).message);
+    const name = host === "hc" ? "herdr-core (hc)" : "Herdr";
+    throw herdrRefusal(deps, host, `${name} is not reachable (${(error as Error).message}), so no worker can start on project ${project.id}`, (error as Error).message);
   }
-  tx(deps.db, () => noteHerdrUp(deps.db, "cli", deps.now()));
+  tx(deps.db, () => noteHerdrUp(deps.db, host, "cli", deps.now()));
   // The installed version, checked at every dispatch (sections 5 and 16). An untested one refuses and opens its P1, unless
   // the daemon checks it itself (relaxed): then the run is created and waits on the scheduler's grant, which gates it again.
   const check = await gateHarness(deps.db, deps.config(), harness, deps.harnessVersion, "cli", "dispatch", deps.now);

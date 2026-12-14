@@ -65,6 +65,11 @@ export class HerdrWatcher {
     } catch (error) {
       return this.retry((error as Error).message);
     }
+    if (this.stopped) {
+      this.subscription?.close();
+      this.subscription = null;
+      return;
+    }
     const first = !this.connectedOnce;
     this.connectedOnce = true;
     this.attempt = 0;
