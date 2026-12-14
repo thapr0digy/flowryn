@@ -1,7 +1,7 @@
 # Workers on herdr-core (hc backend)
 
 - Status: done
-- Open: Claude's harness suite on hc not yet run live; the ask→blocked status proof (spike x02) is not a contract step
+- Open: the ask→blocked status proof (spike x02) is not a contract step
 - Config: `[workers] terminal`, `[hc] socket`
 
 Plan p365, phase 3. A second terminal host behind the `TerminalRuntime` seam (docs/notes/2026-12-14-terminalruntime-seam-sb.md): herdr-core, `hc` 0.1.23, protocol generation 1. Workers run there when `[workers] terminal = "hc"`. The default stays `"herdr"`, and the leader stays on Herdr until phase 5. The feasibility work is in docs/notes/2026-12-14-herdr-core-go-j2.md. It is all plain code: a JSON-RPC client, a state mapping and a few rules, with no model call.
@@ -58,6 +58,7 @@ socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
   - A5: exec mode keeps the pid.
 - Terminal suite: 5/5 ok. Generation 2 was refused. An odd value and a cwd with a space arrived exact. Exit 7 read `finished {exited, 7}`, then `removed`. A killed holder finished the terminal `holder_lost`. After `hc server restart` the stream closed, a new subscription started from the snapshot and the program's pid lived on.
 - Pi's harness suite on hc (offline scripted model): 14/14 ok. `host status` read hc's `working` for the worker's terminal. Busy delivery, idle wake, urgent, interrupt, exit, resume, deliver and ask all passed through `terminal.run` and the pane shell's exec mode.
+- Claude's harness suite on hc (the user's sign-in): 15/15 ok, with `host status` reading `working`.
 
 ## Tests
 

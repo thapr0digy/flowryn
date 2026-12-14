@@ -358,7 +358,7 @@ const doctor: VerbSpec = {
     "herdr-socket": { type: "string", help: "with --contracts: the Herdr session socket to run in (default: [herdr])", placeholder: "path" },
     "hc-socket": {
       type: "string",
-      help: "with --contracts --verify-only: a lab herdr-core socket (spikes/hc/contracts.sh); runs the terminal suite, then the harness suites with workers on hc",
+      help: "with --contracts --verify-only: a lab herdr-core socket (spikes/hc/contracts.sh); runs the terminal suite, then with --harness that harness's suite with workers on hc",
       placeholder: "path",
     },
     model: {
