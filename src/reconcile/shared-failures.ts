@@ -296,6 +296,13 @@ export function holdForShared(db: Db, run: RunWithPolicy, prUrl: string, head: s
   return true;
 }
 
+/** Whether the run's red at this head was main's shared failure: held for one there, or sent back to merge main for one. */
+export function redForSharedAt(db: Db, runId: string, head: string): boolean {
+  return (
+    db.query(`SELECT 1 FROM events WHERE run_id = ?1 AND kind IN ('${HELD_EVENT}', '${RELEASED_EVENT}') AND json_extract(payload, '$.head') = ?2 LIMIT 1`).get(runId, head) !== null
+  );
+}
+
 /** Whether someone other than the daemon released the run after it was held for shared failures at this head. */
 function liftedByOthers(db: Db, runId: string, head: string): boolean {
   const held = db.query(`SELECT seq FROM events WHERE run_id = ?1 AND kind = '${HELD_EVENT}' AND json_extract(payload, '$.head') = ?2 ORDER BY seq DESC LIMIT 1`).get(runId, head) as { seq: number } | null;

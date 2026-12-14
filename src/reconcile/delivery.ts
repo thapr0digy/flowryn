@@ -27,6 +27,7 @@ import {
   type RedCheckFailure,
   type SharedFailureRow,
 } from "./shared-failures.ts";
+import { holdTwice, liftTwice, sameRedTwice, TWO_STRIKES_BY } from "./two-strikes.ts";
 
 /**
  * What the delivery watchers saw, applied to the runs (design section 6: the
@@ -361,6 +362,12 @@ export function applyPrObservation(
     // A held task's red checks wait for its release: the hold, and the parked-work item, already say it waits. A hold for
     // main's shared failure is the exception: a red check of the PR's own is news it would not otherwise get.
     if (isHeld(run) && !heldBySharedFailure(db, run.id)) return carried ? { landed: false, carried: true } : { landed: false };
+    // Two strikes: the same failures as the previous red head hold the run instead of asking for a third try.
+    const twice = isHeld(run) ? null : sameRedTwice(db, run, pr.url, pr.headSha, red, current);
+    if (twice) {
+      holdTwice(db, run, pr.url, twice, title, now);
+      return carried ? { landed: false, carried: true } : { landed: false };
+    }
     const last = lastChecksRed(db, run.id);
     const mains = [...shared.entries()].map(([check, s]) => `${check} as main's ${sharedName(s.id)}`);
     // Any open one goes, even one raised before a release: one open item per run.
@@ -384,6 +391,7 @@ export function applyPrObservation(
     resolveRunItems(db, run.id, ["checks_red"], "checks green", now);
     clearPrFailures(db, run, pr.url, now);
     releaseOnGreen(db, run, now);
+    liftTwice(db, run.id, "the PR's checks read green again; carry on", TWO_STRIKES_BY, now);
   }
   return carried ? { landed: false, carried: true } : { landed: false };
 }
