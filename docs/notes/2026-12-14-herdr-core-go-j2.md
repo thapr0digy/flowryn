@@ -17,7 +17,7 @@ HC_SPIKE_HOLD=120 spikes/hc/x07-default-core.sh   # the user's default core: onl
 
 Run outside a command sandbox (the spikes start cores, Claude, and signal the scratch core's processes). Each run's logs are in `spikes/.runs/<id>/` (`hc-events.jsonl`, `events.jsonl` from the hook probe), verdicts in `spikes/.runs/results/<id>.json`. The Claude proofs need a checkout Claude Code already trusts, as the M0 spikes do.
 
-`spikes/lib/hc-lab.sh` makes the scratch core: `HC_SESSION=fl-lab-hc-<id>` with `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` under a fresh `/tmp/flhc.XXXXXX`, `notes = false`, from an environment scrubbed of `CLAUDECODE`, `CLAUDE_*`, `HERDR_*`, `FLOWRYN_*` (but `FLOWRYN_NOTIFY`) and `HC_*`. Every hc call goes through `hc_lab`, which refuses unless that session and those folders are set. On exit it kills every terminal, waits for them to finish, stops the core and removes the folder.
+`spikes/lib/hc-lab.sh` makes the scratch core: `HC_SESSION=fl-lab-hc-<id>` with `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` under a fresh `/tmp/flhc.XXXXXX`, `notes = false`, from an environment scrubbed of `CLAUDECODE`, `CLAUDE_*`, `HERDR_ENV`, `HERDR_PANE_ID`, `HERDR_TAB_ID`, `HERDR_WORKSPACE_ID`, `HERDR_SOCKET_PATH`, `FLOWRYN_*` (but `FLOWRYN_NOTIFY`) and `HC_*`. Every hc call goes through `hc_lab`, which refuses unless that session and those folders are set. On exit it kills every terminal, waits for them to finish, stops the core and removes the folder.
 
 ## Results (2026-12-14, hc 0.1.23 protocol generation 1, Claude Code 2.1.346)
 

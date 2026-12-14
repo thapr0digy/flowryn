@@ -74,7 +74,7 @@ if [ "$post_t" -eq 0 ]; then
   verdict="inconclusive: no PostToolUse for sleep 150"
 elif [ "$ran_ms" -lt 140000 ]; then
   verdict="inconclusive: the tool ended after ${ran_ms} ms (< 140 s)"
-elif [ "$blocked_in_window" -eq 0 ]; then
+elif [ "$blocked_in_window" -eq 0 ] && [ "$last_before" != blocked ]; then
   verdict=confirmed
 else
   verdict="refuted: blocked read during a long tool"

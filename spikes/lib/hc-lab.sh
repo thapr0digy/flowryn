@@ -19,10 +19,6 @@
 HC_LAB_ROOT=""
 HC_LAB_EVENT_PIDS=()
 
-now_ms() {
-  perl -MTime::HiRes=time -e 'printf "%d", time*1000'
-}
-
 hc_version() {
   hc --version 2>/dev/null | awk '{print "hc " $2}'
 }

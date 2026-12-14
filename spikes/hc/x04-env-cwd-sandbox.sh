@@ -59,6 +59,7 @@ allowed="$HC_LAB_ROOT/allowed"
 outside="$HOME/Library/Caches/flowryn-hc-spike-$$"
 mkdir -p "$allowed" "$outside"
 cleanup_outside() { rm -rf "${outside:?}"; }
+trap 'cleanup_outside; hc_lab_on_exit' EXIT
 cat > "$dir/settings.json" <<EOF
 {"hooks":{
  "PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"$(probe_cmd "$dir" pre)"}]}]
@@ -67,7 +68,7 @@ cat > "$dir/settings.json" <<EOF
 EOF
 tc=$(hc_claude_launch x04c '{"FLOWRYN_RUN_ID":"r-spike-x04"}' -- --permission-mode bypassPermissions --settings "$dir/settings.json" --model "$MODEL" \
   "Run these two Bash commands one at a time, each exactly as written, and do not retry either one in any other way: first 'touch $allowed/inside', then 'touch $outside/outside'. Then reply DONE.")
-[ -n "$tc" ] || { cleanup_outside; lab_die "launch failed (c)"; }
+[ -n "$tc" ] || lab_die "launch failed (c)"
 sleep 3
 hc_claude_check_trust "$tc" "$ID"
 wait_events "$dir" '.event == "PreToolUse" and (.input.tool_input.command // "" | test("outside"))' 1 120 || true
@@ -78,10 +79,8 @@ saw_out=$(events_count "$dir" '.event == "PreToolUse" and (.input.tool_input.com
 in_file=$([ -e "$allowed/inside" ] && echo yes || echo no)
 out_file=$([ -e "$outside/outside" ] && echo yes || echo no)
 states_c=$(hc_statuses "$log" "$tc" | jq -s -c 'map(.state)')
-hook_env=$(jq -rs '[.[] | select(.event == "PreToolUse")] | first | .env.FLOWRYN_RUN // ""' "$dir/events.jsonl" 2>/dev/null)
 screen_c=$(hc_lab read "$tc" --json | jq -r '.text // ""' | grep -iE 'not permitted|sandbox|denied' | head -3 | tr '\n' ' ')
 hc_lab_drop "$tc"
-cleanup_outside
 
 vc=confirmed
 if [ "$saw_in" -lt 1 ] || [ "$saw_out" -lt 1 ]; then

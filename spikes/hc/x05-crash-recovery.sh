@@ -71,7 +71,7 @@ holder=$(hc_lab server status --json | jq -r '.holders[0].pid // empty')
 [ -n "$holder" ] && ours "$holder" || lab_die "refusing to signal holder pid ${holder:-none}: not this spike's"
 hc_events_start "$dir/events-c.jsonl"
 kill -9 "$holder"
-wait_for 30 '[ "$(snap "$tc" | jq -r .fg)" != claude ] && [ "$(snap "$tc" | jq -r .fg)" != null ]' || true
+wait_for 30 'case "$(snap "$tc" | jq -r .fg)" in claude|*/claude|null) false ;; esac' || true
 sleep 2
 after_c_c=$(snap "$tc"); after_c_p=$(hc_lab get "$tp" --json | jq -c '{state, reason, exit_code}')
 hc_lab send "$tc" "printenv FLOWRYN_RUN_ID > '$dir/kept-env'" --json > "$dir/send-kept.json" 2>&1
