@@ -1,3 +1,4 @@
+import { mergeTreeOf } from "../verify/object-merge.ts";
 import type { GitRunner } from "./landed.ts";
 
 /**
@@ -84,10 +85,10 @@ export async function cleanMainMerge(git: GitRunner, cwd: string, q: CleanMergeQ
     if (first !== previous) return { ok: false, why: `${short(commit)} does not build on ${short(previous)} (its first parent is ${short(first)})` };
     const main = await onBase(git, cwd, second, q.base, q.fetchGit ?? git, fetched);
     if (main !== true) return main === false ? { ok: false, why: `${short(commit)} merges ${short(second)}, which is not on ${q.base}` } : main;
-    const merged = await git(["merge-tree", "--write-tree", "--no-messages", first, second], cwd);
-    if (merged.code === 1) return { ok: false, why: `${short(commit)}: merging ${q.base} has conflicts, so its resolution is new code` };
-    if (merged.code !== 0) return gitFailed(`merge-tree ${short(first)} ${short(second)}`, merged);
-    const tree = merged.stdout.split("\n")[0]?.trim() ?? "";
+    const merged = await mergeTreeOf(git, cwd, first, second);
+    if ("conflict" in merged) return { ok: false, why: `${short(commit)}: merging ${q.base} has conflicts, so its resolution is new code` };
+    if ("error" in merged) return gitFailed(`merge-tree ${short(first)} ${short(second)}`, merged);
+    const { tree } = merged;
     const actual = await git(["rev-parse", `${commit}^{tree}`], cwd);
     if (actual.code !== 0) return gitFailed(`rev-parse ${short(commit)}^{tree}`, actual);
     if (tree.length === 0 || tree !== actual.stdout.trim()) return { ok: false, why: `${short(commit)} holds changes beyond the clean merge of ${q.base}` };

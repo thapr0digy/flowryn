@@ -1,6 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { parsePrUrl } from "../forge/github.ts";
 import { ForgeError, type Forge, type PullRequest, type RepoRef } from "../forge/types.ts";
+import { mergeTreeOf } from "../verify/object-merge.ts";
 
 /**
  * The unlanded-work guard (design section 14, policy/cleanup-guard). Cleanup
@@ -156,8 +157,8 @@ async function contentInDefault(deps: GuardDeps, cwd: string, tip: string, defau
   } else return false;
   const tree = await out(deps, cwd, ["rev-parse", "--quiet", "--verify", `${ref}^{tree}`]);
   if (!tree) return false;
-  const merged = await out(deps, cwd, ["merge-tree", "--write-tree", ref, tip]);
-  return merged !== null && merged.split("\n")[0] === tree;
+  const merged = await mergeTreeOf(deps.git, cwd, ref, tip);
+  return "tree" in merged && merged.tree === tree;
 }
 
 interface PrLookup {
