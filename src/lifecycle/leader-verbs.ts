@@ -509,7 +509,8 @@ const fleet: VerbSpec = {
   positionals: [],
   flags: {},
   kind: "read",
-  roles: ["leader", "reader", "human"],
+  // anonymous: a desktop panel (Herdr's Flowryn mod) reads it with no terminal; the socket is the user's own.
+  roles: ["leader", "reader", "human", "anonymous"],
   scope: { kind: "list" },
   read(ctx) {
     const lens = lensFor(ctx.db, ctx.config, ctx.caller.scope);

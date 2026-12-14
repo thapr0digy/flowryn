@@ -152,6 +152,7 @@ describe("roles", () => {
     const anonymous = await cliJson(h, ["todo", "list"]);
     expect(anonymous.code).toBe(77);
     expect(anonymous.reply.error).toMatchObject({ code: "role_refused" });
+    expect((await cliJson(h, ["fleet"])).code).toBe(0);
     const run = seedRun(h);
     const worker = await cliJson(h, ["todo", "add", "x"], { env: { FLOWRYN_TOKEN: run.token, FLOWRYN_RUN: run.runId } });
     expect(worker.code).toBe(77);
