@@ -33,11 +33,31 @@ async function reaperGone(testPid: number): Promise<void> {
 
 describe("the process table", () => {
   test("reads ps rows with a space-padded day and a command with spaces", () => {
-    const rows = parsePsTable("  412     1 Sat Nov  7 09:05:01 2026     /bin/sh -c while [ ! -f go ]; do sleep 0.05; done\n 9 412 Sat Nov 21 10:00:00 2026 sleep 1\nnot a row\n");
+    const rows = parsePsTable("  412     1 Ss   Sat Nov  7 09:05:01 2026     /bin/sh -c while [ ! -f go ]; do sleep 0.05; done\n 9 412 S+ Sat Nov 21 10:00:00 2026 sleep 1\nnot a row\n");
     expect(rows).toEqual([
       { pid: 412, ppid: 1, start: "Sat Nov 7 09:05:01 2026", command: "/bin/sh -c while [ ! -f go ]; do sleep 0.05; done" },
       { pid: 9, ppid: 412, start: "Sat Nov 21 10:00:00 2026", command: "sleep 1" },
     ]);
+  });
+
+  // The v2546 flake: one zombie no teardown could end failed every later file of its bun worker.
+  test("a zombie (exited, not yet waited for) is not in the table: it is no leak, and no signal ends it", async () => {
+    expect(parsePsTable(" 17270 13950 Z    Mon Dec 14 19:43:26 2026 <defunct>\n 13950 1 S Mon Dec 14 19:42:00 2026 bun test\n").map((r) => r.pid)).toEqual([13950]);
+    // A real zombie: perl's child exits and perl, still running, never waits for it.
+    const parent = Bun.spawn(["perl", "-e", '$| = 1; my $pid = fork(); if ($pid == 0) { exit 0 } print "$pid\\n"; sleep 30'], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    try {
+      const reader = parent.stdout.getReader();
+      const zombie = Number(new TextDecoder().decode((await reader.read()).value).trim());
+      reader.releaseLock();
+      const stat = () => Bun.spawnSync(["/bin/ps", "-o", "stat=", "-p", String(zombie)]).stdout.toString().trim();
+      await waitFor(() => stat().startsWith("Z"), 5_000, "the forked child to be a zombie");
+      const rows = readPsTable()!;
+      expect(rows.some((r) => r.pid === parent.pid)).toBe(true);
+      expect(rows.some((r) => r.pid === zombie)).toBe(false);
+    } finally {
+      parent.kill("SIGKILL");
+      await parent.exited;
+    }
   });
 
   test("the live table reads, and lists this process under its parent", () => {
