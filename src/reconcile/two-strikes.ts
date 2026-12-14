@@ -61,22 +61,19 @@ function signedAt(db: Db, prUrl: string, head: string, red: readonly string[]): 
 
 /**
  * The PR's newest recorded red head before `head`, as `{check, key}` pairs, or null when its newest record is a green
- * read (no failures), a read with checks still pending, or any of its red checks had no signature (not comparable, as
- * sameRedTwice holds this head to).
+ * read (no failures) or any of its red checks had no signature (not comparable, as signedAt). The record is that head's
+ * last read, which may still have had checks pending: one that would have failed there is not known.
  */
 function previousRed(db: Db, runId: string, prUrl: string, head: string): { head: string; keys: { check: string; key: string }[] } | null {
-  const rows = db
-    .query(`SELECT payload FROM events WHERE run_id = ?1 AND kind = '${FAILURES_EVENT}' AND json_extract(payload, '$.pr') = ?2 ORDER BY seq DESC LIMIT 50`)
-    .all(runId, prUrl) as { payload: string }[];
-  for (const { payload } of rows) {
-    const p = JSON.parse(payload) as { head?: unknown; red?: unknown; pending?: unknown; failures?: unknown };
-    if (p.head === head) continue;
-    if (typeof p.head !== "string" || !Array.isArray(p.red) || !Array.isArray(p.pending) || p.pending.length > 0 || !Array.isArray(p.failures) || p.failures.length === 0) return null;
-    const keys = (p.failures as { check?: unknown; key?: unknown }[]).filter((f) => typeof f.check === "string" && typeof f.key === "string") as { check: string; key: string }[];
-    const signed = new Set(keys.map((k) => k.check));
-    return keys.length === p.failures.length && p.red.every((name) => signed.has(name)) ? { head: p.head, keys } : null;
-  }
-  return null;
+  const row = db
+    .query(`SELECT payload FROM events WHERE run_id = ?1 AND kind = '${FAILURES_EVENT}' AND json_extract(payload, '$.pr') = ?2 AND json_extract(payload, '$.head') IS NOT ?3 ORDER BY seq DESC LIMIT 1`)
+    .get(runId, prUrl, head) as { payload: string } | null;
+  if (!row) return null;
+  const p = JSON.parse(row.payload) as { head?: unknown; red?: unknown; failures?: unknown };
+  if (typeof p.head !== "string" || !Array.isArray(p.red) || !Array.isArray(p.failures) || p.failures.length === 0) return null;
+  const keys = (p.failures as { check?: unknown; key?: unknown }[]).filter((f) => typeof f.check === "string" && typeof f.key === "string") as { check: string; key: string }[];
+  const signed = new Set(keys.map((k) => k.check));
+  return keys.length === p.failures.length && p.red.every((name) => signed.has(name)) ? { head: p.head, keys } : null;
 }
 
 const keyOf = (c: { check: string; key: string }): string => `${c.check}\n${c.key}`;

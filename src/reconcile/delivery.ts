@@ -354,7 +354,7 @@ export function applyPrObservation(
     const pending = checks.checks.filter((c) => c.state === "pending").map((c) => c.name);
     // A red check that is main's, not this PR's, holds the PR until its fix lands instead of sending it back; one whose
     // fix landed after this head was read red sends the PR back once to merge main.
-    const { shared, needsMain } = sharedRedChecks(db, run, pr.url, pr.headSha, red, pending, obs.failures ?? [], now);
+    const { shared, needsMain } = sharedRedChecks(db, run, pr.url, pr.headSha, red, obs.failures ?? [], now);
     if (shared.size + needsMain.size === red.length) {
       const open = distinctFailures(shared);
       if (open.length > 0 && holdForShared(db, run, pr.url, pr.headSha, open, title, now)) return carried ? { landed: false, carried: true } : { landed: false };

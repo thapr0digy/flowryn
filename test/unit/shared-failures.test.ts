@@ -619,11 +619,11 @@ describe("two strikes on a PR's own red checks", () => {
     expect(openItems("checks_red")).toHaveLength(1);
   });
 
-  test("a previous head last read while a check was still pending is not comparable", () => {
+  test("a previous head last read while a check was still pending (sent back early) is compared by its known red", () => {
     observe("a1", ["unit"], own(), head("a1"), undefined, ["e2e"]);
     observe("a1", ["unit"], own(), head("a1", 2));
-    expect(heldBy("a1")).toBeNull();
-    expect(openItems("failed_twice")).toEqual([]);
+    expect(heldBy("a1")).toBe("two-strikes");
+    expect(openItems("failed_twice")).toHaveLength(1);
   });
 
   test("a pending check that settles green at the second head makes the read a strike", () => {
