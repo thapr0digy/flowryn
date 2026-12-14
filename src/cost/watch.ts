@@ -49,7 +49,7 @@ export interface CostWeek {
   date: string;
   since: number;
   until: number;
-  /** Runs the window's sources named; 0 means no block in the brief. */
+  /** Runs on any harness at work in the window; 0 means no block in the brief. */
   runs: number;
   usd: number;
   workers_usd: number;
