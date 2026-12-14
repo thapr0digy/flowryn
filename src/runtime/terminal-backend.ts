@@ -62,6 +62,6 @@ export function otherHost(endpoint: string | null, runtime: TerminalRuntime): st
 }
 
 /** The runtime that reaches a run recorded on `endpoint`: the current one, or, for a run left on the other host by a `[workers] terminal` flip, one built at its endpoint. */
-export function runtimeForRun(endpoint: string | null, runtime: TerminalRuntime | null): TerminalRuntime | null {
+export function runtimeForRun<R extends TerminalRuntime | null>(endpoint: string | null, runtime: R): TerminalRuntime | R {
   return endpoint && runtime && otherHost(endpoint, runtime) ? runtimeAt(endpoint) : runtime;
 }

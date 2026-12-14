@@ -19,6 +19,7 @@ import { adapterFor } from "../harness/registry.ts";
 import type { RunContext, Trust } from "../harness/types.ts";
 import { TerminalError, type HarnessProcess, type TerminalRuntime } from "../runtime/terminal.ts";
 import { terminate } from "../runtime/proc.ts";
+import { runtimeForRun } from "../runtime/terminal-backend.ts";
 import { withRepoLock } from "../runtime/repo-lock.ts";
 import { acquireSlot, adoptSlot, leaseHolder, poolRoot, returnSlot } from "../runtime/treehouse.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
@@ -695,7 +696,7 @@ export class Launcher {
   private async closeReplacedWorkspace(runtime: TerminalRuntime, run: RunWithPolicy, workspaceId: string): Promise<void> {
     const { db, now } = this.deps;
     try {
-      await runtime.closeWorkspace(workspaceId);
+      await runtimeForRun(run.herdr_session, runtime).closeWorkspace(workspaceId);
     } catch (error) {
       const message = (error as Error).message;
       this.deps.log(`launch ${run.id}: the replaced workspace ${workspaceId} was not closed: ${message}`);
