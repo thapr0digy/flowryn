@@ -1,4 +1,5 @@
 import { NO_ATTRIBUTION, promptCacheTtl, USAGE_NOTIFICATIONS } from "../../harness/claude/adapter.ts";
+import { pluginsOff } from "../../harness/claude/lean.ts";
 import type { StaticLayers } from "../../policy/static.ts";
 
 /**
@@ -53,7 +54,7 @@ export function leaderSettings(input: LeaderSettingsInput): Record<string, unkno
   const waiter = { ...command("wait-p0"), asyncRewake: true, timeout: LEADER_WAITER_TIMEOUT_S };
   const disabled = input.disabledPlugins ?? [];
   return {
-    ...(disabled.length > 0 ? { enabledPlugins: Object.fromEntries(disabled.map((id) => [id, false])) } : {}),
+    ...(disabled.length > 0 ? { enabledPlugins: pluginsOff(disabled) } : {}),
     // The leader never commits as Claude's co-author, whatever your own settings say.
     attribution: { ...NO_ATTRIBUTION },
     // Event-driven wakes leave the leader idle for minutes at a time, so its own context keeps the 1-hour cache.
