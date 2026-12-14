@@ -64,7 +64,7 @@ function waitLines(d: ContractDelivery): string[] {
  * to the background, so it checks the job in steps under the 5-minute cache; Pi has no background tool.
  */
 function jobWait(harness: HarnessId): string {
-  return harness === "claude" ? `one over 4 min runs in background, checked every ${WORKER_WAIT_MS / 1000} s or less` : "run it in foreground";
+  return harness === "claude" ? `one over ${Math.floor(WORKER_WAIT_MS / 60_000)} min runs in background, checked every ${WORKER_WAIT_MS / 1000} s or less` : "run it in foreground";
 }
 
 /** A no-mistakes ship's pipeline runs under its last stage's slots: start that stage first. */
