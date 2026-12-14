@@ -28,7 +28,7 @@ import type { SteerBus } from "../../src/lifecycle/steers.ts";
 import { inertDelivery } from "../../src/policy/services.ts";
 import { Reconciler } from "../../src/reconcile/reconciler.ts";
 import { HerdrError } from "../../src/runtime/herdr/client.ts";
-import type { HerdrRuntime, PaneProcesses } from "../../src/runtime/herdr/runtime.ts";
+import type { PaneProcesses, TerminalRuntime } from "../../src/runtime/terminal.ts";
 import { PsUnavailable } from "../../src/runtime/proc.ts";
 import { inertSched } from "../../src/sched/services.ts";
 import { ulid } from "../../src/util/ulid.ts";
@@ -141,7 +141,7 @@ function daemon(options: DaemonOptions = {}): Daemon {
     processes: options.processes ?? ((paneId: string) => Promise.resolve(workerAlive ? { paneId, shellPid: 1, foregroundGroup: PID, processes: [{ pid: PID, cwd: "", name: "claude", argv0: "claude" }] } : { paneId, shellPid: 1, foregroundGroup: 1, processes: [] })),
     snapshotPanes: () => Promise.resolve([]),
     agentStatus: () => Promise.resolve(null),
-  } as unknown as HerdrRuntime;
+  } as unknown as TerminalRuntime;
   const ops = new Operations({
     db,
     runtime: () => runtime,

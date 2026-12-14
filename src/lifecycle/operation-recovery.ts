@@ -3,8 +3,7 @@ import type { Db } from "../db/db.ts";
 import { tx } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
 import type { HarnessId, Verified } from "../harness/types.ts";
-import { HerdrError } from "../runtime/herdr/client.ts";
-import type { HerdrRuntime, PaneProcess } from "../runtime/herdr/runtime.ts";
+import { TerminalError, type PaneProcess, type TerminalRuntime } from "../runtime/terminal.ts";
 import { PsUnavailable, readIdentity, type ProcIdentity, type PsRunner } from "../runtime/proc.ts";
 import { cancelRun, getRun, isTerminal, type RunRow } from "./runs.ts";
 import {
@@ -34,7 +33,7 @@ export interface CancelOutcome {
 
 export interface OperationDeps {
   db: Db;
-  runtime(): HerdrRuntime | null;
+  runtime(): TerminalRuntime | null;
   timing(): Timing;
   now(): number;
   log(message: string): void;
@@ -168,12 +167,12 @@ export class Operations {
     const { db, now } = this.deps;
     const runtime = this.deps.runtime();
     if (!runtime) return "unknown";
-    let info: Awaited<ReturnType<HerdrRuntime["processes"]>> = null;
+    let info: Awaited<ReturnType<TerminalRuntime["processes"]>> = null;
     if (op.pane_id) {
       try {
         info = await runtime.processes(op.pane_id);
       } catch (error) {
-        if (error instanceof HerdrError) return "unknown";
+        if (error instanceof TerminalError) return "unknown";
         throw error;
       }
     }

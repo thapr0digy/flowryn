@@ -7,7 +7,7 @@ import { InFlight, settleWithin } from "../../src/daemon/inflight.ts";
 import { migrate, openDb, type Db } from "../../src/db/db.ts";
 import type { SteerBus } from "../../src/lifecycle/steers.ts";
 import { Reconciler } from "../../src/reconcile/reconciler.ts";
-import { RUN_TOKEN, type HerdrRuntime, type PaneInfo } from "../../src/runtime/herdr/runtime.ts";
+import { RUN_TOKEN, type PaneInfo, type TerminalRuntime } from "../../src/runtime/terminal.ts";
 
 /**
  * The daemon's shutdown order (2026-10-23: "RangeError: Cannot use a closed
@@ -48,7 +48,7 @@ function reconcilerWithSlowHerdr(db: Db, errors: unknown[]) {
       return snapshot.promise;
     },
     agentStatus: async () => null,
-  } as unknown as HerdrRuntime;
+  } as unknown as TerminalRuntime;
   const reconciler = new Reconciler({
     db,
     runtime: () => runtime,
@@ -107,7 +107,7 @@ describe("shutdown order", () => {
   test("no pass starts after stop", async () => {
     const db = freshDb();
     let snapshots = 0;
-    const runtime = { snapshotPanes: async () => (snapshots++, []) } as unknown as HerdrRuntime;
+    const runtime = { snapshotPanes: async () => (snapshots++, []) } as unknown as TerminalRuntime;
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,

@@ -9,7 +9,7 @@ import { appendEvent } from "../../src/db/events.ts";
 import { WORKER_COMPACT_WINDOW } from "../../src/harness/claude/adapter.ts";
 import { LeaderFresh, LEADER_CONTEXT_CEILING, type FreshState } from "../../src/leader/fresh.ts";
 import type { RewakeRuntime } from "../../src/leader/rewake.ts";
-import type { PaneProcesses } from "../../src/runtime/herdr/runtime.ts";
+import type { PaneProcesses } from "../../src/runtime/terminal.ts";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";

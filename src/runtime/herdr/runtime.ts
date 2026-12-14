@@ -1,5 +1,6 @@
-import { HerdrError, type HerdrEvent, type HerdrTransport, type Subscription } from "./client.ts";
-import { PsUnavailable, psRunner, readIdentity, type ProcIdentity, type PsRunner } from "../proc.ts";
+import { HerdrError, type HerdrEvent, type HerdrTransport } from "./client.ts";
+import { PsUnavailable, psRunner, readIdentity, type PsRunner } from "../proc.ts";
+import { RUN_TOKEN, type AgentLaunch, type HarnessProcess, type PaneInfo, type PaneProcess, type PaneProcesses, type Subscription, type TerminalError, type TerminalRuntime } from "../terminal.ts";
 
 /**
  * The Herdr runtime (design section 4, src/runtime/herdr): workspace, pane and
@@ -11,47 +12,6 @@ import { PsUnavailable, psRunner, readIdentity, type ProcIdentity, type PsRunner
  * ("linked_worktree_source"), and git is the ground truth the cleanup guard
  * reads anyway (docs/m2-notes.md).
  */
-
-export interface PaneProcess {
-  pid: number;
-  name: string;
-  argv0: string;
-  argv: string[];
-  cwd: string;
-}
-
-export interface PaneProcesses {
-  paneId: string;
-  shellPid: number;
-  /** Null while the pane has no foreground job Herdr can name (the shell-to-job handoff, M0 h02): not started yet, never gone. */
-  foregroundGroup: number | null;
-  processes: PaneProcess[];
-}
-
-export interface PaneInfo {
-  paneId: string;
-  workspaceId: string;
-  cwd: string;
-  foregroundCwd: string;
-  agent: string | null;
-  agentStatus: string | null;
-  revision: number | null;
-  tokens: Record<string, string>;
-}
-
-export interface HarnessProcess {
-  identity: ProcIdentity;
-  process: PaneProcess;
-}
-
-export interface AgentLaunch {
-  kind: "claude" | "pi";
-  name: string;
-  args: string[];
-}
-
-/** The metadata token that names a pane's run. A correlator only: a run is never adopted by label (section 6). */
-export const RUN_TOKEN = "flowryn_run";
 
 export interface RuntimeOptions {
   ps?: PsRunner;
@@ -109,7 +69,7 @@ function parseProcesses(raw: unknown): PaneProcesses {
   return { paneId: str(info.pane_id), shellPid: info.shell_pid, foregroundGroup: group, processes };
 }
 
-export class HerdrRuntime {
+export class HerdrRuntime implements TerminalRuntime {
   readonly transport: HerdrTransport;
   private readonly ps: PsRunner;
   private readonly shellReadyMs: number;
@@ -121,6 +81,11 @@ export class HerdrRuntime {
     this.ps = options.ps ?? psRunner;
     this.shellReadyMs = options.shellReadyMs ?? 20_000;
     this.pollMs = options.pollMs ?? 200;
+  }
+
+  /** The API socket this runtime drives, when its transport is a socket client. */
+  get endpoint(): string | null {
+    return (this.transport as { socketPath?: string }).socketPath ?? null;
   }
 
   async ping(): Promise<void> {
@@ -348,11 +313,15 @@ export class HerdrRuntime {
   /**
    * Subscribe to pane events. They carry no revision (M0 h01), so they only
    * name panes to re-read; the reconciler never applies an event's contents.
+   * An event that names no pane is dropped.
    */
-  subscribe(onEvent: (event: HerdrEvent) => void, onClose: (error: HerdrError | null) => void): Promise<Subscription> {
+  subscribe(onPane: (paneId: string) => void, onClose: (error: TerminalError | null) => void): Promise<Subscription> {
     return this.transport.subscribe(
       [{ type: "pane.updated" }, { type: "pane.exited" }, { type: "pane.closed" }, { type: "pane.agent_detected" }],
-      onEvent,
+      (event) => {
+        const pane = eventPaneId(event);
+        if (pane) onPane(pane);
+      },
       onClose,
     );
   }

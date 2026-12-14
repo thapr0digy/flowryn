@@ -1,4 +1,5 @@
 import net from "node:net";
+import { TerminalError, type Subscription } from "../terminal.ts";
 
 /**
  * A client for Herdr's socket API (protocol 17, Herdr 0.7.5): one JSON line
@@ -32,25 +33,17 @@ export const ALLOWED_METHODS = new Set([
   "notification.show",
 ]);
 
-export class HerdrError extends Error {
-  /** Herdr's own error code, or `unreachable`, `timeout`, `protocol` for transport failures. */
-  readonly code: string;
+/** Herdr's failures: a TerminalError whose code is Herdr's own, or `unreachable`, `timeout`, `protocol`. */
+export class HerdrError extends TerminalError {
   constructor(code: string, message: string) {
-    super(message);
+    super(code, message);
     this.name = "HerdrError";
-    this.code = code;
   }
 }
 
 export interface HerdrEvent {
   event: string;
   data: Record<string, unknown>;
-}
-
-export interface Subscription {
-  close(): void;
-  /** How many lines after the acknowledgement were neither an event nor an error, and were dropped. */
-  ignored?(): number;
 }
 
 export interface HerdrTransport {

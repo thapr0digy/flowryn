@@ -24,7 +24,7 @@ import { claim, closeSession, getSession, openSession, type LeaderSessionRow } f
 import { markLost, createSteer, markRung, markSeen, unackedSteers } from "../../src/lifecycle/steers.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { DEFAULT_TIMING } from "../../src/config/workers.ts";
-import type { PaneProcesses } from "../../src/runtime/herdr/runtime.ts";
+import type { PaneProcesses } from "../../src/runtime/terminal.ts";
 import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
 
 const PID = 5151;

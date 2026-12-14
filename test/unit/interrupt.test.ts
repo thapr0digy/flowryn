@@ -9,7 +9,7 @@ import { openBlockedPrompt } from "../../src/lifecycle/prompt-wedge.ts";
 import { getRun } from "../../src/lifecycle/runs.ts";
 import { createSteer, dueSteers, getMessage, markRung, SteerBus } from "../../src/lifecycle/steers.ts";
 import { parsePsLine, PsUnavailable } from "../../src/runtime/proc.ts";
-import type { HerdrRuntime } from "../../src/runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
 
 /**
  * The Claude interrupt is the one keystroke Flowryn sends, and Escape on a
@@ -40,7 +40,7 @@ function deps(): ControlDeps {
       // The worker's transcript records the interrupt at once (M0 c04).
       appendFileSync(transcript, `${JSON.stringify({ type: "user", message: "[Request interrupted by user for tool use]" })}\n`);
     },
-  } as unknown as HerdrRuntime;
+  } as unknown as TerminalRuntime;
   return { db, runtime: () => runtime, bus, timing: () => DEFAULT_TIMING, now: () => Date.now(), ps: async () => PS_LINE, secondReadMs: 20 };
 }
 

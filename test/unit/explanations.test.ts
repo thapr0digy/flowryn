@@ -16,7 +16,7 @@ import { openBlockedPrompt } from "../../src/lifecycle/prompt-wedge.ts";
 import { cancelRun, getRun } from "../../src/lifecycle/runs.ts";
 import type { SteerBus } from "../../src/lifecycle/steers.ts";
 import { Reconciler } from "../../src/reconcile/reconciler.ts";
-import type { HerdrRuntime } from "../../src/runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
 import { GO_CACHE_TRIM_EVERY_MS, type GoCacheTrimResult } from "../../src/sched/go-cache.ts";
 import type { HostVerdict } from "../../src/sched/host.ts";
 import { grantLeases, releaseLeases } from "../../src/sched/pools.ts";
@@ -84,7 +84,7 @@ function reconciler(opts: { now: () => number; launches?: string[]; harnessGate?
     processes: (paneId: string) => Promise.resolve({ paneId, shellPid: 1, foregroundGroup: opts.foreground ?? 1, processes: [] }),
     snapshotPanes: () => Promise.resolve([]),
     agentStatus: () => Promise.resolve(opts.agentStatus?.() ?? null),
-  } as unknown as HerdrRuntime;
+  } as unknown as TerminalRuntime;
   return new Reconciler({
     db,
     runtime: () => runtime,

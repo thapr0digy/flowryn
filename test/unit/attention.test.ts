@@ -10,6 +10,7 @@ import { tx, type Db, getMeta, setMeta } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { writeSnapshot } from "../../src/journal/snapshot.ts";
 import type { BacklogTask } from "../../src/journal/tasks-axi.ts";
+import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
 import { claim, openSession } from "../../src/lease/lease.ts";
 import { localDate } from "../../src/lifecycle/dates.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
@@ -285,6 +286,23 @@ describe("notifications (design section 9)", () => {
     expect(sent.at(-1)).toBe("Flowryn: 2 P0s need you: first p0 (+1 more: flowryn board)");
     expect(sent.some((s) => s.includes("p2 noise"))).toBe(false);
     expect((db.query("SELECT COUNT(*) AS n FROM notifications").get() as { n: number }).n).toBe(sent.length);
+  });
+
+  test("the herdr channel goes only to a terminal host that has notifications", async () => {
+    const cfg = parseConfig(`[notify]\nmacos = true\nherdr = true\np0_coalesce_s = 60\n`, h.home);
+    const shown: string[] = [];
+    const withNotices = { notify: async (title: string) => void shown.push(title) } as unknown as TerminalRuntime;
+    const without = {} as TerminalRuntime;
+    const clock = { now: Date.now() };
+    for (const runtime of [withNotices, without]) {
+      const notifier = new NotifyPump({ db, config: () => cfg, runtime: () => runtime, now: () => clock.now, log: () => {}, macos: async () => {} });
+      open("failure_needs_you", `p0 at ${clock.now}`, { at: clock.now });
+      await notifier.tick();
+      clock.now += 61_000;
+    }
+    const channels = (db.query("SELECT channel FROM notifications ORDER BY sent_at").all() as { channel: string }[]).map((r) => r.channel);
+    expect(channels).toEqual(["p0:macos+herdr", "p0:macos"]);
+    expect(shown).toEqual(["Flowryn: a P0 needs you"]);
   });
 });
 

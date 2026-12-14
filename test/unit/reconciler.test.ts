@@ -10,7 +10,7 @@ import { getRun } from "../../src/lifecycle/runs.ts";
 import type { SteerBus } from "../../src/lifecycle/steers.ts";
 import { herdrEpisode, noteHerdrDown } from "../../src/reconcile/herdr-health.ts";
 import { Reconciler } from "../../src/reconcile/reconciler.ts";
-import type { HerdrRuntime } from "../../src/runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
 import { PsUnavailable } from "../../src/runtime/proc.ts";
 
 const dirs: string[] = [];
@@ -48,7 +48,7 @@ describe("reconciler", () => {
       processes: (paneId: string) => slow({ paneId, shellPid: 1, foregroundGroup: 1, processes: [] }),
       snapshotPanes: () => slow([]),
       agentStatus: () => slow(null),
-    } as unknown as HerdrRuntime;
+    } as unknown as TerminalRuntime;
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
@@ -80,7 +80,7 @@ describe("reconciler", () => {
       processes: (paneId: string) => Promise.resolve({ paneId, shellPid: 1, foregroundGroup: null, processes: [] }),
       snapshotPanes: () => Promise.resolve([]),
       agentStatus: () => Promise.resolve(null),
-    } as unknown as HerdrRuntime;
+    } as unknown as TerminalRuntime;
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
@@ -109,7 +109,7 @@ describe("reconciler", () => {
       processes: (paneId: string) => Promise.resolve({ paneId, shellPid: 1, foregroundGroup: 999999, processes: [{ pid: 999999, argv0: "claude", argv: ["claude"], name: "claude", cwd: "" }] }),
       snapshotPanes: () => Promise.resolve([]),
       agentStatus: () => Promise.resolve(null),
-    } as unknown as HerdrRuntime;
+    } as unknown as TerminalRuntime;
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
@@ -137,7 +137,7 @@ describe("reconciler", () => {
       processes: (paneId: string) => Promise.resolve({ paneId, shellPid: 1, foregroundGroup: 1, processes: [] }),
       snapshotPanes: () => Promise.resolve([]),
       agentStatus: () => Promise.resolve(null),
-    } as unknown as HerdrRuntime;
+    } as unknown as TerminalRuntime;
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
@@ -169,7 +169,7 @@ describe("reconciler", () => {
       processes: () => Promise.resolve(null),
       snapshotPanes: () => Promise.resolve([]),
       agentStatus: () => Promise.resolve(null),
-    } as unknown as HerdrRuntime;
+    } as unknown as TerminalRuntime;
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,

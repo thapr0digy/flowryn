@@ -8,7 +8,7 @@ import { appendEvent } from "../db/events.ts";
 import { scopeIds, taskScope } from "../leader/scope.ts";
 import { runBounded } from "../runtime/bounded.ts";
 import { scrubbedEnv } from "../runtime/child-env.ts";
-import type { HerdrRuntime } from "../runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../runtime/terminal.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { getAway } from "./away.ts";
@@ -39,7 +39,7 @@ export type MacNotify = (title: string, body: string) => Promise<void>;
 export interface NotifyDeps {
   db: Db;
   config(): FlowrynConfig;
-  runtime(): HerdrRuntime | null;
+  runtime(): TerminalRuntime | null;
   now(): number;
   log(message: string): void;
   /** macOS delivery; tests replace it. */
@@ -273,7 +273,7 @@ export class NotifyPump {
   private plan(): Send[] {
     const { db } = this.deps;
     const cfg = notifyConfig(this.deps.config());
-    const always = [...(cfg.macos ? ["macos"] : []), ...(cfg.herdr && this.deps.runtime() ? ["herdr"] : [])];
+    const always = [...(cfg.macos ? ["macos"] : []), ...(cfg.herdr && this.deps.runtime()?.notify ? ["herdr"] : [])];
     const command = cfg.command !== "" ? ["command"] : [];
     const now = this.deps.now();
     const ageMs = leaderTiming(this.deps.config()).age_ms;
@@ -322,7 +322,7 @@ export class NotifyPump {
     for (const channel of send.channels) {
       try {
         if (channel === "macos") await (this.deps.macos ?? osascriptNotify)(send.title, send.text);
-        else if (channel === "herdr") await this.deps.runtime()?.notify(send.title, send.text);
+        else if (channel === "herdr") await this.deps.runtime()?.notify?.(send.title, send.text);
         else await this.deliverCommand(send.message);
       } catch (error) {
         this.deps.log(`notify: ${channel} failed: ${(error as Error).message}`);

@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { CLAUDE_CREDENTIAL_ENV } from "../../config/accounts.ts";
 import type { WorkersConfig } from "../../config/workers.ts";
-import type { PaneProcess } from "../../runtime/herdr/runtime.ts";
+import type { PaneProcess } from "../../runtime/terminal.ts";
 import { HOOK_SIGNALS, type HarnessAdapter, type HookName, type LaunchPlan, type RunContext, type Trust } from "../types.ts";
 import { workerTmpEnv } from "../../lifecycle/run-tmp.ts";
 import { claudeConfigDir, checkOrRegisterTrust } from "./trust.ts";

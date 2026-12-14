@@ -7,7 +7,7 @@ import { migrate, openDb, type Db } from "../../src/db/db.ts";
 import { getRun } from "../../src/lifecycle/runs.ts";
 import type { SteerBus } from "../../src/lifecycle/steers.ts";
 import { Reconciler } from "../../src/reconcile/reconciler.ts";
-import type { HerdrRuntime } from "../../src/runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
 
 /**
  * The design's assumption behind the foreground pipeline wait
@@ -53,7 +53,7 @@ function reconcilerAt(db: Db, now: number): Reconciler {
     snapshotPanes: () => Promise.resolve([]),
     // Herdr reads a Claude worker "working" throughout a long tool call (M0 h02).
     agentStatus: () => Promise.resolve("working"),
-  } as unknown as HerdrRuntime;
+  } as unknown as TerminalRuntime;
   return new Reconciler({
     db,
     runtime: () => runtime,

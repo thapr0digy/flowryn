@@ -7,7 +7,7 @@ import { appendEvent } from "../db/events.ts";
 import { allLeases, getSession, type LeaderSessionRow } from "../lease/lease.ts";
 import { settledStatus } from "../lifecycle/idle-carry.ts";
 import { DIALOG_QUESTION } from "../lifecycle/prompt-wedge.ts";
-import type { HerdrRuntime } from "../runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../runtime/terminal.ts";
 import { leaderPush } from "./hooks.ts";
 import { syncWakeCeiling } from "./wake-ceiling.ts";
 import { lastRewakeAt, rewakeState, saveRewakeState, type WakeBudget } from "./wake-state.ts";
@@ -36,7 +36,7 @@ import { lastRewakeAt, rewakeState, saveRewakeState, type WakeBudget } from "./w
 /** Screen lines read to find the composer. */
 const SCREEN_LINES = 40;
 
-export type RewakeRuntime = Pick<HerdrRuntime, "processes" | "agentStatus" | "readPane" | "typeLine">;
+export type RewakeRuntime = Pick<TerminalRuntime, "processes" | "agentStatus" | "readPane" | "typeLine">;
 
 export interface RewakeDeps {
   db: Db;
