@@ -90,7 +90,8 @@ export function alertHerdrIfDue(db: Db, host: TerminalBackend, alertMs: number, 
   if (!episode || now - episode.since < alertMs) return null;
   const k = keys(host);
   if (getMeta(db, k.alerted) === String(episode.since) || findOpenItem(db, "herdr_unreachable", k.item)) return null;
-  const openRuns = (db.query("SELECT COUNT(*) AS n FROM runs WHERE state NOT IN ('cleaned','failed','cancelled')").get() as { n: number }).n;
+  const onHost = host === "hc" ? "herdr_session LIKE 'hc:%'" : "(herdr_session IS NULL OR herdr_session NOT LIKE 'hc:%')";
+  const openRuns = (db.query(`SELECT COUNT(*) AS n FROM runs WHERE state NOT IN ('cleaned','failed','cancelled') AND ${onHost}`).get() as { n: number }).n;
   const neededAt = Number(getMeta(db, k.needed) ?? "");
   const heldUp = Number.isFinite(neededAt) && neededAt >= episode.since;
   if (openRuns === 0 && !heldUp) return null;

@@ -13,6 +13,7 @@ import { HcRuntime } from "../../src/runtime/hc/runtime.ts";
 import { defaultHcSocket } from "../../src/runtime/hc/socket.ts";
 import { configuredTerminals, hcConfig, terminalFor, workersConfig } from "../../src/config/workers.ts";
 import { migrate, openDb, type Db } from "../../src/db/db.ts";
+import { hcCheck } from "../../src/doctor/doctor.ts";
 import { descendantCommands, isAlive, parseLstart, parseProcessTable, parsePsLine, PsUnavailable, readIdentity, readProcessTable, sameProcess, terminate, type PsRunner } from "../../src/runtime/proc.ts";
 import { defaultConfig } from "../../src/config/config.ts";
 import { FakeHerdr } from "../helpers/fake-herdr.ts";
@@ -586,6 +587,10 @@ async function refuseToList(): Promise<never> {
   throw new Error("must not list");
 }
 
+async function listNoSessions(): Promise<{ exitCode: number; stdout: string }> {
+  return { exitCode: 0, stdout: JSON.stringify({ sessions: [] }) };
+}
+
 describe("Herdr socket resolution", () => {
   test("an explicit [herdr] socket runs no Herdr command", async () => {
     const config = { ...defaultConfig("/h"), extra: { herdr: { socket: "/s/herdr.sock" } } };
@@ -631,7 +636,7 @@ describe("terminal host choice ([workers] terminal)", () => {
     expect(terminalFor(workers, "flowryn")).toBe("hc");
     expect(terminalFor(workers, "web")).toBe("herdr");
     expect(terminalFor(workers, "unknown")).toBe("herdr");
-    expect([...configuredTerminals(workers)].sort()).toEqual(["hc", "herdr"]);
+    expect([...configuredTerminals(workers)].toSorted()).toEqual(["hc", "herdr"]);
     const back = workersConfig({ ...defaultConfig("/h"), extra: { workers: { terminal: "hc" }, projects: { web: { terminal: "herdr" } } } });
     expect(terminalFor(back, "web")).toBe("herdr");
     expect(terminalFor(back, "flowryn")).toBe("hc");
@@ -648,6 +653,21 @@ describe("terminal host choice ([workers] terminal)", () => {
       const opened = await openHost(config, "hc", () => {}, refuseToList);
       expect(opened.runtime?.endpoint).toBe(`hc:${sock}`);
       await opened.runtime!.ping();
+    } finally {
+      await fake.stop();
+    }
+  });
+
+  test("doctor checks the core only when something uses hc, and names who", async () => {
+    const sock = join(tempDir(), "hc.sock");
+    expect(await hcCheck({ ...defaultConfig("/h"), extra: { hc: { socket: sock } } })).toBeNull();
+    const project = await hcCheck({ ...defaultConfig("/h"), extra: { hc: { socket: sock }, projects: { flowryn: { terminal: "hc" }, web: {} } } });
+    expect(project).toMatchObject({ check: "hc", status: "warn" });
+    expect(project!.detail).toEndWith("; workers of flowryn cannot start");
+    const fake = await FakeHerdr.start(sock, { env: {}, logDir: tempDir(), dialect: "hc" });
+    try {
+      const global = await hcCheck({ ...defaultConfig("/h"), extra: { hc: { socket: sock }, workers: { terminal: "hc" } } });
+      expect(global).toMatchObject({ check: "hc", status: "ok" });
     } finally {
       await fake.stop();
     }
@@ -753,8 +773,7 @@ describe("terminal hosts (one project on hc beside the rest on Herdr)", () => {
   });
 
   test("a missing Herdr is looked up again only after the retry interval, in the background", async () => {
-    const empty = async () => ({ exitCode: 0, stdout: JSON.stringify({ sessions: [] }) });
-    const { hosts, tick, lookups } = hostsFor({}, [], empty as unknown as typeof refuseToList);
+    const { hosts, tick, lookups } = hostsFor({}, [], listNoSessions as unknown as typeof refuseToList);
     expect(hosts.host("herdr")).toBeNull();
     await Bun.sleep(0);
     expect(hosts.host("herdr")).toBeNull();

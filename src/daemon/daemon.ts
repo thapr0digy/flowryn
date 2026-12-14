@@ -464,18 +464,18 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     const syncWatchers = async (): Promise<void> => {
       if (watchersStopped) return;
       const used = new Set(hosts.inUse());
-      for (const [backend, watcher] of hostWatchers) {
+      for (const [backend, hostWatcher] of hostWatchers) {
         if (used.has(backend)) continue;
-        watcher.stop();
+        hostWatcher.stop();
         hostWatchers.delete(backend);
         log(`${backend}: no longer in use; its event subscription stopped`);
       }
       const started: Promise<void>[] = [];
       for (const backend of used) {
         if (hostWatchers.has(backend)) continue;
-        const watcher = watchHost(backend);
-        hostWatchers.set(backend, watcher);
-        started.push(watcher.start());
+        const hostWatcher = watchHost(backend);
+        hostWatchers.set(backend, hostWatcher);
+        started.push(hostWatcher.start());
       }
       await Promise.all(started);
     };

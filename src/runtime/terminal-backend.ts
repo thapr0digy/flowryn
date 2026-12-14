@@ -161,7 +161,7 @@ export class TerminalHosts {
     const used = configuredTerminals(workersConfig(this.deps.config()));
     const live = this.deps.db.query(`SELECT DISTINCT herdr_session AS endpoint FROM runs WHERE herdr_session IS NOT NULL AND state NOT IN (${TERMINAL_STATES.map((s) => `'${s}'`).join(",")})`).all() as { endpoint: string }[];
     for (const { endpoint } of live) used.add(endpointBackend(endpoint)!);
-    return [...used].sort();
+    return [...used].toSorted();
   }
 
   /** The open hosts among those in use, for the orphan scan. */

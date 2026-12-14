@@ -331,7 +331,7 @@ async function herdrCheck(config: FlowrynConfig): Promise<Check> {
  * With `[workers] terminal = "hc"`, or any `[projects.<id>] terminal = "hc"`: does the herdr-core socket answer
  * `hello` in generation 1? A socket connect only, never the hc CLI, which would start a stopped core (spike finding 2).
  */
-async function hcCheck(config: FlowrynConfig): Promise<Check | null> {
+export async function hcCheck(config: FlowrynConfig): Promise<Check | null> {
   let workers;
   try {
     workers = workersConfig(config);
