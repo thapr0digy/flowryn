@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { realUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import type { Role } from "../api/verbs.ts";
 import type { PolicyMode } from "../config/policy.ts";
@@ -68,10 +69,6 @@ export interface ReportStamp {
   by: "human" | "leader" | "worker" | "daemon";
 }
 
-function isUnder(path: string, dir: string): boolean {
-  return path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
-}
-
 /**
  * A record must point at the report its run wrote: in `<data_dir>/contracts/`,
  * a passing recording run of this harness, version, build and contract
@@ -94,7 +91,7 @@ export function reportProblem(dataDir: string, report: string | null, expected: 
   const dir = join(dataDir, "contracts");
   if (!existsSync(report)) return `${report} does not exist`;
   if (!existsSync(dir)) return `${dir} does not exist`;
-  if (!isUnder(realpathSync(report), realpathSync(dir))) return `${report} is not in ${dir}`;
+  if (!realUnder(report, dir)) return `${report} is not in ${dir}`;
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(readFileSync(report, "utf8")) as Record<string, unknown>;

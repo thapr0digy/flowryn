@@ -1,6 +1,6 @@
 import { closeSync, existsSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, isAbsolute } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { findOpenItem, openItem, resolveItems } from "../attention/items.ts";
 import { homeShort } from "../contracts/auto.ts";
 import { smokeEnv } from "../daemon/restart.ts";
@@ -9,6 +9,7 @@ import { appendEvent } from "../db/events.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { runBounded } from "../runtime/bounded.ts";
+import { isUnder } from "../runtime/paths.ts";
 import { withRepoLock } from "../runtime/repo-lock.ts";
 
 /**
@@ -109,11 +110,6 @@ function real(path: string): string {
   } catch {
     return path;
   }
-}
-
-function inside(child: string, parent: string): boolean {
-  const rel = relative(parent, child);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
 export function readAttempt(db: Db): BuildAttempt | null {
@@ -276,7 +272,7 @@ export class MergeBuilder {
     } else {
       // Only ever remove a directory under the daemon's own build root.
       if (existsSync(worktree)) {
-        if (!inside(real(worktree), real(this.deps.workDir))) throw new StepFailed(`${worktree} is outside ${this.deps.workDir}`);
+        if (!isUnder(real(worktree), real(this.deps.workDir))) throw new StepFailed(`${worktree} is outside ${this.deps.workDir}`);
         rmSync(worktree, { recursive: true, force: true });
       }
       mkdirSync(this.deps.workDir, { recursive: true });

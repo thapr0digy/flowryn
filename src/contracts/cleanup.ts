@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { sep } from "node:path";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { randomBytes } from "node:crypto";
 import { openDb } from "../db/db.ts";
 
@@ -35,10 +35,6 @@ export function createdWorktrees(dbPath: string): CreatedWorktree[] {
   }
 }
 
-function inside(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
 function real(path: string): string {
   try {
     return realpathSync(path);
@@ -61,7 +57,7 @@ export function removeOwnWorktrees(checkout: string, created: CreatedWorktree[],
       continue;
     }
     const path = real(worktree);
-    if (!inside(path, root)) {
+    if (!isAtOrUnder(path, root)) {
       log(`left ${worktree} alone: outside ${worktreeRoot}`);
       continue;
     }

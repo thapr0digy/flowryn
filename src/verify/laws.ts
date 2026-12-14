@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, normalize, sep } from "node:path";
+import { isAbsolute, join, normalize } from "node:path";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { BUILT_IN_LAWS, BUILT_IN_PROOF } from "../policy/global-laws.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { HOOK_RULES } from "../policy/toolkit.ts";
@@ -198,9 +199,7 @@ function resolveIn(worktree: string, path: string): { full: string } | { error: 
   const full = join(worktree, normalize(path));
   if (!existsSync(full)) return { error: `${path} does not exist` };
   try {
-    const root = realpathSync(worktree);
-    const real = realpathSync(full);
-    if (real !== root && !real.startsWith(root + sep)) return { error: `${path} leads outside the repository` };
+    if (!isAtOrUnder(realpathSync(full), realpathSync(worktree))) return { error: `${path} leads outside the repository` };
   } catch (error) {
     return { error: `${path} cannot be read: ${(error as Error).message}` };
   }

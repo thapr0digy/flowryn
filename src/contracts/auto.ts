@@ -10,6 +10,7 @@ import { policyMode } from "../config/policy.ts";
 import { binDir } from "../daemon/caller-binary.ts";
 import { smokeEnv } from "../daemon/restart.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
+import { isUnder } from "../runtime/paths.ts";
 import { appendEvent } from "../db/events.ts";
 import { HARNESS_IDS, type HarnessId } from "../harness/types.ts";
 import {
@@ -243,7 +244,7 @@ export function autoUnrecordedLine(harness: HarnessId, version: string, report: 
 
 /** A path under your home written with `~`, so an item line keeps more of what follows within its 200 characters. */
 export function homeShort(path: string, home: string): string {
-  return home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+  return home && isUnder(path, home) ?`~${path.slice(home.length)}` : path;
 }
 
 /**

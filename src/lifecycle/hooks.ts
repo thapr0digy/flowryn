@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
-import { isAbsolute, join, sep } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { intArg, stringArg, type Args, type HandlerCtx, type HandlerResult, type VerbSpec } from "../api/verbs.ts";
 import * as leader from "../leader/hooks.ts";
@@ -217,10 +218,6 @@ function realOrNull(path: string | null | undefined): string | null {
   }
 }
 
-function inside(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
 /** Git's trimmed answer, tried again on a failure unless a try as long as the last would carry it past `deadline`; null when every try failed. */
 async function gitOut(ctx: HandlerCtx, cwd: string, args: string[], deadline: number): Promise<string | null> {
   for (let attempt = 0; ; attempt++) {
@@ -278,7 +275,7 @@ export async function isolationFacts(ctx: HandlerCtx, run: RunWithPolicy, report
     facts.top = realOrNull(outs.get(TOP_FACT));
     facts.common = commonDir(COMMON_FACT, facts.cwd);
     facts.branch = outs.get(BRANCH_FACT) ?? null;
-    if (!facts.worktree || !inside(facts.cwd, facts.worktree)) facts.violations.push(`cwd ${facts.cwd} is not inside the run's worktree ${run.worktree_path}`);
+    if (!facts.worktree || !isAtOrUnder(facts.cwd, facts.worktree)) facts.violations.push(`cwd ${facts.cwd} is not inside the run's worktree ${run.worktree_path}`);
     if (known(TOP_FACT) && (!facts.top || facts.top !== facts.worktree)) facts.violations.push(`git top level ${facts.top ?? "(none)"} is not the run's worktree`);
     if (facts.top && facts.primary && facts.top === facts.primary) facts.violations.push("the worker is in the project's primary checkout");
     if (known(COMMON_FACT) && known(PROJECT_COMMON_FACT) && (!facts.common || facts.common !== facts.projectCommon))
