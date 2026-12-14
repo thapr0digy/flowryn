@@ -167,7 +167,7 @@ export function doneFlags(db: Db, run: Pick<RunWithPolicy, "task_id" | "kind">, 
 export function landScout(db: Db, run: RunWithPolicy, report: string, now: number): void {
   if (run.state === "landed" || isTerminal(run.state)) return;
   db.query("UPDATE runs SET state = 'landed', updated_at = ?2 WHERE id = ?1").run(run.id, now);
-  resolveRunItems(db, run.id, ["worker_idle", "steer_unacked", "prompt_repeat", "worker_report"], "run.landed report", now);
+  resolveRunItems(db, run.id, ["worker_idle", "steer_unacked", "prompt_repeat", "worker_report", "spool_refused"], "run.landed report", now);
   releaseLeases(db, run.id, run.task_id, { keepWorker: false }, FREED_AT_LANDING, now);
   appendEvent(db, { source: "daemon", kind: "run.landed", runId: run.id, taskId: run.task_id, payload: { how: "report", report }, ts: now });
   run.state = "landed";
