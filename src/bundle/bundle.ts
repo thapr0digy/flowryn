@@ -1,6 +1,7 @@
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { isUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { leaderDir } from "../bridges/files.ts";
 import { loadConfig, parseConfig, type FlowrynConfig } from "../config/config.ts";
@@ -247,11 +248,6 @@ function isEmptyDir(path: string): boolean {
   return !existsSync(path) || (statSync(path).isDirectory() && readdirSync(path).length === 0);
 }
 
-function isWithin(dir: string, path: string): boolean {
-  const rel = relative(dir, path);
-  return rel !== "" && rel.split(sep)[0] !== ".." && !isAbsolute(rel);
-}
-
 /** Move `path` aside to `<path><suffix>` when it exists; returns the new name. */
 function moveAside(path: string, suffix: string): string | null {
   if (!existsSync(path)) return null;
@@ -319,7 +315,7 @@ export async function importHome(home: string, bundle: string, options: { force:
       const imported: string[] = [];
       const placedData = dataStage !== null ? config.data_dir : null;
       const aside = (path: string): void => {
-        if (placedData !== null && isWithin(placedData, path)) {
+        if (placedData !== null && isUnder(path, placedData)) {
           rmSync(path, { force: true });
           return;
         }

@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { constants } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { isUnder } from "../runtime/paths.ts";
 import type { Db } from "../db/db.ts";
 import { tx } from "../db/db.ts";
 import type { GitRunner } from "../policy/landed.ts";
@@ -611,7 +612,7 @@ function slotRelative(rel: string): boolean {
 
 /** Whether `path` names a slot checkout under `root` (by its spelling alone). */
 export function isSlotPath(root: string, path: string): boolean {
-  return path.startsWith(root + sep) && slotRelative(path.slice(root.length + 1));
+  return isUnder(path, root) && slotRelative(path.slice(root.length + 1));
 }
 
 /** Every component of `rel` below `root` that exists is a real directory, never a symlink (a missing one ends the walk). */
@@ -635,7 +636,7 @@ function noLinkBelow(root: string, rel: string): boolean {
  * (<root>/v<n>/wt, or a slot <root>/slots/<project>/<k>), and never through a symlink.
  */
 export function ownPath(root: string, path: string, leaf: "dir" | "wt"): boolean {
-  if (!path.startsWith(root + sep)) return false;
+  if (!isUnder(path, root)) return false;
   const rel = path.slice(root.length + 1);
   const named = leaf === "dir" ? /^v\d+$/.test(rel) : /^v\d+\/wt$/.test(rel) || slotRelative(rel);
   return named && noLinkBelow(root, rel);

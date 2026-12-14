@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
+import { join } from "node:path";
+import { isUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import type { Role } from "../api/verbs.ts";
 import type { PolicyMode } from "../config/policy.ts";
@@ -66,10 +67,6 @@ export interface ReportStamp {
   build: string | null;
   /** Who ran it, by the caller's environment: a run token is a worker, another token the leader; "daemon" for its automatic check. */
   by: "human" | "leader" | "worker" | "daemon";
-}
-
-function isUnder(path: string, dir: string): boolean {
-  return path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 }
 
 /**

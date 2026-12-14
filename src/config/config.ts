@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { configPath, flowrynHome, toAbsolute } from "./paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { parseTomlText } from "./toml-parse.ts";
@@ -260,12 +261,8 @@ export interface ConfigProblem {
   message: string;
 }
 
-function isUnder(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
 function protectedRootOf(path: string, roots: readonly string[]): string | null {
-  return roots.find((root) => isUnder(path, root)) ?? null;
+  return roots.find((root) => isAtOrUnder(path, root)) ?? null;
 }
 
 const MAX_SYMLINK_HOPS = 40;
