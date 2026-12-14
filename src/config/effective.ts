@@ -14,7 +14,7 @@ import { waitDeadlines } from "../reconcile/wait-deadlines.ts";
 import { upkeepConfig } from "./upkeep.ts";
 import { parseTomlText } from "./toml-parse.ts";
 import { validationConfig } from "./validation.ts";
-import { herdrConfig, timingConfig, workersConfig } from "./workers.ts";
+import { hcConfig, herdrConfig, timingConfig, workersConfig } from "./workers.ts";
 import { capacityConfig, defaultAutonomy, DEFAULT_WORKFLOWS, projectMaxWorkers, projectReviewModel, schedTiming, styleBlock, workflowsConfig } from "./workflows.ts";
 
 /**
@@ -71,6 +71,7 @@ const RESOLVERS: Record<SnapshotKey, Resolver> = {
   tasks: (c) => ({ ...c.tasks }),
   tools: (c) => ({ ...c.tools }),
   herdr: herdrConfig,
+  hc: hcConfig,
   workers: workersConfig,
   reconcile: timingConfig,
   leader: leaderTiming,

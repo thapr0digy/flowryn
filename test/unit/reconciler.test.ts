@@ -102,6 +102,41 @@ describe("reconciler", () => {
     expect(launches).toEqual([]);
   });
 
+  test("a run on the other host ([workers] terminal changed under it) is unknown, never read through this host as gone and resumed", async () => {
+    const db = deadRunDb();
+    db.query("UPDATE runs SET herdr_session = '/s/herdr.sock' WHERE id = 'r1'").run();
+    const launches: string[] = [];
+    let reads = 0;
+    const runtime = {
+      endpoint: "hc:/s/hc.sock",
+      processes: () => {
+        reads++;
+        return Promise.resolve(null);
+      },
+      snapshotPanes: () => Promise.resolve([]),
+      agentStatus: () => Promise.resolve(null),
+    } as unknown as TerminalRuntime;
+    const reconciler = new Reconciler({
+      db,
+      runtime: () => runtime,
+      launch: (runId, mode) => launches.push(`${runId}:${mode}`),
+      isLaunching: () => false,
+      bus: { notify() {} } as unknown as SteerBus,
+      timing: () => DEFAULT_TIMING,
+      log: () => {},
+      now: Date.now,
+      ps: () => Promise.resolve(""),
+    });
+
+    const outcome = await reconciler.reconcileRun(getRun(db, "r1")!, "steady");
+    reconciler.stop();
+
+    expect(outcome).toBe("unknown");
+    expect(reads).toBe(0);
+    expect(db.query("SELECT liveness FROM runs WHERE id = 'r1'").get()).toEqual({ liveness: "unknown" });
+    expect(launches).toEqual([]);
+  });
+
   test("a ps that cannot answer leaves a run unknown for the pass, never dead and resumed", async () => {
     const db = deadRunDb();
     const launches: string[] = [];

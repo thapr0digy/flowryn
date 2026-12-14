@@ -10,6 +10,7 @@ import { observedTransition, observeLiveness } from "../lifecycle/observed.ts";
 import { claimAutoResume, deathFacts, deferAutoResume } from "../lifecycle/auto-resume.ts";
 import { flagUnackedSteers, unackedSteers, type MessageRow, type SteerBus } from "../lifecycle/steers.ts";
 import { RUN_TOKEN, TerminalError, type PaneProcesses, type TerminalRuntime } from "../runtime/terminal.ts";
+import { otherHost } from "../runtime/terminal-backend.ts";
 import { aliveOrUnknown, type PsRunner } from "../runtime/proc.ts";
 import { openDivergence } from "./divergence.ts";
 import { clearPrompt, idleByDesign, openBlockedPrompt } from "../lifecycle/prompt-wedge.ts";
@@ -297,6 +298,14 @@ export class Reconciler {
       return op ? this.recoverOperation(run, op) : "launching";
     }
 
+    // A run started on the other terminal host (`[workers] terminal` changed since) cannot be read here:
+    // unknown, never gone, so no second worker starts beside one that may still run there.
+    const elsewhere = otherHost(run.herdr_session, runtime);
+    if (elsewhere) {
+      this.setLive(run, "unknown", "unknown", { reason: elsewhere });
+      return "unknown";
+    }
+
     let panes: PaneProcesses | null = null;
     try {
       panes = run.pane_id ? await runtime.processes(run.pane_id) : null;
@@ -561,7 +570,7 @@ export class Reconciler {
    */
   private async handleDeath(run: RunRow, panes: PaneProcesses | null, noResume: string | null = null): Promise<"dead" | "resumed" | "stale"> {
     const { db, now } = this.deps;
-    const husk = panes !== null && panes.foregroundGroup === panes.shellPid;
+    const husk = panes !== null && panes.shellPid !== null && panes.foregroundGroup === panes.shellPid;
     // A held run's idle worker was retired on its freed slot: `flowryn release` resumes it through a grant.
     const retiredWhileHeld = run.held_at !== null && workerFreedWhileHeld(db, run.id);
     const exitedWaiting = WORK_DONE.includes(run.state) || retiredWhileHeld;

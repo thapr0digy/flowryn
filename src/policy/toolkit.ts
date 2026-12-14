@@ -17,7 +17,7 @@ import { basename, rawCommands, shellCommands, type Command, type RawCommand } f
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "leader-prompt", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "leader-prompt", "hc", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 /** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
 export const POST_TOOL_RULES = ["config-reload"] as const;
@@ -118,6 +118,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   "process-kill": "kill <pid>",
   "script-edit": "the Edit or Write tool",
   "leader-prompt": "git -C <dir>, an absolute path or the Read tool",
+  hc: "$FLOWRYN_BIN ask",
   rebase: "git merge origin/<base>",
   "force-push": "a plain git push",
   tags: "a new vMAJOR.MINOR.PATCH tag",
@@ -241,10 +242,21 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
       return SCRIPT_EDIT_GUIDANCE;
     case "leader-prompt":
       return LEADER_PROMPT_GUIDANCE;
+    case "hc":
+      return HC_GUIDANCE;
     default:
       return GUIDANCE[rule satisfies LawRule];
   }
 }
+
+// --- a worker's hc (docs/notes/2026-12-14-hc-backend-s5.md) ---------------------------------------
+
+/**
+ * hc, workers only (spike finding 3): every terminal in a herdr-core core gets the core's socket in
+ * HC_TERMINAL_SOCKET, and it cannot be blanked, so a worker's `hc` (connect included) could read,
+ * type into or kill any terminal in the user's core: theirs, the leader's, other workers'.
+ */
+const HC_GUIDANCE = "a worker never drives terminals in the user's herdr-core; the daemon runs your terminal. For anything there, ask your leader ($FLOWRYN_BIN ask).";
 
 // --- a worker's kills (docs/notes/2026-11-13-workers-must-not-um.md) ------------------------------
 
@@ -1073,6 +1085,7 @@ function commandVerdict(c: Command, call: ToolCall, paths: ToolkitPaths, facts: 
   const args = c.argv.slice(1);
 
   if (c.name === "gh" || c.name === "hub") return deny("github", call, `\`${shown}\``);
+  if (c.name === "hc" && call.role === "worker") return deny("hc", call, `\`${shown}\``);
   if (HTTP_CLIENTS.has(c.name)) {
     const rule = httpRule(args);
     if (rule) return deny(rule, call, `\`${c.name}\` to ${rule === "github" ? "the GitHub API" : "Jira"}`);

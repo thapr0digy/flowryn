@@ -1,6 +1,6 @@
 import { HerdrError, type HerdrEvent, type HerdrTransport } from "./client.ts";
-import { PsUnavailable, psRunner, readIdentity, type PsRunner } from "../proc.ts";
-import { RUN_TOKEN, type AgentLaunch, type HarnessProcess, type PaneInfo, type PaneProcess, type PaneProcesses, type Subscription, type TerminalError, type TerminalRuntime } from "../terminal.ts";
+import { psRunner, type PsRunner } from "../proc.ts";
+import { RUN_TOKEN, foregroundHarness, type AgentLaunch, type HarnessProcess, type PaneInfo, type PaneProcess, type PaneProcesses, type Subscription, type TerminalError, type TerminalRuntime } from "../terminal.ts";
 
 /**
  * The Herdr runtime (design section 4, src/runtime/herdr): workspace, pane and
@@ -155,37 +155,9 @@ export class HerdrRuntime implements TerminalRuntime {
     }
   }
 
-  /**
-   * The harness running in a pane: the leader of the foreground process group
-   * when that is not the shell and `matches` accepts it, with its start time
-   * from ps (Herdr does not report one). Polls up to `waitMs`, through reads
-   * with no foreground group yet, and through a ps that cannot answer: one
-   * still failing at the deadline is thrown, never read as no process.
-   */
-  async harnessProcess(paneId: string, matches: (p: PaneProcess) => boolean, waitMs = 0): Promise<HarnessProcess | null> {
-    const deadline = Date.now() + waitMs;
-    for (;;) {
-      const info = await this.processes(paneId);
-      if (!info) return null;
-      let psFailure: PsUnavailable | null = null;
-      if (info.foregroundGroup !== null && info.foregroundGroup !== 0 && info.foregroundGroup !== info.shellPid) {
-        const leader = info.processes.find((p) => p.pid === info.foregroundGroup);
-        if (leader && matches(leader)) {
-          try {
-            const identity = await readIdentity(leader.pid, this.ps);
-            if (identity) return { identity, process: leader };
-          } catch (error) {
-            if (!(error instanceof PsUnavailable)) throw error;
-            psFailure = error;
-          }
-        }
-      }
-      if (Date.now() >= deadline) {
-        if (psFailure) throw psFailure;
-        return null;
-      }
-      await Bun.sleep(this.pollMs);
-    }
+  /** The harness running in a pane (foregroundHarness): Herdr reports no start time, so ps gives it. */
+  harnessProcess(paneId: string, matches: (p: PaneProcess) => boolean, waitMs = 0): Promise<HarnessProcess | null> {
+    return foregroundHarness((pane) => this.processes(pane), paneId, matches, { waitMs, pollMs: this.pollMs, ps: this.ps });
   }
 
   async pane(paneId: string): Promise<PaneInfo | null> {

@@ -89,9 +89,9 @@ export type WorktreeProvider = (typeof WORKTREE_PROVIDERS)[number];
 
 /**
  * `[workers] terminal` (docs/notes/2026-12-14-terminalruntime-seam-sb.md): the host workers' terminals
- * run in, built by src/runtime/terminal-backend.ts. Herdr is the only one until the hc backend lands.
+ * run in, built by src/runtime/terminal-backend.ts: Herdr, or herdr-core (`hc`, docs/notes/2026-12-14-hc-backend-s5.md).
  */
-export const TERMINAL_BACKENDS = ["herdr"] as const;
+export const TERMINAL_BACKENDS = ["herdr", "hc"] as const;
 export type TerminalBackend = (typeof TERMINAL_BACKENDS)[number];
 
 export interface WorkersConfig {
@@ -185,6 +185,18 @@ export function herdrConfig(config: FlowrynConfig): HerdrConfig {
     session: optString(raw.session, "[herdr] session"),
     unreachable_alert_ms: (alert as number | undefined) ?? DEFAULT_HERDR_ALERT_MS,
   };
+}
+
+export interface HcConfig {
+  /** Explicit herdr-core socket path. Labs and tests set it; otherwise the default core's (src/runtime/hc/socket.ts). */
+  socket: string | null;
+}
+
+/** `[hc]`: where the herdr-core backend finds its core (docs/notes/2026-12-14-hc-backend-s5.md). */
+export function hcConfig(config: FlowrynConfig): HcConfig {
+  const raw = table(config.extra.hc, "[hc]");
+  for (const key of Object.keys(raw)) if (key !== "socket") throw new FlowrynError("config_invalid", `[hc] has no key ${key}`);
+  return { socket: absPath(optString(raw.socket, "[hc] socket"), config.home) };
 }
 
 /** `[workers] tmp_root`, absolute; alone, for a caller holding only part of a config (a contract's scratch config). */

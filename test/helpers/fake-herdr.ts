@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, openSync, closeSync, readFileSync } from "node:fs";
 import net from "node:net";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { killGroup } from "./kill-group.ts";
 
 /**
@@ -35,6 +35,12 @@ interface FakePane {
   handoff: number;
   /** When the pane's last harness exited (see `exitLagMs`). */
   exitedAt: number | null;
+  /** hc only: the terminal's address (`t7`); its name is paneId. */
+  address?: string;
+  /** hc only: how the terminal finished, once it has. */
+  finish?: HcFinish | null;
+  /** hc only: the argv terminal.run was given. */
+  argv?: string[];
 }
 
 interface FakeWorkspace {
@@ -59,7 +65,25 @@ export interface FakeHerdrOptions {
    * command then runs without it, and no harness starts.
    */
   serverShellPrompt?: string;
+  /**
+   * `hc` serves herdr-core's API instead (hc 0.1.23, protocol generation 1,
+   * docs/notes/2026-12-14-hc-backend-s5.md): newline JSON-RPC 2.0, one
+   * terminal per launch keyed by its name, seq-numbered events after a
+   * snapshot, heartbeats. The same pane store and harness spawning serve both.
+   */
+  dialect?: "herdr" | "hc";
 }
+
+/** A herdr-core terminal's end: why it finished, as `terminal.get` reports it. */
+interface HcFinish {
+  reason: "exited" | "killed" | "holder_lost";
+  exit_code: number | null;
+  signal: number | null;
+  at: number;
+}
+
+const HC_HARNESS_KINDS = new Set(["claude", "pi"]);
+const hcFailure = (kind: string, message: string) => Object.assign(new Error(message), { code: kind });
 
 /** Signal a running harness and its process group (it leads one: spawned detached). */
 function signalHarness(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -132,6 +156,7 @@ export class FakeHerdr {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    if (this.heartbeat) clearInterval(this.heartbeat);
     this.heldStarts.splice(0);
     for (const pane of this.panes.values()) this.killChild(pane, "SIGKILL");
     // A pane started again keeps only its newest harness: an older one still running is ended here too.
@@ -197,6 +222,8 @@ export class FakeHerdr {
   /** Herdr's own agent_status inference for a pane (M0 c12: "blocked" during a dialog, "working" during a tool). */
   setStatus(paneId: string, status: string): void {
     this.statusOverride.set(paneId, status);
+    const pane = this.panes.get(paneId);
+    if (pane?.address) this.emitHc("status", pane, { status: { state: status } });
   }
 
   /** Add a pane Flowryn did not create, carrying a run's label, to exercise the orphan scan. */
@@ -210,6 +237,225 @@ export class FakeHerdr {
   private killChild(pane: FakePane, signal: NodeJS.Signals): void {
     const child = pane.child;
     if (child && this.harnessPid(pane.paneId) !== null) signalHarness(child, signal);
+  }
+
+  // --- herdr-core (dialect "hc") ----------------------------------------------------------------
+
+  /** hc: the protocol generation `hello` speaks; another one is refused as unsupported_generation. */
+  hcGeneration = 1;
+  private hcSeq = 0;
+  private nextAddress = 1;
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+
+  private get hc(): boolean {
+    return this.options.dialect === "hc";
+  }
+
+  /**
+   * hc: a core restart (spike x05a). Terminals and their programs live on;
+   * every event stream ends, and seq starts again from 0.
+   */
+  restartCore(): void {
+    for (const sub of this.subscribers) sub.destroy();
+    this.subscribers.clear();
+    this.hcSeq = 0;
+  }
+
+  /** hc: the terminal's holder dies (spike x05c). Without keep the program goes with it and the terminal finishes `holder_lost`. */
+  loseHolder(name: string): void {
+    const pane = this.panes.get(name);
+    if (!pane) throw new Error(`no terminal ${name}`);
+    pane.finish = { reason: "holder_lost", exit_code: null, signal: 9, at: Date.now() };
+    this.killChild(pane, "SIGKILL");
+  }
+
+  /** The hc name of the terminal a run's harness runs in, by its flowryn_run label. */
+  terminalOf(runId: string): string | null {
+    return [...this.panes.values()].find((p) => p.tokens.flowryn_run === runId)?.paneId ?? null;
+  }
+
+  private hcState(pane: FakePane): "live" | "finished" {
+    return pane.finish || (pane.child && this.harnessPid(pane.paneId) === null) ? "finished" : "live";
+  }
+
+  private hcView(pane: FakePane): Record<string, unknown> {
+    const pid = this.harnessPid(pane.paneId);
+    const state = this.hcState(pane);
+    const override = this.statusOverride.get(pane.paneId);
+    const status = state === "finished" ? null : override ? { state: override, app: pane.kind ?? "" } : pid !== null && pane.kind ? { state: "working", app: pane.kind } : null;
+    const finish = pane.finish ?? (state === "finished" ? { reason: "exited", exit_code: pane.child?.exitCode ?? null, signal: null, at: pane.exitedAt ?? Date.now() } : null);
+    return {
+      address: pane.address,
+      name: pane.paneId,
+      argv: pane.argv ?? [],
+      cwd: pane.cwd,
+      labels: pane.tokens,
+      state,
+      pid: pane.child?.pid ?? null,
+      foreground: pid !== null ? { pid, name: pane.kind ?? "", argv: [pane.kind ?? "", ...pane.args], cwd: pane.cwd } : null,
+      status,
+      reported: status !== null,
+      turn: pane.revision,
+      keep: false,
+      reason: finish?.reason ?? null,
+      exit_code: finish?.exit_code ?? null,
+      signal: finish?.signal ?? null,
+      finished_ms: finish?.at ?? null,
+      created_ms: 0,
+      screen: "exact",
+      cols: 200,
+      rows: 50,
+    };
+  }
+
+  private emitHc(type: string, pane: FakePane, data: Record<string, unknown> = {}): void {
+    if (!this.hc) return;
+    const line = JSON.stringify({ jsonrpc: "2.0", method: "event", params: { type, terminal: pane.address, seq: ++this.hcSeq, data } }) + "\n";
+    for (const sub of this.subscribers) sub.write(line);
+  }
+
+  private hcTerminal(name: unknown): FakePane {
+    const pane = this.panes.get(String(name));
+    if (!pane) throw hcFailure("not_found", `no terminal ${JSON.stringify(name)}`);
+    return pane;
+  }
+
+  private labelsMatch(pane: FakePane, labels: unknown): boolean {
+    return Object.entries((labels as Record<string, string> | undefined) ?? {}).every(([k, v]) => pane.tokens[k] === v);
+  }
+
+  /** terminal.run: one workspace, one pane, named by the caller; a `<shell> --exec claude|pi <args>` argv starts the fake harness as that shell's exec would. */
+  private hcRun(params: Record<string, unknown>): Record<string, unknown> {
+    const name = String(params.name ?? "");
+    // hc 0.1.23's own name rule (seen live).
+    if (!/^[a-z0-9][a-z0-9_.-]{0,31}$/.test(name) || /^t\d+$/.test(name)) throw hcFailure("invalid_params", `bad name ${JSON.stringify(name)}: use 1-32 of a-z 0-9 - _ . starting with a letter or digit, not shaped like an id (t7)`);
+    const existing = this.panes.get(name);
+    if (existing && this.hcState(existing) === "live") throw hcFailure("name_taken", `a live terminal is already named ${JSON.stringify(name)}`);
+    if (existing) this.panes.delete(name);
+    const env = { ...(params.env as Record<string, string> | undefined) };
+    // The pane shell's exec mode: the names in FLOWRYN_UNSET go, then it execs the harness.
+    for (const unset of (env.FLOWRYN_UNSET ?? "").split(" ").filter(Boolean)) delete env[unset];
+    delete env.FLOWRYN_UNSET;
+    const argv = ((params.argv as string[]) ?? []).map(String);
+    const pane: FakePane = { paneId: name, workspaceId: name, cwd: String(params.cwd ?? "/"), env, tokens: { ...(params.labels as Record<string, string> | undefined) }, title: null, revision: 0, child: null, kind: null, args: [], starts: 0, typed: "", handoff: 0, exitedAt: null, address: `t${this.nextAddress++}`, finish: null, argv };
+    this.panes.set(name, pane);
+    this.workspaces.set(name, { workspaceId: name, cwd: pane.cwd, label: name, panes: [name], nextPane: 2 });
+    const kind = argv[1] === "--exec" ? (argv[2] ?? "") : "";
+    if (HC_HARNESS_KINDS.has(kind)) {
+      if (this.holdStarts) this.heldStarts.push({ pane, kind, args: argv.slice(3) });
+      else this.startHarness(pane, kind, argv.slice(3));
+    } else if (argv.length > 0) this.startProgram(pane, argv);
+    this.emitHc("created", pane, this.hcView(pane));
+    return this.hcView(pane);
+  }
+
+  /** hc: a program that is not a harness runs for real, in its own group, with the core's env under terminal.run's (finding 1); its output is the terminal's screen. */
+  private startProgram(pane: FakePane, argv: string[]): void {
+    if (this.stopped) return;
+    const child = spawn(argv[0]!, argv.slice(1), { cwd: pane.cwd, env: { ...this.options.env, ...pane.env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const screen = (chunk: Buffer) => this.screens.set(pane.paneId, (this.screens.get(pane.paneId) ?? "") + chunk.toString());
+    child.stdout?.on("data", screen);
+    child.stderr?.on("data", screen);
+    child.on("error", () => {});
+    this.harnesses.add(child);
+    pane.child = child;
+    pane.kind = basename(argv[0]!);
+    pane.args = argv.slice(1);
+    child.on("exit", (code, signal) => {
+      this.harnesses.delete(child);
+      pane.exitedAt = Date.now();
+      pane.revision++;
+      if (pane.child !== child) return;
+      pane.finish ??= { reason: "exited", exit_code: code, signal: signal ? 9 : null, at: pane.exitedAt };
+      this.emitHc("finished", pane, { reason: pane.finish.reason, exit_code: pane.finish.exit_code });
+    });
+  }
+
+  private handleHc(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    switch (method) {
+      case "hello":
+        if (params.generation !== undefined && params.generation !== this.hcGeneration) throw hcFailure("unsupported_generation", `protocol generation ${String(params.generation)} not supported`);
+        return { generation: this.hcGeneration, version: "0.1.23-fake", features: ["events", "status"], framed: false };
+      case "terminal.run":
+        return this.hcRun(params);
+      case "terminal.get":
+        return this.hcView(this.hcTerminal(params.terminal));
+      case "terminal.list":
+        return { terminals: [...this.panes.values()].filter((p) => p.address && (params.all === true || this.hcState(p) === "live") && this.labelsMatch(p, params.labels)).map((p) => this.hcView(p)), hidden_finished: 0, machines: [] };
+      case "terminal.label": {
+        const pane = this.hcTerminal(params.terminal);
+        pane.tokens = { ...pane.tokens, ...(params.labels as Record<string, string> | undefined) };
+        this.emitHc("labels", pane, { labels: pane.tokens });
+        return this.hcView(pane);
+      }
+      case "terminal.read": {
+        const pane = this.hcTerminal(params.terminal);
+        const file = join(pane.env.FLOWRYN_REPORT_DIR ?? "", "fake-screen.txt");
+        const text = this.screens.get(pane.paneId) ?? (existsSync(file) ? readFileSync(file, "utf8") : "");
+        return { text, complete: true, how: "history", why: null };
+      }
+      case "terminal.send": {
+        const pane = this.hcTerminal(params.terminal);
+        if (this.statusOverride.get(pane.paneId) === "blocked" && params.force !== true) throw hcFailure("blocked", `${pane.address} is blocked`);
+        // A pasted, submitted line: the fake harness (FAKE: no-waiter) reads it as the line typed into its composer.
+        appendFileSync(join(pane.env.FLOWRYN_REPORT_DIR ?? "", "fake-typed.txt"), String(params.text ?? "") + "\n");
+        return { turn: pane.revision, started: true, status: "working" };
+      }
+      case "terminal.interrupt": {
+        const pane = this.hcTerminal(params.terminal);
+        const pid = this.harnessPid(pane.paneId);
+        if (pid !== null) process.kill(pid, "SIGINT");
+        return { key: "esc", outcome: pid === null ? "none" : "stopped" };
+      }
+      case "terminal.kill": {
+        const pane = this.hcTerminal(params.terminal);
+        if (this.hcState(pane) === "live") {
+          pane.finish = { reason: "killed", exit_code: null, signal: 1, at: Date.now() };
+          this.killChild(pane, "SIGKILL");
+        }
+        return this.hcView(pane);
+      }
+      case "terminal.rm": {
+        const pane = this.hcTerminal(params.terminal);
+        if (this.hcState(pane) === "live") throw hcFailure("live", `${pane.address} is still running`);
+        this.panes.delete(pane.paneId);
+        this.workspaces.delete(pane.paneId);
+        this.emitHc("removed", pane);
+        return { removed: pane.address };
+      }
+      default:
+        throw hcFailure("unknown_method", `fake hc does not implement ${method}`);
+    }
+  }
+
+  private acceptHc(conn: net.Socket, request: { id?: unknown; method?: string; params?: Record<string, unknown> }): void {
+    const method = String(request.method ?? "");
+    const params = request.params ?? {};
+    this.calls.push({ method, params });
+    const send = (message: Record<string, unknown>): void => {
+      conn.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, ...message }) + "\n");
+    };
+    const fail = (kind: string, message: string) => send({ error: { code: -32000, message, data: { kind } } });
+    const injected = this.failNext.get(method)?.shift();
+    if (injected) return fail(injected, `injected ${injected}`);
+    if (method === "events.subscribe") {
+      if (this.subscribeReply === "silent") return;
+      const terminals = [...this.panes.values()].filter((p) => p.address && this.hcState(p) === "live" && this.labelsMatch(p, params.labels)).map((p) => this.hcView(p));
+      send({ result: { seq: this.hcSeq, terminals, channel: null } });
+      this.subscribers.add(conn);
+      this.heartbeat ??= setInterval(() => {
+        const line = JSON.stringify({ jsonrpc: "2.0", method: "heartbeat", params: { seq: this.hcSeq } }) + "\n";
+        for (const sub of this.subscribers) sub.write(line);
+      }, 5_000);
+      this.heartbeat.unref?.();
+      return;
+    }
+    try {
+      send({ result: this.handleHc(method, params) });
+    } catch (error) {
+      const e = error as { code?: string; message?: string };
+      fail(e.code ?? "error", e.message ?? String(error));
+    }
   }
 
   private accept(conn: net.Socket): void {
@@ -231,6 +477,10 @@ export class FakeHerdr {
         try {
           request = JSON.parse(line);
         } catch {
+          continue;
+        }
+        if (this.hc) {
+          this.acceptHc(conn, request);
           continue;
         }
         const method = String(request.method ?? "");
@@ -270,6 +520,7 @@ export class FakeHerdr {
   }
 
   private emit(event: string, data: Record<string, unknown>): void {
+    if (this.hc) return;
     const line = JSON.stringify({ event, data }) + "\n";
     for (const sub of this.subscribers) sub.write(line);
   }
@@ -350,9 +601,13 @@ export class FakeHerdr {
     pane.kind = kind;
     pane.args = args;
     pane.revision++;
-    child.on("exit", () => {
+    child.on("exit", (code, signal) => {
       pane.exitedAt = Date.now();
       pane.revision++;
+      if (pane.address && pane.child === child) {
+        pane.finish ??= { reason: "exited", exit_code: code, signal: signal ? 9 : null, at: pane.exitedAt };
+        this.emitHc("finished", pane, { reason: pane.finish.reason, exit_code: pane.finish.exit_code });
+      }
       this.emit("pane.agent_status_changed", { pane_id: pane.paneId, agent_status: "unknown" });
     });
     this.emit("pane_updated", { pane: this.paneView(pane) });

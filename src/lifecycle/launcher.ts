@@ -19,6 +19,7 @@ import { adapterFor } from "../harness/registry.ts";
 import type { RunContext, Trust } from "../harness/types.ts";
 import { TerminalError, type HarnessProcess, type TerminalRuntime } from "../runtime/terminal.ts";
 import { terminate } from "../runtime/proc.ts";
+import { runtimeForRun } from "../runtime/terminal-backend.ts";
 import { withRepoLock } from "../runtime/repo-lock.ts";
 import { acquireSlot, adoptSlot, leaseHolder, poolRoot, returnSlot } from "../runtime/treehouse.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
@@ -366,6 +367,7 @@ export class Launcher {
     }
     for (const file of plan.files) writeFileAtomic(file.path, file.content, file.mode ?? 0o600);
 
+    const paneShell = ensurePaneShell(config.state_dir);
     const env: Record<string, string> = {
       ...Object.fromEntries(BLANKED_ENV.map((k) => [k, ""])),
       ...plan.env,
@@ -383,7 +385,7 @@ export class Launcher {
       LAVISH_AXI_NO_OPEN: "1",
       PATH: `${ensureHarnessShim(config.state_dir, run.harness, binary)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       // The pane's shell, which reads no rc file the user's startup prompts could eat the typed launch in (pane-shell.ts).
-      SHELL: ensurePaneShell(config.state_dir),
+      SHELL: paneShell,
     };
 
     const paneId = await this.ensurePane(runtime, run, worktree, env);
@@ -412,7 +414,7 @@ export class Launcher {
     });
     if (!claimed) return false;
     if (trust.reassert) this.guardTrust(run, launchedAt, trust.reassert, timing.trust_wedge_ms);
-    await runtime.startAgent(paneId, { kind: plan.kind, name: agentName, args: plan.args });
+    await runtime.startAgent(paneId, { kind: plan.kind, name: agentName, args: plan.args, shell: paneShell });
     const harness = await runtime.harnessProcess(paneId, (p) => adapter.matchesProcess(p, binary), timing.launch_timeout_ms);
     if (!harness) throw new Error(`the ${run.harness} process did not appear in pane ${paneId} within ${timing.launch_timeout_ms} ms${paneEvidence(await this.paneScreen(runtime, paneId))}`);
     return this.recordWorker(run, mode, claimed, paneId, harness, choice, plan.subagentModel);
@@ -694,7 +696,7 @@ export class Launcher {
   private async closeReplacedWorkspace(runtime: TerminalRuntime, run: RunWithPolicy, workspaceId: string): Promise<void> {
     const { db, now } = this.deps;
     try {
-      await runtime.closeWorkspace(workspaceId);
+      await runtimeForRun(run.herdr_session, runtime).closeWorkspace(workspaceId);
     } catch (error) {
       const message = (error as Error).message;
       this.deps.log(`launch ${run.id}: the replaced workspace ${workspaceId} was not closed: ${message}`);

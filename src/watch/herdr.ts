@@ -74,7 +74,7 @@ export class HerdrWatcher {
   private retry(reason: string): void {
     if (this.stopped || this.timer) return;
     const delay = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)]!;
-    if (this.attempt === 0) this.deps.log(`herdr: event subscription down (${reason}); retrying`);
+    if (this.attempt === 0) this.deps.log(`terminal: event subscription down (${reason}); retrying`);
     this.attempt++;
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -83,7 +83,7 @@ export class HerdrWatcher {
     try {
       this.deps.onDown?.(reason);
     } catch (error) {
-      this.deps.log(`herdr: recording the outage failed: ${(error as Error).stack ?? String(error)}`);
+      this.deps.log(`terminal: recording the outage failed: ${(error as Error).stack ?? String(error)}`);
     }
   }
 }

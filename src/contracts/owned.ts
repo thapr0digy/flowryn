@@ -2,8 +2,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, writeFile
 import { basename, isAbsolute, join } from "node:path";
 import { stateFiles } from "../config/paths.ts";
 import { openDb } from "../db/db.ts";
-import { HerdrClient } from "../runtime/herdr/client.ts";
-import { HerdrRuntime } from "../runtime/herdr/runtime.ts";
+import { runtimeAt } from "../runtime/terminal-backend.ts";
 import { terminate, type ProcIdentity, type TerminateResult } from "../runtime/proc.ts";
 import { sweepRunTmp } from "../lifecycle/run-tmp.ts";
 import { createdWorktrees, removeOwnWorktrees, type CreatedWorktree, type GitRun } from "./cleanup.ts";
@@ -33,6 +32,7 @@ export interface OwnedResources {
   runner: ProcIdentity | null;
   /** The scratch Flowryn home: its daemon's database names the workspaces and harnesses below. */
   home: string;
+  /** The workers' host: a Herdr socket, or `hc:<socket>` for herdr-core (runtimeAt, src/runtime/terminal-backend.ts). */
   herdr_socket: string;
   /** The run's own branch prefix (`flowryn/contract-<id>-`). */
   branch_prefix: string;
@@ -111,7 +111,7 @@ function scratchDb<T>(home: string, read: (db: ReturnType<typeof openDb>) => T, 
   }
 }
 
-/** The Herdr workspaces the scratch daemon opened: each run's current one, and any a relaunch replaced (its `run.pane` events). */
+/** The workspaces (hc: terminals) the scratch daemon opened: each run's current one, and any a relaunch replaced (its `run.pane` events). */
 export function createdWorkspaces(home: string): string[] {
   return scratchDb(
     home,
@@ -185,9 +185,8 @@ export function gitWithin(budgetMs: number, binary = "git"): GitRun {
   };
 }
 
-async function closeInHerdr(socket: string, workspaceId: string, timeoutMs: number): Promise<void> {
-  const runtime = new HerdrRuntime(new HerdrClient(socket));
-  await runtime.closeWorkspace(workspaceId, timeoutMs);
+async function closeOnHost(endpoint: string, workspaceId: string, timeoutMs: number): Promise<void> {
+  await runtimeAt(endpoint).closeWorkspace(workspaceId, timeoutMs);
 }
 
 /**
@@ -217,13 +216,13 @@ export function removableHome(home: string): string | null {
 export async function releaseOwned(owned: OwnedResources, deps: ReleaseDeps, options: { keepHome?: string } = {}): Promise<string[]> {
   const problems: string[] = [];
   const end = deps.terminate ?? ((proc, opts) => terminate(proc, opts));
-  const close = deps.closeWorkspace ?? closeInHerdr;
+  const close = deps.closeWorkspace ?? closeOnHost;
   let keepHome = options.keepHome ?? null;
   for (const ws of owned.workspaces) {
     try {
       await close(owned.herdr_socket, ws, RELEASE_LIMITS.workspaceCloseMs);
     } catch (error) {
-      problems.push(`Herdr workspace ${ws} not closed: ${(error as Error).message}`);
+      problems.push(`workspace ${ws} not closed: ${(error as Error).message}`);
     }
   }
   // Nothing that writes into the scratch home may outlive it: a worker still exiting would spool its hooks there.

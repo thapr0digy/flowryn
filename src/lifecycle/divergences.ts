@@ -2,6 +2,7 @@ import { FlowrynError } from "../api/errors.ts";
 import { stringArg, type VerbSpec } from "../api/verbs.ts";
 import type { Db } from "../db/db.ts";
 import { recordIntent } from "../journal/journal.ts";
+import { runtimeForRun } from "../runtime/terminal-backend.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import { grantActor, prepareCaptainGrant, takeGrant } from "../policy/grants.ts";
 import { closeDivergence, getDivergence, isBacklogDivergence, RESOLUTIONS, resolveCommand, type DivergenceRow, type Resolution } from "../reconcile/divergence.ts";
@@ -148,7 +149,7 @@ const resolve: VerbSpec = {
       ctx.fleet.bus.forget(cancelled);
       ctx.sched.kick();
       const run = getRunWithPolicy(ctx.db, cancelled);
-      const runtime = ctx.fleet.runtime();
+      const runtime = runtimeForRun(run?.herdr_session ?? null, ctx.fleet.runtime());
       if (run?.workspace_id && runtime) await runtime.closeWorkspace(run.workspace_id).catch(() => undefined);
     }
     return result;

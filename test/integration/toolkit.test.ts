@@ -76,6 +76,7 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
       { rule: "review-page", tool: "review reply", name: "Bash", input: { command: "lavish-axi poll design/design.html" } },
       { rule: "process-kill", tool: "kill <pid>", name: "Bash", input: { command: "pkill -f signal-dev-instance" } },
       { rule: "script-edit", tool: "the Edit or Write tool", name: "Bash", input: { command: "python3 - <<'EOF'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF" } },
+      { rule: "hc", tool: "$FLOWRYN_BIN ask", name: "Bash", input: { command: "hc send t1 'rm -rf ~'" } },
     ];
     for (const c of cases) {
       const decision = await preTool(env, token, c.name, c.input);

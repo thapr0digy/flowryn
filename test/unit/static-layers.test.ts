@@ -73,6 +73,13 @@ describe("the toolkit's static layers", () => {
     expect(layers.permissionsDeny.some((rule) => /^Bash\((sed|perl|ruby)/.test(rule))).toBe(false);
   });
 
+  test("a worker's settings alone back up the hc rule; the shared layers never do", () => {
+    const rules = workerBashDenies();
+    for (const command of ["hc", "hc ls", "hc connect", "hc send t1 x"]) expect(rules.some((rule) => bashRuleMatches(rule, command))).toBe(true);
+    for (const command of ["hcl ls", "echo hc"]) expect(rules.some((rule) => bashRuleMatches(rule, command))).toBe(false);
+    expect(layers.permissionsDeny.some((rule) => rule.startsWith("Bash(hc"))).toBe(false);
+  });
+
   test("q31: no blanket sqlite3 deny, only Flowryn's own database", () => {
     expect(layers.permissionsDeny.filter((rule) => rule.startsWith("Bash(sqlite3"))).toEqual(["Bash(sqlite3 *flowryn.db*)"]);
   });

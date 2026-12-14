@@ -2,8 +2,7 @@ import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import type { Db } from "../db/db.ts";
 import type { RunRow } from "../lifecycle/runs.ts";
 import { scrubTokens } from "../lifecycle/diag.ts";
-import { HerdrClient } from "../runtime/herdr/client.ts";
-import { HerdrRuntime } from "../runtime/herdr/runtime.ts";
+import { runtimeAt } from "../runtime/terminal-backend.ts";
 import { redactSecrets } from "../util/redact.ts";
 
 /**
@@ -39,9 +38,9 @@ const SECRET_COLUMNS = ["token_hash", "workflow_def"];
 export interface EvidenceSources {
   db: Db;
   runId: string;
-  /** The Herdr session's socket, for the pane's last screen; null skips it. */
-  herdrSocket: string | null;
-  /** Read the pane (a seam for tests); defaults to Herdr pane.read on `herdrSocket`. */
+  /** The workers' host endpoint (a Herdr socket or `hc:<socket>`), for the pane's last screen; null skips it. */
+  endpoint: string | null;
+  /** Read the pane (a seam for tests); defaults to the host at `endpoint`. */
   readPane?: (pane: string, lines: number) => Promise<string | null>;
 }
 
@@ -78,8 +77,9 @@ export function transcriptTail(path: string | null): StepEvidence["transcript"] 
 async function lastScreen(run: RunRow | null, sources: EvidenceSources): Promise<StepEvidence["screen"]> {
   const pane = run?.pane_id ?? null;
   if (!pane) return { pane: null, text: null, error: "the run has no pane" };
-  const read = sources.readPane ?? (sources.herdrSocket ? (p: string, n: number) => new HerdrRuntime(new HerdrClient(sources.herdrSocket!)).readPane(p, n) : null);
-  if (!read) return { pane, text: null, error: "no Herdr socket to read it from" };
+  const endpoint = sources.endpoint;
+  const read = sources.readPane ?? (endpoint ? (p: string, n: number) => runtimeAt(endpoint).readPane(p, n) : null);
+  if (!read) return { pane, text: null, error: "no terminal host to read it from" };
   try {
     const text = await read(pane, SCREEN_LINES);
     return text === null ? { pane, text: null, error: "the pane is gone" } : { pane, text };

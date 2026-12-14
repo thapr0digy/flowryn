@@ -7,7 +7,11 @@ import { HerdrClient, HerdrError, type HerdrEvent, type HerdrTransport } from ".
 import { HerdrRuntime, eventPaneId } from "../../src/runtime/herdr/runtime.ts";
 import { resolveHerdrSocket } from "../../src/runtime/herdr/socket.ts";
 import { TerminalError } from "../../src/runtime/terminal.ts";
-import { openTerminalRuntime } from "../../src/runtime/terminal-backend.ts";
+import { endpointBackend, openTerminalRuntime, otherHost, runtimeForRun } from "../../src/runtime/terminal-backend.ts";
+import { HcClient } from "../../src/runtime/hc/client.ts";
+import { HcRuntime } from "../../src/runtime/hc/runtime.ts";
+import { defaultHcSocket } from "../../src/runtime/hc/socket.ts";
+import { hcConfig } from "../../src/config/workers.ts";
 import { descendantCommands, isAlive, parseLstart, parseProcessTable, parsePsLine, PsUnavailable, readIdentity, readProcessTable, sameProcess, terminate, type PsRunner } from "../../src/runtime/proc.ts";
 import { defaultConfig } from "../../src/config/config.ts";
 import { FakeHerdr } from "../helpers/fake-herdr.ts";
@@ -306,7 +310,7 @@ describe("Herdr runtime", () => {
         return { type: "agent_started" };
       },
     });
-    await new HerdrRuntime(transport, { pollMs: 5 }).startAgent("w1:p2", { kind: "pi", name: "x", args: ["hi"] });
+    await new HerdrRuntime(transport, { pollMs: 5 }).startAgent("w1:p2", { kind: "pi", name: "x", args: ["hi"], shell: "/state/pane-shell" });
     expect(attempts).toBe(3);
   });
 
@@ -615,9 +619,63 @@ describe("terminal host choice ([workers] terminal)", () => {
   });
 
   test("any other value is refused before a host is looked up", async () => {
-    for (const terminal of ["hc", 42]) {
+    for (const terminal of ["tmux", 42]) {
       const config = { ...defaultConfig("/h"), extra: { workers: { terminal } } };
-      await expect(openTerminalRuntime(config, () => {}, refuseToList)).rejects.toMatchObject({ code: "config_invalid", message: "[workers] terminal must be one of herdr" });
+      await expect(openTerminalRuntime(config, () => {}, refuseToList)).rejects.toMatchObject({ code: "config_invalid", message: "[workers] terminal must be one of herdr, hc" });
     }
+  });
+
+  test("hc is built on [hc] socket when it exists, and never looks Herdr up; a missing socket waits with the reason", async () => {
+    const sock = join(tempDir(), "hc.sock");
+    const config = { ...defaultConfig("/h"), extra: { workers: { terminal: "hc" }, hc: { socket: sock } } };
+    const missing = await openTerminalRuntime(config, () => {}, refuseToList);
+    expect(missing).toMatchObject({ backend: "hc", runtime: null });
+    expect(missing.reason).toContain("flowryn never starts a core");
+    const fake = await FakeHerdr.start(sock, { env: {}, logDir: tempDir(), dialect: "hc" });
+    try {
+      const opened = await openTerminalRuntime(config, () => {}, refuseToList);
+      expect(opened.runtime).toBeInstanceOf(HcRuntime);
+      expect(opened.runtime?.endpoint).toBe(`hc:${sock}`);
+    } finally {
+      await fake.stop();
+    }
+  });
+
+  test("[hc] socket: a relative path is under the home; an unknown key is refused", () => {
+    expect(hcConfig({ ...defaultConfig("/h"), extra: { hc: { socket: "cores/x.sock" } } }).socket).toBe("/h/cores/x.sock");
+    expect(hcConfig({ ...defaultConfig("/h"), extra: {} }).socket).toBeNull();
+    expect(() => hcConfig({ ...defaultConfig("/h"), extra: { hc: { session: "lab" } } })).toThrow();
+  });
+
+  test("the default core's socket follows hc's own XDG rules", () => {
+    expect(defaultHcSocket({ XDG_RUNTIME_DIR: "/r" })).toBe("/r/herdr-core/default.sock");
+    expect(defaultHcSocket({ XDG_STATE_HOME: "/st" })).toBe("/st/herdr-core/default/default.sock");
+    expect(defaultHcSocket({})).toEndWith("/.local/state/herdr-core/default/default.sock");
+  });
+
+  test("a run's recorded endpoint names its host; a run on the other host is never read through this one", () => {
+    expect(endpointBackend("hc:/x/default.sock")).toBe("hc");
+    expect(endpointBackend("/x/herdr.sock")).toBe("herdr");
+    expect(endpointBackend(null)).toBeNull();
+    const hc = new HcRuntime(new HcClient("/x/hc.sock"));
+    const herdr = new HerdrRuntime(new HerdrClient("/x/herdr.sock"));
+    expect(otherHost("/x/herdr.sock", hc)).toBe("the run is on herdr, and workers now run on hc");
+    expect(otherHost("hc:/x/hc.sock", herdr)).toBe("the run is on hc, and workers now run on herdr");
+    expect(otherHost("hc:/x/hc.sock", hc)).toBeNull();
+    expect(otherHost(null, hc)).toBeNull();
+  });
+
+  test("a run left on the other host by a terminal flip is closed through its own host, not refused by the current one", () => {
+    const hc = new HcRuntime(new HcClient("/x/hc.sock"));
+    const herdr = new HerdrRuntime(new HerdrClient("/x/herdr.sock"));
+    const left = runtimeForRun("/y/herdr.sock", hc);
+    expect(left).toBeInstanceOf(HerdrRuntime);
+    expect(left!.endpoint).toBe("/y/herdr.sock");
+    const back = runtimeForRun("hc:/y/hc.sock", herdr);
+    expect(back).toBeInstanceOf(HcRuntime);
+    expect(back!.endpoint).toBe("hc:/y/hc.sock");
+    expect(runtimeForRun("hc:/x/hc.sock", hc)).toBe(hc);
+    expect(runtimeForRun(null, hc)).toBe(hc);
+    expect(runtimeForRun("/y/herdr.sock", null)).toBeNull();
   });
 });

@@ -95,6 +95,7 @@ export const CONFIG_SECTIONS = [
   "tasks",
   "tools",
   "herdr",
+  "hc",
   "workers",
   "reconcile",
   "leader",

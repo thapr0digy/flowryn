@@ -514,6 +514,26 @@ describe("rule: process-kill (workers stop only what they started, by pid)", () 
   });
 });
 
+describe("rule: hc (a worker never drives the user's herdr-core; spike finding 3)", () => {
+  test.each(["hc ls", "hc connect", "hc send t1 hello", "env X=1 hc run -- sh", "cd x && hc send t2 y", "/opt/homebrew/bin/hc kill t3", "bash -c 'hc read t1'", "HC_TERMINAL_SOCKET= hc ls"])("denies %s", (cmd) => {
+    const v = bash(cmd);
+    expect(v?.rule).toBe("hc");
+    expect(v?.reason).toContain("ask your leader");
+  });
+
+  test.each(["echo hc", "ls hc", "hcl version", "git log --grep hc", "rg 'hc ls' src"])("allows %s", (cmd) => {
+    expect(ruleOf(cmd)).toBeNull();
+  });
+
+  test("a leader keeps hc", () => {
+    expect(ruleOf("hc ls", { role: "leader" })).toBeNull();
+  });
+
+  test("a Pi worker is refused too", () => {
+    expect(toolkitVerdict(call("bash", { command: "hc ls" }, { harness: "pi" }), PATHS)?.rule).toBe("hc");
+  });
+});
+
 describe("rule: script-edit (a Claude worker edits files with Edit or Write, never a shell script)", () => {
   const WORKTREE = "/Users/u/.flowryn/data/worktrees/x";
   test.each([

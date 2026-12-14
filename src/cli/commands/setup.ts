@@ -21,6 +21,7 @@ import { ping } from "./daemon.ts";
 import { checkSection, configReport, type DaemonState, type FileState } from "../config-view.ts";
 import { CONFIG_VERB } from "../../daemon/system-verbs.ts";
 import { runContract } from "../../contracts/runner.ts";
+import { runTerminalSuite, TERMINAL_STEPS } from "../../contracts/terminal-suite.ts";
 import { MANIFEST_ENV, type CleanupOutcome } from "../../contracts/owned.ts";
 import { HARNESS_IDS, type HarnessId } from "../../harness/types.ts";
 import { resolveTool } from "../../config/config.ts";
@@ -97,6 +98,12 @@ async function contractRun(args: Parameters<NonNullable<VerbSpec["local"]>>[0], 
   const wanted = stringArg(args, "harness");
   if (wanted && !(HARNESS_IDS as readonly string[]).includes(wanted)) return fail("--harness must be claude or pi");
   if (mode === "for-daemon" && !wanted) return fail("--for-daemon runs one harness: pass --harness");
+  const hcSocket = stringArg(args, "hc-socket") ?? null;
+  // On a lab core a harness suite runs only when named: --hc-socket alone is the terminal suite.
+  if (hcSocket && !wanted) {
+    await terminalContract(hcSocket, io, run.checks);
+    return run;
+  }
   const harnesses = (wanted ? [wanted] : HARNESS_IDS.filter((h) => resolveTool(config, h))) as HarnessId[];
   const socket = stringArg(args, "herdr-socket") ?? (await resolveHerdrSocket(config)).socket;
   if (!socket) return fail("no Herdr session to run in; pass --herdr-socket or set [herdr]");
@@ -106,15 +113,17 @@ async function contractRun(args: Parameters<NonNullable<VerbSpec["local"]>>[0], 
   io.stderr(`${contractPlan(harnesses)}${verifyOnly ? "; verify-only: nothing is recorded" : mode === "for-daemon" ? "; for the daemon to record" : ""}\n`);
   const checks = run.checks;
   const model = stringArg(args, "model") ?? null;
+  if (hcSocket && !(await terminalContract(hcSocket, io, checks))) return run;
   for (const [index, harness] of harnesses.entries()) {
     const scriptedNote = harness === "pi" ? ", offline scripted model" : "";
-    io.stderr(`contract ${harness} (${index + 1}/${harnesses.length}): ${contractSteps(harness).length} steps, about ${minutes(contractEstimateSeconds(harness))}${scriptedNote}\n`);
+    io.stderr(`contract ${harness} (${index + 1}/${harnesses.length}): ${contractSteps(harness, hcSocket ? "hc" : "herdr").length} steps, about ${minutes(contractEstimateSeconds(harness))}${scriptedNote}\n`);
     let gatePassed = false;
     try {
       const result = await runContract({
         harness,
         config,
         herdrSocket: socket,
+        hcSocket,
         project: stringArg(args, "project") ?? null,
         // The Pi gate always plays the scripted model; a real Pi model is the informational pass below.
         model: harness === "pi" ? null : model,
@@ -155,6 +164,25 @@ async function contractRun(args: Parameters<NonNullable<VerbSpec["local"]>>[0], 
     if (real) checks.push(...(await realModelPass({ args, io, config, socket, model: real, gatePassed, stamp })));
   }
   return run;
+}
+
+/** The terminal suite on a lab hc core (src/contracts/terminal-suite.ts), as `contract terminal <step>` checks; true when every step passed. */
+async function terminalContract(socket: string, io: CliIo, checks: Check[]): Promise<boolean> {
+  // Lab only (the holder kill and core restart): no [tools] key, since Flowryn itself never runs the hc CLI.
+  const hc = Bun.which("hc");
+  if (!hc) {
+    checks.push({ check: "contract terminal", status: "fail", detail: "hc is not on PATH" });
+    return false;
+  }
+  io.stderr(`contract terminal: ${TERMINAL_STEPS.length} steps on the lab core at ${socket}\n`);
+  try {
+    const steps = await runTerminalSuite({ socket, hc, log: (line) => io.stderr(`contract terminal: ${line}\n`) });
+    for (const step of steps) checks.push({ check: `contract terminal ${step.step}`, status: step.ok ? "ok" : "fail", detail: `${step.detail} (${step.seconds}s)` });
+    return steps.length === TERMINAL_STEPS.length && steps.every((s) => s.ok);
+  } catch (error) {
+    checks.push({ check: "contract terminal", status: "fail", detail: (error as Error).message });
+    return false;
+  }
 }
 
 /**
@@ -328,6 +356,11 @@ const doctor: VerbSpec = {
     harness: { type: "string", help: "with --contracts: claude or pi (default: every installed harness)", placeholder: "harness", values: HARNESS_IDS },
     project: { type: "string", help: "with --contracts: a checkout to base the test worktree on (default: a scratch repo)", placeholder: "path" },
     "herdr-socket": { type: "string", help: "with --contracts: the Herdr session socket to run in (default: [herdr])", placeholder: "path" },
+    "hc-socket": {
+      type: "string",
+      help: "with --contracts --verify-only: a lab herdr-core socket (spikes/hc/contracts.sh); runs the terminal suite, then with --harness that harness's suite with workers on hc",
+      placeholder: "path",
+    },
     model: {
       type: "string",
       help: "with --contracts: Claude's worker model; with --harness pi, also run an informational, non-gating Pi pass on this model after the scripted gate",
@@ -347,6 +380,8 @@ const doctor: VerbSpec = {
     if (verifyOnly && !contracts) return print(io, errorReply({ code: "bad_args", message: "--verify-only goes with --contracts" }));
     if (forDaemon && !contracts) return print(io, errorReply({ code: "bad_args", message: "--for-daemon goes with --contracts" }));
     if (forDaemon && verifyOnly) return print(io, errorReply({ code: "bad_args", message: "--for-daemon does not go with --verify-only" }));
+    // A pass on a lab core proves hc, not the gate's Herdr: it is never recorded.
+    if (stringArg(args, "hc-socket") && !(contracts && verifyOnly)) return print(io, errorReply({ code: "bad_args", message: "--hc-socket goes with --contracts --verify-only" }));
     if (forDaemon && stringArg(args, "model")) return print(io, errorReply({ code: "bad_args", message: "--for-daemon does not go with --model: the daemon's check runs the gate only" }));
     const restore = boolArg(args, "restore");
     const identity = agentIdentity(io.env);

@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import type { TerminalBackend } from "../config/workers.ts";
 import type { HarnessId } from "../harness/types.ts";
 import type { RunRow } from "../lifecycle/runs.ts";
 import { formatMs, steerStatus, type MessageRow } from "../lifecycle/steers.ts";
@@ -57,6 +58,8 @@ export interface ContractEnv {
   reportDir(): string;
   /** The TMPDIR the run's worker must see, in and out of its sandbox (src/lifecycle/run-tmp.ts). */
   workerTmpDir(): string;
+  /** The status the workers' host reports for the worker's terminal (hc: the harness's own OSC 7501 report), or null. */
+  hostStatus(): Promise<string | null>;
 }
 
 export interface ContractStep {
@@ -373,7 +376,30 @@ const toolkitStep: ContractStep = {
   },
 };
 
-export function contractSteps(harness: HarnessId): ContractStep[] {
+/**
+ * hc only (spike proofs 1 and 5, docs/notes/2026-12-14-hc-backend-s5.md): the harness reports its
+ * own status to the core, working during the turn's tool, so Herdr's status rules carry over. For Pi
+ * this is the proof its OSC 7501 reports reach hc, played by the scripted provider.
+ */
+const HOST_STATUS_STEP: ContractStep = {
+  name: "host status",
+  typicalSeconds: 2,
+  async run(env) {
+    const seen = await env.waitFor("the host to report the worker working", MID_MS, async () => {
+      const status = await env.hostStatus();
+      return status === "working" ? status : null;
+    });
+    return `hc reports ${seen} for the worker's terminal`;
+  },
+};
+
+export function contractSteps(harness: HarnessId, terminal: TerminalBackend = "herdr"): ContractStep[] {
+  const steps = harnessSteps(harness);
+  if (terminal === "hc") steps.splice(steps.findIndex((s) => s.name === "busy") + 1, 0, HOST_STATUS_STEP);
+  return steps;
+}
+
+function harnessSteps(harness: HarnessId): ContractStep[] {
   return [
     {
       name: "launch",
