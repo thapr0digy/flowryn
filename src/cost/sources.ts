@@ -35,6 +35,7 @@ export interface RunSource {
   stages: { stage: string; at: number }[];
 }
 
+/** One Claude conversation of a leader session: a /clear starts another under the same L<n>. */
 export interface LeaderSource {
   /** Flowryn's leader session id (L<n>). */
   session: string;
@@ -130,6 +131,25 @@ function stagesOf(db: Db, run: string): { stage: string; at: number }[] {
     .filter((s): s is { stage: string; at: number } => typeof (s as { stage: unknown }).stage === "string");
 }
 
+/**
+ * A leader session's Claude conversations that may have a response in the window, oldest first: each its
+ * `leader.session_started` events name, live from its start until the next names another, then the row's latest
+ * (the only one a session recorded before those events named theirs).
+ */
+function conversationsOf(db: Db, session: string, latest: string, q: SourceQuery): string[] {
+  const started = db
+    .query(
+      `SELECT json_extract(payload, '$.harness_session') AS conversation, ts AS at FROM events
+       WHERE kind = 'leader.session_started' AND json_extract(payload, '$.session') = ?1 AND json_extract(payload, '$.harness_session') IS NOT NULL ORDER BY seq`,
+    )
+    .all(session) as { conversation: string; at: number }[];
+  const live = started.filter((s, i) => {
+    const next = started.slice(i + 1).find((n) => n.conversation !== s.conversation);
+    return s.at < q.until && (next === undefined || next.at > q.since);
+  });
+  return [...new Set([...live.map((s) => s.conversation), latest])];
+}
+
 function leadersOf(db: Db, config: FlowrynConfig, q: SourceQuery): LeaderSource[] {
   const rows = db
     .query(
@@ -141,8 +161,10 @@ function leadersOf(db: Db, config: FlowrynConfig, q: SourceQuery): LeaderSource[
   const out: LeaderSource[] = [];
   for (const row of rows) {
     if (q.lens.restricted && row.scope !== q.lens.scope) continue;
+    // A /clear keeps the cwd and login, so every conversation's transcript is in the latest one's folder.
     const dir = folderOf(config, row.transcript_path, row.account, row.cwd);
-    if (dir) out.push({ session: row.session_id, ref: { session: row.harness_session, dir } });
+    if (!dir) continue;
+    for (const conversation of conversationsOf(db, row.session_id, row.harness_session, q)) out.push({ session: row.session_id, ref: { session: conversation, dir } });
   }
   return out;
 }
@@ -164,6 +186,11 @@ function reportedOf(db: Db, q: SourceQuery): ReportedCost[] {
   const rows = [...panel, ...validator, ...asks];
   const only = q.tasks ? new Set(q.tasks) : null;
   return rows.filter((r) => (q.project == null || r.project === q.project) && (only === null || only.has(r.task)) && q.lens.task(r.task));
+}
+
+/** How many runs, on any harness, were at work in the window. */
+export function runCount(db: Db, q: SourceQuery): number {
+  return runsOf(db, q).length;
 }
 
 /** Everything a cost report reads besides the transcripts themselves. */

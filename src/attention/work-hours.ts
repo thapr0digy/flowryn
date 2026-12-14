@@ -77,6 +77,16 @@ function localAt(now: number, offset: number, minutes: number): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + offset, Math.floor(minutes / 60), minutes % 60).getTime();
 }
 
+/**
+ * Is `now`'s local day the first work day of its week: a work day after a day off.
+ * Monday with no schedule, or when every day is a work day (no day off to follow).
+ */
+export function firstWorkDay(work: WorkHours | null, now: number): boolean {
+  const today = new Date(localAt(now, 0, 0)).getDay();
+  if (!work || work.days.every(Boolean)) return today === 1;
+  return work.days[today]! && !work.days[new Date(localAt(now, -1, 0)).getDay()]!;
+}
+
 /** Where `now` falls in the schedule. A week either side always holds a boundary: some day is a work day. */
 export function workWindow(work: WorkHours, now: number): WorkWindow {
   let since: { ts: number; working: boolean } | null = null;

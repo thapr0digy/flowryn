@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { composeBriefing } from "../../src/attention/briefing.ts";
+import { composeBriefing, composeReturnBrief } from "../../src/attention/briefing.ts";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
@@ -12,8 +12,11 @@ import { buildReport, mainDriver, readSessions, stageAt, wakesOf, WAKE_GAP_MS } 
 import { costSources } from "../../src/cost/sources.ts";
 import { mergeResponse, parseResponseLine, TranscriptReader, type ModelResponse } from "../../src/cost/transcript.ts";
 import { costSourcesVerb } from "../../src/cost/verbs.ts";
-import { COST_DAY_KIND, CostWatch, lastCostDay } from "../../src/cost/watch.ts";
-import type { Args, ReadCtx } from "../../src/api/verbs.ts";
+import { COST_DAY_KIND, COST_WEEK_KIND, CostWatch, lastCostDay, lastCostWeek } from "../../src/cost/watch.ts";
+import type { Args, HandlerCtx, ReadCtx } from "../../src/api/verbs.ts";
+import { inertAttention } from "../../src/attention/services.ts";
+import { claim, openSession } from "../../src/lease/lease.ts";
+import { sessionStart, type LeaseCheck } from "../../src/leader/hooks.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 
 /**
@@ -24,6 +27,9 @@ import { makeHome, type TestHome } from "../helpers/harness.ts";
 const OPUS = "claude-opus-5-5";
 const MIN = 60_000;
 const HOUR = 60 * MIN;
+
+/** The dollar figures in a line, in order. */
+const dollars = (text: string) => [...text.matchAll(/\$(\d+\.\d\d)/g)].map((m) => Number(m[1]));
 
 interface Line {
   id: string;
@@ -48,7 +54,10 @@ function line(l: Line): string {
   return JSON.stringify({ type: "assistant", timestamp: new Date(l.at).toISOString(), requestId: `req-${l.id}`, message: { id: l.id, model: l.model ?? OPUS, role: "assistant", content: [{ type: "text", text: "fixture" }], usage } });
 }
 
-const USER_LINE = JSON.stringify({ type: "user", timestamp: new Date(0).toISOString(), message: { role: "user", content: "has a \"usage\" word in it" } });
+/** A $0.10 response: 5k Opus output tokens. */
+const dime = (id: string, at: number): string => line({ id, at, output: 5_000 });
+
+const USER_LINE =JSON.stringify({ type: "user", timestamp: new Date(0).toISOString(), message: { role: "user", content: "has a \"usage\" word in it" } });
 
 let h: TestHome;
 let db: Db;
@@ -247,7 +256,7 @@ describe("cost per task, stage, model and leader wake", () => {
     tx(db, () => {
       db.query("INSERT INTO leader_sessions (session_id, harness, harness_session, transcript_path, started_at) VALUES ('L1', 'claude', 'lead', ?1, ?2)").run(join(transcripts, "lead.jsonl"), t0);
     });
-    const r = (id: string, at: number) => line({ id, at, output: 5_000 }); // $0.10 each
+    const r = dime;
     writeSession("lead", [r("a", t0), r("b", t0 + MIN), r("c", t0 + 10 * MIN), r("d", t0 + 11 * MIN), r("e", t0 + 12 * MIN), r("f", t0 + 13 * MIN)], { "agent-l": [r("g", t0 + 30 * MIN)] });
     const sources = costSources(db, config, { since: t0 - HOUR, until: t0 + HOUR, lens: SEES_ALL });
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
@@ -255,6 +264,36 @@ describe("cost per task, stage, model and leader wake", () => {
     expect(report.leader_usd).toBe(0.7);
     // A project's report leaves the leader out: it is no project's.
     expect(costSources(db, config, { since: t0 - HOUR, until: t0 + HOUR, project: "web", lens: SEES_ALL }).leaders).toEqual([]);
+  });
+
+  test("a /clear's new conversation under the same lease is counted with the one before it", async () => {
+    const t0 = Date.UTC(2026, 11, 1, 10);
+    const session = tx(db, () => {
+      const opened = openSession(db, { harness: "claude", pane: "w1:p1", cwd: null, now: t0 }).session;
+      claim(db, opened, "vacant", t0);
+      return opened;
+    });
+    let now = t0;
+    const ctx = { db, now: () => now, config: () => config, caller: { runId: null, taskId: null, role: "leader", session }, attention: inertAttention() } as unknown as HandlerCtx;
+    const held: LeaseCheck = { state: "held", epoch: 1, dead: [] };
+    const start = (source: string, conversation: string) => tx(db, () => sessionStart(ctx, { source, session_id: conversation, transcript_path: join(transcripts, `${conversation}.jsonl`) }, held));
+    const r = dime;
+    start("startup", "before");
+    writeSession("before", [r("a", t0 + MIN), r("b", t0 + 10 * MIN)]);
+    now = t0 + 20 * MIN;
+    start("clear", "after");
+    start("compact", "after");
+    writeSession("after", [r("c", t0 + 21 * MIN), r("d", t0 + 30 * MIN), r("e", t0 + 31 * MIN)]);
+    const sources = costSources(db, config, { since: t0 - HOUR, until: t0 + HOUR, lens: SEES_ALL });
+    expect(sources.leaders.map((l) => [l.session, l.ref.session])).toEqual([
+      [session, "before"],
+      [session, "after"],
+    ]);
+    const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
+    expect(report.leader).toMatchObject({ sessions: 2, wakes: 4, usd: 0.5, quiet_wakes: 4 });
+    // A conversation the next one replaced before the window began has no response in it, so its transcript is not looked for.
+    const later = costSources(db, config, { since: t0 + 25 * MIN, until: t0 + HOUR, lens: SEES_ALL });
+    expect(later.leaders.map((l) => l.ref.session)).toEqual(["after"]);
   });
 });
 
@@ -323,6 +362,94 @@ describe("the daemon's cost pass", () => {
     seedRunRow({ run: "r1", task: "web-a", started: NOW - 2 * HOUR, sessions: ["s1"] });
     writeSession("s1", [line({ id: "a", at: NOW - HOUR, output: 1_000_000 })]);
     expect((await watch("[upkeep]\ntask_cost_alert_usd = 0\n").pass()).alerted).toEqual([]);
+  });
+});
+
+describe("the weekly cost receipt (docs/notes/2026-12-14-weekly-cost-receipt-mb.md)", () => {
+  /** Monday Dec 14 2026, noon local: the first work day of mon-fri, and of a week with no schedule. */
+  const MONDAY = new Date(2026, 11, 14, 12).getTime();
+  const LAST_WEEK = new Date(2026, 11, 9, 10).getTime();
+  const NO_ALERTS = "[upkeep]\ntask_cost_alert_usd = 0\n";
+
+  const watchAt = (now: number, extra = NO_ALERTS) => {
+    const cfg = parseConfig(extra, h.home);
+    return new CostWatch({ db, config: () => cfg, now: () => now, log: () => {} });
+  };
+
+  function seedWeek(): void {
+    seedTask("web-a");
+    seedTask("web-b");
+    seedRunRow({ run: "r1", task: "web-a", started: LAST_WEEK - HOUR, sessions: ["s1"], stages: [["build", LAST_WEEK - HOUR]] });
+    seedRunRow({ run: "r2", task: "web-b", started: LAST_WEEK - HOUR, sessions: ["s2"] });
+    writeSession("s1", [line({ id: "a", at: LAST_WEEK, output: 50_000, read: 400_000, w5: 100_000 }), line({ id: "b", at: MONDAY - HOUR, output: 50_000 })]);
+    writeSession("s2", [line({ id: "c", at: LAST_WEEK, output: 10_000, w1: 50_000 })]);
+    tx(db, () => {
+      db.query("INSERT INTO leader_sessions (session_id, harness, harness_session, transcript_path, started_at) VALUES ('L1', 'claude', 'lead', ?1, ?2)").run(join(transcripts, "lead.jsonl"), LAST_WEEK);
+    });
+    writeSession("lead", [line({ id: "l1", at: LAST_WEEK, output: 5_000 }), line({ id: "l2", at: LAST_WEEK + 10 * MIN, output: 5_000, read: 100_000 })]);
+  }
+
+  test("recorded once on the first work day, with the cost report's numbers for the 7 days before it", async () => {
+    seedWeek();
+    const week = (await watchAt(MONDAY).pass()).week!;
+    const since = new Date(2026, 11, 7).getTime();
+    const until = new Date(2026, 11, 14).getTime();
+    const sources = costSources(db, parseConfig(NO_ALERTS, h.home), { since, until, lens: SEES_ALL });
+    const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
+    // Opus 5.5 list prices ($/M): output 20, cache read 0.2, 5m write 5, 1h write 8. In the window:
+    // output 70k = $1.40; reads 500k = $0.10; 5m writes 100k = $0.50; 1h writes 50k = $0.40.
+    // Total $2.40, of which cache $1.00: 42%.
+    expect(report.usd).toBeCloseTo(2.4, 6);
+    expect(week).toEqual({
+      date: "2026-12-14",
+      since,
+      until,
+      runs: 2,
+      usd: report.usd,
+      workers_usd: report.workers_usd,
+      leader_usd: report.leader_usd,
+      cache_pct: 42,
+      gaps: 0,
+      top: report.tasks.map((t) => ({ task: t.task, usd: t.usd, driver: t.driver })),
+      leader: { wakes: report.leader!.wakes, quiet_wakes: report.leader!.quiet_wakes, quiet_usd: report.leader!.quiet_usd },
+    });
+    expect(week.top.map((t) => t.task)).toEqual(["web-a", "web-b"]);
+    // Today's response (b) is outside the window.
+    expect(lastCostWeek(db)?.usd).toBe(report.usd);
+    expect((await watchAt(MONDAY + HOUR).pass()).week).toBeNull();
+    expect((await watchAt(MONDAY + 24 * HOUR).pass()).week).toBeNull();
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(COST_WEEK_KIND)).toEqual({ n: 1 });
+  });
+
+  test("the first work day follows [away] work_days: a tue-sat schedule records on Tuesday, not Monday", async () => {
+    const schedule = `${NO_ALERTS}[away]\nwork_hours = "09:00-17:00"\nwork_days = "tue-sat"\n`;
+    expect((await watchAt(MONDAY, schedule).pass()).week).toBeNull();
+    expect((await watchAt(MONDAY + 24 * HOUR, schedule).pass()).week?.date).toBe("2026-12-15");
+  });
+
+  test("a week with no runs records runs 0, so the pass does not price it again", async () => {
+    const w = watchAt(MONDAY);
+    expect((await w.pass()).week).toMatchObject({ runs: 0, usd: 0, top: [] });
+    expect((await w.pass()).week).toBeNull();
+  });
+
+  test("a week whose only runs were on Pi still counts them, so its leader's spend reaches the brief", async () => {
+    seedTask("web-p");
+    seedRunRow({ run: "p1", task: "web-p", started: LAST_WEEK - HOUR, ended: LAST_WEEK, harness: "pi" });
+    expect((await watchAt(MONDAY).pass()).week).toMatchObject({ runs: 1, gaps: 1, top: [] });
+  });
+
+  test("the first return brief of that week carries the receipt's numbers", async () => {
+    seedWeek();
+    const week = (await watchAt(MONDAY).pass()).week!;
+    const brief = composeReturnBrief(db, { since: MONDAY - 12 * HOUR, until: MONDAY + HOUR, now: MONDAY + HOUR, ageMs: HOUR, reason: "schedule" });
+    const receipt = brief.split("\n").filter((l) => l.startsWith("Cost last week") || l.startsWith("Top tasks") || l.startsWith("Leader:"));
+    expect(receipt).toHaveLength(3);
+    expect(dollars(receipt[0]!)).toEqual([week.usd, week.workers_usd, week.leader_usd]);
+    expect(receipt[0]).toContain(`${week.cache_pct}%`);
+    expect(dollars(receipt[1]!)).toEqual(week.top.map((t) => t.usd));
+    expect(receipt[2]).toContain(`${week.leader!.wakes} wake`);
+    expect(dollars(receipt[2]!)).toEqual([week.leader!.quiet_usd]);
   });
 });
 

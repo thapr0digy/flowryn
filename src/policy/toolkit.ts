@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { isAtOrUnder, isUnder } from "../runtime/paths.ts";
+import { PIPELINE_DRIVE, PIPELINE_TIMEOUT } from "../harness/claude/wait.ts";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
 import { basename, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
 
@@ -221,7 +222,7 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
     case "tasks":
       return "change a backlog.md or todos.md with tasks-axi.";
     case "pipeline":
-      return "run it in the foreground: one no-mistakes axi run --wait per call, with Bash timeout 600000. A call that returns on elapsed wait: run it again.";
+      return `run it in the foreground: one ${PIPELINE_DRIVE} per call, with ${PIPELINE_TIMEOUT}. A call that returns on elapsed wait: run it again.`;
     case "flowryn-tasks":
       return call.role === "worker"
         ? "Flowryn owns this backlog; ask your leader ($FLOWRYN_BIN ask) for the change."
