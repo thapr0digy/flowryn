@@ -2,7 +2,7 @@ import { brokenGitLink, relinkHint } from "../lifecycle/relink.ts";
 import { FlowrynError } from "../api/errors.ts";
 import type { Caller } from "../api/verbs.ts";
 import { hashToken } from "../api/auth.ts";
-import { openItem, findOpenRunItem } from "../attention/items.ts";
+import { openItem } from "../attention/items.ts";
 import type { GitHubConfig } from "../config/delivery.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta, tx } from "../db/db.ts";
@@ -14,7 +14,7 @@ import { getSession, leaseOfSession } from "../lease/lease.ts";
 import { approvalRef, deliveredOf, prEvidenceFrom, recordPrEvidence, remoteHead, type Delivered } from "../lifecycle/delivery.ts";
 import { landRun, type LandedBy } from "../lifecycle/landing.ts";
 import { requireLocalLanding, type ProjectRow } from "../lifecycle/projects.ts";
-import { isTerminal, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { isTerminal, openRunItemOnce, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import {
   consumeApproval,
   findAttempt,
@@ -808,9 +808,7 @@ export function recordMergeResult(db: Db, run: RunWithPolicy, mergeId: string, r
   if (result.state === "unproven") {
     db.query("UPDATE merges SET state = 'unproven', checked_at = ?2, detail = ?3 WHERE id = ?1").run(mergeId, now, result.detail);
     const event = appendEvent(db, { source: "daemon", kind: "merge.unproven", runId: run.id, taskId: run.task_id, payload: { merge: mergeId, detail: result.detail }, ts: now });
-    if (!findOpenRunItem(db, "unproven_merge", run.id)) {
-      openItem(db, { kind: "unproven_merge", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `Merge not proven for ${taskTitle(db, run.task_id)}: ${result.detail}; not landed`, now });
-    }
+    openRunItemOnce(db, "unproven_merge", run, event.seq, `Merge not proven for ${taskTitle(db, run.task_id)}: ${result.detail}; not landed`, now);
     return;
   }
   db.query("UPDATE merges SET state = 'refused', checked_at = ?2, detail = ?3 WHERE id = ?1").run(mergeId, now, result.detail);

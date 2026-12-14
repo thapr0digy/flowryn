@@ -1,11 +1,10 @@
 import { existsSync } from "node:fs";
-import { findOpenRunItem, openItem } from "../attention/items.ts";
 import type { FlowrynConfig } from "../config/config.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
 import { approvalRef, carryLanding, deliveredOf, prEvidence, type Delivered } from "../lifecycle/delivery.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
-import { getRunWithPolicy, isTerminal, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { getRunWithPolicy, isTerminal, openRunItemOnce, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import { findHumanApproval, insertApproval, isRoutineMerge, type ApprovalRow } from "../policy/approvals.ts";
 import { autonomyForRun, mintAutonomyApproval } from "../policy/autonomy.ts";
@@ -326,9 +325,7 @@ export function enqueueLanding(db: Db, run: RunWithPolicy, delivered: Delivered,
 function leave(db: Db, row: LandingRow, reason: string, detail: string, now: number, hold?: { next: string }): LandingRow {
   const left = move(db, row.state === "waiting" ? dropCandidate(db, row, `it left the line (${reason})`, now) : row, "left", { reason, detail, blocked_since: null }, now);
   if (row.auto_merge_id) supersedeAutoMerge(db, row.run_id, "landing_left", `the landing queue let it go: ${reason}`, now);
-  if (hold && !findOpenRunItem(db, "auto_merge_held", row.run_id)) {
-    openItem(db, { kind: "auto_merge_held", eventSeq: left.seq, taskId: row.task_id, runId: row.run_id, line: `Landing held: ${taskTitle(db, row.task_id)} (${row.task_id}): ${sanitizeLine(detail, 120)}; ${hold.next}`, now });
-  }
+  if (hold) openRunItemOnce(db, "auto_merge_held", { id: row.run_id, task_id: row.task_id }, left.seq, `Landing held: ${taskTitle(db, row.task_id)} (${row.task_id}): ${sanitizeLine(detail, 120)}; ${hold.next}`, now);
   setReadyProgress(db, row.run_id, null);
   refreshLine(db, row.project_id);
   return left.row;

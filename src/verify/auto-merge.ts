@@ -1,6 +1,6 @@
 import { FlowrynError } from "../api/errors.ts";
 import type { HandlerResult } from "../api/verbs.ts";
-import { findOpenRunItem, itemLines, openItem, resolveRunItems } from "../attention/items.ts";
+import { findOpenRunItem, itemLines, resolveRunItems } from "../attention/items.ts";
 import type { FlowrynConfig } from "../config/config.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
@@ -8,7 +8,7 @@ import { carryLanding, deliveredOf, prEvidence, type PrEvidence } from "../lifec
 import { autonomyForRun } from "../policy/autonomy.ts";
 import { findAwayApproval } from "../attention/away-merge.ts";
 import type { ChecksSummary } from "../forge/types.ts";
-import { getRunWithPolicy, isTerminal, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { getRunWithPolicy, isTerminal, openRunItemOnce, runBase, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import { DAEMON_CALLER, latestMerge, type MergeRow } from "../policy/merge.ts";
@@ -730,9 +730,7 @@ export class AutoMerger {
   private hold(row: AutoMergeRow, reason: string, detail: string, next: string, now: number): AutoMergeRow {
     const { db } = this.deps;
     const held = move(db, row, "held", { reason, detail, next }, now);
-    if (!findOpenRunItem(db, "auto_merge_held", row.run_id)) {
-      openItem(db, { kind: "auto_merge_held", eventSeq: held.seq, taskId: row.task_id, runId: row.run_id, line: `${row.merge === 0 ? "Auto-verify" : "Auto-merge"} held: ${taskTitle(db, row.task_id)} (${row.task_id}): ${sanitizeLine(detail, HELD_DETAIL_CHARS)}; ${next}`, now });
-    }
+    openRunItemOnce(db, "auto_merge_held", { id: row.run_id, task_id: row.task_id }, held.seq, `${row.merge === 0 ? "Auto-verify" : "Auto-merge"} held: ${taskTitle(db, row.task_id)} (${row.task_id}): ${sanitizeLine(detail, HELD_DETAIL_CHARS)}; ${next}`, now);
     return held.row;
   }
 

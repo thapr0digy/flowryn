@@ -1,4 +1,4 @@
-import { findOpenItem, findOpenRunItem, openItem, resolveItems, resolveRunItems } from "../attention/items.ts";
+import { findOpenItem, openItem, resolveItems, resolveRunItems } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import type { ChecksSummary, PullRequest } from "../forge/types.ts";
@@ -6,7 +6,7 @@ import { carryDelivery, deliveredOf, prEvidenceFrom, recordPrEvidence, type Deli
 import { isHeld } from "../lifecycle/hold.ts";
 import { landRun } from "../lifecycle/landing.ts";
 import { askedCiWait, closeCiWaits } from "../lifecycle/ci-wait.ts";
-import { isTerminal, recordEvidence, runBase, taskTitle, type RunRow, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { isTerminal, raiseRunItemOnce, recordEvidence, runBase, taskTitle, type RunRow, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { pipelineNeedsLastStage, positionOf } from "../lifecycle/stages.ts";
 import { holdsLease } from "../sched/pools.ts";
@@ -152,17 +152,16 @@ export function sendConflictBack(db: Db, run: RunWithPolicy, delivered: Delivere
   // The nudge or its pr_conflict P1 answers the PR's conflict; a CI-wait question on the same ship is moot from here.
   closeCiWaits(db, run, `superseded by the conflict nudge: the ${what} conflicts with ${base}`, now, null, "conflict");
   if (conflictAction(nudges, delivered.head) === "ask") {
-    if (!findOpenRunItem(db, "pr_conflict", run.id)) {
-      const event = appendEvent(db, { source: conflict.source, kind: "pr.conflict", runId: run.id, taskId: run.task_id, payload: { pr: conflict.url, head: conflict.head, nudges: nudges.length }, ts: now });
-      openItem(db, {
+    raiseRunItemOnce(
+      db,
+      run,
+      {
         kind: "pr_conflict",
-        eventSeq: event.seq,
-        taskId: run.task_id,
-        runId: run.id,
         line: `${local ? "Branch" : "PR"} still conflicts with ${base} after ${nudges.length} nudge${nudges.length === 1 ? "" : "s"}: ${title} (${run.project_id}) at ${conflict.head.slice(0, 8)}; steer it or flowryn decline ${run.task_id}`,
-        now,
-      });
-    }
+        event: { source: conflict.source, kind: "pr.conflict", payload: { pr: conflict.url, head: conflict.head, nudges: nudges.length } },
+      },
+      now,
+    );
     return false;
   }
   const seen =
@@ -318,10 +317,12 @@ export function applyPrObservation(
     return { landed: true };
   }
   if (pr.state === "closed") {
-    if (!findOpenRunItem(db, "pr_closed", run.id)) {
-      const event = appendEvent(db, { source: "github", kind: "pr.closed", runId: run.id, taskId: run.task_id, payload: { pr: pr.url }, ts: now });
-      openItem(db, { kind: "pr_closed", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `PR closed without merging: ${title} (${run.project_id}); flowryn cancel ${run.task_id} or steer it`, now });
-    }
+    raiseRunItemOnce(
+      db,
+      run,
+      { kind: "pr_closed", line: `PR closed without merging: ${title} (${run.project_id}); flowryn cancel ${run.task_id} or steer it`, event: { source: "github", kind: "pr.closed", payload: { pr: pr.url } } },
+      now,
+    );
     return { landed: false };
   }
   let carried = false;
@@ -361,14 +362,20 @@ export function applyPrObservation(
     // main's shared failure is the exception: a red check of the PR's own is news it would not otherwise get.
     if (isHeld(run) && !heldBySharedFailure(db, run.id)) return carried ? { landed: false, carried: true } : { landed: false };
     const last = lastChecksRed(db, run.id);
-    if (!last || !raisedAlready(last, pr.headSha, red)) {
-      // Any open one goes, even one raised before a release: one open item per run.
-      resolveRunItems(db, run.id, ["checks_red"], last?.head === pr.headSha ? "new failing check" : "new head", now);
-      const mains = [...shared.entries()].map(([check, s]) => `${check} as main's ${sharedName(s.id)}`);
-      const line = `PR checks failed at ${pr.headSha.slice(0, 8)}: ${title} (${run.project_id}): ${red.join(", ")}${mains.length > 0 ? ` (${mains.join(", ")})` : ""}`;
-      const event = appendEvent(db, { source: "github", kind: "pr.checks_red", runId: run.id, taskId: run.task_id, payload: { pr: pr.url, head: pr.headSha, red }, ts: now });
-      openItem(db, { kind: "checks_red", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line, now });
-    }
+    const mains = [...shared.entries()].map(([check, s]) => `${check} as main's ${sharedName(s.id)}`);
+    // Any open one goes, even one raised before a release: one open item per run.
+    raiseRunItemOnce(
+      db,
+      run,
+      {
+        kind: "checks_red",
+        line: `PR checks failed at ${pr.headSha.slice(0, 8)}: ${title} (${run.project_id}): ${red.join(", ")}${mains.length > 0 ? ` (${mains.join(", ")})` : ""}`,
+        event: { source: "github", kind: "pr.checks_red", payload: { pr: pr.url, head: pr.headSha, red } },
+        raised: () => last !== null && raisedAlready(last, pr.headSha, red),
+        replacedBy: last?.head === pr.headSha ? "new failing check" : "new head",
+      },
+      now,
+    );
   } else if (checks?.state === "green" || checks?.state === "none") {
     const last = lastChecksRed(db, run.id);
     if (last && (last.open || last.dismissed)) {
@@ -422,17 +429,17 @@ function flagOutsideCap(db: Db, run: RunWithPolicy, nm: NmRun, seq: number, now:
   if (!pipelineNeedsLastStage(db, run) || seenBefore(db, run.id, nm.id, seq)) return;
   const pos = positionOf(db, run, run.kind);
   if ((pos.last && run.stage_state === "active") || holdsLease(db, run.id, "validation")) return;
-  if (findOpenRunItem(db, "validation_outside_cap", run.id)) return;
   const last = pos.def.stages[pos.def.stages.length - 1]!;
-  const event = appendEvent(db, { source: "nomistakes", kind: "run.validation_outside_cap", runId: run.id, taskId: run.task_id, payload: { nm_run: nm.id, stage: run.stage, stage_state: run.stage_state }, ts: now });
-  openItem(db, {
-    kind: "validation_outside_cap",
-    eventSeq: event.seq,
-    taskId: run.task_id,
-    runId: run.id,
-    line: `Validation started outside the cap: ${taskTitle(db, run.task_id)} (${run.project_id}) runs no-mistakes in stage ${run.stage} (${run.stage_state}), before stage ${last.id} holds its slot; flowryn show ${run.task_id}`,
+  raiseRunItemOnce(
+    db,
+    run,
+    {
+      kind: "validation_outside_cap",
+      line: `Validation started outside the cap: ${taskTitle(db, run.task_id)} (${run.project_id}) runs no-mistakes in stage ${run.stage} (${run.stage_state}), before stage ${last.id} holds its slot; flowryn show ${run.task_id}`,
+      event: { source: "nomistakes", kind: "run.validation_outside_cap", payload: { nm_run: nm.id, stage: run.stage, stage_state: run.stage_state } },
+    },
     now,
-  });
+  );
 }
 
 /** Did an earlier run.validating of this run name pipeline run `nmId`? */
