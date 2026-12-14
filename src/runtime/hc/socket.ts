@@ -41,12 +41,14 @@ export function hcSocketPath(config: FlowrynConfig, env: Record<string, string |
 
 /** Do two socket paths name one socket? Compared by real path, so a symlinked state folder still matches. */
 export function sameSocket(a: string, b: string): boolean {
-  const real = (path: string) => {
-    try {
-      return realpathSync(path);
-    } catch {
-      return resolve(path);
-    }
-  };
-  return real(a) === real(b);
+  return realOrResolved(a) === realOrResolved(b);
+}
+
+/** A path's real path, or its absolute form when it does not exist (a core not started yet). */
+function realOrResolved(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
 }
