@@ -131,21 +131,18 @@ function stagesOf(db: Db, run: string): { stage: string; at: number }[] {
     .filter((s): s is { stage: string; at: number } => typeof (s as { stage: unknown }).stage === "string");
 }
 
-/** Each leader session's Claude conversations, oldest first, as its `leader.session_started` events name them. */
-function conversationsOf(db: Db): Map<string, string[]> {
+/**
+ * A leader session's Claude conversations, oldest first: each its `leader.session_started` events name,
+ * then the row's latest (the only one a session recorded before those events named theirs).
+ */
+function conversationsOf(db: Db, session: string, latest: string): string[] {
   const started = db
     .query(
-      `SELECT json_extract(payload, '$.session') AS session, json_extract(payload, '$.harness_session') AS conversation
-       FROM events WHERE kind = 'leader.session_started' AND json_extract(payload, '$.harness_session') IS NOT NULL ORDER BY seq`,
+      `SELECT json_extract(payload, '$.harness_session') AS conversation FROM events
+       WHERE kind = 'leader.session_started' AND json_extract(payload, '$.session') = ?1 AND json_extract(payload, '$.harness_session') IS NOT NULL ORDER BY seq`,
     )
-    .all() as { session: string; conversation: string }[];
-  const out = new Map<string, string[]>();
-  for (const s of started) {
-    const seen = out.get(s.session) ?? [];
-    if (!seen.includes(s.conversation)) seen.push(s.conversation);
-    out.set(s.session, seen);
-  }
-  return out;
+    .all(session) as { conversation: string }[];
+  return [...new Set([...started.map((s) => s.conversation), latest])];
 }
 
 function leadersOf(db: Db, config: FlowrynConfig, q: SourceQuery): LeaderSource[] {
@@ -156,16 +153,13 @@ function leadersOf(db: Db, config: FlowrynConfig, q: SourceQuery): LeaderSource[
        ORDER BY session_id`,
     )
     .all(q.since, q.until) as { session_id: string; harness_session: string; transcript_path: string | null; cwd: string | null; account: string | null; scope: string }[];
-  const conversations = conversationsOf(db);
   const out: LeaderSource[] = [];
   for (const row of rows) {
     if (q.lens.restricted && row.scope !== q.lens.scope) continue;
     // A /clear keeps the cwd and login, so every conversation's transcript is in the latest one's folder.
     const dir = folderOf(config, row.transcript_path, row.account, row.cwd);
     if (!dir) continue;
-    // The row holds only the latest conversation; one recorded before its start events named theirs is that one alone.
-    const named = new Set([...(conversations.get(row.session_id) ?? []), row.harness_session]);
-    for (const conversation of named) out.push({ session: row.session_id, ref: { session: conversation, dir } });
+    for (const conversation of conversationsOf(db, row.session_id, row.harness_session)) out.push({ session: row.session_id, ref: { session: conversation, dir } });
   }
   return out;
 }
