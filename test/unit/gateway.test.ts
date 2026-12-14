@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hashToken, mintToken } from "../../src/api/auth.ts";
 import { Gateway } from "../../src/api/gateway.ts";
 import type { Envelope } from "../../src/api/envelope.ts";
+import { FlowrynError } from "../../src/api/errors.ts";
+import { ingestSpool, writeSpoolFile } from "../../src/api/spool.ts";
 import type { DaemonServices, VerbSpec } from "../../src/api/verbs.ts";
 import { defaultConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
@@ -27,6 +29,7 @@ import { CLI_VERBS } from "../../src/cli/registry.ts";
 let dir: string;
 let db: Db;
 let gateway: Gateway;
+let services: DaemonServices;
 let applied: number;
 let leaderToken: string;
 let runToken: string;
@@ -52,13 +55,14 @@ const slowVerb: VerbSpec = {
   name: "test slow",
   summary: "a mutation with an async prepare, for tests",
   positionals: [],
-  flags: {},
+  flags: { refuse: { type: "boolean", help: "refuse once the gate opens, as stage done refuses a page" } },
   kind: "mutation",
   roles: ["leader", "human", "worker"],
-  async prepare() {
+  async prepare(_ctx, args) {
     slow.prepared++;
     slowReached();
     await slowGate;
+    if (args.refuse === true) throw new FlowrynError("design_page_invalid", "the page shows 1013 words before anything is unfolded", "fix the page, then run stage done");
     return null;
   },
   apply(ctx) {
@@ -113,7 +117,7 @@ beforeEach(() => {
   const journal = new Journal({ db, files: () => ({ backlog: join(dir, "b.md"), todos: join(dir, "t.md") }), runner: () => null });
   const watcher = new BacklogWatcher({ db, journal, files: () => ({ backlog: join(dir, "b.md"), todos: join(dir, "t.md") }), runner: () => null });
   const info = () => ({ pid: 1, version: "t", proto: PROTO, instance: "i", startedAt: 0, execPath: "/bin/flowryn", socket: "/s", stateDir: dir });
-  const services: DaemonServices = {
+  services = {
     db,
     config: () => config,
     journal,
@@ -258,6 +262,41 @@ describe("gateway", () => {
     expect(slow).toEqual({ prepared: 1, applied: 1, settled: 1 });
     // The spooled copy of the call in flight is a duplicate, recorded as ingested.
     expect(db.query("SELECT 1 AS n FROM spool_ingested WHERE ulid = ?1").get(call.ulid)).toEqual({ n: 1 });
+  });
+
+  test("a call that timed out and spooled, then was refused, is never silent: its worker is steered and the leader gets an item", async () => {
+    let open!: () => void;
+    slowGate = new Promise((resolve) => (open = resolve));
+    const reached = new Promise<void>((resolve) => (slowReached = resolve));
+    const notified: string[] = [];
+    services.fleet.bus.notify = (runId: string) => void notified.push(runId);
+    // The worker's socket call is still being handled when its CLI gives up (2 s) and spools a copy.
+    const call = env("test slow", { token: runToken, args: { refuse: true } });
+    const socket = gateway.handle(call);
+    await reached;
+    const spoolRoot = join(dir, "spool");
+    writeSpoolFile(spoolRoot, "r1", call);
+    const ingest = ingestSpool(spoolRoot, gateway, (id) => db.query("SELECT 1 FROM spool_ingested WHERE ulid = ?1").get(id) !== null, () => {});
+    open();
+    // The socket reply reaches no one: the CLI already printed "spooled".
+    expect((await socket).error!.code).toBe("design_page_invalid");
+    expect(await ingest).toMatchObject({ ingested: 0, rejected: 1 });
+    expect(existsSync(join(spoolRoot, "rejected", "r1", `${call.ulid}.json`))).toBe(true);
+    const steer = db.query("SELECT body FROM messages WHERE run_id = 'r1'").get() as { body: string };
+    expect(steer.body).toContain(`spooled \`test slow\` (${call.ulid}) did not apply`);
+    expect(steer.body).toContain("design_page_invalid: the page shows 1013 words before anything is unfolded (fix the page, then run stage done)");
+    expect(steer.body).toContain("run it again");
+    expect(notified).toEqual(["r1"]);
+    const item = db.query("SELECT kind, run_id, line FROM items WHERE kind = 'spool_refused'").get() as { kind: string; run_id: string; line: string };
+    expect(item).toMatchObject({ kind: "spool_refused", run_id: "r1" });
+    expect(item.line).toContain("spooled `test slow` was refused (design_page_invalid");
+  });
+
+  test("a refused spooled call of a run that is gone is only recorded: no steer, no item", () => {
+    gateway.recordSpoolRejection("01J8Z0000000000000000000AA", "r-ghost", { code: "unauthorized", message: "unknown token" }, "report");
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'spool.rejected'").get()).toEqual({ n: 1 });
+    expect(db.query("SELECT COUNT(*) AS n FROM messages").get()).toEqual({ n: 0 });
+    expect(db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'spool_refused'").get()).toEqual({ n: 0 });
   });
 
   test("a reply stored while the call was in prepare is returned, not applied again (the re-check inside the commit)", async () => {

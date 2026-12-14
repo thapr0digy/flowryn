@@ -5,6 +5,7 @@ import { PROTO } from "../version.ts";
 import { PROTO_EXEMPT_VERBS } from "../daemon/system-verbs.ts";
 import { authorize, resolveCaller } from "./auth.ts";
 import { enforceScope, recordScopeRefusal } from "../leader/scope.ts";
+import { tellSpoolRefusal } from "../lifecycle/spool-refusal.ts";
 import { errorReply, okReply, parseEnvelope, type Envelope, type Reply } from "./envelope.ts";
 import { FlowrynError, toErrorBody } from "./errors.ts";
 import { validateArgs, type Args, type DaemonServices, type HandlerCtx, type HandlerResult, type VerbSpec } from "./verbs.ts";
@@ -189,13 +190,19 @@ export class Gateway {
       .run(ulid, runId, this.opts.services.now());
   }
 
-  /** Record a spooled call that was refused, so it is never ingested twice and its reason is kept. */
-  recordSpoolRejection(ulid: string, runId: string | null, reason: unknown): void {
+  /**
+   * Record a spooled call that was refused, so it is never ingested twice and its reason is kept,
+   * and tell its worker and the leader: the worker was told the call was queued (src/lifecycle/spool-refusal.ts).
+   */
+  recordSpoolRejection(ulid: string, runId: string | null, reason: unknown, verb: string | null = null): void {
     const { db } = this.opts.services;
-    tx(db, () => {
+    const now = this.opts.services.now();
+    const steered = tx(db, () => {
       this.markSpoolIngested(ulid, runId);
-      appendEvent(db, { source: "cli", kind: "spool.rejected", runId, payload: { ulid, reason } });
+      const event = appendEvent(db, { source: "cli", kind: "spool.rejected", runId, payload: { ulid, verb, reason }, ts: now });
+      return tellSpoolRefusal(db, { ulid, runId, verb, reason, eventSeq: event.seq, now });
     });
+    if (steered) this.opts.services.fleet.bus.notify(steered);
   }
 
   /** Drop stored replies older than the retention window. */
