@@ -621,13 +621,13 @@ describe("routine wakes: what the loop polled for wakes the leader instead", () 
   });
 });
 
-/** `flowryn lead` (LAUNCHER) under the terminal, the leader harness (PID) its child. */
+/** `flowryn lead` (LAUNCHER) under the terminal, the leader harness (PID) its child in its process group. */
 async function table(): ReturnType<ProcessTable> {
   return [
-    { pid: 1, ppid: 0, command: "launchd" },
-    { pid: LAUNCHER, ppid: 1, command: "flowryn lead" },
-    { pid: PID, ppid: LAUNCHER, command: "claude" },
-    { pid: 5000, ppid: 1, command: "other" },
+    { pid: 1, ppid: 0, pgid: 1, command: "launchd" },
+    { pid: LAUNCHER, ppid: 1, pgid: LAUNCHER, command: "flowryn lead" },
+    { pid: PID, ppid: LAUNCHER, pgid: LAUNCHER, command: "claude" },
+    { pid: 5000, ppid: 1, pgid: 5000, command: "other" },
   ];
 }
 
@@ -667,7 +667,7 @@ describe("rewake: a leader in a herdr-core terminal (docs/notes/2026-12-14-leade
     ["herdr-core reads working", (rt) => (rt.status = "working"), "herdr-core reads the leader working"],
     ["the terminal is gone", (rt) => (rt.gone = true), "the leader's herdr-core pane is gone"],
     ["the leader turned busy as the keys went in (status_mismatch)", (rt) => (rt.sendError = new TerminalError("status_mismatch", "status_mismatch")), "herdr-core refused the keys"],
-    ["the leader's process is not under the terminal's foreground", () => {}, "does not run this leader's process", async () => [{ pid: PID, ppid: 5000, command: "claude" }]],
+    ["the leader's process is not under the terminal's foreground", () => {}, "does not run this leader's process", async () => [{ pid: PID, ppid: 5000, pgid: 5000, command: "claude" }]],
     [
       "ps cannot read the process table",
       () => {},
@@ -699,7 +699,7 @@ describe("rewake: a leader in a herdr-core terminal (docs/notes/2026-12-14-leade
     expect(rewakeState(db, s.session_id).typed).toEqual([]);
   });
 
-  test("runsLeader: Herdr's list, hc's foreground leader or a process under it; never a sibling; ps failing throws", async () => {
+  test("runsLeader: Herdr's list, hc's foreground group; never a sibling or a suspended job under a shell in front; ps failing throws", async () => {
     const herdr: PaneProcesses = { paneId: "p1", shellPid: 1, foregroundGroup: PID, processes: [{ pid: PID, name: "claude", argv0: "claude", argv: [], cwd: "/" }] };
     expect(await runsLeader(herdr, PID, table)).toBe(true);
     expect(await runsLeader({ ...herdr, processes: [] }, PID, table)).toBe(false);
@@ -708,8 +708,16 @@ describe("rewake: a leader in a herdr-core terminal (docs/notes/2026-12-14-leade
     expect(await runsLeader(hc, PID, table)).toBe(true);
     expect(await runsLeader(hc, 5000, table)).toBe(false);
     expect(await runsLeader({ ...hc, foregroundGroup: null }, PID, table)).toBe(false);
-    // A loop in the table ends the walk.
-    expect(await runsLeader(hc, 7, async () => [{ pid: 7, ppid: 8, command: "a" }, { pid: 8, ppid: 7, command: "b" }])).toBe(false);
+    // Herdr.app's login shell (SHELL) ran `flowryn lead` as a job, then the user pressed Ctrl-Z: the shell is in front again.
+    const SHELL = 6000;
+    const suspended: ProcessTable = async () => [
+      { pid: SHELL, ppid: 1, pgid: SHELL, command: "-zsh" },
+      { pid: LAUNCHER, ppid: SHELL, pgid: LAUNCHER, command: "flowryn lead" },
+      { pid: PID, ppid: LAUNCHER, pgid: LAUNCHER, command: "claude" },
+    ];
+    const shellInFront: PaneProcesses = { ...hc, foregroundGroup: SHELL, processes: [{ pid: SHELL, name: "zsh", argv0: "-zsh", argv: [], cwd: "/" }] };
+    expect(await runsLeader(shellInFront, PID, suspended)).toBe(false);
+    expect(await runsLeader({ ...hc, foregroundGroup: LAUNCHER }, PID, suspended)).toBe(true);
     await expect(runsLeader(hc, PID, async () => Promise.reject(new PsUnavailable("no ps")))).rejects.toBeInstanceOf(PsUnavailable);
   });
 });

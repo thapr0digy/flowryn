@@ -237,18 +237,20 @@ export async function terminate(identity: ProcIdentity, options: TerminateOption
   return { ok: false, evidence: known ? "timeout" : "unknown", signal: "SIGKILL" };
 }
 
-/** One row of `ps -A -o pid=,ppid=,command=`: the command is its argv joined by spaces. */
+/** One row of `ps -A -o pid=,ppid=,pgid=,command=`: the command is its argv joined by spaces. */
 export interface ProcRow {
   pid: number;
   ppid: number;
+  /** Its process group: a terminal's foreground job is one group. */
+  pgid: number;
   command: string;
 }
 
 export function parseProcessTable(text: string): ProcRow[] {
   const rows: ProcRow[] = [];
   for (const line of text.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), command: match[3]!.trim() });
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), command: match[4]!.trim() });
   }
   return rows;
 }
@@ -273,7 +275,7 @@ export function descendantCommands(rows: ProcRow[], root: number): string[] {
 
 /** The whole process table, read through the given ps; throws PsUnavailable when ps cannot answer. */
 export async function readProcessTable(ps = "/bin/ps", timeoutMs = PS_TIMEOUT_MS): Promise<ProcRow[]> {
-  const result = await runBounded([ps, "-A", "-o", "pid=,ppid=,command="], { label: "ps", timeoutMs, env: { ...process.env, LC_ALL: "C" } });
+  const result = await runBounded([ps, "-A", "-o", "pid=,ppid=,pgid=,command="], { label: "ps", timeoutMs, env: { ...process.env, LC_ALL: "C" } });
   if (result.code !== 0) throw new PsUnavailable(`${ps} exited ${result.code} reading the process table: ${result.stderr.trim() || "no stderr"}`);
   return parseProcessTable(result.stdout);
 }

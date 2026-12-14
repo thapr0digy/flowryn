@@ -230,20 +230,16 @@ export abstract class HolderTick {
 /**
  * Does the pane run the leader's process `pid`? Herdr lists the foreground
  * processes, so it is one of them. herdr-core names only the foreground
- * group's leader and runs no shell in front (shellPid null): the leader's
- * harness is that process or one under it (under `flowryn lead` it is that
- * process's child). A ps that cannot answer is thrown, so the caller refuses.
+ * group's leader (shellPid null): the leader's harness must be in that
+ * process group (under `flowryn lead` it is that process's child, in its
+ * group). A process merely under it, such as a suspended job of a shell in
+ * front, is not. A ps that cannot answer is thrown, so the caller refuses.
  */
 export async function runsLeader(info: PaneProcesses, pid: number, processTable: ProcessTable): Promise<boolean> {
   if (info.processes.some((p) => p.pid === pid)) return true;
   if (info.shellPid !== null || info.foregroundGroup === null) return false;
-  const parents = new Map((await processTable()).map((row) => [row.pid, row.ppid]));
-  const seen = new Set<number>();
-  for (let at: number | undefined = pid; at !== undefined && at > 1 && !seen.has(at); at = parents.get(at)) {
-    if (at === info.foregroundGroup) return true;
-    seen.add(at);
-  }
-  return false;
+  const row = (await processTable()).find((r) => r.pid === pid);
+  return row !== undefined && row.pgid === info.foregroundGroup;
 }
 
 /** Why the pane must not get keys now, from the host's reads, or null. */

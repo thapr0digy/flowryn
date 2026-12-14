@@ -389,6 +389,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     });
     const fleet: FleetServices = {
       runtime,
+      hcSocket: () => hosts.host("hc")!.endpoint!.slice("hc:".length),
       bus,
       timing,
       launch: (runId, mode, operation) => launcher.start(runId, mode, operation),

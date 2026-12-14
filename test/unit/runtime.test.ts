@@ -92,11 +92,11 @@ describe("process tree", () => {
   test("finds a command anywhere under the root, never the root's own or another tree's", () => {
     const rows = parseProcessTable(
       [
-        "  100     1 /Applications/Pi Launcher.app/Contents/MacOS/pi-signed",
-        "  101   100 node pi",
-        "  102   101 /bin/bash -c perl -e 'sleep 60'",
-        "  103   102 perl -e sleep 60",
-        "  200     1 perl -e sleep 120",
+        "  100     1   100 /Applications/Pi Launcher.app/Contents/MacOS/pi-signed",
+        "  101   100   100 node pi",
+        "  102   101   100 /bin/bash -c perl -e 'sleep 60'",
+        "  103   102   100 perl -e sleep 60",
+        "  200     1   200 perl -e sleep 120",
         "garbage",
       ].join("\n"),
     );
@@ -106,10 +106,12 @@ describe("process tree", () => {
     expect(descendantCommands(rows, 103)).toEqual([]);
   });
 
-  test("reads the real table: this test's own child shows under its pid", async () => {
+  test("reads the real table: this test's own child shows under its pid, in its process group", async () => {
     const child = Bun.spawn(["sleep", "7"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     try {
-      expect(descendantCommands(await readProcessTable(), process.pid)).toContain("sleep 7");
+      const rows = await readProcessTable();
+      expect(descendantCommands(rows, process.pid)).toContain("sleep 7");
+      expect(rows.find((r) => r.pid === child.pid)?.pgid).toBe(rows.find((r) => r.pid === process.pid)!.pgid);
     } finally {
       child.kill();
     }

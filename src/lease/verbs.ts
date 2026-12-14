@@ -4,7 +4,6 @@ import { appendEvent } from "../db/events.ts";
 import { grantsConfig } from "../config/leader.ts";
 import { readIdentity } from "../runtime/proc.ts";
 import { applyRepin, planRepin, processCwd, type RepinPlan } from "./repin.ts";
-import { hcSocketPath } from "../runtime/hc/socket.ts";
 import { acceptPane, allLeases, attachProcess, claim, closeSession, getLease, getSession, isHolder, openSession, openSessions, UNCONFIRMED_SCOPE, type LeaderHarness, type LeaseRow } from "./lease.ts";
 import { wakeBlockedLine } from "../leader/wake-state.ts";
 import { freshLine, freshState, noteReady } from "../leader/fresh.ts";
@@ -55,7 +54,7 @@ const leadOpen: VerbSpec = {
     const account = named ? accountById(ctx.config(), named) : defaultAccount(ctx.config(), harness);
     if (account.harness !== harness) throw new FlowrynError("bad_args", `account ${account.id} is a ${account.harness} account, not ${harness}`);
     const asked = stringArg(args, "pane") ?? null;
-    const { pane, refused } = acceptPane(asked, stringArg(args, "pane-socket") ?? null, hcSocketPath(ctx.config()));
+    const { pane, refused } = acceptPane(asked, stringArg(args, "pane-socket") ?? null, ctx.fleet.hcSocket());
     const opened = openSession(ctx.db, {
       harness: harness as LeaderHarness,
       pane,

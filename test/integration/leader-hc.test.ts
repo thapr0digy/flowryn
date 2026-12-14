@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { rewakeLine } from "../../src/attention/router.ts";
 import { tx } from "../../src/db/db.ts";
 import { claim } from "../../src/lease/lease.ts";
+import { readProcessTable } from "../../src/runtime/proc.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 import { endLeaderEnvs, makeLeaderEnv, type LeaderEnv } from "../helpers/leader-env.ts";
 import { waitUntil } from "../helpers/harness.ts";
@@ -13,7 +14,7 @@ useIntegrationTimeout();
  * A Claude leader started in a herdr-core terminal (docs/notes/2026-12-14-leader-on-hc-sn.md): the
  * daemon records the terminal only in its own core, and its rewake reaches that one terminal through
  * the real hc client, with the core's idle guard. The fake core plays hc; the leader's process is this
- * test's own (its parent in front, as `flowryn lead` is in front of the harness).
+ * test's own (its process group in front, as `flowryn lead`'s group is in front of the harness).
  */
 
 let env: LeaderEnv | null = null;
@@ -27,7 +28,8 @@ const GRACE_CONFIG = "[leader]\nwaiter_grace_ms = 300";
 
 /** Open a leader session in an hc terminal of the fake core, attach this process as its harness, and give it the lease, idle and you away. */
 async function hcLeader(e: LeaderEnv, screen: string, socket = e.hc!.socket): Promise<{ session: string; address: string }> {
-  const address = e.hc!.addLeaderTerminal(process.ppid, "idle", screen);
+  const ownGroup = (await readProcessTable()).find((r) => r.pid === process.pid)!.pgid;
+  const address = e.hc!.addLeaderTerminal(ownGroup, "idle", screen);
   const opened = await e.openSession("claude", `hc:${address}`, socket);
   const attached = await e.call("lead.attach", { pid: process.pid }, opened.token);
   expect(attached.ok).toBe(true);
