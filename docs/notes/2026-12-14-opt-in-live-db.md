@@ -23,7 +23,7 @@ terminal = "hc"       # "herdr" or "hc"; unset: [workers] terminal
 - **One registry of hosts** (`TerminalHosts`, `src/runtime/terminal-backend.ts`). The daemon keeps one runtime per host. A run is always reached on the host its `herdr_session` names (`hc:<socket>` is hc, a bare socket is Herdr). A run that has none yet uses its project's host. An hc run recorded on another socket is reached at that socket. This replaces phase 3's rule that a run on the other host reads `unknown`.
 - **Hosts in use**: the hosts the config names, plus the host of every run not yet ended. Each one in use gets its own event watcher and orphan scan. A host nothing uses is never opened, and its watcher stops once its last run ends.
 - **Herdr lookups.** A missing Herdr is looked up again in the background at most every 30 s. hc is built straight from its socket, and nothing is ever run to find or start a core.
-- **Health per host.** Each host has its own outage episode and its own `herdr_unreachable` P1. Herdr keeps its old meta keys and item key; hc uses `hc_*` keys and the item key `terminal:hc`. Herdr answering never ends an hc outage. The P1 counts only that host's open runs.
+- **Health per host.** Each host has its own outage episode and its own `herdr_unreachable` P1. Herdr keeps its old meta keys and item key; hc uses `hc_*` keys and the item key `terminal:hc`. Herdr answering never ends an hc outage. The P1 counts only that host's open runs. A host that goes out of use (at a steady pass, including after a restart) has its outage ended and its P1 resolved as "no longer in use" (event `herdr.unused`), so a rollback mid-outage leaves no stale alert.
 - **Dispatch** refuses with `herdr_unavailable` when the project's own host does not answer, and names that host and the project.
 
 ## The liveness report
@@ -86,7 +86,8 @@ The leader does these steps, because a worker cannot write `~/.flowryn/config.to
   - routing by recorded endpoint;
   - hosts in use, and that hc is never opened while unused;
   - the Herdr retry interval.
-- `test/unit/herdr-health.test.ts` checks that each host keeps its own episode and P1.
+- `test/unit/herdr-health.test.ts` checks that each host keeps its own episode and P1, that a host going out of use ends its episode, and that a watcher stopped mid-subscribe closes the late subscription.
+- `test/integration/outages.test.ts` checks that an hc outage left open across a restart ends once hc is out of use.
 - `test/unit/hc-liveness.test.ts` covers:
   - counts per host and project;
   - rates;
