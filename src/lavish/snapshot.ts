@@ -1,10 +1,11 @@
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { dirname, extname, join, relative, sep } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { itemLines } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { designPanelSection, roundOfGate } from "../panel/view.ts";
 import { runBounded } from "../runtime/bounded.ts";
+import { isUnder } from "../runtime/paths.ts";
 import { sha256Hex } from "../util/hash.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
 import { lavishSessionKey, lavishUrlKey } from "./session-key.ts";
@@ -339,9 +340,9 @@ function writeIfChanged(path: string, bytes: Uint8Array): boolean {
 
 /** Where a run's copy of a page under the report directory lives: the same path under `<state_dir>/review-pages/<run>`. */
 export function snapshotPathFor(stateDir: string, runId: string, reportDir: string, page: string): string {
-  const rel = relative(realpathSync(reportDir), page);
-  if (rel === "" || rel.startsWith("..") || rel.split(sep).includes("..")) throw new Error(`${page} is not under ${reportDir}`);
-  return join(stateDir, SNAPSHOT_ROOT, runId, rel);
+  const root = realpathSync(reportDir);
+  if (!isUnder(resolve(page), root)) throw new Error(`${page} is not under ${reportDir}`);
+  return join(stateDir, SNAPSHOT_ROOT, runId, relative(root, page));
 }
 
 /** A change to the worker's page or its assets changes this (sizes and times only, nothing read). */

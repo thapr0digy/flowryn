@@ -1,4 +1,5 @@
 import { isAbsolute, resolve } from "node:path";
+import { isAtOrUnder, isUnder } from "../runtime/paths.ts";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
 import { basename, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
 
@@ -366,7 +367,7 @@ function inlineScripts(name: string, words: string[], stdin: string): string[] {
 /** Is `path` one of the denied paths, or inside one? With `recursive`, also: does it hold one? */
 function touchesDenied(path: string, denied: readonly string[], recursive: boolean): boolean {
   const p = resolve(path);
-  return denied.some((d) => p === d || p.startsWith(`${d}/`) || (recursive && (p === "/" || d.startsWith(`${p}/`))));
+  return denied.some((d) => isAtOrUnder(p, d) || (recursive && isUnder(d, p)));
 }
 
 function scopeActive(call: ToolCall, paths: ToolkitPaths): paths is ToolkitPaths & { scopeDenied: readonly string[] } {
@@ -524,9 +525,9 @@ const LEADER_PROMPT_GUIDANCE =
 const SAFE_OPERATORS = new Set(["&&", "||", ";", "|", "\n"]);
 const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
-/** A path inside one of the roots (both real paths). */
+/** A path at or inside one of the roots (both real paths). */
 function within(path: string, roots: readonly string[]): boolean {
-  return roots.some((root) => path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`));
+  return roots.some((root) => isAtOrUnder(path, root));
 }
 
 /** The only expansion a known-safe word may hold: a leading `$HOME/`, which resolvePath reads. */

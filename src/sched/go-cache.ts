@@ -1,10 +1,11 @@
 import { lstat, readdir, realpath, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, sep } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { findOpenItem, setItemLine } from "../attention/items.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { runBounded } from "../runtime/bounded.ts";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { HOST_DISK_ITEM } from "./host.ts";
 
 /**
@@ -67,11 +68,6 @@ export async function goCacheDir(go: string | null, home: string): Promise<Found
   return { dir: defaultGoCache(home), note: `go env GOCACHE did not answer (${why}); used Go's default` };
 }
 
-/** Whether `path` is `other` or one of its ancestors. */
-function coversPath(path: string, other: string): boolean {
-  return other === path || other.startsWith(path.endsWith(sep) ? path : path + sep);
-}
-
 /**
  * The real path of the cache directory, the only tree a trim walks. Refused when it is the home
  * directory or an ancestor of it (so "/"); skipped when it does not exist or is not a directory.
@@ -86,7 +82,7 @@ export async function cacheRoot(dir: string, home: string): Promise<Found<{ root
     return { skipped: code === "ENOENT" ? `no Go build cache at ${dir}` : `the Go build cache ${dir} cannot be read (${code ?? (error as Error).message})` };
   }
   const realHome = await realpath(home).catch(() => home);
-  if (coversPath(root, realHome)) return { skipped: `refused: the Go build cache ${root} is the home directory or above it` };
+  if (isAtOrUnder(realHome, root)) return { skipped: `refused: the Go build cache ${root} is the home directory or above it` };
   if (!(await lstat(root)).isDirectory()) return { skipped: `the Go build cache ${root} is not a directory` };
   return { root };
 }

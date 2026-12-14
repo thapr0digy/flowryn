@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { join, relative } from "node:path";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { fileURLToPath } from "node:url";
 import { FlowrynError } from "../api/errors.ts";
 import { stringArg, type Args, type HandlerCtx, type ReadCtx, type VerbSpec } from "../api/verbs.ts";
@@ -1076,8 +1077,7 @@ function checkQaChecklist(reportDir: string, designClaims: number): void {
   }
   if (!st.isFile()) throw new FlowrynError("qa_page_invalid", `${path} is not a regular file`, hint);
   if (st.size > QA_CHECKLIST_MAX_BYTES) throw new FlowrynError("qa_page_invalid", `${path} is over ${QA_CHECKLIST_MAX_BYTES / 1024} KB`, hint);
-  const rel = relative(realpathSync(reportDir), realpathSync(path));
-  if (rel.startsWith("..") || isAbsolute(rel)) throw new FlowrynError("qa_page_invalid", `${path} resolves outside $FLOWRYN_REPORT_DIR`, hint);
+  if (!isAtOrUnder(realpathSync(path), realpathSync(reportDir))) throw new FlowrynError("qa_page_invalid", `${path} resolves outside $FLOWRYN_REPORT_DIR`, hint);
   const problems = qaChecklistProblems(readFileSync(path, "utf8"), designClaims);
   if (problems.length > 0) throw new FlowrynError("qa_page_invalid", problems.join("; "), hint);
 }

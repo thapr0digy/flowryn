@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { extname, sep } from "node:path";
+import { extname } from "node:path";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { findOpenRunItem, openItem, resolveDecisionItems } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
@@ -37,10 +38,6 @@ export interface GateRef {
   review_url: string | null;
 }
 
-function isInside(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
 /**
  * Check a gate's review page: a regular .html file (no symlink) under the
  * run's report directory, mounting the widget when the gate carries
@@ -58,7 +55,7 @@ export function checkReviewPage(page: string, reportDir: string, opts: { widget:
     if (error instanceof FlowrynError) throw error;
     throw new FlowrynError("bad_args", `cannot read --page ${page}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`);
   }
-  if (!isInside(real, root)) throw new FlowrynError("bad_args", `--page ${page} is outside $FLOWRYN_REPORT_DIR`, `write it under ${reportDir}`);
+  if (!isAtOrUnder(real, root)) throw new FlowrynError("bad_args", `--page ${page} is outside $FLOWRYN_REPORT_DIR`, `write it under ${reportDir}`);
   if (extname(real).toLowerCase() !== ".html") throw new FlowrynError("bad_args", "--page must be the review page's .html file");
   const st = statSync(real);
   if (!st.isFile() || st.size > MAX_PAGE_BYTES) throw new FlowrynError("bad_args", `--page ${page} is not a regular file of at most 5 MB`);

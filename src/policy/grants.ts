@@ -1,5 +1,6 @@
 import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { realUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { stringArg, type Args, type HandlerCtx } from "../api/verbs.ts";
 import { grantsConfig } from "../config/leader.ts";
@@ -512,15 +513,6 @@ function sameDir(a: string, b: string): boolean {
   }
 }
 
-function within(dir: string, path: string): boolean {
-  try {
-    const root = realpathSync(dir);
-    return realpathSync(path).startsWith(root + sep);
-  } catch {
-    return false;
-  }
-}
-
 /** Why a grant cannot be used; `voids` when the grant must also end (you sent a new message). */
 export interface TranscriptProblem {
   why: string;
@@ -561,7 +553,7 @@ function transcriptRecord(
 ): string | { lines: string[]; answerLine: number } {
   const pin = check.pinnedAt ?? null;
   if (!check.sessionTranscript || check.sessionTranscript !== g.transcript_path) return "the transcript is not the one this leader session started with";
-  if (!within(check.projectsDir, g.transcript_path)) return `the transcript is not inside Claude's projects directory (${check.projectsDir})`;
+  if (!realUnder(g.transcript_path, check.projectsDir)) return `the transcript is not inside Claude's projects directory (${check.projectsDir})`;
   if (!check.cwd) return `the leader session has no working directory to find its transcript by; ${REPIN_FIX}`;
   if (!sameDir(dirname(g.transcript_path), join(check.projectsDir, claudeProjectSlug(check.cwd)))) return `the transcript is not in Claude's project folder for the leader's directory (${check.cwd}); ${REPIN_FIX}`;
   if (pin !== null && (g.created_at < pin || check.askedAt < pin)) return "it was asked before the leader was repinned";

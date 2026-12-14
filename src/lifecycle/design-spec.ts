@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
@@ -47,8 +48,7 @@ export function readDesignSpec(reportDir: string, opts: { required: boolean }): 
   if (!st.isFile()) throw new FlowrynError("spec_invalid", `${path} is not a regular file`);
   if (st.size > DESIGN_SPEC_MAX_BYTES) throw new FlowrynError("spec_invalid", `${path} is over ${DESIGN_SPEC_MAX_BYTES / 1024} KB; move detail out or tighten it`);
   const real = realpathSync(path);
-  const rel = relative(realpathSync(reportDir), real);
-  if (rel.startsWith("..") || isAbsolute(rel)) throw new FlowrynError("spec_invalid", `${path} resolves outside $FLOWRYN_REPORT_DIR`);
+  if (!isAtOrUnder(real, realpathSync(reportDir))) throw new FlowrynError("spec_invalid", `${path} resolves outside $FLOWRYN_REPORT_DIR`);
   const bytes = readFileSync(real);
   let text: string;
   try {
@@ -87,9 +87,9 @@ function digestOf(path: string | null | undefined): string | null {
  */
 export function specAsShown(spec: DesignSpec, gate: { page_path: string; source_page: string | null }): DesignSpec | null {
   if (!gate.source_page) return spec;
-  const rel = relative(dirname(gate.source_page), spec.path);
-  if (rel.startsWith("..") || isAbsolute(rel)) return null;
-  const copy = join(dirname(gate.page_path), rel);
+  const shownDir = dirname(gate.source_page);
+  if (!isAtOrUnder(spec.path, shownDir)) return null;
+  const copy = join(dirname(gate.page_path), relative(shownDir, spec.path));
   return digestOf(copy) === spec.digest ? { ...spec, path: copy } : null;
 }
 

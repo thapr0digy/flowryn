@@ -8,6 +8,7 @@ import type { GitRunner } from "../policy/landed.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
 import { sha256Hex } from "../util/hash.ts";
 import { escapeHtml } from "../util/sanitize.ts";
+import { isUnder } from "../runtime/paths.ts";
 import { reportDirFor } from "./launcher.ts";
 import { getRunWithPolicy, isTerminal, type RunWithPolicy } from "./runs.ts";
 
@@ -52,9 +53,8 @@ export async function readDraft(git: GitRunner, worktree: string, raw: string): 
   if (st.isSymbolicLink()) throw new FlowrynError("draft_invalid", `${raw} is a symlink; name the file itself`);
   if (!st.isFile()) throw new FlowrynError("draft_invalid", `${raw} is not a regular file`);
   const real = realpathSync(given);
-  const rel = relative(root, real);
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) throw new FlowrynError("draft_invalid", `${raw} is outside your worktree`);
-  const path = rel.split(sep).join("/");
+  if (!isUnder(real, root)) throw new FlowrynError("draft_invalid", `${raw} is outside your worktree`);
+  const path = relative(root, real).split(sep).join("/");
   if (path === ".git" || path.startsWith(".git/")) throw new FlowrynError("draft_invalid", `${raw} is inside .git`);
   const ext = extname(path).toLowerCase();
   if (!MARKDOWN.has(ext) && !PLAIN.has(ext)) throw new FlowrynError("draft_invalid", `${raw} is not a Markdown (.md, .markdown) or text (.txt) file`);

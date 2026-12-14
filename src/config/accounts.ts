@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, normalize } from "node:path";
+import { isAtOrUnder, isUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { HARNESS_IDS, type HarnessId } from "../harness/types.ts";
 import { table, type FlowrynConfig } from "./config.ts";
@@ -288,7 +289,7 @@ function real(path: string): string {
 export function accountOfTranscript(config: FlowrynConfig, transcriptPath: string | null): Account | null {
   if (!transcriptPath) return null;
   const transcript = real(transcriptPath);
-  return harnessAccounts(config, "claude").find((a) => transcript.startsWith(`${real(join(claudeConfigDir(a), "projects"))}/`)) ?? null;
+  return harnessAccounts(config, "claude").find((a) => isUnder(transcript, real(join(claudeConfigDir(a), "projects")))) ?? null;
 }
 
 // --- a project's scope and a run's account ------------------------------------------------------
@@ -324,10 +325,6 @@ export function safeguardAccount(config: FlowrynConfig, projectId: string): stri
   return accountId;
 }
 
-function underPrefix(path: string, prefix: string): boolean {
-  return prefix === "/" || path === prefix || path.startsWith(`${prefix}/`);
-}
-
 function remoteMatches(remote: string, prefix: string): boolean {
   return remote === prefix.replace(/\/$/, "") || remote.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`);
 }
@@ -337,7 +334,7 @@ export function matchingScopes(accounts: AccountsConfig, project: ScopedProject)
   const path = existsSync(project.path) ? realpathSync(project.path) : normalize(project.path);
   const remote = project.repo_url ? normalizeRemote(project.repo_url) : null;
   return Object.values(accounts.scopes)
-    .filter((s) => s.paths.some((p) => underPrefix(path, p)) || (remote !== null && s.remotes.some((r) => remoteMatches(remote, r))))
+    .filter((s) => s.paths.some((p) => isAtOrUnder(path, p)) || (remote !== null && s.remotes.some((r) => remoteMatches(remote, r))))
     .map((s) => s.id);
 }
 

@@ -1,5 +1,6 @@
 import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { join, sep } from "node:path";
+import { join } from "node:path";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { appendEvent } from "../db/events.ts";
 import { openItem, resolveRunItems } from "../attention/items.ts";
@@ -383,10 +384,6 @@ interface DeliveredReport {
   text: string;
 }
 
-function isInside(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
 /**
  * Verify a scout's report and copy it to `<data_dir>/<task>/report.md`: a
  * regular file inside the run's worktree or its report directory, no
@@ -410,7 +407,7 @@ function collectReport(ctx: HandlerCtx, run: RunWithPolicy, raw: string): Delive
       return [];
     }
   });
-  if (!roots.some((root) => isInside(real, root))) {
+  if (!roots.some((root) => isAtOrUnder(real, root))) {
     throw new FlowrynError("invalid_report", `${raw} is outside your worktree and $FLOWRYN_REPORT_DIR`, `write it under ${reportDir}`);
   }
   const st = statSync(real);

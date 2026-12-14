@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { sep } from "node:path";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { PsUnavailable, readIdentity, type PsRunner } from "../runtime/proc.ts";
 import { runCommand } from "./command.ts";
 
@@ -34,10 +34,6 @@ function real(path: string): string {
   }
 }
 
-function under(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
 /** Pids whose cwd is inside one of the roots; null when the scan cannot be trusted. */
 export async function pidsUnder(lsof: string, roots: string[]): Promise<number[] | null> {
   const dirs = roots.map(real);
@@ -56,7 +52,7 @@ export async function pidsUnder(lsof: string, roots: string[]): Promise<number[]
       if (pid === null) return null;
     } else if (tag === "n") {
       if (pid === null) return null;
-      if (pid !== process.pid && dirs.some((d) => under(value, d))) found.add(pid);
+      if (pid !== process.pid && dirs.some((d) => isAtOrUnder(value, d))) found.add(pid);
     } else return null;
   }
   return [...found].toSorted((a, b) => a - b);
