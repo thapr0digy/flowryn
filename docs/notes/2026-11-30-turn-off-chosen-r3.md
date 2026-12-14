@@ -4,7 +4,7 @@
 - Open: not yet run live (a `flowryn lead` launch with the list set, checking the skill listing)
 - Config: `[leader] disable_plugins`
 
-A Claude leader started with about 78k tokens in context before any work, much of it plugin skill and agent listings. `[leader] disable_plugins` names Claude plugin ids the leader session starts without. Workers and your own Claude sessions keep every plugin.
+A Claude leader started with about 78k tokens in context before any work, much of it plugin skill and agent listings. `[leader] disable_plugins` names Claude plugin ids the leader session starts without. Your own Claude sessions keep every plugin; workers start lean by their own allow-list (docs/notes/2026-12-14-leaner-worker-starting-ve.md).
 
 ```toml
 [leader]

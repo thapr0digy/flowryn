@@ -6,6 +6,7 @@ import type { PaneProcess } from "../../runtime/herdr/runtime.ts";
 import { HOOK_SIGNALS, type HarnessAdapter, type HookName, type LaunchPlan, type RunContext, type Trust } from "../types.ts";
 import { workerTmpEnv } from "../../lifecycle/run-tmp.ts";
 import { claudeConfigDir, checkOrRegisterTrust } from "./trust.ts";
+import { leanSettings, type LeanSettings } from "./lean.ts";
 import { AUTO_BACKGROUND_ENV, WORKER_WAIT_MS } from "./wait.ts";
 
 /** Claude's Notification types about a claude.ai usage limit ending (Claude Code 2.1.234 and later). */
@@ -77,15 +78,17 @@ function hookCommand(bin: string, hook: string): string {
  * subagent_model, docs/notes/2026-12-02-cheaper-models-where-5y.md): Claude's
  * CLAUDE_CODE_SUBAGENT_MODEL, set without its _FORCE so an agent that pins its
  * own model (Explore on Haiku) keeps it. `autoCompactWindow` caps the context it grows to
- * (WORKER_COMPACT_WINDOW).
+ * (WORKER_COMPACT_WINDOW). `lean` switches off the user's plugins, skills, MCP servers and
+ * claude.ai connectors workers do not use (src/harness/claude/lean.ts).
  */
 export function workerSettings(
   bin: string,
-  access: { socket: string; writable: string[]; readOnly?: string[]; deny?: string[]; subagentModel?: string } = { socket: "", writable: [] },
+  access: { socket: string; writable: string[]; readOnly?: string[]; deny?: string[]; subagentModel?: string; lean?: LeanSettings } = { socket: "", writable: [] },
 ): Record<string, unknown> {
   const command = (hook: string) => ({ type: "command", command: hookCommand(bin, hook) });
   const waiter = { ...command("wait-steer"), asyncRewake: true, timeout: WAITER_TIMEOUT_S };
   return {
+    ...access.lean,
     attribution: { ...NO_ATTRIBUTION },
     ...promptCacheTtl("5m"),
     autoCompactWindow: WORKER_COMPACT_WINDOW,
@@ -141,13 +144,27 @@ export function loginEnv(claude: WorkersConfig["claude"]): Record<string, string
   return env;
 }
 
+/**
+ * The worker login's own Claude config: `storeDir` holds .claude.json (the trust store and the
+ * user's MCP servers), `settingsDir` holds settings.json and skills/. A config directory
+ * (`config_dir`, or an inherited CLAUDE_CONFIG_DIR when the login is not pinned) holds both;
+ * Claude's default login keeps them in HOME and HOME/.claude.
+ */
+export function claudeUserDirs(claude: WorkersConfig["claude"], env: NodeJS.ProcessEnv = process.env): { storeDir: string; settingsDir: string } {
+  const configDir = claude.config_dir ?? (claude.pin_login ? null : env.CLAUDE_CONFIG_DIR || null);
+  if (configDir) return { storeDir: configDir, settingsDir: configDir };
+  const home = claude.pin_login ? homedir() : claudeConfigDir(env);
+  return { storeDir: home, settingsDir: join(home, ".claude") };
+}
+
 function plan(run: RunContext, config: WorkersConfig, sessionArgs: string[], prompt: string): LaunchPlan {
   const settingsPath = join(run.runDir, "claude-settings.json");
   // Claude's sandbox sets TMPDIR from CLAUDE_CODE_TMPDIR, so both name the run's own directory (src/lifecycle/run-tmp.ts).
   // No tool call blocks past WORKER_WAIT_MS: a longer one moves to the background (src/harness/claude/wait.ts).
   const env: Record<string, string> = { ...workerTmpEnv("claude", run.tmpDir), ...loginEnv(config.claude), [AUTO_BACKGROUND_ENV]: String(WORKER_WAIT_MS) };
   const subagentModel = config.claude.subagent_model;
-  const settings = workerSettings(run.flowrynBin, { socket: run.daemonSocket, writable: run.writable, readOnly: run.readOnly, deny: run.permissionsDeny, subagentModel });
+  const lean = leanSettings({ ...claudeUserDirs(config.claude), worktree: run.worktree });
+  const settings = workerSettings(run.flowrynBin, { socket: run.daemonSocket, writable: run.writable, readOnly: run.readOnly, deny: run.permissionsDeny, subagentModel, lean });
   return {
     kind: "claude",
     args: [...sessionArgs, ...sharedArgs(run, config, settingsPath), prompt],
@@ -178,7 +195,7 @@ export const claudeAdapter: HarnessAdapter = {
       worktree: run.worktree,
       project: run.projectPath,
       // A pinned default login has CLAUDE_CONFIG_DIR unset, so Claude reads ~/.claude.json whatever the daemon's own environment says.
-      storeDir: config.claude.config_dir ?? (config.claude.pin_login ? homedir() : claudeConfigDir(process.env)),
+      storeDir: claudeUserDirs(config.claude).storeDir,
       mode: config.claude.pretrust,
     });
   },
