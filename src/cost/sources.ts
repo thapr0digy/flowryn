@@ -132,17 +132,22 @@ function stagesOf(db: Db, run: string): { stage: string; at: number }[] {
 }
 
 /**
- * A leader session's Claude conversations, oldest first: each its `leader.session_started` events name,
- * then the row's latest (the only one a session recorded before those events named theirs).
+ * A leader session's Claude conversations that may have a response in the window, oldest first: each its
+ * `leader.session_started` events name, live from its start until the next names another, then the row's latest
+ * (the only one a session recorded before those events named theirs).
  */
-function conversationsOf(db: Db, session: string, latest: string): string[] {
+function conversationsOf(db: Db, session: string, latest: string, q: SourceQuery): string[] {
   const started = db
     .query(
-      `SELECT json_extract(payload, '$.harness_session') AS conversation FROM events
+      `SELECT json_extract(payload, '$.harness_session') AS conversation, ts AS at FROM events
        WHERE kind = 'leader.session_started' AND json_extract(payload, '$.session') = ?1 AND json_extract(payload, '$.harness_session') IS NOT NULL ORDER BY seq`,
     )
-    .all(session) as { conversation: string }[];
-  return [...new Set([...started.map((s) => s.conversation), latest])];
+    .all(session) as { conversation: string; at: number }[];
+  const live = started.filter((s, i) => {
+    const next = started.slice(i + 1).find((n) => n.conversation !== s.conversation);
+    return s.at < q.until && (next === undefined || next.at > q.since);
+  });
+  return [...new Set([...live.map((s) => s.conversation), latest])];
 }
 
 function leadersOf(db: Db, config: FlowrynConfig, q: SourceQuery): LeaderSource[] {
@@ -159,7 +164,7 @@ function leadersOf(db: Db, config: FlowrynConfig, q: SourceQuery): LeaderSource[
     // A /clear keeps the cwd and login, so every conversation's transcript is in the latest one's folder.
     const dir = folderOf(config, row.transcript_path, row.account, row.cwd);
     if (!dir) continue;
-    for (const conversation of conversationsOf(db, row.session_id, row.harness_session)) out.push({ session: row.session_id, ref: { session: conversation, dir } });
+    for (const conversation of conversationsOf(db, row.session_id, row.harness_session, q)) out.push({ session: row.session_id, ref: { session: conversation, dir } });
   }
   return out;
 }

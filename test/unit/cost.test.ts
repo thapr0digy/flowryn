@@ -288,6 +288,9 @@ describe("cost per task, stage, model and leader wake", () => {
     ]);
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
     expect(report.leader).toMatchObject({ sessions: 2, wakes: 4, usd: 0.5, quiet_wakes: 4 });
+    // A conversation the next one replaced before the window began has no response in it, so its transcript is not looked for.
+    const later = costSources(db, config, { since: t0 + 25 * MIN, until: t0 + HOUR, lens: SEES_ALL });
+    expect(later.leaders.map((l) => l.ref.session)).toEqual(["after"]);
   });
 });
 

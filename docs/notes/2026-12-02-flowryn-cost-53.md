@@ -23,7 +23,7 @@ The verb has two halves:
   - each run's Claude sessions (one per `run.worker_started`);
   - the folder those sessions' transcripts are in (the transcript path the worker-start hook recorded, else the account's projects folder for its cwd);
   - its `stage.started` times;
-  - each Claude leader conversation: one per Claude session id the leader's `leader.session_started` events name, plus the session row's latest. A /clear starts a new conversation under the same `L<n>` and lease, and each is counted;
+  - each Claude leader conversation: one per Claude session id the leader's `leader.session_started` events name, plus the session row's latest. A /clear starts a new conversation under the same `L<n>` and lease, and each is counted. A conversation runs from its start event until one names another, so one replaced before the window, or started after it, is not read (its transcript may be long gone);
   - the `cost_usd` the panel lenses, gate validators and asks reported for their own `claude -p` calls.
 - **CLI.** It reads and prices the transcripts in the caller's own process (`src/cost/report.ts`). The daemon never parses hundreds of megabytes on a read.
 
