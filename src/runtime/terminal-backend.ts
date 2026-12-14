@@ -1,10 +1,10 @@
 import type { FlowrynConfig } from "../config/config.ts";
 import type { Db } from "../db/db.ts";
 import { TERMINAL_STATES } from "../lifecycle/runs.ts";
-import { configuredTerminals, hcConfig, terminalFor, workersConfig, type TerminalBackend } from "../config/workers.ts";
+import { configuredTerminals, terminalFor, workersConfig, type TerminalBackend } from "../config/workers.ts";
 import { HcClient } from "./hc/client.ts";
 import { HcRuntime } from "./hc/runtime.ts";
-import { defaultHcSocket } from "./hc/socket.ts";
+import { hcSocketPath } from "./hc/socket.ts";
 import { HerdrClient } from "./herdr/client.ts";
 import { HerdrRuntime } from "./herdr/runtime.ts";
 import { resolveHerdrSocket, type HerdrLister } from "./herdr/socket.ts";
@@ -46,9 +46,8 @@ export async function openHost(config: FlowrynConfig, backend: TerminalBackend, 
  * host always exists: a core that is not running fails each call with `unreachable`, an outage like any other.
  * So a null host is always Herdr's (no socket found), and hostOf can name it.
  */
-function openHcRuntime(config: FlowrynConfig, log: (line: string) => void): OpenedTerminalRuntime {
-  const socket = hcConfig(config).socket ?? defaultHcSocket();
-  return { backend: "hc", runtime: new HcRuntime(new HcClient(socket, { log })), reason: null };
+function openHcRuntime(config: FlowrynConfig, log: (line: string) => void, leaders?: () => ReadonlySet<string>): OpenedTerminalRuntime {
+  return { backend: "hc", runtime: new HcRuntime(new HcClient(hcSocketPath(config), { log, leaders })), reason: null };
 }
 
 /** The backend a looked-up host belongs to: from its endpoint; a missing host is Herdr's (hc's always exists). */
@@ -82,6 +81,8 @@ export interface TerminalHostsDeps {
   retryMs: number;
   now(): number;
   lister?: HerdrLister;
+  /** The hc addresses of open leader sessions on this core: the only terminals of the user's the hc host may read and type into (LEADER_METHODS). */
+  leaders?: () => ReadonlySet<string>;
 }
 
 /**
@@ -105,7 +106,7 @@ export class TerminalHosts {
   host(backend: TerminalBackend): TerminalRuntime | null {
     const found = this.open.get(backend);
     if (found) return found;
-    if (backend === "hc") return this.keep(openHcRuntime(this.deps.config(), this.deps.log).runtime!);
+    if (backend === "hc") return this.keep(openHcRuntime(this.deps.config(), this.deps.log, this.deps.leaders).runtime!);
     if (this.deps.now() - (this.lookedUp.get(backend) ?? -Infinity) >= this.deps.retryMs) void this.resolve(backend);
     return null;
   }
@@ -120,6 +121,8 @@ export class TerminalHosts {
   resolve(backend: TerminalBackend): Promise<TerminalRuntime | null> {
     const found = this.open.get(backend);
     if (found) return Promise.resolve(found);
+    // hc needs no lookup (openHcRuntime), and is built in one place, with the leader allowance.
+    if (backend === "hc") return Promise.resolve(this.host("hc"));
     const running = this.lookups.get(backend);
     if (running) return running;
     this.lookedUp.set(backend, this.deps.now());

@@ -7,7 +7,8 @@ import { appendEvent } from "../db/events.ts";
 import { allLeases, getSession, type LeaderSessionRow } from "../lease/lease.ts";
 import { settledStatus } from "../lifecycle/idle-carry.ts";
 import { DIALOG_QUESTION } from "../lifecycle/prompt-wedge.ts";
-import type { TerminalRuntime } from "../runtime/terminal.ts";
+import { PsUnavailable, readProcessTable, type ProcRow } from "../runtime/proc.ts";
+import { leaderTerminal, TerminalError, type LeaderTerminal, type PaneProcesses, type TerminalRuntime } from "../runtime/terminal.ts";
 import { leaderPush } from "./hooks.ts";
 import { syncWakeCeiling } from "./wake-ceiling.ts";
 import { lastRewakeAt, rewakeState, saveRewakeState, type WakeBudget } from "./wake-state.ts";
@@ -25,9 +26,11 @@ import { lastRewakeAt, rewakeState, saveRewakeState, type WakeBudget } from "./w
  * new waiter.
  *
  * Keys go only where they cannot land in a dialog or your draft: the pane is
- * in Flowryn's Herdr and runs the session's own process, Herdr reads it
- * settled ("idle" or "done") before and again right before the keys, the
- * screen shows no dialog, and the composer reads empty. An earlier rewake the
+ * in Flowryn's Herdr, or the terminal in Flowryn's herdr-core core
+ * (docs/notes/2026-12-14-leader-on-hc-sn.md), and runs the session's own
+ * process, the host reads it settled ("idle" or "done") before and again
+ * right before the keys, the screen shows no dialog, and the composer reads
+ * empty. An earlier rewake the
  * leader never answered (no hook event since) stops any more keys. Whenever a
  * wake is due and cannot be typed, the reason is kept (wake-state.ts) for
  * `leader status`, `fleet` and the briefing, with one event per change.
@@ -38,11 +41,17 @@ const SCREEN_LINES = 40;
 
 export type RewakeRuntime = Pick<TerminalRuntime, "processes" | "agentStatus" | "readPane" | "typeLine">;
 
+/** The process table, for a host that names only the foreground leader (runsLeader). */
+export type ProcessTable = () => Promise<ProcRow[]>;
+
 export interface RewakeDeps {
   db: Db;
   attention: AttentionServices;
   config(): FlowrynConfig;
-  runtime(): RewakeRuntime | null;
+  /** The host of this session's terminal (its pane id says which: leaderTerminal), or null while it cannot be reached. */
+  runtime(session: LeaderSessionRow): RewakeRuntime | null;
+  /** Default: ps through runBounded (readProcessTable). */
+  processTable?: ProcessTable;
   now(): number;
   log(line: string): void;
   /** When this daemon started: a waiter not seen since counts as gone from here, so a reconnecting one takes the push. */
@@ -100,8 +109,8 @@ export function composerText(screen: string): string | null {
 
 export interface RewakeFacts {
   session: LeaderSessionRow;
-  /** A Herdr runtime is configured and reachable. */
-  herdr: boolean;
+  /** The host of the leader's terminal is configured and reachable. */
+  reachable: boolean;
   /** When the daemon last typed a rewake into this session, or null. */
   lastTyped: number | null;
   now: number;
@@ -109,14 +118,20 @@ export interface RewakeFacts {
 
 /**
  * Why Flowryn can never type into this session's pane, from the database
- * alone, or null: only a Claude leader in Flowryn's Herdr, whose process is
- * known, takes keys (the rewake line, and a fresh conversation's /clear). Pure.
+ * alone, or null: only a Claude leader in Flowryn's Herdr or herdr-core, whose
+ * process is known, takes keys (the rewake line, and a fresh conversation's
+ * /clear). Pure.
  */
 export function paneKeysBlocker(s: Pick<LeaderSessionRow, "harness" | "pane_id" | "proc_pid">): string | null {
   if (s.harness !== "claude") return "the Pi leader's extension is not polling; type to the leader";
-  if (!s.pane_id) return "the leader runs outside Herdr; type to it";
+  if (!s.pane_id) return "the leader runs outside Herdr and herdr-core; type to it";
   if (s.proc_pid === null) return "the leader's process is not known; type to it";
   return null;
+}
+
+/** The host's name in a reason: "Herdr" or "herdr-core". */
+export function hostLabel(terminal: LeaderTerminal): string {
+  return terminal.host === "hc" ? "herdr-core" : "Herdr";
 }
 
 /** Why no rewake may be typed into this lease holder, read from the database alone, or null. Pure. */
@@ -124,13 +139,19 @@ export function rewakeBlocker(f: RewakeFacts): string | null {
   const s = f.session;
   const never = paneKeysBlocker(s);
   if (never) return never;
-  if (!f.herdr) return "Herdr is not reachable; type to the leader";
+  if (!f.reachable) return `${hostLabel(leaderTerminal(s.pane_id!))} is not reachable; type to the leader`;
   if (f.lastTyped !== null && f.lastTyped >= (s.last_event_at ?? 0)) return `the wake typed at ${clockLabel(f.lastTyped, f.now)} got no answer; type to the leader`;
   return null;
 }
 
-function unreadable(error: unknown): string {
-  return `cannot read the leader's pane from Herdr (${(error as Error).message})`;
+function unreadable(terminal: LeaderTerminal): (error: unknown) => string {
+  return (error) => `cannot read the leader's pane from ${hostLabel(terminal)} (${(error as Error).message})`;
+}
+
+/** A send the host refused because the leader turned busy (or blocked) as the keys went in: a refusal, not a fault. */
+function refusedSend(error: unknown, terminal: LeaderTerminal): string | null {
+  if (!(error instanceof TerminalError) || (error.code !== "status_mismatch" && error.code !== "blocked")) return null;
+  return `${hostLabel(terminal)} refused the keys: the leader is no longer idle (${error.code})`;
 }
 
 /** What typeWhenSafe did: typed the line, refused (and why), or found the caller's line no longer wanted. */
@@ -138,22 +159,31 @@ export type TypeOutcome = { typed: string } | { refused: string } | { skipped: t
 
 /**
  * Type one line into the leader's pane, only when every pane check passes:
- * its own process, Herdr settled, no dialog and an empty composer
+ * its own process, the host reads it settled, no dialog and an empty composer
  * (paneBlocker); then the caller's own re-check (`line`, null when the line is
- * no longer wanted), and Herdr's status and the screen read again right before
- * the keys, so a turn or a draft that started meanwhile always wins. The one
+ * no longer wanted), and the host's status and the screen read again right
+ * before the keys, so a turn or a draft that started meanwhile always wins.
+ * On herdr-core an idle leader is typed into with the core's own status guard
+ * (`ifIdle`), so a turn that starts in that last instant wins too. The one
  * place both the rewake and a fresh conversation (src/leader/fresh.ts) type.
  */
-export async function typeWhenSafe(runtime: RewakeRuntime, s: LeaderSessionRow, line: () => string | null): Promise<TypeOutcome> {
-  const first = await paneBlocker(runtime, s).catch(unreadable);
+export async function typeWhenSafe(runtime: RewakeRuntime, s: LeaderSessionRow, line: () => string | null, processTable: ProcessTable = readProcessTable): Promise<TypeOutcome> {
+  const terminal = leaderTerminal(s.pane_id!);
+  const first = await paneBlocker(runtime, s, processTable).catch(unreadable(terminal));
   if (first) return { refused: first };
   const text = line();
   if (text === null) return { skipped: true };
-  const status = await runtime.agentStatus(s.pane_id!).catch(() => null);
-  if (!settledStatus(status)) return { refused: `Herdr reads the leader ${status ?? "unknown"}` };
-  const late = await screenBlocker(runtime, s.pane_id!).catch(unreadable);
+  const status = await runtime.agentStatus(terminal.address).catch(() => null);
+  if (!settledStatus(status)) return { refused: `${hostLabel(terminal)} reads the leader ${status ?? "unknown"}` };
+  const late = await screenBlocker(runtime, terminal).catch(unreadable(terminal));
   if (late) return { refused: late };
-  await runtime.typeLine(s.pane_id!, text);
+  try {
+    await runtime.typeLine(terminal.address, text, { ifIdle: status === "idle" });
+  } catch (error) {
+    const refused = refusedSend(error, terminal);
+    if (refused) return { refused };
+    throw error;
+  }
   return { typed: text };
 }
 
@@ -197,26 +227,59 @@ export abstract class HolderTick {
   protected abstract checkHolder(holder: string): Promise<void>;
 }
 
-/** Why the pane must not get keys now, from Herdr's reads, or null. */
-export async function paneBlocker(runtime: RewakeRuntime, s: LeaderSessionRow): Promise<string | null> {
-  const pane = s.pane_id!;
-  const info = await runtime.processes(pane);
-  if (!info) return "the leader's Herdr pane is gone; type to the leader";
-  if (!info.processes.some((p) => p.pid === s.proc_pid)) return "the leader's pane does not run this leader's process; type to it";
-  const status = await runtime.agentStatus(pane);
-  if (!settledStatus(status)) return `Herdr reads the leader ${status ?? "unknown"}`;
-  return screenBlocker(runtime, pane);
+/**
+ * Does the pane run the leader's process `pid`? Herdr lists the foreground
+ * processes, so it is one of them. herdr-core names only the foreground
+ * group's leader and runs no shell in front (shellPid null): the leader's
+ * harness is that process or one under it (under `flowryn lead` it is that
+ * process's child). A ps that cannot answer is thrown, so the caller refuses.
+ */
+export async function runsLeader(info: PaneProcesses, pid: number, processTable: ProcessTable): Promise<boolean> {
+  if (info.processes.some((p) => p.pid === pid)) return true;
+  if (info.shellPid !== null || info.foregroundGroup === null) return false;
+  const parents = new Map((await processTable()).map((row) => [row.pid, row.ppid]));
+  const seen = new Set<number>();
+  for (let at: number | undefined = pid; at !== undefined && at > 1 && !seen.has(at); at = parents.get(at)) {
+    if (at === info.foregroundGroup) return true;
+    seen.add(at);
+  }
+  return false;
 }
 
-/** Why the screen forbids keys: no screen, a dialog question, no composer, or a draft in it; else null. */
-export async function screenBlocker(runtime: RewakeRuntime, pane: string): Promise<string | null> {
-  const screen = await runtime.readPane(pane, SCREEN_LINES, { ansi: true });
-  if (screen === null) return "the leader's Herdr pane is gone; type to the leader";
+/** Why the pane must not get keys now, from the host's reads, or null. */
+export async function paneBlocker(runtime: RewakeRuntime, s: LeaderSessionRow, processTable: ProcessTable = readProcessTable): Promise<string | null> {
+  const terminal = leaderTerminal(s.pane_id!);
+  const info = await runtime.processes(terminal.address);
+  if (!info) return `the leader's ${hostLabel(terminal)} pane is gone; type to the leader`;
+  let runs: boolean;
+  try {
+    runs = await runsLeader(info, s.proc_pid!, processTable);
+  } catch (error) {
+    if (error instanceof PsUnavailable) return `cannot read the process table (${error.message}); type to the leader`;
+    throw error;
+  }
+  if (!runs) return "the leader's pane does not run this leader's process; type to it";
+  const status = await runtime.agentStatus(terminal.address);
+  if (!settledStatus(status)) return `${hostLabel(terminal)} reads the leader ${status ?? "unknown"}`;
+  return screenBlocker(runtime, terminal);
+}
+
+/**
+ * Why the screen forbids keys: no screen, a dialog question, no composer, or a
+ * draft in it; else null. herdr-core reads no escape codes, so Claude's dim
+ * placeholder cannot be told from typed text there: any text in the composer
+ * refuses, and never lands keys in a draft.
+ */
+export async function screenBlocker(runtime: RewakeRuntime, terminal: LeaderTerminal): Promise<string | null> {
+  const screen = await runtime.readPane(terminal.address, SCREEN_LINES, { ansi: true });
+  if (screen === null) return `the leader's ${hostLabel(terminal)} pane is gone; type to the leader`;
   if (DIALOG_QUESTION.test(screen.replace(ESCAPE, ""))) return "a dialog is open in the leader's pane; answer it";
   const draft = composerText(screen);
   if (draft === null) return "cannot read the leader's composer; type to the leader";
-  if (draft !== "") return "a draft is in the leader's composer; send or clear it";
-  return null;
+  if (draft === "") return null;
+  return terminal.host === "hc"
+    ? "the leader's composer is not empty (herdr-core cannot tell a placeholder from a draft); type to the leader"
+    : "a draft is in the leader's composer; send or clear it";
 }
 
 /** One attention tick: type the rewake line when every check passes, else keep why not. */
@@ -259,8 +322,8 @@ export class LeaderRewake extends HolderTick {
     const { s } = due;
     const state = rewakeState(db, s.session_id);
     const lastTyped = lastRewakeAt(state);
-    const runtime = this.deps.runtime();
-    const blocked = rewakeBlocker({ session: s, herdr: runtime !== null, lastTyped, now: now() });
+    const runtime = this.deps.runtime(s);
+    const blocked = rewakeBlocker({ session: s, reachable: runtime !== null, lastTyped, now: now() });
     if (blocked) {
       this.dueTicks.set(holder, 0);
       this.settle(s.session_id, blocked);
@@ -277,7 +340,7 @@ export class LeaderRewake extends HolderTick {
       const again = this.due(holder);
       picked.still = again && again.s.session_id === s.session_id ? again : null;
       return picked.still ? rewakeLine(picked.still.ids) : null;
-    });
+    }, this.deps.processTable);
     if ("refused" in outcome) {
       this.settle(s.session_id, outcome.refused);
       return;

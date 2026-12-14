@@ -9,7 +9,9 @@ import { DEFAULT_LEADER_TIMING, leaderTiming } from "../../src/config/leader.ts"
 import { tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { leaderPush } from "../../src/leader/hooks.ts";
-import { composerText, LeaderRewake, rewakeBlocker, typedText, type RewakeRuntime } from "../../src/leader/rewake.ts";
+import { composerText, LeaderRewake, rewakeBlocker, runsLeader, typedText, type ProcessTable, type RewakeRuntime } from "../../src/leader/rewake.ts";
+import { PsUnavailable } from "../../src/runtime/proc.ts";
+import { TerminalError } from "../../src/runtime/terminal.ts";
 import { rewakeState, wakeBlockedLine } from "../../src/leader/wake-state.ts";
 import { claim, getSession, openSession, type LeaderSessionRow } from "../../src/lease/lease.ts";
 import { landRun } from "../../src/lifecycle/landing.ts";
@@ -19,6 +21,8 @@ import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
 
 const GRACE = 1_000;
 const PID = 4242;
+/** `flowryn lead`: the leader harness's parent, the foreground leader herdr-core names. */
+const LAUNCHER = 4200;
 
 let h: TestHome;
 let db: Db;
@@ -263,10 +267,16 @@ class StubRuntime implements RewakeRuntime {
   private screens = 0;
   pids: number[] = [PID];
   gone = false;
+  /** herdr-core's shape: no shell, and only the foreground group's leader named (here `flowryn lead`, the harness's parent). */
+  hc = false;
   typed: { pane: string; line: string }[] = [];
+  typedOpts: ({ ifIdle?: boolean } | undefined)[] = [];
+  /** What the host throws on the keys, if anything. */
+  sendError: Error | null = null;
   private reads = 0;
   async processes(paneId: string): Promise<PaneProcesses | null> {
     if (this.gone) return null;
+    if (this.hc) return { paneId, shellPid: null, foregroundGroup: LAUNCHER, processes: [{ pid: LAUNCHER, name: "bun", argv0: "flowryn", argv: ["flowryn", "lead"], cwd: "/x" }] };
     return { paneId, shellPid: 1, foregroundGroup: this.pids[0] ?? null, processes: this.pids.map((pid) => ({ pid, name: "claude", argv0: "claude", argv: [], cwd: "/x" })) };
   }
   async agentStatus(): Promise<string | null> {
@@ -277,14 +287,31 @@ class StubRuntime implements RewakeRuntime {
     this.screens += 1;
     return this.screens > 1 && this.laterScreens.length > 0 ? this.laterScreens.shift()! : this.screen;
   }
-  async typeLine(pane: string, line: string): Promise<void> {
+  async typeLine(pane: string, line: string, opts?: { ifIdle?: boolean }): Promise<void> {
+    if (this.sendError) throw this.sendError;
     this.typed.push({ pane, line });
+    this.typedOpts.push(opts);
   }
 }
 
-function rewaker(runtime: RewakeRuntime | null, opts: { startedAt?: number; attention?: ReturnType<typeof inertAttention> } = {}): LeaderRewake {
+function rewaker(
+  runtime: RewakeRuntime | null,
+  opts: { startedAt?: number; attention?: ReturnType<typeof inertAttention>; processTable?: ProcessTable; asked?: LeaderSessionRow[] } = {},
+): LeaderRewake {
   const attention = opts.attention ?? inertAttention({ timing: () => ({ ...DEFAULT_LEADER_TIMING, waiter_grace_ms: GRACE }) });
-  return new LeaderRewake({ db, attention, config: () => parseConfig("", h.home), runtime: () => runtime, now: () => clock, log: () => {}, startedAt: opts.startedAt ?? clock - 60_000 });
+  return new LeaderRewake({
+    db,
+    attention,
+    config: () => parseConfig("", h.home),
+    runtime: (session) => {
+      opts.asked?.push(session);
+      return runtime;
+    },
+    processTable: opts.processTable,
+    now: () => clock,
+    log: () => {},
+    startedAt: opts.startedAt ?? clock - 60_000,
+  });
 }
 
 async function ticks(r: LeaderRewake, n: number): Promise<void> {
@@ -432,14 +459,15 @@ describe("rewake: a leader whose waiter is gone", () => {
 
   test("refused before any Herdr read: no pane, Pi, no process, no Herdr; a live waiter means nothing is wrong", async () => {
     const cases: [Partial<LeaderSessionRow>, "claude" | "pi", boolean, string | null][] = [
-      [{ pane_id: null }, "claude", true, "the leader runs outside Herdr"],
+      [{ pane_id: null }, "claude", true, "the leader runs outside Herdr and herdr-core"],
       [{}, "pi", true, "the Pi leader's extension is not polling"],
       [{ proc_pid: null }, "claude", true, "the leader's process is not known"],
       [{}, "claude", false, "Herdr is not reachable"],
+      [{ pane_id: "hc:t4" }, "claude", false, "herdr-core is not reachable"],
     ];
-    for (const [fields, harness, herdr, reason] of cases) {
+    for (const [fields, harness, reachable, reason] of cases) {
       const s = holder(fields, harness);
-      expect(rewakeBlocker({ session: s, herdr, lastTyped: null, now: clock })).toContain(reason!);
+      expect(rewakeBlocker({ session: s, reachable, lastTyped: null, now: clock })).toContain(reason!);
     }
     const s = holder();
     open("user_acted", "acted");
@@ -457,7 +485,7 @@ describe("rewake: a leader whose waiter is gone", () => {
     open("user_acted", "acted");
     const r = rewaker(new StubRuntime());
     await ticks(r, 4);
-    expect(wakeBlockedLine(db, s.session_id, clock)).toMatch(/^Leader wake: not possible since \d\d:\d\d: the leader runs outside Herdr; type to it\.$/);
+    expect(wakeBlockedLine(db, s.session_id, clock)).toMatch(/^Leader wake: not possible since \d\d:\d\d: the leader runs outside Herdr and herdr-core; type to it\.$/);
     const blocked = db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'leader.rewake_blocked'").get() as { n: number };
     expect(blocked.n).toBe(1);
     // The wake is no longer due (the item was dismissed): the line goes away.
@@ -590,5 +618,95 @@ describe("routine wakes: what the loop polled for wakes the leader instead", () 
     }
     expect(runtime.typed).toEqual([]);
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind LIKE 'leader.rewake%'").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("rewake: a leader in a herdr-core terminal (docs/notes/2026-12-14-leader-on-hc-sn.md)", () => {
+  /** `flowryn lead` (LAUNCHER) under the terminal, the leader harness (PID) its child. */
+  const table: ProcessTable = async () => [
+    { pid: 1, ppid: 0, command: "launchd" },
+    { pid: LAUNCHER, ppid: 1, command: "flowryn lead" },
+    { pid: PID, ppid: LAUNCHER, command: "claude" },
+    { pid: 5000, ppid: 1, command: "other" },
+  ];
+  /** hc reads no escape codes: the empty composer as plain text. */
+  const PLAIN_EMPTY = ["● Done.", "─".repeat(40), "> ", "─".repeat(40), "  ? for shortcuts"].join("\n");
+
+  function hcRuntime(): StubRuntime {
+    const runtime = new StubRuntime();
+    runtime.hc = true;
+    runtime.screen = PLAIN_EMPTY;
+    return runtime;
+  }
+
+  test("the wake line goes to the terminal's address, with the core's idle guard, on that session's host", async () => {
+    const s = holder({ pane_id: "hc:t7" });
+    const id = open("user_acted", "The user approved merging t1");
+    const runtime = hcRuntime();
+    const asked: LeaderSessionRow[] = [];
+    await ticks(rewaker(runtime, { processTable: table, asked }), 2);
+    expect(runtime.typed).toEqual([{ pane: "t7", line: rewakeLine([id]) }]);
+    expect(runtime.typedOpts).toEqual([{ ifIdle: true }]);
+    expect(asked.every((a) => a.session_id === s.session_id && a.pane_id === "hc:t7")).toBe(true);
+  });
+
+  test("a done leader is typed without the guard (hc's guard takes idle only)", async () => {
+    holder({ pane_id: "hc:t7" });
+    open("user_acted", "acted");
+    const runtime = hcRuntime();
+    runtime.status = "done";
+    await ticks(rewaker(runtime, { processTable: table }), 2);
+    expect(runtime.typedOpts).toEqual([{ ifIdle: false }]);
+  });
+
+  const refusals: [string, (rt: StubRuntime) => void, string, ProcessTable?][] = [
+    ["any composer text: hc cannot tell the dim placeholder from a draft", (rt) => (rt.screen = PLAIN_EMPTY.replace("> ", '> Try "fix lint errors"')), "herdr-core cannot tell a placeholder from a draft"],
+    ["herdr-core reads working", (rt) => (rt.status = "working"), "herdr-core reads the leader working"],
+    ["the terminal is gone", (rt) => (rt.gone = true), "the leader's herdr-core pane is gone"],
+    ["the leader turned busy as the keys went in (status_mismatch)", (rt) => (rt.sendError = new TerminalError("status_mismatch", "status_mismatch")), "herdr-core refused the keys"],
+    ["the leader's process is not under the terminal's foreground", () => {}, "does not run this leader's process", async () => [{ pid: PID, ppid: 5000, command: "claude" }]],
+    [
+      "ps cannot read the process table",
+      () => {},
+      "cannot read the process table",
+      async () => {
+        throw new PsUnavailable("ps timed out");
+      },
+    ],
+  ];
+  for (const [name, arrange, reason, processTable] of refusals) {
+    test(`refused: ${name}`, async () => {
+      const s = holder({ pane_id: "hc:t7" });
+      open("user_acted", "acted");
+      const runtime = hcRuntime();
+      arrange(runtime);
+      await ticks(rewaker(runtime, { processTable: processTable ?? table }), 2);
+      expect(runtime.typed).toEqual([]);
+      expect(rewakeState(db, s.session_id).reason).toContain(reason);
+    });
+  }
+
+  test("a send failure other than a refusal is not read as a refusal: it is thrown (and logged by the tick)", async () => {
+    const s = holder({ pane_id: "hc:t7" });
+    open("user_acted", "acted");
+    const runtime = hcRuntime();
+    runtime.sendError = new TerminalError("timeout", "hc terminal.send did not answer");
+    await ticks(rewaker(runtime, { processTable: table }), 2);
+    expect(runtime.typed).toEqual([]);
+    expect(rewakeState(db, s.session_id).typed).toEqual([]);
+  });
+
+  test("runsLeader: Herdr's list, hc's foreground leader or a process under it; never a sibling; ps failing throws", async () => {
+    const herdr: PaneProcesses = { paneId: "p1", shellPid: 1, foregroundGroup: PID, processes: [{ pid: PID, name: "claude", argv0: "claude", argv: [], cwd: "/" }] };
+    expect(await runsLeader(herdr, PID, table)).toBe(true);
+    expect(await runsLeader({ ...herdr, processes: [] }, PID, table)).toBe(false);
+    const hc: PaneProcesses = { paneId: "t7", shellPid: null, foregroundGroup: LAUNCHER, processes: [{ pid: LAUNCHER, name: "bun", argv0: "flowryn", argv: [], cwd: "/" }] };
+    expect(await runsLeader(hc, LAUNCHER, table)).toBe(true);
+    expect(await runsLeader(hc, PID, table)).toBe(true);
+    expect(await runsLeader(hc, 5000, table)).toBe(false);
+    expect(await runsLeader({ ...hc, foregroundGroup: null }, PID, table)).toBe(false);
+    // A loop in the table ends the walk.
+    expect(await runsLeader(hc, 7, async () => [{ pid: 7, ppid: 8, command: "a" }, { pid: 8, ppid: 7, command: "b" }])).toBe(false);
+    await expect(runsLeader(hc, PID, async () => Promise.reject(new PsUnavailable("no ps")))).rejects.toBeInstanceOf(PsUnavailable);
   });
 });

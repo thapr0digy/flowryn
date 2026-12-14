@@ -4,7 +4,8 @@ import { appendEvent } from "../db/events.ts";
 import { grantsConfig } from "../config/leader.ts";
 import { readIdentity } from "../runtime/proc.ts";
 import { applyRepin, planRepin, processCwd, type RepinPlan } from "./repin.ts";
-import { allLeases, attachProcess, claim, closeSession, getLease, getSession, isHolder, openSession, openSessions, UNCONFIRMED_SCOPE, type LeaderHarness, type LeaseRow } from "./lease.ts";
+import { hcSocketPath } from "../runtime/hc/socket.ts";
+import { acceptPane, allLeases, attachProcess, claim, closeSession, getLease, getSession, isHolder, openSession, openSessions, UNCONFIRMED_SCOPE, type LeaderHarness, type LeaseRow } from "./lease.ts";
 import { wakeBlockedLine } from "../leader/wake-state.ts";
 import { freshLine, freshState, noteReady } from "../leader/fresh.ts";
 import { busyNow } from "../leader/hooks.ts";
@@ -37,7 +38,8 @@ const leadOpen: VerbSpec = {
   positionals: [],
   flags: {
     harness: { type: "string", help: "claude or pi" },
-    pane: { type: "string", help: "the Herdr pane the leader runs in (HERDR_PANE_ID)" },
+    pane: { type: "string", help: "the terminal the leader runs in: a Herdr pane (HERDR_PANE_ID), or hc:<HC_TERMINAL_ID> in herdr-core" },
+    "pane-socket": { type: "string", help: "for an hc: pane, the core's socket (HC_TERMINAL_SOCKET); the pane is kept only when it is Flowryn's core" },
     cwd: { type: "string", help: "the leader's working directory" },
     account: { type: "string", help: "the account whose login the leader runs on; its scope is the session's (default: the harness's default account)" },
   },
@@ -52,15 +54,18 @@ const leadOpen: VerbSpec = {
     const named = stringArg(args, "account");
     const account = named ? accountById(ctx.config(), named) : defaultAccount(ctx.config(), harness);
     if (account.harness !== harness) throw new FlowrynError("bad_args", `account ${account.id} is a ${account.harness} account, not ${harness}`);
+    const asked = stringArg(args, "pane") ?? null;
+    const { pane, refused } = acceptPane(asked, stringArg(args, "pane-socket") ?? null, hcSocketPath(ctx.config()));
     const opened = openSession(ctx.db, {
       harness: harness as LeaderHarness,
-      pane: stringArg(args, "pane") ?? null,
+      pane,
       cwd: stringArg(args, "cwd") ?? null,
       now: ctx.now(),
       account: account.id,
       scope: account.scope,
     });
-    return { data: { session: opened.session, token: opened.token, account: account.id, scope: account.scope } };
+    if (refused) appendEvent(ctx.db, { source: "daemon", kind: "leader.pane_refused", payload: { session: opened.session, pane: asked, reason: refused }, ts: ctx.now() });
+    return { data: { session: opened.session, token: opened.token, account: account.id, scope: account.scope, ...(refused ? { pane_refused: refused } : {}) } };
   },
 };
 

@@ -52,7 +52,8 @@ import { configureOwnedProcesses, recoverOwnedProcesses, runBounded, stopOwnedPr
 import { Operations } from "../lifecycle/operation-recovery.ts";
 import { adapterFor } from "../harness/registry.ts";
 import { TerminalHosts, type HostKey } from "../runtime/terminal-backend.ts";
-import type { TerminalRuntime } from "../runtime/terminal.ts";
+import { leaderTerminal, type TerminalRuntime } from "../runtime/terminal.ts";
+import { hcLeaderAddresses, type LeaderSessionRow } from "../lease/lease.ts";
 import { LeaderRewake } from "../leader/rewake.ts";
 import { LeaderFresh } from "../leader/fresh.ts";
 import { HerdrWatcher } from "../watch/herdr.ts";
@@ -330,13 +331,15 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     // M2: the terminal runtime ([workers] terminal), launcher and reconciler (design sections 5 and 6).
     // Every host in use: the global one, each project's own (docs/notes/2026-12-14-opt-in-live-db.md) and the ones
     // live runs are on. A run is always reached on its own host (`runtime(run)`); a project's next terminal on its project's.
-    const hosts = new TerminalHosts({ db: database, config: () => config, log, retryMs: HOST_RETRY_MS, now: Date.now });
+    // hc may read and type into one kind of the user's own terminals: an open leader session's (docs/notes/2026-12-14-leader-on-hc-sn.md).
+    const hosts = new TerminalHosts({ db: database, config: () => config, log, retryMs: HOST_RETRY_MS, now: Date.now, leaders: () => hcLeaderAddresses(database) });
     for (const backend of hosts.inUse()) if (!(await hosts.resolve(backend))) log(`${backend}: not available; workers cannot start on it until it is`);
     const runtime = (at: HostKey): TerminalRuntime | null => hosts.lookup(at);
-    // The leader runs in a Herdr pane, and Herdr shows notifications, until the leader moves (plan p365 phase 5):
-    // the leader's rewake and the notifier use Herdr's host, looked up again at most every HOST_RETRY_MS while it is missing.
-    const leaderRuntime = (): TerminalRuntime | null => hosts.host("herdr");
-    leaderRuntime();
+    // Herdr shows notifications (herdr-core has none): the notifier uses Herdr's host, looked up again at most every
+    // HOST_RETRY_MS while it is missing. A leader's rewake and fresh conversation use its own terminal's host.
+    const herdrRuntime = (): TerminalRuntime | null => hosts.host("herdr");
+    herdrRuntime();
+    const leaderRuntime = (session: LeaderSessionRow): TerminalRuntime | null => (session.pane_id ? hosts.host(leaderTerminal(session.pane_id).host) : null);
     const bus = new SteerBus();
     const timing = () => timingConfig(config);
     const git = (args: string[], cwd?: string) => runTool(resolveTool(config, "git"), args, cwd);
@@ -491,7 +494,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     const notifyPump = new NotifyPump({
       db: database,
       config: () => config,
-      runtime: leaderRuntime,
+      runtime: herdrRuntime,
       now: Date.now,
       log,
       off: () => notificationsOff(env),
