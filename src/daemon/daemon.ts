@@ -82,7 +82,7 @@ import { Scheduler } from "../sched/scheduler.ts";
 import type { SchedServices } from "../sched/services.ts";
 import type { StartDeps } from "../lifecycle/dispatch.ts";
 import { checkHarnessesAtStartup, gateHarness } from "../lifecycle/harness-gate.ts";
-import { alertHerdrIfDue, herdrEpisode, noteHerdrDown, noteHerdrUp } from "../reconcile/herdr-health.ts";
+import { alertHerdrIfDue, herdrEpisode, noteHerdrDown, noteHerdrUnused, noteHerdrUp } from "../reconcile/herdr-health.ts";
 import { clearRestartFailure, failureLine, readRestartFailure } from "../service/restart-failure.ts";
 import { InFlight, settleWithin, type Draining } from "./inflight.ts";
 import { PENDING_POLL_MS, RestartController, buildIdOfBytes, commandOf, handoffPending, readPending, recordRestartFailure, recordRestarted, scriptSupervisor } from "./restart.ts";
@@ -468,6 +468,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         if (used.has(backend)) continue;
         hostWatcher.stop();
         hostWatchers.delete(backend);
+        tx(database, () => noteHerdrUnused(database, backend, "herdr", Date.now()));
         log(`${backend}: no longer in use; its event subscription stopped`);
       }
       const started: Promise<void>[] = [];

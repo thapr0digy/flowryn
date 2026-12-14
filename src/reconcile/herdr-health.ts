@@ -70,13 +70,22 @@ export function noteHerdrNeeded(db: Db, host: TerminalBackend, detail: string, s
 
 /** The host answered: ends its episode and resolves its P1. Returns whether an episode ended. Call inside a transaction. */
 export function noteHerdrUp(db: Db, host: TerminalBackend, source: EventSource, now: number): boolean {
+  return endHerdrEpisode(db, host, { kind: "herdr.reachable", resolution: "answered again" }, source, now);
+}
+
+/** Nothing uses the host any more (its watcher stopped): ends its episode and resolves its P1, as nothing would answer it again. Call inside a transaction. */
+export function noteHerdrUnused(db: Db, host: TerminalBackend, source: EventSource, now: number): boolean {
+  return endHerdrEpisode(db, host, { kind: "herdr.unused", resolution: "is no longer in use" }, source, now);
+}
+
+function endHerdrEpisode(db: Db, host: TerminalBackend, end: { kind: string; resolution: string }, source: EventSource, now: number): boolean {
   const episode = herdrEpisode(db, host);
   if (!episode) return false;
   const k = keys(host);
   setMeta(db, k.since, "");
   setMeta(db, k.detail, "");
-  resolveItems(db, "herdr_unreachable", k.item, `${HOST_NAMES[host].name} answered again`, now);
-  appendEvent(db, { source, kind: "herdr.reachable", payload: { down_ms: now - episode.since, host }, ts: now });
+  resolveItems(db, "herdr_unreachable", k.item, `${HOST_NAMES[host].name} ${end.resolution}`, now);
+  appendEvent(db, { source, kind: end.kind, payload: { down_ms: now - episode.since, host }, ts: now });
   return true;
 }
 

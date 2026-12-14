@@ -7,7 +7,9 @@ import { defaultConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { checkStart, type StartDeps } from "../../src/lifecycle/dispatch.ts";
 import type { ProjectRow } from "../../src/lifecycle/projects.ts";
-import { alertHerdrIfDue, herdrEpisode, noteHerdrDown, noteHerdrUp } from "../../src/reconcile/herdr-health.ts";import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
+import { alertHerdrIfDue, herdrEpisode, noteHerdrDown, noteHerdrNeeded, noteHerdrUnused, noteHerdrUp } from "../../src/reconcile/herdr-health.ts";
+import type { Subscription, TerminalRuntime } from "../../src/runtime/terminal.ts";
+import { HerdrWatcher } from "../../src/watch/herdr.ts";
 
 const dirs: string[] = [];
 const dbs: Db[] = [];
@@ -90,5 +92,39 @@ describe("Herdr outage episode", () => {
 
     expect(tx(db, () => noteHerdrUp(db, "hc", "reconciler", 12_000))).toBe(true);
     expect((db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'herdr_unreachable' AND state = 'open'").get() as { n: number }).n).toBe(0);
+  });
+
+  test("a host going out of use ends its episode and resolves its P1, so a rollback mid-outage leaves no stale alert", () => {
+    const { db } = scratch();
+    tx(db, () => noteHerdrNeeded(db, "hc", "connect ECONNREFUSED", "herdr", 1_000));
+    expect(tx(db, () => alertHerdrIfDue(db, "hc", 0, 10_000))).not.toBeNull();
+
+    expect(tx(db, () => noteHerdrUnused(db, "hc", "herdr", 20_000))).toBe(true);
+    expect(herdrEpisode(db, "hc")).toBeNull();
+    expect((db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'herdr_unreachable' AND state = 'open'").get() as { n: number }).n).toBe(0);
+    expect(eventCount(db, "herdr.unused")).toBe(1);
+    expect(eventCount(db, "herdr.reachable")).toBe(0);
+    expect(tx(db, () => noteHerdrUnused(db, "hc", "herdr", 21_000))).toBe(false);
+  });
+});
+
+describe("HerdrWatcher", () => {
+  test("a watcher stopped while its subscribe is in flight closes the late subscription and reports no connection", async () => {
+    let finish!: () => void;
+    let closed = 0;
+    const runtime = {
+      subscribe: () =>
+        new Promise<Subscription>((resolve) => {
+          finish = () => resolve({ close: () => closed++ } as Subscription);
+        }),
+    } as unknown as TerminalRuntime;
+    let connected = 0;
+    const watcher = new HerdrWatcher({ runtime: () => runtime, onPane: () => undefined, onConnected: () => connected++, log: () => undefined });
+    const started = watcher.start();
+    watcher.stop();
+    finish();
+    await started;
+    expect(closed).toBe(1);
+    expect(connected).toBe(0);
   });
 });
