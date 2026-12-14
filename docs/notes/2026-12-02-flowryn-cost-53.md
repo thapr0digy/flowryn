@@ -23,7 +23,7 @@ The verb has two halves:
   - each run's Claude sessions (one per `run.worker_started`);
   - the folder those sessions' transcripts are in (the transcript path the worker-start hook recorded, else the account's projects folder for its cwd);
   - its `stage.started` times;
-  - each Claude leader session;
+  - each Claude leader conversation: one per Claude session id the leader's `leader.session_started` events name, plus the session row's latest. A /clear starts a new conversation under the same `L<n>` and lease, and each is counted;
   - the `cost_usd` the panel lenses, gate validators and asks reported for their own `claude -p` calls.
 - **CLI.** It reads and prices the transcripts in the caller's own process (`src/cost/report.ts`). The daemon never parses hundreds of megabytes on a read.
 
@@ -43,7 +43,7 @@ The verb has two halves:
 - **Stages.** A response counts to the last stage its run started at or before it. Panel and validator dollars count to their task, under a stage of that name. Asks count only to the totals, since they belong to no task.
 - **Retries.** A task's later runs are its retries.
 - **Shared sessions.** A session that two runs name counts once.
-- **Leader wakes.** The leader's main-thread responses are split into wakes at gaps over 4 minutes. A leader subagent's dollars count to the leader total, not to a wake.
+- **Leader wakes.** Each conversation's main-thread responses are split into wakes at gaps over 4 minutes. A leader subagent's dollars count to the leader total, not to a wake. The report's leader sessions are its conversations with a response in the window.
 - **Main driver.** This is the largest of four shares of a task's dollars:
   - long context: the cache-read dollars of responses that read over 300k tokens (the analysis's "over 300k" figure);
   - cache churn: cache-write dollars;
@@ -70,6 +70,7 @@ The scout's tool runs now include `$FLOWRYN_BIN cost --project <id> --since <wee
 - Only Claude transcripts are read. A Pi run is a gap line, not a figure.
 - A session whose transcript is gone (removed, or kept under another account's login) is a gap line.
 - Figures are what the first-party API would charge at list price. They are not what a subscription bills.
+- Before 2026-12-14 the leader's start events did not name the Claude session, and the session row kept only the latest. Until then, a leader session counts only its last conversation: the 7-day report on 2026-12-14 showed 2 sessions and 7 wakes for a week of 270 s loops across 42 /clears. Flowryn never searched the projects folder for other leader transcripts, so those conversations stay uncounted.
 
 ## Tests
 
@@ -80,6 +81,7 @@ The scout's tool runs now include `$FLOWRYN_BIN cost --project <id> --since <wee
 - the price math against the analysis's;
 - incremental and truncated reads;
 - stages, wakes and drivers;
+- a /clear's second conversation under one lease, through the real SessionStart hook;
 - the sources' gaps;
 - the worker's project rule;
 - the daily event and the once-per-task alert;

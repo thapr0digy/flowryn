@@ -13,7 +13,10 @@ import { costSources } from "../../src/cost/sources.ts";
 import { mergeResponse, parseResponseLine, TranscriptReader, type ModelResponse } from "../../src/cost/transcript.ts";
 import { costSourcesVerb } from "../../src/cost/verbs.ts";
 import { COST_DAY_KIND, CostWatch, lastCostDay } from "../../src/cost/watch.ts";
-import type { Args, ReadCtx } from "../../src/api/verbs.ts";
+import type { Args, HandlerCtx, ReadCtx } from "../../src/api/verbs.ts";
+import { inertAttention } from "../../src/attention/services.ts";
+import { claim, openSession } from "../../src/lease/lease.ts";
+import { sessionStart, type LeaseCheck } from "../../src/leader/hooks.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 
 /**
@@ -48,7 +51,10 @@ function line(l: Line): string {
   return JSON.stringify({ type: "assistant", timestamp: new Date(l.at).toISOString(), requestId: `req-${l.id}`, message: { id: l.id, model: l.model ?? OPUS, role: "assistant", content: [{ type: "text", text: "fixture" }], usage } });
 }
 
-const USER_LINE = JSON.stringify({ type: "user", timestamp: new Date(0).toISOString(), message: { role: "user", content: "has a \"usage\" word in it" } });
+/** A $0.10 response: 5k Opus output tokens. */
+const dime = (id: string, at: number): string => line({ id, at, output: 5_000 });
+
+const USER_LINE =JSON.stringify({ type: "user", timestamp: new Date(0).toISOString(), message: { role: "user", content: "has a \"usage\" word in it" } });
 
 let h: TestHome;
 let db: Db;
@@ -247,7 +253,7 @@ describe("cost per task, stage, model and leader wake", () => {
     tx(db, () => {
       db.query("INSERT INTO leader_sessions (session_id, harness, harness_session, transcript_path, started_at) VALUES ('L1', 'claude', 'lead', ?1, ?2)").run(join(transcripts, "lead.jsonl"), t0);
     });
-    const r = (id: string, at: number) => line({ id, at, output: 5_000 }); // $0.10 each
+    const r = dime;
     writeSession("lead", [r("a", t0), r("b", t0 + MIN), r("c", t0 + 10 * MIN), r("d", t0 + 11 * MIN), r("e", t0 + 12 * MIN), r("f", t0 + 13 * MIN)], { "agent-l": [r("g", t0 + 30 * MIN)] });
     const sources = costSources(db, config, { since: t0 - HOUR, until: t0 + HOUR, lens: SEES_ALL });
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
@@ -255,6 +261,33 @@ describe("cost per task, stage, model and leader wake", () => {
     expect(report.leader_usd).toBe(0.7);
     // A project's report leaves the leader out: it is no project's.
     expect(costSources(db, config, { since: t0 - HOUR, until: t0 + HOUR, project: "web", lens: SEES_ALL }).leaders).toEqual([]);
+  });
+
+  test("a /clear's new conversation under the same lease is counted with the one before it", async () => {
+    const t0 = Date.UTC(2026, 11, 1, 10);
+    const session = tx(db, () => {
+      const opened = openSession(db, { harness: "claude", pane: "w1:p1", cwd: null, now: t0 }).session;
+      claim(db, opened, "vacant", t0);
+      return opened;
+    });
+    let now = t0;
+    const ctx = { db, now: () => now, config: () => config, caller: { runId: null, taskId: null, role: "leader", session }, attention: inertAttention() } as unknown as HandlerCtx;
+    const held: LeaseCheck = { state: "held", epoch: 1, dead: [] };
+    const start = (source: string, conversation: string) => tx(db, () => sessionStart(ctx, { source, session_id: conversation, transcript_path: join(transcripts, `${conversation}.jsonl`) }, held));
+    const r = dime;
+    start("startup", "before");
+    writeSession("before", [r("a", t0 + MIN), r("b", t0 + 10 * MIN)]);
+    now = t0 + 20 * MIN;
+    start("clear", "after");
+    start("compact", "after");
+    writeSession("after", [r("c", t0 + 21 * MIN), r("d", t0 + 30 * MIN), r("e", t0 + 31 * MIN)]);
+    const sources = costSources(db, config, { since: t0 - HOUR, until: t0 + HOUR, lens: SEES_ALL });
+    expect(sources.leaders.map((l) => [l.session, l.ref.session])).toEqual([
+      [session, "before"],
+      [session, "after"],
+    ]);
+    const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
+    expect(report.leader).toMatchObject({ sessions: 2, wakes: 4, usd: 0.5, quiet_wakes: 4 });
   });
 });
 

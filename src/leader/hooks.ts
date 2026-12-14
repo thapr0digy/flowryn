@@ -423,8 +423,9 @@ export function sessionStart(ctx: HandlerCtx, input: LeaderHookInput, prepared: 
   const now = ctx.now();
   const source = input.source ?? "startup";
   const compact = source === "compact";
+  const harnessSession = input.session_id ?? s.harness_session;
   setSession(ctx.db, s.session_id, {
-    harness_session: input.session_id ?? s.harness_session,
+    harness_session: harnessSession,
     transcript_path: input.transcript_path ?? s.transcript_path,
     has_ui: input.has_ui === undefined ? s.has_ui : input.has_ui ? 1 : 0,
     last_event_at: now,
@@ -468,7 +469,13 @@ export function sessionStart(ctx: HandlerCtx, input: LeaderHookInput, prepared: 
   const lessons = loginProblem || s.scope === UNCONFIRMED_SCOPE ? null : learningsBlock(ctx.db, sessionLens(ctx.db, ctx.config(), s.session_id), now);
   if (lessons) context = `${context}\n\n${lessons}`;
   const epoch = s.scope === UNCONFIRMED_SCOPE ? 0 : getLease(ctx.db, s.scope).epoch;
-  appendEvent(ctx.db, { source: "hook", kind: "leader.session_started", payload: { session: s.session_id, source, holder, epoch, listed, claimed: claimed !== null, scope: s.scope }, ts: now });
+  // harness_session names this conversation: a /clear starts a new one under the same L<n>, and `flowryn cost` counts each (src/cost/sources.ts).
+  appendEvent(ctx.db, {
+    source: "hook",
+    kind: "leader.session_started",
+    payload: { session: s.session_id, harness_session: harnessSession, source, holder, epoch, listed, claimed: claimed !== null, scope: s.scope },
+    ts: now,
+  });
   const data: Record<string, unknown> = { session: s.session_id, holder, epoch, context };
   if (claimed?.previous) data.previous = claimed.previous;
   // The approval key goes only to a Pi extension, over its own hook call; never into an environment (design section 7).
