@@ -7,6 +7,7 @@ import { defaultConfig } from "../../src/config/config.ts";
 import { DEFAULT_TIMING, timingConfig, workersConfig } from "../../src/config/workers.ts";
 import { claudeAdapter, workerSettings } from "../../src/harness/claude/adapter.ts";
 import { canonicalProject, checkOrRegisterTrust } from "../../src/harness/claude/trust.ts";
+import { PIPELINE_WAIT_MINUTES, WORKER_WAIT_MS } from "../../src/harness/claude/wait.ts";
 import { type ContractDelivery, deliveryLines, NO_AI_ATTRIBUTION_LINE, promptLine, steerLine, steerPointer, STYLE_BLOCK, workerContract } from "../../src/harness/contract-text.ts";
 import { TOOL_MAP } from "../../src/policy/toolkit.ts";
 import { shipGitAccess } from "../../src/harness/git-access.ts";
@@ -94,6 +95,21 @@ describe("claude adapter", () => {
       expect(plan.env.CLAUDE_CODE_TMPDIR).toBe("/tmp/fw-501/0000000000r01X");
       expect(plan.env.TMPDIR).toBe(`/tmp/fw-501/0000000000r01X/claude-${uid}`);
     }
+  });
+
+  test("the per-run env carries the 270 s wait cap, at launch and at resume, and leaves BASH_MAX_TIMEOUT_MS unset", () => {
+    // Spike c17 (Claude Code 2.1.346): a foreground call still running at CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS
+    // moves to the background and runs on; BASH_MAX_TIMEOUT_MS does not cut it (docs/notes/2026-12-14-workers-never-block-pc.md).
+    for (const plan of [claudeAdapter.launch(context(), workers), claudeAdapter.resume(context(), workers)]) {
+      expect(plan.env.CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS).toBe("270000");
+      expect(plan.env.BASH_MAX_TIMEOUT_MS).toBeUndefined();
+    }
+  });
+
+  test("assumption: the cap keeps a step inside the 5-minute prompt cache, and the pipeline's wait returns before the cap", () => {
+    expect(WORKER_WAIT_MS).toBeLessThan(5 * 60_000);
+    // no-mistakes bounds its hold by --wait; 20 s covers the call's start-up and reply, else Claude moves it to the background mid-wait.
+    expect(PIPELINE_WAIT_MINUTES * 60_000 + 20_000).toBeLessThanOrEqual(WORKER_WAIT_MS);
   });
 
   test("resume: claude --resume <session> with a continue prompt", () => {
@@ -196,9 +212,10 @@ describe("worker contract text", () => {
         expect(own.length).toBeLessThanOrEqual(10);
         // About 4 characters a token: Flowryn's own lines under 285 tokens, the whole contract (shared blocks included) under 435
         // (raised from 250 and 400 for the turn rules that say what to do next on every path: docs/notes/2026-11-06-prompts-that-keep-47.md;
-        // then from 275 and 425 for each ask option's consequence: docs/notes/2026-11-15-worker-questions-carry-gn.md).
-        expect(own.join("\n").length).toBeLessThanOrEqual(1_140);
-        expect(text.length).toBeLessThanOrEqual(1_740);
+        // then from 275 and 425 for each ask option's consequence: docs/notes/2026-11-15-worker-questions-carry-gn.md;
+        // then from 285 and 435 for Claude's 270 s job-wait clause: docs/notes/2026-12-14-workers-never-block-pc.md).
+        expect(own.join("\n").length).toBeLessThanOrEqual(1_160);
+        expect(text.length).toBeLessThanOrEqual(1_780);
       }
     }
   });
@@ -210,7 +227,9 @@ describe("worker contract text", () => {
     expect(text).toContain('- Edit with your edit tool, not scripts; rm only "${VAR:?}"/mktemp -d; scratch goes in $TMPDIR.');
     expect(text).toContain("- Never merge, clean up, approve or answer a confirmation prompt (ask --blocking naming it). Exit 75: queued; never retry.");
     for (const harness of ["claude", "pi"] as const) expect(workerContract(harness, null, { defaultBranch: "main" })).toContain("scratch goes in $TMPDIR");
-    expect(text).toContain("never end a turn to wait on a job: run it in foreground.");
+    // Claude moves a call past 270 s to the background (docs/notes/2026-12-14-workers-never-block-pc.md); Pi has no background tool.
+    expect(text).toContain("never end a turn to wait on a job: one over 4 min runs in background, checked every 270 s or less.");
+    expect(workerContract("pi", null, { defaultBranch: "main" })).toContain("never end a turn to wait on a job: run it in foreground.");
     expect(text).toContain("a reply/steer saying end your turn)");
     expect(text).toContain("answer a confirmation prompt (ask --blocking naming it)");
   });
@@ -268,10 +287,12 @@ describe("worker contract text", () => {
 
   test("a no-mistakes ship drives the pipeline with one foreground --wait call, with its harness's shell timeout; other modes do not carry it", () => {
     const nm: ContractDelivery = { kind: "ship", mode: "no-mistakes", defaultBranch: "main", lastStage: { id: "ship", pools: ["validation"] } };
-    const drive = (timeout: string) => `  Drive it with ONE foreground no-mistakes axi run --wait per call (${timeout}); never background it or poll axi status.`;
-    expect(deliveryLines({ ...nm, harness: "claude" })).toContain(drive("Bash timeout 600000"));
-    expect(deliveryLines({ ...nm, harness: "pi" })).toContain(drive("bash timeout 600"));
-    expect(deliveryLines(nm)).toContain(drive("a 10-minute shell timeout"));
+    const drive = (wait: string, timeout: string) => `  Drive it with ONE foreground no-mistakes axi run ${wait} per call (${timeout}); never background it or poll axi status.`;
+    // Claude's call returns before its 270 s cap (docs/notes/2026-12-14-workers-never-block-pc.md); Pi keeps the default 8-minute wait.
+    expect(deliveryLines({ ...nm, harness: "claude" })).toContain(drive("--wait 4m", "Bash timeout 270000"));
+    expect(deliveryLines({ ...nm, harness: "claude" }).join("\n")).toContain("After respond, reattach with axi run --wait 4m.");
+    expect(deliveryLines({ ...nm, harness: "pi" })).toContain(drive("--wait", "bash timeout 600"));
+    expect(deliveryLines(nm)).toContain(drive("--wait", "a 10-minute shell timeout"));
     expect(deliveryLines(nm).join("\n")).toContain("run the same call again at once. After respond, reattach with axi run --wait.");
     // The wait follows the stage begin, so the pipeline it drives already holds its slot.
     const lines = deliveryLines(nm);

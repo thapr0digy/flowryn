@@ -332,7 +332,7 @@ describe("rule: pipeline (no-mistakes waits in the foreground)", () => {
     const v = background(cmd);
     expect(v?.rule).toBe("pipeline");
     expect(v?.tool).toBe("no-mistakes axi run --wait");
-    expect(v?.reason).toContain("Bash timeout 600000");
+    expect(v?.reason).toContain("one no-mistakes axi run --wait 4m per call, with Bash timeout 270000");
   });
 
   test("the same commands in the foreground pass", () => {

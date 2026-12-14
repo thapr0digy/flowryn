@@ -150,7 +150,7 @@ describe("the background hold: a worker's own background Bash job (Claude)", () 
     const { task, run } = await env.dispatch("Build\nFAKE: bg-start bjob1\nFAKE: stop-no-outcome\nFAKE: bg-end bjob1\nFAKE: report progress\nFAKE: sleep 50", { harness: "claude" });
     await waitUntil(() => payloads(env, run, "worker.report").length === 1, 15_000, "the report after the job ended");
     await env.waitRun(run, stopped, "idle once the job ended");
-    expect(holds(env, task)).toEqual([expect.stringMatching(/^Do not end your turn yet: your background job \(Bash bjob1, started 0m ago\) is still running.*Monitor/)]);
+    expect(holds(env, task)).toEqual([expect.stringMatching(/^Do not end your turn yet: your background job \(Bash bjob1, started 0m ago\) is still running.*until-loop on its completion, 270 s or less a call/)]);
     expect(payloads(env, run, "run.background_hold")).toMatchObject([{ jobs: ["bjob1"] }]);
     expect(payloads(env, run, "run.background_ended")).toMatchObject([{ job: "bjob1", status: "completed" }]);
     expect(payloads(env, run, "run.background_hold_released")).toEqual([]);
