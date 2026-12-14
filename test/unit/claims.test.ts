@@ -223,6 +223,18 @@ function stageNote(): string {
   return run().stage_note ?? "";
 }
 
+/** Round i of the verifier fails `ids` (c1 alone by default); the other claim is untestable. */
+async function failRound(i: number, ids: readonly string[] = ["c1"]) {
+  if (i > 0) db.query("UPDATE runs SET stage = 'qa', stage_state = 'active' WHERE id = ?1").run(RUN);
+  const round = enterVerify(1_000 + i * 10_000);
+  for (const id of ids) evidence(round, `${id}.txt`);
+  const verdicts = ["c1", "c2"].map((id) => (ids.includes(id) ? verdict(id, "fail", { evidence: [`${id}.txt`] }) : verdict(id, "untestable")));
+  return finish(verdicts, {}, 5_000 + i * 10_000);
+}
+
+/** Different claims each round, so no two rounds in a row fail the same way. */
+const alternating = (i: number): string[] => (i % 2 === 0 ? ["c1"] : ["c2"]);
+
 describe("rounds", () => {
   test("entering the verifier stage freezes the brief's claims in a new round; a same-stage request reuses it", () => {
     const round = enterVerify();
@@ -302,17 +314,6 @@ describe("routing the verdict", () => {
     const config = loadConfig(h.home).config;
     expect(stageTextContext(db, config, run()).verifier).toContain("The last verifier failed c1 (500 not 400); check those first");
   });
-
-  /** Round i fails `ids` (c1 alone by default); the other claim is untestable. */
-  const failRound = async (i: number, ids: readonly string[] = ["c1"]) => {
-    if (i > 0) db.query("UPDATE runs SET stage = 'qa', stage_state = 'active' WHERE id = ?1").run(RUN);
-    const round = enterVerify(1_000 + i * 10_000);
-    for (const id of ids) evidence(round, `${id}.txt`);
-    const verdicts = ["c1", "c2"].map((id) => (ids.includes(id) ? verdict(id, "fail", { evidence: [`${id}.txt`] }) : verdict(id, "untestable")));
-    return finish(verdicts, {}, 5_000 + i * 10_000);
-  };
-  /** Different claims each round, so no two rounds in a row fail the same way. */
-  const alternating = (i: number) => (i % 2 === 0 ? ["c1"] : ["c2"]);
 
   test("a third failed round in a row waits at a page-less review gate; passing it resumes the builder in ship", async () => {
     for (let i = 0; i < 3; i++) {

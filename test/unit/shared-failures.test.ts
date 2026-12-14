@@ -506,28 +506,33 @@ describe("a red check on main", () => {
  * Two strikes (docs/notes/2026-12-14-two-strikes-the-ez.md): a PR whose checks fail the same way at two heads in a row
  * is held with one failed_twice item instead of a checks_red item the leader would send back a third time.
  */
+const OTHER_LOG = "(fail) web/src/login.test.ts > signs out [1.20ms]\n";
+
+/** The `unit` check's signature from its log. */
+function own(log = OWN_LOG): RedCheckFailure[] {
+  return [failure("unit", log)];
+}
+
+/** The leader's `flowryn decline <task> --body-file -`, through the verb. */
+function decline(task: string, words: string): void {
+  const verb = POLICY_VERBS.find((v) => v.name === "decline")!;
+  const ctx = { db, now: () => clock, caller: { role: "leader" } } as unknown as HandlerCtx;
+  tx(db, () => verb.apply!(ctx, { task, body: words } as Args, undefined));
+  clock += 1_000;
+}
+
+/** The worker delivered again: the run is ready at its new head. */
+function redelivered(task: string): void {
+  tx(db, () => db.query("UPDATE runs SET state = 'ready' WHERE id = ?1").run(`r-${task}`));
+}
+
+/** Who holds the task's run now (the newest run.held's `by`), or null when it is not held. */
+function heldBy(task: string): string | null {
+  const row = db.query("SELECT json_extract(payload, '$.by') AS by FROM events WHERE run_id = ?1 AND kind = 'run.held' ORDER BY seq DESC LIMIT 1").get(`r-${task}`) as { by: string } | null;
+  return getRun(db, `r-${task}`)!.held_at === null ? null : (row?.by ?? null);
+}
+
 describe("two strikes on a PR's own red checks", () => {
-  const OTHER_LOG = "(fail) web/src/login.test.ts > signs out [1.20ms]\n";
-  const own = (log = OWN_LOG) => [failure("unit", log)];
-
-  /** The leader's `flowryn decline <task> --body-file -`, through the verb. */
-  function decline(task: string, words: string): void {
-    const verb = POLICY_VERBS.find((v) => v.name === "decline")!;
-    const ctx = { db, now: () => clock, caller: { role: "leader" } } as unknown as HandlerCtx;
-    tx(db, () => verb.apply!(ctx, { task, body: words } as Args, undefined));
-    clock += 1_000;
-  }
-
-  /** The worker delivered again: the run is ready at its new head. */
-  function redelivered(task: string): void {
-    tx(db, () => db.query("UPDATE runs SET state = 'ready' WHERE id = ?1").run(`r-${task}`));
-  }
-
-  function heldBy(task: string): string | null {
-    const row = db.query("SELECT json_extract(payload, '$.by') AS by FROM events WHERE run_id = ?1 AND kind = 'run.held' ORDER BY seq DESC LIMIT 1").get(`r-${task}`) as { by: string } | null;
-    return getRun(db, `r-${task}`)!.held_at === null ? null : (row?.by ?? null);
-  }
-
   test("the same failure at a second head holds the run with one item naming both heads, and no checks_red", () => {
     observe("a1", ["unit"], own());
     expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["a1"]);
