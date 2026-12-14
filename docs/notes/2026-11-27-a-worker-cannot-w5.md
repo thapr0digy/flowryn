@@ -9,7 +9,9 @@ The laws plan's first Flowryn law from a corrections scout (appsec-signal, `corr
 
 A Claude worker's Stop with no steer taken is refused while a Bash job it started in the background (in this worker process) is still running (`src/lifecycle/background-hold.ts`, called from the worker `stop` verb in `src/lifecycle/hooks.ts` before the turn-end guard). The refusal is a Stop continuation (`hookSpecificOutput.additionalContext`, the channel steers and the turn-end reminder use) that reads:
 
-> Do not end your turn yet: your background job (Bash bui1, started 12m ago) is still running, and its end may not wake you once the turn is over. Wait for it in this turn with an until-loop on its completion: Monitor, or a foreground Bash until-loop (under 10 min a call; run it again until the job ends). Then act on its result. If you no longer need it, stop it with TaskStop.
+> Do not end your turn yet: your background job (Bash bui1, started 12m ago) is still running, and its end may not wake you once the turn is over. Wait for it in this turn with a foreground Bash until-loop on its completion, 270 s or less a call (run it again until the job ends). Then act on its result. If you no longer need it, stop it with TaskStop.
+
+The 270 s cap and the dropped Monitor option are from docs/notes/2026-12-14-workers-never-block-pc.md.
 
 Each refusal is a `run.background_hold` event {tool_use_ids, jobs}; the run stays busy (signal `held`). Deterministic: events, the transcript scan `runningBackgroundJobs` already does, and a fixed string.
 
