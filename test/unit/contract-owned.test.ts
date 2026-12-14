@@ -157,7 +157,7 @@ describe("releasing what a killed contract run owned", () => {
     });
     const outcome = await recoverOwned(manifest, deps());
     expect(outcome.ok).toBe(false);
-    expect(outcome.problems).toEqual([expect.stringMatching(/^Herdr workspace w9 not closed: Herdr socket .*no-herdr\.sock/)]);
+    expect(outcome.problems).toEqual([expect.stringMatching(/^workspace w9 not closed: Herdr socket .*no-herdr\.sock/)]);
     // The rest was still released.
     expect(existsSync(home)).toBe(false);
   });

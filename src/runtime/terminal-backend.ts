@@ -49,6 +49,11 @@ export function endpointBackend(endpoint: string | null): TerminalBackend | null
   return endpoint.startsWith("hc:") ? "hc" : "herdr";
 }
 
+/** The runtime for a recorded endpoint (a contract run's manifest, its evidence): `hc:<socket>` is herdr-core, anything else a Herdr socket. */
+export function runtimeAt(endpoint: string): TerminalRuntime {
+  return endpointBackend(endpoint) === "hc" ? new HcRuntime(new HcClient(endpoint.slice("hc:".length))) : new HerdrRuntime(new HerdrClient(endpoint));
+}
+
 /** Why a run recorded on `endpoint` cannot be read through `runtime`: it lives on another host. Null when it can (or the record names none). */
 export function otherHost(endpoint: string | null, runtime: TerminalRuntime): string | null {
   const recorded = endpointBackend(endpoint);

@@ -21,6 +21,9 @@ import { contractsCommand, unverifiedReason } from "../lifecycle/harness-gate.ts
 import { BASELINE_REVISION, contractRevision } from "../contracts/revision.ts";
 import { HerdrClient } from "../runtime/herdr/client.ts";
 import { resolveHerdrSocket } from "../runtime/herdr/socket.ts";
+import { HcClient } from "../runtime/hc/client.ts";
+import { HcRuntime } from "../runtime/hc/runtime.ts";
+import { resolveHcSocket } from "../runtime/hc/socket.ts";
 import { loadExtensionSource } from "../harness/pi/adapter.ts";
 import { capacityConfig, workflowsConfig } from "../config/workflows.ts";
 import { INSTALL_HINTS } from "../init/install.ts";
@@ -325,6 +328,28 @@ async function herdrCheck(config: FlowrynConfig): Promise<Check> {
 }
 
 /**
+ * With `[workers] terminal = "hc"`: does the herdr-core socket answer `hello` in generation 1? A
+ * socket connect only, never the hc CLI, which would start a stopped core (spike finding 2).
+ */
+async function hcCheck(config: FlowrynConfig): Promise<Check | null> {
+  let backend;
+  try {
+    backend = workersConfig(config).terminal;
+  } catch {
+    return null;
+  }
+  if (backend !== "hc") return null;
+  const resolution = resolveHcSocket(config);
+  if (!resolution.socket) return { check: "hc", status: "warn", detail: `${resolution.reason}; workers cannot start` };
+  try {
+    const hello = await new HcRuntime(new HcClient(resolution.socket)).hello();
+    return { check: "hc", status: "ok", detail: `${resolution.socket}: hc ${hello.version ?? "?"}, generation ${String(hello.generation)}` };
+  } catch (error) {
+    return { check: "hc", status: "warn", detail: `${resolution.socket} does not answer hello in generation 1 (${(error as Error).message}); workers cannot start` };
+  }
+}
+
+/**
  * Design section 5: dispatch refuses a harness version with no passing
  * contract run. Report each installed harness against the recorded passes.
  */
@@ -528,6 +553,8 @@ export async function runChecks(env: DoctorEnv): Promise<Check[]> {
   checks.push(...(await daemonChecks(home, config, env)));
   checks.push(...configSectionProblems(config, env.env).map((problem): Check => ({ check: "config", status: "fail", detail: problem })));
   checks.push(await herdrCheck(config));
+  const hc = await hcCheck(config);
+  if (hc) checks.push(hc);
   checks.push(await piExtensionCheck());
   checks.push(...(await contractChecks(config)));
   checks.push(...(await nmChecks(config, env.env)));

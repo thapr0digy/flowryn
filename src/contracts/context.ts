@@ -16,6 +16,8 @@ export interface ContractContext {
   herdr: string | null;
   /** The worker launch settings the suite ran with. */
   launch_profile: string;
+  /** Set when the workers ran on herdr-core (`--hc-socket`): its version from `hello`. Absent for Herdr. */
+  hc?: string | null;
 }
 
 const HERDR_VERSION_MS = 5_000;

@@ -18,6 +18,9 @@ import { runTmpDir, workerTmpDir } from "../lifecycle/run-tmp.ts";
 import type { RunRow } from "../lifecycle/runs.ts";
 import type { MessageRow } from "../lifecycle/steers.ts";
 import { descendantCommands, isAlive, readIdentity, readProcessTable, terminate } from "../runtime/proc.ts";
+import { HcClient } from "../runtime/hc/client.ts";
+import { HcRuntime } from "../runtime/hc/runtime.ts";
+import { runtimeAt } from "../runtime/terminal-backend.ts";
 import { contractPrefix } from "./cleanup.ts";
 import { collectEvidence, type StepEvidence } from "./evidence.ts";
 import { contractContext, type ContractContext } from "./context.ts";
@@ -36,6 +39,11 @@ export interface ContractOptions {
   /** The real Flowryn config: tools, worker profiles and style carry over to the scratch home. */
   config: FlowrynConfig;
   herdrSocket: string;
+  /**
+   * Run the worker on herdr-core at this socket instead of Herdr (`--hc-socket`; a lab core from
+   * spikes/lib/hc-lab.sh, docs/notes/2026-12-14-hc-backend-s5.md). Undefined or null: Herdr.
+   */
+  hcSocket?: string | null;
   /** A checkout the worker's worktree is created from (its current branch is the base); default a scratch repo. */
   project: string | null;
   /** Override the worker model for this run: Claude's, or the model of a Pi `real` pass (the Pi gate is always scripted). */
@@ -169,6 +177,7 @@ export function scratchConfig(options: ContractOptions, pin: HarnessPin, home: s
   workers.turn_end_guard = false;
   // Its cleanup removes its own worktrees by exact name under the scratch root (src/contracts/cleanup.ts): a git worktree, never a pool slot.
   workers.worktree_provider = "git";
+  workers.terminal = options.hcSocket ? "hc" : "herdr";
   if (options.harness === "pi") {
     const own = workers.pi as Record<string, unknown> | undefined;
     if (options.piProfile === "real") {
@@ -183,6 +192,7 @@ export function scratchConfig(options: ContractOptions, pin: HarnessPin, home: s
     // Launch and resume run the pinned file, so an update mid-run cannot change the version under test.
     tools: { ...real.tools, [pin.harness]: pin.binary },
     herdr: { socket: options.herdrSocket },
+    ...(options.hcSocket ? { hc: { socket: options.hcSocket } } : {}),
     workers,
     reconcile: CONTRACT_TIMING,
     capacity: CONTRACT_CAPACITY,
@@ -206,7 +216,13 @@ export async function runContract(options: ContractOptions): Promise<ContractRes
   options.log(`${options.harness} ${version} pinned at ${pin.binary}`);
   const revision = contractRevision(options.harness);
   const context = await contractContext(options.config, options.harness, options.model, options.piProfile);
-  options.log(`contract revision ${revision}; ${context.platform}, herdr ${context.herdr ?? "version unknown"}, launch ${context.launch_profile}`);
+  // The workers' host: what the manifest closes workspaces on and the evidence reads the pane from.
+  const endpoint = options.hcSocket ? `hc:${options.hcSocket}` : options.herdrSocket;
+  const terminal = options.hcSocket ? "hc" : "herdr";
+  if (options.hcSocket) context.hc = (await new HcRuntime(new HcClient(options.hcSocket)).hello()).version;
+  options.log(
+    `contract revision ${revision}; ${context.platform}, herdr ${context.herdr ?? "version unknown"}${options.hcSocket ? `, workers on hc ${context.hc ?? "version unknown"}` : ""}, launch ${context.launch_profile}`,
+  );
   const drift = () => pinDrift(pin, harnessVersion);
   const home = realpathSync(mkdtempSync(join(tmpdir(), "fwc-")));
   const { prefix } = contractPrefix();
@@ -214,7 +230,7 @@ export async function runContract(options: ContractOptions): Promise<ContractRes
   let owned: OwnedResources = {
     runner: null,
     home,
-    herdr_socket: options.herdrSocket,
+    herdr_socket: endpoint,
     branch_prefix: prefix,
     project: null,
     tmp_root: tmpRoot(options.config),
@@ -387,17 +403,21 @@ export async function runContract(options: ContractOptions): Promise<ContractRes
       claudeStore: options.harness === "claude" ? (workersConfig(options.config).claude.config_dir ?? claudeConfigDir(process.env)) : null,
       reportDir: () => join(home, "data", String(dispatched.data.task)),
       workerTmpDir: () => workerTmpDir(options.harness, runTmpDir(tmpRoot(options.config), runId)),
+      async hostStatus() {
+        const pane = contractEnv.run().pane_id;
+        return pane ? runtimeAt(endpoint).agentStatus(pane) : null;
+      },
     };
-    steps.push(...(await runContractSteps(contractSteps(options.harness), contractEnv, state, options.log, drift)));
+    steps.push(...(await runContractSteps(contractSteps(options.harness, terminal), contractEnv, state, options.log, drift)));
     const failed = steps.find((s) => !s.ok);
     // Read before cleanup removes the scratch home: the transcript, the pane and the database go with it.
-    if (failed) evidence = await collectEvidence(failed.step, failed.detail, { db: readDb, runId, herdrSocket: options.herdrSocket });
+    if (failed) evidence = await collectEvidence(failed.step, failed.detail, { db: readDb, runId, endpoint });
   } finally {
     cleanupOutcome = await cleanup();
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
   }
-  const passed = steps.length === contractSteps(options.harness).length && steps.every((s) => s.ok);
+  const passed = steps.length === contractSteps(options.harness, terminal).length && steps.every((s) => s.ok);
   return { harness: options.harness, version, revision, context, passed, steps, scratch: home, cleanup: cleanupOutcome, ...(evidence ? { evidence } : {}) };
 }
 

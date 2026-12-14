@@ -76,6 +76,13 @@ describe("contract cleanup", () => {
   });
 });
 
+async function pollUntil<T>(check: () => Promise<T | null | undefined | false>): Promise<T> {
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+  }
+}
+
 describe("contract suite", () => {
   test("walks the design's list in order: launch, session, busy, both deliveries, an urgent cut, interrupt, (Claude) toolkit, temp dir, exit, resume, deliver, ask", () => {
     const pi = contractSteps("pi").map((s) => s.name);
@@ -95,6 +102,22 @@ describe("contract suite", () => {
       "deliver",
       "ask",
     ]);
+  });
+
+  test("on hc the host status step follows busy; Herdr's suite is unchanged", () => {
+    for (const harness of ["claude", "pi"] as const) {
+      const herdr = contractSteps(harness).map((s) => s.name);
+      const hc = contractSteps(harness, "hc").map((s) => s.name);
+      expect(hc).toEqual([...herdr.slice(0, herdr.indexOf("busy") + 1), "host status", ...herdr.slice(herdr.indexOf("busy") + 1)]);
+      expect(contractSteps(harness, "herdr").map((s) => s.name)).toEqual(herdr);
+    }
+  });
+
+  test("host status passes on the host's working report and names it", async () => {
+    const step = contractSteps("pi", "hc").find((s) => s.name === "host status")!;
+    const reports = [null, "idle", "working"];
+    const env = { hostStatus: async () => reports.shift() ?? "working", waitFor: (_what: string, _ms: number, check: () => Promise<unknown>) => pollUntil(check) } as unknown as ContractEnv;
+    expect(await step.run(env, { task: "t", run: "r", session: "s", pid: 1 })).toBe("hc reports working for the worker's terminal");
   });
 
   test("the scripted Pi worker acknowledges every steer the suite sends, each long command's before it runs", () => {
@@ -170,6 +193,7 @@ function slowWorker(startMs: number, harness: HarnessId = "pi"): { env: Contract
     claudeStore: null,
     reportDir: () => "/nonexistent/report",
     workerTmpDir: () => "/nonexistent/tmp",
+    hostStatus: async () => null,
     async call(verb, args) {
       const now = Date.now();
       const id = `m${steers.length + 1}`;
