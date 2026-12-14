@@ -32,7 +32,7 @@ socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
   - A finished or missing terminal reads as no processes, so the existing harness-gone rule applies unchanged. `PaneProcesses.shellPid` is `null` on hc, where no shell sits in front.
   - Status `error`/`null` reads as null and holds, like Herdr's `unknown`.
 - **Events** (finding 4). Each subscription starts with the snapshot. Its `seq` must rise, and `seq` is never compared across subscriptions. The watcher resubscribes and reconciles every run on any close: stream end, `missed`, 45 s of heartbeat silence or a seq fault.
-- **Other host.** On hc a run's `herdr_session` is `hc:<socket>`. A run recorded on the other host reads `unknown` to the reconciler and to operation recovery, so flipping `[workers] terminal` never starts a second worker beside a live one.
+- **Other host.** On hc a run's `herdr_session` is `hc:<socket>`. A run recorded on the other host reads `unknown` to the reconciler and to operation recovery, so flipping `[workers] terminal` never starts a second worker beside a live one. Workspace closes (cancel, cleanup, divergence resolve, a relaunch's replaced workspace) go through the run's recorded host (`runtimeForRun`, `src/runtime/terminal-backend.ts`), so a flip never leaves the old host's workspace open.
 - **Toolkit rule `hc`** (finding 3). A worker's `hc` (any subcommand, any path, behind `env`, `cd &&` or `bash -c`) is refused in the hook, with the guidance to ask the leader. The static Claude layer denies `Bash(hc *)` for workers. A leader keeps `hc`.
 - **Doctor.** With `terminal = "hc"`, doctor's `hc` check sends `hello` on the socket and reports the version and generation. The `herdr` check stays, for the leader.
 
