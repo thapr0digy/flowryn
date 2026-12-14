@@ -7,6 +7,7 @@ import { HOOK_SIGNALS, type HarnessAdapter, type HookName, type LaunchPlan, type
 import { workerTmpEnv } from "../../lifecycle/run-tmp.ts";
 import { claudeConfigDir, checkOrRegisterTrust } from "./trust.ts";
 import { leanSettings, type LeanSettings } from "./lean.ts";
+import { AUTO_BACKGROUND_ENV, WORKER_WAIT_MS } from "./wait.ts";
 
 /** Claude's Notification types about a claude.ai usage limit ending (Claude Code 2.1.234 and later). */
 export const USAGE_NOTIFICATIONS = "quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled";
@@ -159,7 +160,8 @@ export function claudeUserDirs(claude: WorkersConfig["claude"], env: NodeJS.Proc
 function plan(run: RunContext, config: WorkersConfig, sessionArgs: string[], prompt: string): LaunchPlan {
   const settingsPath = join(run.runDir, "claude-settings.json");
   // Claude's sandbox sets TMPDIR from CLAUDE_CODE_TMPDIR, so both name the run's own directory (src/lifecycle/run-tmp.ts).
-  const env: Record<string, string> = { ...workerTmpEnv("claude", run.tmpDir), ...loginEnv(config.claude) };
+  // No tool call blocks past WORKER_WAIT_MS: a longer one moves to the background (src/harness/claude/wait.ts).
+  const env: Record<string, string> = { ...workerTmpEnv("claude", run.tmpDir), ...loginEnv(config.claude), [AUTO_BACKGROUND_ENV]: String(WORKER_WAIT_MS) };
   const subagentModel = config.claude.subagent_model;
   const lean = leanSettings({ ...claudeUserDirs(config.claude), worktree: run.worktree });
   const settings = workerSettings(run.flowrynBin, { socket: run.daemonSocket, writable: run.writable, readOnly: run.readOnly, deny: run.permissionsDeny, subagentModel, lean });

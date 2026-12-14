@@ -1,6 +1,7 @@
 import type { HarnessId } from "./types.ts";
 import { TOOL_MAP } from "../policy/toolkit.ts";
 import type { Ticket } from "../lifecycle/ticket.ts";
+import { PIPELINE_DRIVE, PIPELINE_TIMEOUT, WORKER_WAIT_MS } from "./claude/wait.ts";
 
 /**
  * The terse style block (design section 11). The same stable text leads the
@@ -33,16 +34,37 @@ export interface ContractDelivery {
   ticket?: Ticket | null;
 }
 
-/** Each harness's shell timeout that outlasts no-mistakes' default 8-minute --wait (Claude's Bash defaults to 2 minutes). */
-const WAIT_TIMEOUT: Record<HarnessId, string> = { claude: "Bash timeout 600000", pi: "bash timeout 600" };
+interface PipelineWait {
+  drive: string;
+  timeout: string;
+}
+
+/**
+ * Each harness's pipeline drive call and the shell timeout it needs (Claude's Bash defaults to 2 minutes).
+ * Claude's returns within WORKER_WAIT_MS (docs/notes/2026-12-14-workers-never-block-pc.md); Pi keeps
+ * no-mistakes' default 8-minute --wait under a 10-minute timeout.
+ */
+const PIPELINE_WAIT: Record<HarnessId, PipelineWait> = {
+  claude: { drive: PIPELINE_DRIVE, timeout: PIPELINE_TIMEOUT },
+  pi: { drive: "no-mistakes axi run --wait", timeout: "bash timeout 600" },
+};
+const UNKNOWN_HARNESS_WAIT: PipelineWait = { drive: "no-mistakes axi run --wait", timeout: "a 10-minute shell timeout" };
 
 /** The pipeline waits in the foreground: a backgrounded call leaves the worker idle and costs a wake per return (docs/notes/2026-10-23-workers-wait-on-fn.md). */
 function waitLines(d: ContractDelivery): string[] {
-  const timeout = d.harness ? WAIT_TIMEOUT[d.harness] : "a 10-minute shell timeout";
+  const wait = d.harness ? PIPELINE_WAIT[d.harness] : UNKNOWN_HARNESS_WAIT;
   return [
-    `  Drive it with ONE foreground no-mistakes axi run --wait per call (${timeout}); never background it or poll axi status.`,
-    "  A call that returns on elapsed wait, not a gate or outcome: run the same call again at once. After respond, reattach with axi run --wait.",
+    `  Drive it with ONE foreground ${wait.drive} per call (${wait.timeout}); never background it or poll axi status.`,
+    `  A call that returns on elapsed wait, not a gate or outcome: run the same call again at once. After respond, reattach with ${wait.drive.replace("no-mistakes ", "")}.`,
   ];
+}
+
+/**
+ * How a worker waits on a long job without ending its turn. Claude moves a call past WORKER_WAIT_MS
+ * to the background, so it checks the job in steps under the 5-minute cache; Pi has no background tool.
+ */
+function jobWait(harness: HarnessId): string {
+  return harness === "claude" ? `one over ${Math.floor(WORKER_WAIT_MS / 60_000)} min runs in background, checked every ${WORKER_WAIT_MS / 1000} s or less` : "run it in foreground";
 }
 
 /** A no-mistakes ship's pipeline runs under its last stage's slots: start that stage first. */
@@ -134,7 +156,7 @@ export function workerContract(harness: HarnessId, style: string | null, deliver
   const lines = [
     "You are a Flowryn worker; call $FLOWRYN_BIN only. Reread $FLOWRYN_TASK_FILE (your stage, its skill, how it ends) when unsure.",
     `- "${STEER_PREFIX} [<id>]:" lines (mid-turn as ${channel}, or after a pointer) are your leader's: act on them, then $FLOWRYN_BIN ack <id>.`,
-    "- Work on until an outcome (stage done, deliver, ask --blocking, report, fail, a reply/steer saying end your turn); never end a turn to wait on a job: run it in foreground.",
+    `- Work on until an outcome (stage done, deliver, ask --blocking, report, fail, a reply/steer saying end your turn); never end a turn to wait on a job: ${jobWait(harness)}.`,
     "- Decide what you can; record why. Stuck: $FLOWRYN_BIN ask --options a,b --consequence \"a: <effect>\" (each) --blocks <what waits> [--blocking] --body-file -; not blocking or reserved: go on with your pick.",
     "- For your leader: $FLOWRYN_BIN report <finding|blocked|failed> --body-file -; a call refused twice: report blocked.",
     `- Never rewrite pushed history (amend, rebase, force push, reset --hard back); take ${base} by git merge origin/${base}, plain push.`,
@@ -197,7 +219,7 @@ export function backgroundHoldLine(jobs: string, count: number): string {
   const running = count === 1 ? `your background job (${jobs}) is still running, and its end` : `your background jobs (${jobs}) are still running, and their ends`;
   return (
     `${BACKGROUND_HOLD_PREFIX} ${running} may not wake you once the turn is over. ` +
-    "Wait for it in this turn with an until-loop on its completion: Monitor, or a foreground Bash until-loop (under 10 min a call; run it again until the job ends). " +
+    `Wait for it in this turn with a foreground Bash until-loop on its completion, ${WORKER_WAIT_MS / 1000} s or less a call (run it again until the job ends). ` +
     "Then act on its result. If you no longer need it, stop it with TaskStop."
   );
 }

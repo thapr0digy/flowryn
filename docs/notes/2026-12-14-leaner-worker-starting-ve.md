@@ -47,4 +47,4 @@ A worker that asks for something left out sees Claude's own error, for example `
 
 ## Tests
 
-`test/unit/lean-worker.test.ts`: a non-kept MCP server is denied and `context` kept; user plugins not kept are off while kept, disabled and `@inline` ones are not named; user skills not kept are off, synced and project-shadowed ones are not; the project's own plugins and servers stay on; connectors are always off and no keep names a connector; a malformed file fails with its path; the config directories; and the launch and resume settings files carry the keys. The claude contract revision is 14.
+`test/unit/lean-worker.test.ts`: a non-kept MCP server is denied and `context` kept; user plugins not kept are off while kept, disabled and `@inline` ones are not named; user skills not kept are off, synced and project-shadowed ones are not; the project's own plugins and servers stay on; connectors are always off and no keep names a connector; a malformed file fails with its path; the config directories; and the launch and resume settings files carry the keys. The claude contract revision is 15.
