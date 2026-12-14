@@ -8,15 +8,20 @@ import type { GitRunner } from "../policy/landed.ts";
  * proof (src/verify/landing-queue.ts), the clean-merge proof
  * (src/policy/clean-merge.ts) and the cleanup guard (src/policy/landed.ts).
  */
-export type MergedTree = { tree: string } | { conflict: string[] } | { error: string; code: number; stderr: string };
+export type MergeTreeError = { code: number; stderr: string };
+export type MergedTree = { tree: string } | { conflict: string[] } | { error: MergeTreeError };
 
 export async function mergeTreeOf(git: GitRunner, cwd: string, a: string, b: string): Promise<MergedTree> {
   const merged = await git(["merge-tree", "--write-tree", "--no-messages", "--name-only", a, b], cwd);
   if (merged.code === 1) {
     return { conflict: [...new Set(merged.stdout.split("\n").slice(1).map((f) => f.trim()).filter((f) => f.length > 0))] };
   }
-  if (merged.code !== 0) return { error: `git merge-tree exited ${merged.code}: ${merged.stderr.trim()}`, code: merged.code, stderr: merged.stderr };
+  if (merged.code !== 0) return { error: { code: merged.code, stderr: merged.stderr } };
   return { tree: merged.stdout.split("\n")[0]?.trim() ?? "" };
+}
+
+export function mergeTreeFailure(error: MergeTreeError): string {
+  return `git merge-tree exited ${error.code}: ${error.stderr.trim()}`;
 }
 
 /**
@@ -32,7 +37,7 @@ export type StoreMerge = { head: string } | { conflict: string[] } | { error: st
 export async function mergeInStore(git: GitRunner, cwd: string, first: string, second: string, message: string): Promise<StoreMerge> {
   const merged = await mergeTreeOf(git, cwd, first, second);
   if ("conflict" in merged) return { conflict: merged.conflict };
-  if ("error" in merged) return { error: merged.error };
+  if ("error" in merged) return { error: mergeTreeFailure(merged.error) };
   const commit = await git(["commit-tree", merged.tree, "-p", first, "-p", second, "-m", message], cwd);
   const sha = commit.stdout.trim();
   if (commit.code !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) return { error: `git commit-tree failed: ${commit.stderr.trim()}` };

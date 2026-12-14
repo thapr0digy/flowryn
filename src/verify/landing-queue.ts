@@ -17,7 +17,7 @@ import { sanitizeLine } from "../util/sanitize.ts";
 import { createAutoMerge, getAutoMerge, HOLD_RELEASED, setReadyProgress, supersedeAutoMerge, type AutoMergeRow, type LandingHooks } from "./auto-merge.ts";
 import { landingBatched, landingQueued, landingTrainDepth, LOCAL_TURN_WAIT_MS, MAX_INTEGRATIONS, MAX_SKIPPED_TURNS, verifyConfig } from "./config.ts";
 import { catchUpWithBase, mergeMessage, worktreeNotReady } from "./catch-up.ts";
-import { mergeInStore, mergeTreeOf } from "./object-merge.ts";
+import { mergeInStore, mergeTreeFailure, mergeTreeOf } from "./object-merge.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { LIVE_BATCH_SQL, liveBatch as liveBatchOf, markBatching, projectBatches } from "./batch-store.ts";
 import { batchCell, batchProgress, LandingBatches, type LineOps } from "./landing-batch.ts";
@@ -1183,7 +1183,7 @@ export async function trainBaseHolds(git: GitRunner, cwd: string, q: { head: str
   if (main !== base) return { ok: false, why: `${q.main.replace("refs/remotes/", "")} does not hold exactly the base ${q.base.slice(0, 8)} it was verified on` };
   const merged = await mergeTreeOf(git, cwd, q.main, q.head);
   if ("conflict" in merged) return { ok: false, why: `merging ${q.head.slice(0, 8)} into ${q.main.replace("refs/remotes/", "")} conflicts` };
-  if ("error" in merged) return { ok: false, unknown: true, why: merged.error };
+  if ("error" in merged) return { ok: false, unknown: true, why: mergeTreeFailure(merged.error) };
   const { tree } = merged;
   if (tree !== head) return { ok: false, why: `merging ${q.head.slice(0, 8)} into ${q.main.replace("refs/remotes/", "")} writes another tree than the one verified` };
   return { ok: true, tree };

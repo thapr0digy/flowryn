@@ -57,7 +57,7 @@ describe("mergeTreeOf", () => {
   });
 
   test("any other exit, such as a cut-off merge-tree, is an error with git's code and stderr, never a tree", async () => {
-    expect(await mergeTreeOf(cutOff, repo, base, base)).toEqual({ error: "git merge-tree exited 124: timed out", code: 124, stderr: "timed out" });
+    expect(await mergeTreeOf(cutOff, repo, base, base)).toEqual({ error: { code: 124, stderr: "timed out" } });
   });
 });
 
