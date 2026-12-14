@@ -593,6 +593,22 @@ describe("two strikes on a PR's own red checks", () => {
     expect(openItems("checks_red")).toHaveLength(1);
   });
 
+  test("a previous head also red on a check with no signature is not comparable: fixing it is progress, not a repeat", () => {
+    observe("a1", ["unit", "vercel"], own());
+    observe("a1", ["unit"], own(), head("a1", 2));
+    expect(heldBy("a1")).toBeNull();
+    expect(openItems("failed_twice")).toEqual([]);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["a1"]);
+  });
+
+  test("a check with no signature that turns red at the previous head on a later poll still counts there", () => {
+    observe("a1", ["unit"], own());
+    observe("a1", ["unit", "vercel"], own());
+    observe("a1", ["unit"], own(), head("a1", 2));
+    expect(heldBy("a1")).toBeNull();
+    expect(openItems("failed_twice")).toEqual([]);
+  });
+
   test("a green re-run while held lifts the hold with nothing to redo", () => {
     observe("a1", ["unit"], own());
     observe("a1", ["unit"], own(), head("a1", 2));

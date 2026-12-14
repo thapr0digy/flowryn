@@ -70,7 +70,7 @@ export function failedNote(round: ClaimRoundRow, reportDir: string): string {
 /** Why the stage waits for a person instead of routing the run itself. */
 export function gateDetail(outcome: "failed" | "untested", rounds: number, repeated: readonly string[] | null = null): string {
   if (outcome === "untested") return "no claim could be shown running (every verdict untestable)";
-  if (repeated) return `the same claims (${repeated.join(", ")}) failed in ${rounds} rounds in a row`;
+  if (repeated) return `the same claims (${repeated.join(", ")}) failed in 2 rounds in a row`;
   return `the verifier failed ${rounds} rounds in a row`;
 }
 

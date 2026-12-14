@@ -228,6 +228,14 @@ export interface SharedChecks {
   needsMain: Map<string, SharedFailureRow>;
 }
 
+/** Whether the PR's newest red-check record is of this head with exactly these red check names (sorted). */
+function recordedRedAt(db: Db, runId: string, prUrl: string, head: string, red: readonly string[]): boolean {
+  const last = db
+    .query(`SELECT json_extract(payload, '$.head') AS head, json_extract(payload, '$.red') AS red FROM events WHERE run_id = ?1 AND kind = '${FAILURES_EVENT}' AND json_extract(payload, '$.pr') = ?2 ORDER BY seq DESC LIMIT 1`)
+    .get(runId, prUrl) as { head: string | null; red: string | null } | null;
+  return last?.head === head && last.red === JSON.stringify(red);
+}
+
 /**
  * A delivered PR's red checks, as applyPrObservation reads them (src/reconcile/delivery.ts): records their
  * signatures and returns the shared failure behind each red check that is one (sharedFor). A check with no
@@ -242,9 +250,10 @@ export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head:
     )
     .run(prUrl, JSON.stringify(red), head, JSON.stringify(signed));
   const changed = ofRed.filter((f) => upsertFailure(db, prUrl, run.project_id, run.id, head, f, now));
-  if (changes > 0 || changed.length > 0) {
+  const redNames = [...new Set(red)].toSorted();
+  if (changes > 0 || changed.length > 0 || !recordedRedAt(db, run.id, prUrl, head, redNames)) {
     const recorded = ofRed.map((f) => ({ check: f.check, key: f.key, touched: f.touched }));
-    appendEvent(db, { source: "github", kind: FAILURES_EVENT, runId: run.id, taskId: run.task_id, payload: { pr: prUrl, head, failures: recorded }, ts: now });
+    appendEvent(db, { source: "github", kind: FAILURES_EVENT, runId: run.id, taskId: run.task_id, payload: { pr: prUrl, head, red: redNames, failures: recorded }, ts: now });
   }
   const checks: SharedChecks = { shared: new Map(), needsMain: new Map() };
   for (const f of ofRed) {

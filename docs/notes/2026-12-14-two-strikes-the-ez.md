@@ -22,7 +22,7 @@ Each loop keeps its own way of stopping; the rule makes it stop one round sooner
 `sameRedTwice` (src/reconcile/two-strikes.ts), read in `applyPrObservation`'s red branch after the shared-failure handling and before the `checks_red` raise. It matches when:
 
 - every red check at this head has a signature in `check_failures` (a check that is not a GitHub Actions job, or whose log could not be read, makes the head not comparable: `checks_red` as before);
-- the newest `pr.check_failures` record of the PR at another head is red (an empty record is a green read between them: not consecutive), and that head was not red on main's shared failure (`redForSharedAt`: held for one, or sent back to merge main for one);
+- the newest `pr.check_failures` record of the PR at another head is red (an empty record is a green read between them: not consecutive) and every red check it names (`red`, appended whenever a head's red set changes) has a signature, as at this head, and that head was not red on main's shared failure (`redForSharedAt`: held for one, or sent back to merge main for one);
 - the two `{check, key}` sets are equal (an extra or a missing red check, or another failing line, is a different failure);
 - this head is not the daemon's carry of that head (a clean merge of main, `delivered.carriedFrom`).
 
@@ -47,5 +47,5 @@ The way on:
 ## Tests
 
 - `test/unit/claims.test.ts`: the same claims failing twice open the gate with the repeated ids and one item, with no send-back; a different second failure goes back to build; after the gate is sent back with words, the same claim failing again is a new streak and a pass moves on. The three-in-a-row tests now fail different claims each round.
-- `test/unit/shared-failures.test.ts` ("two strikes on a PR's own red checks"): a second identical head holds with one item naming both heads and no `checks_red`, and polling again adds nothing; a different failure or an extra red check, a green read between, a carry head, and unsigned checks all stay `checks_red`; a green re-run lifts the hold; the leader's decline lifts it, sends its words, and the next heads are judged afresh; a leader's own hold is left alone. A head red only on a fixed shared failure is not a strike (the existing "after a shared failure's fix lands" tests).
+- `test/unit/shared-failures.test.ts` ("two strikes on a PR's own red checks"): a second identical head holds with one item naming both heads and no `checks_red`, and polling again adds nothing; a different failure or an extra red check, a green read between, a carry head, and unsigned checks at either head (also one that turned red at the previous head on a later poll) all stay `checks_red`; a green re-run lifts the hold; the leader's decline lifts it, sends its words, and the next heads are judged afresh; a leader's own hold is left alone. A head red only on a fixed shared failure is not a strike (the existing "after a shared failure's fix lands" tests).
 - `test/unit/verify-route.test.ts`: the escalation names the earlier verification.
