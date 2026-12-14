@@ -188,6 +188,11 @@ function reportedOf(db: Db, q: SourceQuery): ReportedCost[] {
   return rows.filter((r) => (q.project == null || r.project === q.project) && (only === null || only.has(r.task)) && q.lens.task(r.task));
 }
 
+/** How many runs, on any harness, were at work in the window. */
+export function runCount(db: Db, q: SourceQuery): number {
+  return runsOf(db, q).length;
+}
+
 /** Everything a cost report reads besides the transcripts themselves. */
 export function costSources(db: Db, config: FlowrynConfig, q: SourceQuery): CostSources {
   const gaps: string[] = [];

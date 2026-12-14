@@ -9,7 +9,7 @@ import { SEES_ALL } from "../leader/scope.ts";
 import { localDate, localDayStart, localYesterday } from "../lifecycle/dates.ts";
 import { taskLabel } from "../attention/validator-report.ts";
 import { buildReport, readSessions, type CostReport, type Driver, type TaskCost } from "./report.ts";
-import { costSources } from "./sources.ts";
+import { costSources, runCount } from "./sources.ts";
 import { TranscriptReader } from "./transcript.ts";
 
 /**
@@ -130,10 +130,11 @@ export class CostWatch {
     if (lastCostWeek(this.deps.db)?.date === date) return null;
     const until = localDayStart(now);
     const since = localDayStart(now, WEEK_DAYS);
-    const sources = costSources(this.deps.db, this.deps.config(), { since, until, lens: SEES_ALL });
+    const query = { since, until, lens: SEES_ALL };
+    const sources = costSources(this.deps.db, this.deps.config(), query);
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), DAY_TOP);
     // Recorded even with no runs, so the pass does not price the week again each hour; the brief skips it.
-    const week = weekReceipt(date, since, until, sources.runs.length, report);
+    const week = weekReceipt(date, since, until, runCount(this.deps.db, query), report);
     tx(this.deps.db, () => appendEvent(this.deps.db, { source: "daemon", kind: COST_WEEK_KIND, payload: { ...week }, ts: this.deps.now() }));
     return week;
   }

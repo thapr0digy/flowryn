@@ -433,6 +433,12 @@ describe("the weekly cost receipt (docs/notes/2026-12-14-weekly-cost-receipt-mb.
     expect((await w.pass()).week).toBeNull();
   });
 
+  test("a week whose only runs were on Pi still counts them, so its leader's spend reaches the brief", async () => {
+    seedTask("web-p");
+    seedRunRow({ run: "p1", task: "web-p", started: LAST_WEEK - HOUR, ended: LAST_WEEK, harness: "pi" });
+    expect((await watchAt(MONDAY).pass()).week).toMatchObject({ runs: 1, gaps: 1, top: [] });
+  });
+
   test("the first return brief of that week carries the receipt's numbers", async () => {
     seedWeek();
     const week = (await watchAt(MONDAY).pass()).week!;

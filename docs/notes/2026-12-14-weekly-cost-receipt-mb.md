@@ -25,7 +25,7 @@ Leader: 212 wakes, 140 quiet ($9.30).
 
 - **Recorded** by the daemon's hourly cost pass (`src/cost/watch.ts`), once, on the first work day of the week: a work day after a day off by `[away] work_days`. With no work hours set, or every day a work day, that is Monday. It covers the 7 full local days before that day (Monday to Sunday for `mon-fri`), priced by the same `costSources` → `readSessions` → `buildReport` path `flowryn cost` uses, and saved as one `cost.week` event. The numbers equal `flowryn cost` over those same days.
 - **Shown** on the first return brief of its week: the brief of an away that ended after the receipt's window ends (local midnight of the first work day), within 7 days of it, with no other away ending in between. It is matched on the window, not on when the pass ran, so a pass that runs after the work start (the Mac asleep at midnight) still reaches that morning's brief, which is composed when it is read. A manual `flowryn back` on Monday morning counts, a reprint of that brief carries it again, and every later brief that week carries nothing.
-- **A week with no runs** still records a receipt (`runs: 0`), so the pass does not price the week again each hour, and the brief shows nothing.
+- **A week with no runs** still records a receipt (`runs: 0`), so the pass does not price the week again each hour, and the brief shows nothing. Runs on any harness count: a week of Pi runs alone shows its leader's spend, with a gap for the runs it cannot price.
 
 The daemon never reads transcripts while composing a brief: the brief only reads the saved event.
 
@@ -41,5 +41,5 @@ The daemon never reads transcripts while composing a brief: the brief only reads
 
 ## Tests
 
-- `test/unit/cost.test.ts`, "the weekly cost receipt": recorded once on the first work day with `buildReport`'s numbers for the same window; a `tue-sat` schedule records on Tuesday; a week with no runs records `runs: 0`; the first return brief of that week carries the recorded numbers; cache share checked against a hand-priced week.
+- `test/unit/cost.test.ts`, "the weekly cost receipt": recorded once on the first work day with `buildReport`'s numbers for the same window; a `tue-sat` schedule records on Tuesday; a week with no runs records `runs: 0`; a week of Pi runs alone still counts them; the first return brief of that week carries the recorded numbers; cache share checked against a hand-priced week.
 - `test/unit/away.test.ts`: `firstWorkDay` per schedule; in "the return brief", the first brief carries the block and a reprint does too, the next does not; a receipt recorded after the first away ended still goes to that brief; a brief cut for length keeps the receipt whole at its end; nothing with no runs, before the receipt or a week after; a scoped reader sees only its own tasks.
