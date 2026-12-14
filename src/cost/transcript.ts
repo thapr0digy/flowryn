@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isUnder } from "../runtime/paths.ts";
 import type { Tokens } from "./prices.ts";
 
 /**
@@ -107,7 +108,7 @@ export class TranscriptReader {
   retainSessions(refs: readonly { dir: string; session: string }[]): void {
     const keep = refs.map((r) => join(r.dir, r.session));
     for (const path of this.files.keys()) {
-      if (!keep.some((base) => path === `${base}.jsonl` || path.startsWith(`${base}/`))) this.files.delete(path);
+      if (!keep.some((base) => path === `${base}.jsonl` || isUnder(path, base))) this.files.delete(path);
     }
   }
 
