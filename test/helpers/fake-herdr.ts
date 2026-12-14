@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, openSync, closeSync, readFileSync } from "node:fs";
 import net from "node:net";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { killGroup } from "./kill-group.ts";
 
 /**
@@ -342,9 +342,31 @@ export class FakeHerdr {
     if (HC_HARNESS_KINDS.has(kind)) {
       if (this.holdStarts) this.heldStarts.push({ pane, kind, args: argv.slice(2) });
       else this.startHarness(pane, kind, argv.slice(2));
-    }
+    } else if (argv.length > 0) this.startProgram(pane, argv);
     this.emitHc("created", pane, this.hcView(pane));
     return this.hcView(pane);
+  }
+
+  /** hc: a program that is not a harness runs for real, in its own group, with the core's env under terminal.run's (finding 1); its output is the terminal's screen. */
+  private startProgram(pane: FakePane, argv: string[]): void {
+    if (this.stopped) return;
+    const child = spawn(argv[0]!, argv.slice(1), { cwd: pane.cwd, env: { ...this.options.env, ...pane.env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const screen = (chunk: Buffer) => this.screens.set(pane.paneId, (this.screens.get(pane.paneId) ?? "") + chunk.toString());
+    child.stdout?.on("data", screen);
+    child.stderr?.on("data", screen);
+    child.on("error", () => {});
+    this.harnesses.add(child);
+    pane.child = child;
+    pane.kind = basename(argv[0]!);
+    pane.args = argv.slice(1);
+    child.on("exit", (code, signal) => {
+      this.harnesses.delete(child);
+      pane.exitedAt = Date.now();
+      pane.revision++;
+      if (pane.child !== child) return;
+      pane.finish ??= { reason: "exited", exit_code: code, signal: signal ? 9 : null, at: pane.exitedAt };
+      this.emitHc("finished", pane, { reason: pane.finish.reason, exit_code: pane.finish.exit_code });
+    });
   }
 
   private handleHc(method: string, params: Record<string, unknown>): Record<string, unknown> {

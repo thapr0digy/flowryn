@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { HcClient, HcError } from "../runtime/hc/client.ts";
@@ -44,9 +44,11 @@ const LAB_SESSION = /^fl-lab-hc-[a-z0-9-]+$/;
 
 /** The lab core a socket belongs to, or why it is not one (the user's own core never is). */
 export function labCore(socket: string, base: Record<string, string | undefined> = process.env): LabCore | string {
+  if (!existsSync(socket)) return `no socket at ${socket}`;
   let real: string;
   try {
-    real = realpathSync(socket);
+    // The folder, not the socket itself: realpath of a Unix socket fails under Bun.
+    real = join(realpathSync(dirname(socket)), basename(socket));
   } catch {
     return `no socket at ${socket}`;
   }

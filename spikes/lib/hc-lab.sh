@@ -69,6 +69,13 @@ hc_lab() {
   hc "$@"
 }
 
+# The scratch core's socket, where hc puts it with XDG_RUNTIME_DIR set (and
+# where src/contracts/terminal-suite.ts expects a lab core's).
+hc_lab_socket() {
+  hc_lab_guard || return 1
+  printf '%s\n' "$XDG_RUNTIME_DIR/herdr-core/$HC_SESSION.sock"
+}
+
 # One JSON-RPC request through `hc connect`; prints the response line.
 hc_rpc() { # <json-request>
   hc_lab_guard || return 1

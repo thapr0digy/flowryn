@@ -98,6 +98,12 @@ async function contractRun(args: Parameters<NonNullable<VerbSpec["local"]>>[0], 
   const wanted = stringArg(args, "harness");
   if (wanted && !(HARNESS_IDS as readonly string[]).includes(wanted)) return fail("--harness must be claude or pi");
   if (mode === "for-daemon" && !wanted) return fail("--for-daemon runs one harness: pass --harness");
+  const hcSocket = stringArg(args, "hc-socket") ?? null;
+  // On a lab core a harness suite runs only when named: --hc-socket alone is the terminal suite.
+  if (hcSocket && !wanted) {
+    await terminalContract(hcSocket, io, run.checks);
+    return run;
+  }
   const harnesses = (wanted ? [wanted] : HARNESS_IDS.filter((h) => resolveTool(config, h))) as HarnessId[];
   const socket = stringArg(args, "herdr-socket") ?? (await resolveHerdrSocket(config)).socket;
   if (!socket) return fail("no Herdr session to run in; pass --herdr-socket or set [herdr]");
@@ -107,11 +113,7 @@ async function contractRun(args: Parameters<NonNullable<VerbSpec["local"]>>[0], 
   io.stderr(`${contractPlan(harnesses)}${verifyOnly ? "; verify-only: nothing is recorded" : mode === "for-daemon" ? "; for the daemon to record" : ""}\n`);
   const checks = run.checks;
   const model = stringArg(args, "model") ?? null;
-  const hcSocket = stringArg(args, "hc-socket") ?? null;
-  if (hcSocket) {
-    const passed = await terminalContract(hcSocket, io, checks);
-    if (!passed) return run;
-  }
+  if (hcSocket && !(await terminalContract(hcSocket, io, checks))) return run;
   for (const [index, harness] of harnesses.entries()) {
     const scriptedNote = harness === "pi" ? ", offline scripted model" : "";
     io.stderr(`contract ${harness} (${index + 1}/${harnesses.length}): ${contractSteps(harness, hcSocket ? "hc" : "herdr").length} steps, about ${minutes(contractEstimateSeconds(harness))}${scriptedNote}\n`);
