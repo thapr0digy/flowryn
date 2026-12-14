@@ -330,12 +330,12 @@ export class FakeHerdr {
     const existing = this.panes.get(name);
     if (existing && this.hcState(existing) === "live") throw hcFailure("name_taken", `a live terminal is already named ${JSON.stringify(name)}`);
     if (existing) this.panes.delete(name);
-    const env = { ...((params.env as Record<string, string>) ?? {}) };
+    const env = { ...(params.env as Record<string, string> | undefined) };
     // The pane shell's exec mode: the names in FLOWRYN_UNSET go, then it execs the harness.
     for (const unset of (env.FLOWRYN_UNSET ?? "").split(" ").filter(Boolean)) delete env[unset];
     delete env.FLOWRYN_UNSET;
     const argv = ((params.argv as string[]) ?? []).map(String);
-    const pane: FakePane = { paneId: name, workspaceId: name, cwd: String(params.cwd ?? "/"), env, tokens: { ...((params.labels as Record<string, string>) ?? {}) }, title: null, revision: 0, child: null, kind: null, args: [], starts: 0, typed: "", handoff: 0, exitedAt: null, address: `t${this.nextAddress++}`, finish: null, argv };
+    const pane: FakePane = { paneId: name, workspaceId: name, cwd: String(params.cwd ?? "/"), env, tokens: { ...(params.labels as Record<string, string> | undefined) }, title: null, revision: 0, child: null, kind: null, args: [], starts: 0, typed: "", handoff: 0, exitedAt: null, address: `t${this.nextAddress++}`, finish: null, argv };
     this.panes.set(name, pane);
     this.workspaces.set(name, { workspaceId: name, cwd: pane.cwd, label: name, panes: [name], nextPane: 2 });
     const kind = argv[1] ?? "";
@@ -360,7 +360,7 @@ export class FakeHerdr {
         return { terminals: [...this.panes.values()].filter((p) => p.address && (params.all === true || this.hcState(p) === "live") && this.labelsMatch(p, params.labels)).map((p) => this.hcView(p)), hidden_finished: 0, machines: [] };
       case "terminal.label": {
         const pane = this.hcTerminal(params.terminal);
-        pane.tokens = { ...pane.tokens, ...((params.labels as Record<string, string>) ?? {}) };
+        pane.tokens = { ...pane.tokens, ...(params.labels as Record<string, string> | undefined) };
         this.emitHc("labels", pane, { labels: pane.tokens });
         return this.hcView(pane);
       }
