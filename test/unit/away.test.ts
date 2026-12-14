@@ -8,7 +8,7 @@ import { firstWorkDay, parseWorkHours, workWindow, type WorkHours } from "../../
 import { canonicalTerms, getConsent, giveConsent, liveAutonomy, parseUnattendedRef, revokeConsent, startAutonomy, unattendedRef } from "../../src/policy/autonomy.ts";
 import { bindingRef, chatForm, mapAnswer, parseRef } from "../../src/policy/chat-questions.ts";
 import { MERGE_DEFAULTS } from "../../src/config/merge.ts";
-import { composeBriefing, composeReturnBrief } from "../../src/attention/briefing.ts";
+import { BRIEFING_MAX_CHARS, composeBriefing, composeReturnBrief } from "../../src/attention/briefing.ts";
 import { openItem, type ItemKind } from "../../src/attention/items.ts";
 import { followUpBatch, p0Candidate } from "../../src/attention/router.ts";
 import { parseConfig } from "../../src/config/config.ts";
@@ -320,6 +320,27 @@ describe("the return brief", () => {
       expect(block(brief(first))).toHaveLength(3);
       awayEnded(first);
       expect(block(brief(first + 2 * HOUR))).toEqual([]);
+    });
+
+    test("a brief cut for length keeps the receipt whole at its end", () => {
+      record();
+      const first = RECORDED + 3 * HOUR;
+      for (let n = 0; n < 20; n++) {
+        tx(db, () => {
+          const opened = appendEvent(db, { source: "cli", kind: "test.item", payload: {}, ts: first - HOUR });
+          return openItem(db, { kind: "gate_ready", eventSeq: opened.seq, line: `gate ${n} ${"x".repeat(400)}`, taskId: task(`web-long-${n}`, 0), now: first - HOUR });
+        });
+        if (n < 8) {
+          db.query("INSERT INTO decisions (id, task_id, question, options, blocking, state, answer, answered_by, answered_at, rationale) VALUES (?1, 't', ?2, '[]', 0, 'answered', 'yes', 'leader', ?3, ?2)").run(`q${100 + n}`, "y".repeat(200), first - HOUR);
+        }
+      }
+      const text = composeReturnBrief(db, { since: first - 8 * HOUR, until: first, now: first, ageMs: DAY, reason: "schedule" });
+      expect(text.length).toBeLessThanOrEqual(BRIEFING_MAX_CHARS);
+      expect(text).toContain("… (truncated: flowryn fleet)");
+      const lines = text.split("\n");
+      expect(block(lines)).toHaveLength(3);
+      expect(lines.at(-3)).toStartWith("Cost last week");
+      expect(dollars(lines.at(-1)!)).toEqual([3.5]);
     });
 
     test("no block for a week with no runs, before the receipt, or a week after it", () => {

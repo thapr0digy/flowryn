@@ -545,8 +545,9 @@ export function composeReturnBrief(db: Db, input: ReturnBriefInput): string {
   const panel = panelSpend(db, since, until, (taskId) => lens.task(taskId));
   const panelPart = panel.calls > 0 ? `, ${plural(panel.calls, "panel lens", "panel lenses")} ($${panel.usd.toFixed(2)})` : "";
   lines.push(`Spend: ${plural(runs, "run")} dispatched, ${plural(stages, "stage")} started, ${plural(turns, "leader turn")} (${plural(wakes, "wake")})${askSpend}${panelPart}.`);
-  lines.push(...costWeekLines(db, until, lens));
+  const receipt = costWeekLines(db, until, lens).map((l) => `\n${l}`).join("");
+  const room = BRIEFING_MAX_CHARS - receipt.length;
   let text = lines.join("\n");
-  if (text.length > BRIEFING_MAX_CHARS) text = `${text.slice(0, BRIEFING_MAX_CHARS - 40)}\n… (truncated: flowryn fleet)`;
-  return text;
+  if (text.length > room) text = `${text.slice(0, room - 40)}\n… (truncated: flowryn fleet)`;
+  return text + receipt;
 }
