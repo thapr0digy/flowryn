@@ -192,10 +192,38 @@ export function parkTask(db: Db, taskId: string, reason: string, now: number): v
   recordIntent(db, { file: "backlog", verb: "hold", taskId, positional: [taskId], flags: { reason: holdReason(reason), kind: "parked" }, now });
 }
 
-/** Open an item unless the run already has an open one of that kind. Returns the item id. */
-export function openRunItemOnce(db: Db, kind: ItemKind, run: RunRow, eventSeq: number, line: string, now: number): string | null {
+/** The run an item belongs to: its id and its task. */
+export type RunRef = Pick<RunRow, "id" | "task_id">;
+
+/** Open an item for an event already appended, unless the run already has an open one of that kind. Returns the item id. */
+export function openRunItemOnce(db: Db, kind: ItemKind, run: RunRef, eventSeq: number, line: string, now: number): string | null {
   if (findOpenRunItem(db, kind, run.id)) return null;
   return openItem(db, { kind, eventSeq, line, taskId: run.task_id, runId: run.id, now });
+}
+
+/** An item to raise with the event that raises it. */
+export interface RunItemRaise {
+  kind: ItemKind;
+  line: string;
+  event: { source: EventSource; kind: string; payload?: unknown };
+  /**
+   * Whether this item was already raised, in place of "an open one of its kind exists": a kind that stays
+   * dismissed for the same facts says so here. When it raises, any open one of its kind is resolved first
+   * (one open item per run), by `replacedBy`.
+   */
+  raised?: () => boolean;
+  replacedBy?: string;
+}
+
+/**
+ * Raise an item unless it was already raised: append its event and open it, both only when it raises.
+ * Returns the item id, or null when it was already raised. Call inside a transaction.
+ */
+export function raiseRunItemOnce(db: Db, run: RunRef, raise: RunItemRaise, now: number): string | null {
+  if (raise.raised ? raise.raised() : findOpenRunItem(db, raise.kind, run.id)) return null;
+  if (raise.raised) resolveRunItems(db, run.id, [raise.kind], raise.replacedBy ?? "raised again", now);
+  const event = appendEvent(db, { ...raise.event, runId: run.id, taskId: run.task_id, ts: now });
+  return openItem(db, { kind: raise.kind, eventSeq: event.seq, line: raise.line, taskId: run.task_id, runId: run.id, now });
 }
 
 /**

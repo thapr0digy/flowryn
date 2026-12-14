@@ -1,9 +1,9 @@
-import { findOpenRunItem, openItem, resolveRunItems } from "../attention/items.ts";
+import { openItem, resolveRunItems } from "../attention/items.ts";
 import { getMeta, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { REPLY_MARKER, type FeedbackItem } from "../forge/feedback.ts";
 import type { Delivered } from "../lifecycle/delivery.ts";
-import { taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { openRunItemOnce, raiseRunItemOnce, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import { createSteer } from "../lifecycle/steers.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
@@ -166,16 +166,14 @@ export function applyFeedback(db: Db, run: RunWithPolicy, delivered: Delivered, 
     const event = appendEvent(db, { source: "github", kind: "pr.feedback_escalated", runId: run.id, taskId: run.task_id, payload: { pr: prUrl, key: row.key, sends: row.sends }, ts: now });
     row.state = "escalated";
     outcome.escalated.push(row.key);
-    if (!findOpenRunItem(db, "review_unanswered", run.id)) {
-      openItem(db, {
-        kind: "review_unanswered",
-        eventSeq: event.seq,
-        taskId: run.task_id,
-        runId: run.id,
-        line: `PR review unanswered after ${row.sends} sends: ${title} (${run.project_id}): ${sanitizeLine(row.author, 40)} at ${row.url}; steer it or flowryn decline ${run.task_id}`,
-        now,
-      });
-    }
+    openRunItemOnce(
+      db,
+      "review_unanswered",
+      run,
+      event.seq,
+      `PR review unanswered after ${row.sends} sends: ${title} (${run.project_id}): ${sanitizeLine(row.author, 40)} at ${row.url}; steer it or flowryn decline ${run.task_id}`,
+      now,
+    );
   }
   const again = due.filter((r) => r.state === "sent");
   const toSend = [...fresh, ...again].map((r) => present.get(r.key)).filter((item): item is FeedbackItem => item !== undefined);
@@ -187,17 +185,16 @@ export function applyFeedback(db: Db, run: RunWithPolicy, delivered: Delivered, 
 
   const atHead = sendsAtHead(db, run.id, delivered.head);
   if (atHead >= MAX_SENDS_PER_HEAD) {
-    if (!findOpenRunItem(db, "review_unanswered", run.id)) {
-      const event = appendEvent(db, { source: "github", kind: "pr.feedback_capped", runId: run.id, taskId: run.task_id, payload: { pr: prUrl, head: delivered.head, sends: atHead, waiting: toSend.map((i) => i.key) }, ts: now });
-      openItem(db, {
+    raiseRunItemOnce(
+      db,
+      run,
+      {
         kind: "review_unanswered",
-        eventSeq: event.seq,
-        taskId: run.task_id,
-        runId: run.id,
         line: `PR review feedback sent ${atHead} times at ${delivered.head.slice(0, 8)} and more keeps coming: ${title} (${run.project_id}); ${toSend.length} waiting; steer it or flowryn decline ${run.task_id}`,
-        now,
-      });
-    }
+        event: { source: "github", kind: "pr.feedback_capped", payload: { pr: prUrl, head: delivered.head, sends: atHead, waiting: toSend.map((i) => i.key) } },
+      },
+      now,
+    );
     return outcome;
   }
 

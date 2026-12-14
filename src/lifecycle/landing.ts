@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { FlowrynError } from "../api/errors.ts";
-import { findOpenRunItem, openItem, resolveRunItems } from "../attention/items.ts";
+import { openItem, resolveRunItems } from "../attention/items.ts";
 import type { CleanupConfig, GitHubConfig } from "../config/delivery.ts";
 import type { Db } from "../db/db.ts";
 import { tx } from "../db/db.ts";
@@ -19,7 +19,7 @@ import { deliveredOf, projectRepo } from "./delivery.ts";
 import { reportLink } from "./launcher.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
 import { failOperation, openOperation } from "./operations.ts";
-import { getRunWithPolicy, isTerminal, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
+import { getRunWithPolicy, isTerminal, openRunItemOnce, raiseRunItemOnce, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
 import { FREED_AT_LANDING, releaseLeases } from "../sched/pools.ts";
 import { closeMergeGate } from "./stages.ts";
 import { dismissRunQuestions } from "./gate-questions.ts";
@@ -325,9 +325,7 @@ export async function cleanupRun(deps: LandingDeps, runId: string, opts: Cleanup
     if (outcome.outcome === "refused") {
       db.query("UPDATE runs SET cleanup = 'refused', cleanup_detail = ?2, updated_at = ?3 WHERE id = ?1").run(run.id, `${outcome.reason}: ${outcome.detail}`, now);
       const event = appendEvent(db, { source: "daemon", kind: "cleanup.refused", runId: run.id, taskId: run.task_id, payload, ts: now });
-      if (opts.auto && !findOpenRunItem(db, "cleanup_refused", run.id)) {
-        openItem(db, { kind: "cleanup_refused", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: cleanupLine(db, current, outcome), now });
-      }
+      if (opts.auto) openRunItemOnce(db, "cleanup_refused", run, event.seq, cleanupLine(db, current, outcome), now);
       return;
     }
     if (opts.discardApproval) consumeApproval(db, opts.discardApproval, now, `discard ${run.task_id}`);
@@ -364,9 +362,17 @@ export async function cleanupRun(deps: LandingDeps, runId: string, opts: Cleanup
       openItem(db, { kind: "progress", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `${run.kind === "scout" ? "Report landed" : "Landed"} and cleaned: ${taskTitle(db, run.task_id)} (${run.project_id})${scoutNote}`, now });
     }
     // A scout's commits that could not land stay on its branch: the leader lands them as a ship, or drops the branch.
-    if (outcome.scout && !outcome.scout.landed && !findOpenRunItem(db, "scout_branch_kept", run.id)) {
-      const event = appendEvent(db, { source: "daemon", kind: "scout.branch_kept", runId: run.id, taskId: run.task_id, payload: { branch: run.branch, why: outcome.scout.why, files: outcome.scout.files, report_links: reportLinks }, ts: now });
-      openItem(db, { kind: "scout_branch_kept", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `Scout ${taskTitle(db, run.task_id)} (${run.project_id}): ${scoutLandingLine(outcome.scout, run.branch, runBase(run, project))}; ship it from that branch, or delete it`, now });
+    if (outcome.scout && !outcome.scout.landed) {
+      raiseRunItemOnce(
+        db,
+        run,
+        {
+          kind: "scout_branch_kept",
+          line: `Scout ${taskTitle(db, run.task_id)} (${run.project_id}): ${scoutLandingLine(outcome.scout, run.branch, runBase(run, project))}; ship it from that branch, or delete it`,
+          event: { source: "daemon", kind: "scout.branch_kept", payload: { branch: run.branch, why: outcome.scout.why, files: outcome.scout.files, report_links: reportLinks } },
+        },
+        now,
+      );
     }
   });
   deps.kickJournal();
