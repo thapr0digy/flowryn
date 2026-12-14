@@ -311,6 +311,16 @@ async function piExtensionCheck(): Promise<Check> {
 }
 
 /** Is the Herdr session flowrynd drives reachable? Read-only: a ping on its socket. */
+/** Who goes without Herdr when it does not answer: workers, unless every project runs on herdr-core. */
+export function herdrNeededBy(config: FlowrynConfig): string {
+  try {
+    if (!configuredTerminals(workersConfig(config)).has("herdr")) return "only a leader in a Herdr pane needs it";
+  } catch {
+    // An unreadable [workers] table is reported by its own check; say the worst here.
+  }
+  return "workers cannot start";
+}
+
 async function herdrCheck(config: FlowrynConfig): Promise<Check> {
   let resolution;
   try {
@@ -318,12 +328,12 @@ async function herdrCheck(config: FlowrynConfig): Promise<Check> {
   } catch (error) {
     return { check: "herdr", status: "fail", detail: (error as Error).message };
   }
-  if (!resolution.socket) return { check: "herdr", status: "warn", detail: `${resolution.reason}; workers cannot start` };
+  if (!resolution.socket) return { check: "herdr", status: "warn", detail: `${resolution.reason}; ${herdrNeededBy(config)}` };
   try {
     await new HerdrClient(resolution.socket).call("ping", {}, 3_000);
     return { check: "herdr", status: "ok", detail: resolution.socket };
   } catch (error) {
-    return { check: "herdr", status: "warn", detail: `${resolution.socket} does not answer (${(error as Error).message}); workers cannot start` };
+    return { check: "herdr", status: "warn", detail: `${resolution.socket} does not answer (${(error as Error).message}); ${herdrNeededBy(config)}` };
   }
 }
 

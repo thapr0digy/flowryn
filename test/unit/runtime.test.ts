@@ -13,7 +13,7 @@ import { HcRuntime } from "../../src/runtime/hc/runtime.ts";
 import { defaultHcSocket } from "../../src/runtime/hc/socket.ts";
 import { configuredTerminals, hcConfig, terminalFor, workersConfig } from "../../src/config/workers.ts";
 import { migrate, openDb, type Db } from "../../src/db/db.ts";
-import { hcCheck } from "../../src/doctor/doctor.ts";
+import { hcCheck, herdrNeededBy } from "../../src/doctor/doctor.ts";
 import { descendantCommands, isAlive, parseLstart, parseProcessTable, parsePsLine, PsUnavailable, readIdentity, readProcessTable, sameProcess, terminate, type PsRunner } from "../../src/runtime/proc.ts";
 import { defaultConfig } from "../../src/config/config.ts";
 import { FakeHerdr } from "../helpers/fake-herdr.ts";
@@ -671,6 +671,12 @@ describe("terminal host choice ([workers] terminal)", () => {
     } finally {
       await fake.stop();
     }
+  });
+
+  test("doctor's herdr line: workers need Herdr while any project runs there; once none does, only a leader in a Herdr pane", () => {
+    expect(herdrNeededBy({ ...defaultConfig("/h"), extra: {} })).toBe("workers cannot start");
+    expect(herdrNeededBy({ ...defaultConfig("/h"), extra: { workers: { terminal: "hc" }, projects: { web: { terminal: "herdr" } } } })).toBe("workers cannot start");
+    expect(herdrNeededBy({ ...defaultConfig("/h"), extra: { workers: { terminal: "hc" } } })).toBe("only a leader in a Herdr pane needs it");
   });
 
   test("[hc] socket: a relative path is under the home; an unknown key is refused", () => {
