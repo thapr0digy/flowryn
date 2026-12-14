@@ -17,7 +17,7 @@ export interface SpoolRefusal {
 }
 
 /** A refusal as one line: `code: message (help)`. */
-export function spoolReasonLine(reason: unknown): string {
+function spoolReasonLine(reason: unknown): string {
   if (typeof reason === "string") return reason;
   if (reason && typeof reason === "object") {
     const { code, message, help } = reason as { code?: unknown; message?: unknown; help?: unknown };
