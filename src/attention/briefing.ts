@@ -28,7 +28,7 @@ import { RUN_HOLD_KINDS, waitingPointer, waitingRuns } from "./explanations.ts";
 import { FLAKE_FAILED_KIND, FLAKE_KIND } from "../verify/flake.ts";
 import { FACTS_NOTE, openActionable, type RankedItem } from "./router.ts";
 import { panelSpend } from "../panel/view.ts";
-import { lastCostDay } from "../cost/watch.ts";
+import { lastCostDay, lastCostWeek } from "../cost/watch.ts";
 import { askCosts } from "../ask/store.ts";
 
 /**
@@ -93,6 +93,37 @@ function costYesterdayLine(db: Db, day: string, lens: ScopeLens): string | null 
   const topPart = top.length > 0 ? `top: ${top.join(" · ")}` : "no task of yours";
   if (lens.restricted) return `Cost yesterday (your scope's top tasks, API list prices): ${topPart}. flowryn cost`;
   return `Cost yesterday: ${usd(recorded.usd)} at API list prices (workers ${usd(recorded.workers_usd)}, leader ${usd(recorded.leader_usd)}); ${topPart}. flowryn cost`;
+}
+
+const RECEIPT_SHOWN_FOR_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * The weekly cost receipt (docs/notes/2026-12-14-weekly-cost-receipt-mb.md), as the
+ * daemon's cost pass recorded it, for the first return brief after it: the brief of
+ * an away that ended after the receipt (within a week) with no other away ending in
+ * between. Stateless, so a reprint carries it again. No runs that week: nothing.
+ * A scoped reader gets only its own top tasks, as with the morning cost line.
+ */
+function costWeekLines(db: Db, until: number, lens: ScopeLens): string[] {
+  const last = lastCostWeek(db);
+  if (!last || last.week.runs === 0) return [];
+  if (until <= last.recorded_at || until - last.recorded_at > RECEIPT_SHOWN_FOR_MS) return [];
+  const endedBetween = db
+    .query("SELECT 1 FROM events WHERE kind = 'away.ended' AND json_extract(payload, '$.ended_at') > ?1 AND json_extract(payload, '$.ended_at') < ?2 LIMIT 1")
+    .get(last.recorded_at, until);
+  if (endedBetween) return [];
+  const { week } = last;
+  const top = week.top
+    .filter((t) => lens.task(t.task))
+    .slice(0, 3)
+    .map((t) => `${taskLabel(taskTitle(db, t.task), t.task)} ${usd(t.usd)}${t.driver === "-" ? "" : ` (${t.driver})`}`);
+  const days = `${shortDate(localDate(new Date(week.since)))}–${shortDate(localDate(new Date(week.until - 1)))}`;
+  if (lens.restricted) return top.length > 0 ? [`Cost last week (${days}, your scope's top tasks, API list prices): ${top.join(" · ")}. flowryn cost`] : [];
+  const topLine = top.length > 0 ? [`Top tasks: ${top.join(" · ")}`] : [];
+  const gaps = week.gaps > 0 ? `; ${plural(week.gaps, "gap")}` : "";
+  const lines = [`Cost last week (${days}): ${usd(week.usd)} at API list prices: workers ${usd(week.workers_usd)}, leader ${usd(week.leader_usd)}; cache ${week.cache_pct}% (reads and writes)${gaps}. flowryn cost`, ...topLine];
+  if (week.leader) lines.push(`Leader: ${plural(week.leader.wakes, "wake")}, ${week.leader.quiet_wakes} quiet (${usd(week.leader.quiet_usd)}).`);
+  return lines;
 }
 
 function leaderLine(db: Db, session: string | null): string | null {
@@ -514,6 +545,7 @@ export function composeReturnBrief(db: Db, input: ReturnBriefInput): string {
   const panel = panelSpend(db, since, until, (taskId) => lens.task(taskId));
   const panelPart = panel.calls > 0 ? `, ${plural(panel.calls, "panel lens", "panel lenses")} ($${panel.usd.toFixed(2)})` : "";
   lines.push(`Spend: ${plural(runs, "run")} dispatched, ${plural(stages, "stage")} started, ${plural(turns, "leader turn")} (${plural(wakes, "wake")})${askSpend}${panelPart}.`);
+  lines.push(...costWeekLines(db, until, lens));
   let text = lines.join("\n");
   if (text.length > BRIEFING_MAX_CHARS) text = `${text.slice(0, BRIEFING_MAX_CHARS - 40)}\n… (truncated: flowryn fleet)`;
   return text;

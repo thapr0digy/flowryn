@@ -59,6 +59,7 @@ It runs on the upkeep loop at most once an hour, after the rest of the pass. A f
   `Cost yesterday: $X at API list prices (workers $a, leader $b); top: <3 tasks>. flowryn cost`
 
   A scoped leader sees only its own tasks, without the fleet's totals.
+- **Last week's cost.** On the first work day of a week it records the 7 days before as one `cost.week` event, which the first return brief after it shows (docs/notes/2026-12-14-weekly-cost-receipt-mb.md).
 - **Alerts.** A task with a run live now or ended within two hours is checked against `[upkeep] task_cost_alert_usd` (default 100; 0 turns it off). When the cost of all its runs passes that figure, the pass raises one `task_cost_high` item (P1, info) with a `cost.task_over` event, at most once per task. The pass keeps one transcript reader between hours, so a long run's file is parsed only from where the last pass stopped. A file that shrank is read again from the start. Forgotten files are dropped.
 
 ## The weekly maintainability scout

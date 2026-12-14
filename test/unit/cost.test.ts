@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { composeBriefing } from "../../src/attention/briefing.ts";
+import { composeBriefing, composeReturnBrief } from "../../src/attention/briefing.ts";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
@@ -12,7 +12,7 @@ import { buildReport, mainDriver, readSessions, stageAt, wakesOf, WAKE_GAP_MS } 
 import { costSources } from "../../src/cost/sources.ts";
 import { mergeResponse, parseResponseLine, TranscriptReader, type ModelResponse } from "../../src/cost/transcript.ts";
 import { costSourcesVerb } from "../../src/cost/verbs.ts";
-import { COST_DAY_KIND, CostWatch, lastCostDay } from "../../src/cost/watch.ts";
+import { COST_DAY_KIND, COST_WEEK_KIND, CostWatch, lastCostDay, lastCostWeek } from "../../src/cost/watch.ts";
 import type { Args, ReadCtx } from "../../src/api/verbs.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 
@@ -24,6 +24,9 @@ import { makeHome, type TestHome } from "../helpers/harness.ts";
 const OPUS = "claude-opus-5-5";
 const MIN = 60_000;
 const HOUR = 60 * MIN;
+
+/** The dollar figures in a line, in order. */
+const dollars = (text: string) => [...text.matchAll(/\$(\d+\.\d\d)/g)].map((m) => Number(m[1]));
 
 interface Line {
   id: string;
@@ -323,6 +326,86 @@ describe("the daemon's cost pass", () => {
     seedRunRow({ run: "r1", task: "web-a", started: NOW - 2 * HOUR, sessions: ["s1"] });
     writeSession("s1", [line({ id: "a", at: NOW - HOUR, output: 1_000_000 })]);
     expect((await watch("[upkeep]\ntask_cost_alert_usd = 0\n").pass()).alerted).toEqual([]);
+  });
+});
+
+describe("the weekly cost receipt (docs/notes/2026-12-14-weekly-cost-receipt-mb.md)", () => {
+  /** Monday Dec 14 2026, noon local: the first work day of mon-fri, and of a week with no schedule. */
+  const MONDAY = new Date(2026, 11, 14, 12).getTime();
+  const LAST_WEEK = new Date(2026, 11, 9, 10).getTime();
+  const NO_ALERTS = "[upkeep]\ntask_cost_alert_usd = 0\n";
+
+  const watchAt = (now: number, extra = NO_ALERTS) => {
+    const cfg = parseConfig(extra, h.home);
+    return new CostWatch({ db, config: () => cfg, now: () => now, log: () => {} });
+  };
+
+  function seedWeek(): void {
+    seedTask("web-a");
+    seedTask("web-b");
+    seedRunRow({ run: "r1", task: "web-a", started: LAST_WEEK - HOUR, sessions: ["s1"], stages: [["build", LAST_WEEK - HOUR]] });
+    seedRunRow({ run: "r2", task: "web-b", started: LAST_WEEK - HOUR, sessions: ["s2"] });
+    writeSession("s1", [line({ id: "a", at: LAST_WEEK, output: 50_000, read: 400_000, w5: 100_000 }), line({ id: "b", at: MONDAY - HOUR, output: 50_000 })]);
+    writeSession("s2", [line({ id: "c", at: LAST_WEEK, output: 10_000, w1: 50_000 })]);
+    tx(db, () => {
+      db.query("INSERT INTO leader_sessions (session_id, harness, harness_session, transcript_path, started_at) VALUES ('L1', 'claude', 'lead', ?1, ?2)").run(join(transcripts, "lead.jsonl"), LAST_WEEK);
+    });
+    writeSession("lead", [line({ id: "l1", at: LAST_WEEK, output: 5_000 }), line({ id: "l2", at: LAST_WEEK + 10 * MIN, output: 5_000, read: 100_000 })]);
+  }
+
+  test("recorded once on the first work day, with the cost report's numbers for the 7 days before it", async () => {
+    seedWeek();
+    const week = (await watchAt(MONDAY).pass()).week!;
+    const since = new Date(2026, 11, 7).getTime();
+    const until = new Date(2026, 11, 14).getTime();
+    const sources = costSources(db, parseConfig(NO_ALERTS, h.home), { since, until, lens: SEES_ALL });
+    const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
+    const cache = report.by_kind.cache_read + report.by_kind.cache_write_5m + report.by_kind.cache_write_1h;
+    expect(report.usd).toBeGreaterThan(0);
+    expect(week).toEqual({
+      date: "2026-12-14",
+      since,
+      until,
+      runs: 2,
+      usd: report.usd,
+      workers_usd: report.workers_usd,
+      leader_usd: report.leader_usd,
+      cache_pct: Math.round((100 * cache) / report.usd),
+      gaps: 0,
+      top: report.tasks.map((t) => ({ task: t.task, usd: t.usd, driver: t.driver })),
+      leader: { wakes: report.leader!.wakes, quiet_wakes: report.leader!.quiet_wakes, quiet_usd: report.leader!.quiet_usd },
+    });
+    expect(week.top.map((t) => t.task)).toEqual(["web-a", "web-b"]);
+    // Today's response (b) is outside the window.
+    expect(lastCostWeek(db)?.week.usd).toBe(report.usd);
+    expect((await watchAt(MONDAY + HOUR).pass()).week).toBeNull();
+    expect((await watchAt(MONDAY + 24 * HOUR).pass()).week).toBeNull();
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(COST_WEEK_KIND)).toEqual({ n: 1 });
+  });
+
+  test("the first work day follows [away] work_days: a tue-sat schedule records on Tuesday, not Monday", async () => {
+    const schedule = `${NO_ALERTS}[away]\nwork_hours = "09:00-17:00"\nwork_days = "tue-sat"\n`;
+    expect((await watchAt(MONDAY, schedule).pass()).week).toBeNull();
+    expect((await watchAt(MONDAY + 24 * HOUR, schedule).pass()).week?.date).toBe("2026-12-15");
+  });
+
+  test("a week with no runs records runs 0, so the pass does not price it again", async () => {
+    const w = watchAt(MONDAY);
+    expect((await w.pass()).week).toMatchObject({ runs: 0, usd: 0, top: [] });
+    expect((await w.pass()).week).toBeNull();
+  });
+
+  test("the first return brief after it carries the receipt's numbers", async () => {
+    seedWeek();
+    const week = (await watchAt(MONDAY).pass()).week!;
+    const brief = composeReturnBrief(db, { since: MONDAY - 12 * HOUR, until: MONDAY + HOUR, now: MONDAY + HOUR, ageMs: HOUR, reason: "schedule" });
+    const receipt = brief.split("\n").filter((l) => l.startsWith("Cost last week") || l.startsWith("Top tasks") || l.startsWith("Leader:"));
+    expect(receipt).toHaveLength(3);
+    expect(dollars(receipt[0]!)).toEqual([week.usd, week.workers_usd, week.leader_usd]);
+    expect(receipt[0]).toContain(`${week.cache_pct}%`);
+    expect(dollars(receipt[1]!)).toEqual(week.top.map((t) => t.usd));
+    expect(receipt[2]).toContain(`${week.leader!.wakes} wake`);
+    expect(dollars(receipt[2]!)).toEqual([week.leader!.quiet_usd]);
   });
 });
 
