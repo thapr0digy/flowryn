@@ -34,7 +34,7 @@ import { ulid } from "../util/ulid.ts";
 import { PROTO, VERSION } from "../version.ts";
 import { fileLogger, type Log } from "./logger.ts";
 import { PING_VERB } from "./system-verbs.ts";
-import { herdrConfig, timingConfig, workersConfig, type TerminalBackend } from "../config/workers.ts";
+import { herdrConfig, TERMINAL_BACKENDS, timingConfig, workersConfig, type TerminalBackend } from "../config/workers.ts";
 import { removeRunTmp, sweepRunTmp } from "../lifecycle/run-tmp.ts";
 import { configSectionProblems, type ConfigStatus } from "../config/effective.ts";
 import { exitRun, interruptRun, type ControlDeps } from "../lifecycle/control.ts";
@@ -464,12 +464,15 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     const syncWatchers = async (): Promise<void> => {
       if (watchersStopped) return;
       const used = new Set(hosts.inUse());
-      for (const [backend, hostWatcher] of hostWatchers) {
+      for (const backend of TERMINAL_BACKENDS) {
         if (used.has(backend)) continue;
-        hostWatcher.stop();
-        hostWatchers.delete(backend);
-        tx(database, () => noteHerdrUnused(database, backend, "herdr", Date.now()));
-        log(`${backend}: no longer in use; its event subscription stopped`);
+        const hostWatcher = hostWatchers.get(backend);
+        if (hostWatcher) {
+          hostWatcher.stop();
+          hostWatchers.delete(backend);
+          log(`${backend}: no longer in use; its event subscription stopped`);
+        }
+        if (tx(database, () => noteHerdrUnused(database, backend, "herdr", Date.now()))) log(`${backend}: no longer in use; its outage ended`);
       }
       const started: Promise<void>[] = [];
       for (const backend of used) {
