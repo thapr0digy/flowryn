@@ -13,6 +13,7 @@ import { checkStage, gateRef, openReviewGate, recordGatePass, reviewedHead, stag
 import { pendingPlanLine } from "../lifecycle/plans.ts";
 import { verificationLine } from "../verify/store.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
+import { liftTwice } from "../reconcile/two-strikes.ts";
 import { gateQuestionsLine, requireGateAnswered } from "../lifecycle/gate-questions.ts";
 import { openUserActed } from "../attention/follow-up.ts";
 import { channelOf, checkGateAndCountersign, chooseApproval, gatherFacts, standingApproval, type MergeFacts } from "./merge.ts";
@@ -156,6 +157,8 @@ const decline: VerbSpec = {
     const note = (stringArg(args, "body") ?? "").trim();
     const delivered = deliveredOf(ctx.db, run.task_id);
     const text = `Your delivery ${delivered ? `(${delivered.ref} at ${delivered.head.slice(0, 8)}) ` : ""}was declined.${note ? ` ${note}` : " Ask your leader what to change."} Change it, then deliver again.`;
+    // A decline is the leader's way on from a two-strikes hold: its words are the different approach.
+    liftTwice(ctx.db, run.id, text, ctx.caller.role, now);
     const { stage } = sendBack(
       ctx.db,
       run,

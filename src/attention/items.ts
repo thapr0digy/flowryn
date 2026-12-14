@@ -86,6 +86,8 @@ export type ItemClass = "actionable" | "info";
  * check failing the same way on main or on two PRs with no fix task linked yet,
  * once per failure; checks_held, a delivered PR whose only red checks are shared
  * failures, held until the fix lands instead of sent back (informational).
+ * failed_twice: a delivered PR whose checks failed the same way at two heads in a row, held instead of sent back
+ * again (src/reconcile/two-strikes.ts).
  * review_channel: a review page's Lavish poll has failed for a while, so answers
  * sent on the page are not reaching Flowryn (src/lavish/channel.ts).
  * lavish_broken: the shared Lavish server broke again within ten minutes of
@@ -150,6 +152,7 @@ export const LANE_TABLE = {
   steer_unacked: { lane: "P1", class: "actionable" },
   checkout_tangle: { lane: "P1", class: "actionable" },
   checks_red: { lane: "P1", class: "actionable" },
+  failed_twice: { lane: "P1", class: "actionable" },
   pr_closed: { lane: "P1", class: "actionable" },
   cleanup_refused: { lane: "P1", class: "actionable" },
   scout_branch_kept: { lane: "P1", class: "actionable" },
@@ -283,6 +286,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   steer_unacked: "act",
   checkout_tangle: "act",
   checks_red: "act",
+  failed_twice: "act",
   pr_closed: "act",
   cleanup_refused: "act",
   scout_branch_kept: "act",

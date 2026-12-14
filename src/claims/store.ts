@@ -180,23 +180,37 @@ export function cancelClaimRound(db: Db, runId: string, stage: string, why: stri
 }
 
 /**
- * How many of the run's latest rounds at this stage failed in a row (cancelled ones skipped). A person's
+ * The run's latest rounds at this stage that failed in a row, newest first (cancelled ones skipped). A person's
  * decision at the stage's review gate (passed or changes) starts a new streak.
  */
-export function failedRoundsInARow(db: Db, runId: string, stage: string): number {
-  const states = db
+export function failedStreak(db: Db, runId: string, stage: string): ClaimRoundRow[] {
+  const rounds = db
     .query(
-      `SELECT state FROM claim_rounds WHERE run_id = ?1 AND stage = ?2 AND state != 'cancelled'
+      `SELECT * FROM claim_rounds WHERE run_id = ?1 AND stage = ?2 AND state != 'cancelled'
          AND created_at > COALESCE((SELECT MAX(closed_at) FROM gates WHERE run_id = ?1 AND stage = ?2 AND kind = 'review' AND state IN ('passed','changes')), -1)
        ORDER BY round_no DESC`,
     )
-    .all(runId, stage) as { state: ClaimRoundState }[];
-  let n = 0;
-  for (const s of states) {
-    if (s.state !== "failed") break;
-    n++;
-  }
-  return n;
+    .all(runId, stage) as ClaimRoundRow[];
+  const end = rounds.findIndex((r) => r.state !== "failed");
+  return end < 0 ? rounds : rounds.slice(0, end);
+}
+
+/** The ids of a round's claims judged `fail`, sorted. */
+export function failedClaimIds(round: Pick<ClaimRoundRow, "claims">): string[] {
+  return claimsOf(round)
+    .filter((c) => c.verdict === "fail")
+    .map((c) => c.id)
+    .toSorted();
+}
+
+/**
+ * Two strikes (docs/notes/2026-12-14-two-strikes-the-ez.md): the claims that failed in both of the streak's two newest
+ * rounds when those rounds failed exactly the same claims, else null. A different second failure is not a repeat.
+ */
+export function repeatedFailedClaims(streak: readonly ClaimRoundRow[]): string[] | null {
+  if (streak.length < 2) return null;
+  const [last, before] = [failedClaimIds(streak[0]!), failedClaimIds(streak[1]!)];
+  return last.length > 0 && last.join("\n") === before.join("\n") ? last : null;
 }
 
 // --- the claims file ---------------------------------------------------------------------------------

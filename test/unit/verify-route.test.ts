@@ -201,7 +201,7 @@ describe("the auto-merge's verify", () => {
     fail(f, v2, 0, { exit: 2 });
     await auto.pass();
     expect(getAutoMerge(f.db, row2.id)).toMatchObject({ state: "held", reason: "verify_failed" });
-    expect(getAutoMerge(f.db, row2.id)!.detail).toContain(`the same step failed after its send-back at ${HEAD.slice(0, 8)}`);
+    expect(getAutoMerge(f.db, row2.id)!.detail).toContain(`the same step failed after its send-back at ${HEAD.slice(0, 8)} (verify ${v.id})`);
     expect(f.run().state).toBe("ready");
     expect(openKinds(f.db, "auto_merge_held")).toHaveLength(1);
   });
