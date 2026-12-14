@@ -146,8 +146,14 @@ hc_lab_on_exit() {
     wait_for 15 '[ "$(hc ls --json 2>/dev/null | jq ".terminals | length")" = 0 ]' || true
     hc server stop --json >/dev/null 2>&1 || true
   fi
-  sleep 1
-  rm -rf "${HC_LAB_ROOT:?}"
+  # A Claude process can still recreate its lock folders a moment after its
+  # terminal reads finished: remove until the folder stays gone for 3 s.
+  local gone=0 tries=0
+  while [ "$gone" -lt 3 ] && [ "$tries" -lt 20 ]; do
+    if [ -e "$HC_LAB_ROOT" ]; then rm -rf "${HC_LAB_ROOT:?}"; gone=0; else gone=$((gone + 1)); fi
+    tries=$((tries + 1))
+    sleep 1
+  done
 }
 
 # Claude in a scratch-core terminal, from the repo root (a folder Claude Code
