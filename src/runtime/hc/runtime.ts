@@ -48,6 +48,8 @@ interface PendingLaunch {
 }
 
 const DEFAULT_SIZE = { cols: 200, rows: 50 };
+/** The task id's share of a terminal name (see openWorkspace). */
+const HC_SLUG_MAX = 12;
 /** How long `terminal.send` may take: hc waits up to 60 s for a person's unsent draft, then ~3 s of quiet. */
 const SEND_TIMEOUT_MS = 75_000;
 /** How long `terminal.interrupt` watches for an effect, in seconds. */
@@ -141,9 +143,15 @@ export class HcRuntime implements TerminalRuntime {
    * it also names the worker's tab in Herdr.app.
    */
   async openWorkspace(cwd: string, label: string, env: Record<string, string> = {}): Promise<{ workspaceId: string; rootPaneId: string }> {
-    const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "worker";
+    // hc names are at most 32 characters (seen live): `flowryn-` (8), the slug (at most 12), `-`, 8 of base36 time, 2 of counter.
+    const slug =
+      label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .slice(0, HC_SLUG_MAX)
+        .replace(/^-+|-+$/g, "") || "worker";
     // The counter keeps two launches in one millisecond apart; hc refuses a live duplicate (name_taken) anyway.
-    const name = `flowryn-${slug}-${this.now().toString(36)}${(++this.opened % 1296).toString(36).padStart(2, "0")}`;
+    const name = `flowryn-${slug}-${this.now().toString(36).slice(-8)}${(++this.opened % 1296).toString(36).padStart(2, "0")}`;
     this.pending.set(name, { cwd, env: { ...env }, labels: { ...WORKER_LABEL, "herdr.space": "flowryn", "herdr.tab": label } });
     return { workspaceId: name, rootPaneId: name };
   }

@@ -34,8 +34,8 @@ export const ALLOWED_METHODS = new Set([
   "events.subscribe",
 ]);
 
-/** The names Flowryn gives its terminals (HcRuntime.openWorkspace); a terminal named otherwise is never Flowryn's to touch. */
-export const FLOWRYN_TERMINAL = /^flowryn-[a-z0-9-]{1,60}$/;
+/** The names Flowryn gives its terminals (HcRuntime.openWorkspace; hc caps names at 32); a terminal named otherwise is never Flowryn's to touch. */
+export const FLOWRYN_TERMINAL = /^flowryn-[a-z0-9-]{1,24}$/;
 
 /** The label every Flowryn worker terminal carries; lists and subscriptions filter on it. */
 export const WORKER_LABEL = { flowryn: "worker" } as const;

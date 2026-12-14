@@ -32,7 +32,8 @@ describe("a worker on hc", () => {
       const cleaned = await env.waitRun(run, (r) => r.state === "cleaned", "the scout cleaned up");
       expect(cleaned.herdr_session).toStartWith("hc:");
       expect(cleaned.pane_id).toMatch(FLOWRYN_TERMINAL);
-      expect(cleaned.pane_id).toContain(task.toLowerCase());
+      expect(cleaned.pane_id!.length).toBeLessThanOrEqual(32);
+      expect(cleaned.pane_id).toStartWith(`flowryn-${task.toLowerCase().slice(0, 4)}`);
       const launch = env.herdr.calls.find((c) => c.method === "terminal.run")!;
       const params = launch.params as { argv: string[]; env: Record<string, string>; labels: Record<string, string>; keep: boolean; no_parent: boolean };
       // Findings 1, 10: the run's env is passed in terminal.run; 6: no keep.

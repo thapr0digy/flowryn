@@ -227,11 +227,14 @@ describe("hc runtime", () => {
     await runtime.closeWorkspace(rootPaneId);
   });
 
-  test("two launches in one millisecond get different names", async () => {
+  test("two launches in one millisecond get different names; a long task id still fits hc's 32", async () => {
     const { runtime } = await core();
     const a = await runtime.openWorkspace("/", "t", {});
     const b = await runtime.openWorkspace("/", "t", {});
     expect(a.rootPaneId).not.toBe(b.rootPaneId);
+    const long = await runtime.openWorkspace("/", "Very-Long-Task-Id-For-A-Feature-x9", {});
+    expect(long.rootPaneId.length).toBeLessThanOrEqual(32);
+    expect(long.rootPaneId).toMatch(/^flowryn-very-long-ta-[a-z0-9]{10}$/);
   });
 
   test("processes: the live foreground is the program; a finished or removed terminal reads null (harness gone)", async () => {

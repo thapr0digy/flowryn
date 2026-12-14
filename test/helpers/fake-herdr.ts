@@ -327,6 +327,8 @@ export class FakeHerdr {
   /** terminal.run: one workspace, one pane, named by the caller; a `<shell> claude|pi <args>` argv starts the fake harness as that shell's exec would. */
   private hcRun(params: Record<string, unknown>): Record<string, unknown> {
     const name = String(params.name ?? "");
+    // hc 0.1.23's own name rule (seen live).
+    if (!/^[a-z0-9][a-z0-9_.-]{0,31}$/.test(name) || /^t\d+$/.test(name)) throw hcFailure("invalid_params", `bad name ${JSON.stringify(name)}: use 1-32 of a-z 0-9 - _ . starting with a letter or digit, not shaped like an id (t7)`);
     const existing = this.panes.get(name);
     if (existing && this.hcState(existing) === "live") throw hcFailure("name_taken", `a live terminal is already named ${JSON.stringify(name)}`);
     if (existing) this.panes.delete(name);
