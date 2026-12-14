@@ -23,6 +23,7 @@ export const FAKE_VERSION = "9.9.9";
 
 export interface FleetEnv {
   h: TestHome;
+  /** The workers' terminal host: the fake Herdr, or with `terminal: "hc"` the same fake speaking herdr-core's API. */
   readonly herdr: FakeHerdr;
   repo: string;
   /** The bare origin, when the fleet has one. */
@@ -176,10 +177,14 @@ export interface FleetOptions {
   daemonProgram?: string[];
   /** More environment for the daemon. */
   daemonEnv?: Record<string, string>;
+  /** [workers] terminal (default herdr). hc: the fake speaks herdr-core's API on `[hc] socket`, and no Herdr runs for the leader. */
+  terminal?: "herdr" | "hc";
 }
 
 export async function makeFleetEnv(options: FleetOptions = {}): Promise<FleetEnv> {
   const timing = { ...FAST_TIMING, ...options.timing };
+  const hc = options.terminal === "hc";
+  const hostSocket = (home: string) => join(home, hc ? "hc.sock" : "herdr.sock");
   const h = makeHome({
     extraConfig: (home) => {
       const bin = join(home, "bin");
@@ -192,7 +197,9 @@ export async function makeFleetEnv(options: FleetOptions = {}): Promise<FleetEnv
         "[herdr]",
         `socket = ${JSON.stringify(join(home, "herdr.sock"))}`,
         ...(options.herdrAlertMs ? [`unreachable_alert_ms = ${options.herdrAlertMs}`] : []),
+        ...(hc ? ["[hc]", `socket = ${JSON.stringify(hostSocket(home))}`] : []),
         "[workers]",
+        ...(hc ? ['terminal = "hc"'] : []),
         `worktree_root = ${JSON.stringify(join(home, "wt"))}`,
         ...(options.turnEndGuard === false ? ["turn_end_guard = false"] : []),
         ...(options.idleNudge ? [`idle_nudge_min = ${options.idleNudge.min}`, ...(options.idleNudge.max ? [`idle_nudge_max = ${options.idleNudge.max}`] : [])] : []),
@@ -211,8 +218,8 @@ export async function makeFleetEnv(options: FleetOptions = {}): Promise<FleetEnv
   mkdirSync(store, { recursive: true });
   const logDir = join(home, "harness-logs");
   mkdirSync(logDir, { recursive: true });
-  const herdrOptions = { env: h.env, logDir, harnessScripts: options.harnessScripts, serverShellPrompt: options.herdrShellPrompt };
-  let herdr = await FakeHerdr.start(join(home, "herdr.sock"), herdrOptions);
+  const herdrOptions: FakeHerdrOptions = { env: h.env, logDir, harnessScripts: options.harnessScripts, serverShellPrompt: options.herdrShellPrompt, dialect: options.terminal };
+  let herdr = await FakeHerdr.start(hostSocket(home), herdrOptions);
   if (options.herdrSubscribe) herdr.subscribeReply = options.herdrSubscribe;
   let herdrUp = true;
   const leader = seedLeader(h, options.leaderScope);
@@ -286,7 +293,7 @@ export async function makeFleetEnv(options: FleetOptions = {}): Promise<FleetEnv
       await herdr.stop();
     },
     async startHerdr() {
-      herdr = await FakeHerdr.start(join(home, "herdr.sock"), herdrOptions);
+      herdr = await FakeHerdr.start(hostSocket(home), herdrOptions);
       herdrUp = true;
     },
     clearScreen(runId) {

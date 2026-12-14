@@ -250,20 +250,20 @@ export class HcClient implements HcTransport {
         heard();
         const error = rpcError(message);
         if (error) return close(error);
-        const params = (message.params ?? {}) as Record<string, unknown>;
+        const event = (message.params ?? {}) as Record<string, unknown>;
         if (message.method === "heartbeat") return;
         if (message.method === "missed") return close(new HcError("missed", "hc says this subscriber fell behind; resubscribing for a fresh snapshot"));
-        if (message.method !== "event" || typeof params.seq !== "number" || typeof params.type !== "string") {
+        if (message.method !== "event" || typeof event.seq !== "number" || typeof event.type !== "string") {
           if (ignored++ === 0) this.log(`hc: dropped a subscription line that is not an event (more are counted, not logged): ${JSON.stringify(message).slice(0, 120)}`);
           return;
         }
-        if (params.seq <= lastSeq) return close(new HcError("protocol", `hc event seq ${params.seq} does not follow ${lastSeq}`));
-        lastSeq = params.seq;
-        const data = params.data;
+        if (event.seq <= lastSeq) return close(new HcError("protocol", `hc event seq ${event.seq} does not follow ${lastSeq}`));
+        lastSeq = event.seq;
+        const data = event.data;
         onEvent({
-          type: params.type,
-          terminal: typeof params.terminal === "string" ? params.terminal : null,
-          seq: params.seq,
+          type: event.type,
+          terminal: typeof event.terminal === "string" ? event.terminal : null,
+          seq: event.seq,
           data: data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : {},
         });
       };
