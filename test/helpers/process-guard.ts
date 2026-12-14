@@ -17,7 +17,7 @@ import { join } from "node:path";
  * whole system, so a reused pid or the user's own Claude sessions are safe.
  */
 
-/** One row of `ps -axo pid=,ppid=,lstart=,command=`. */
+/** One row of `ps -axo pid=,ppid=,stat=,lstart=,command=` whose process has not exited (see parsePsTable). */
 export interface PsRow {
   pid: number;
   ppid: number;
@@ -41,20 +41,25 @@ export interface GuardState {
   tracked: Tracked[];
 }
 
-const ROW = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/;
+const ROW = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/;
 
+/**
+ * The rows of processes that have not exited. A zombie (stat Z, `<defunct>`) is left out: it has
+ * exited, holds nothing, cannot be signalled, and only its parent's wait (Bun's, for a test's own
+ * child) removes it, so no teardown could end it and it is no leak.
+ */
 export function parsePsTable(text: string): PsRow[] {
   const rows: PsRow[] = [];
   for (const line of text.split("\n")) {
     const match = ROW.exec(line);
-    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), start: match[3]!.replace(/\s+/g, " "), command: match[4]!.trim() });
+    if (match && !match[3]!.startsWith("Z")) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), start: match[4]!.replace(/\s+/g, " "), command: match[5]!.trim() });
   }
   return rows;
 }
 
 /** The whole process table, or null when ps cannot answer (a failed read never reads as "nothing alive"). */
 export function readPsTable(): PsRow[] | null {
-  const read = Bun.spawnSync(["/bin/ps", "-axo", "pid=,ppid=,lstart=,command="], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C" }, timeout: 5_000 });
+  const read = Bun.spawnSync(["/bin/ps", "-axo", "pid=,ppid=,stat=,lstart=,command="], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C" }, timeout: 5_000 });
   if (read.exitCode !== 0) return null;
   // ps lists itself, a child of this process: never a leak.
   const rows = parsePsTable(read.stdout.toString()).filter((row) => row.pid !== read.pid);
