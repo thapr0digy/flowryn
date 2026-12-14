@@ -76,20 +76,19 @@ export interface CostWatchDeps {
 }
 
 
-function lastCostEvent<T>(db: Db, kind: string): { value: T; ts: number } | null {
-  const row = db.query("SELECT payload, ts FROM events WHERE kind = ?1 ORDER BY seq DESC LIMIT 1").get(kind) as { payload: string; ts: number } | null;
-  return row ? { value: JSON.parse(row.payload) as T, ts: row.ts } : null;
+function lastCostEvent<T>(db: Db, kind: string): T | null {
+  const row = db.query("SELECT payload FROM events WHERE kind = ?1 ORDER BY seq DESC LIMIT 1").get(kind) as { payload: string } | null;
+  return row ? (JSON.parse(row.payload) as T) : null;
 }
 
 /** The newest recorded day, or null when none is. */
 export function lastCostDay(db: Db): CostDay | null {
-  return lastCostEvent<CostDay>(db, COST_DAY_KIND)?.value ?? null;
+  return lastCostEvent<CostDay>(db, COST_DAY_KIND);
 }
 
-/** The newest weekly receipt and when it was recorded, or null when none is. */
-export function lastCostWeek(db: Db): { week: CostWeek; recorded_at: number } | null {
-  const last = lastCostEvent<CostWeek>(db, COST_WEEK_KIND);
-  return last ? { week: last.value, recorded_at: last.ts } : null;
+/** The newest weekly receipt, or null when none is. */
+export function lastCostWeek(db: Db): CostWeek | null {
+  return lastCostEvent<CostWeek>(db, COST_WEEK_KIND);
 }
 
 /** A report as the weekly receipt stores it. */
@@ -128,7 +127,7 @@ export class CostWatch {
     const now = this.deps.now();
     const date = localDate(new Date(now));
     if (!firstWorkDay(awayConfig(this.deps.config()).work_hours, now)) return null;
-    if (lastCostWeek(this.deps.db)?.week.date === date) return null;
+    if (lastCostWeek(this.deps.db)?.date === date) return null;
     const until = localDayStart(now);
     const since = localDayStart(now, WEEK_DAYS);
     const sources = costSources(this.deps.db, this.deps.config(), { since, until, lens: SEES_ALL });

@@ -99,20 +99,20 @@ const RECEIPT_SHOWN_FOR_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * The weekly cost receipt (docs/notes/2026-12-14-weekly-cost-receipt-mb.md), as the
- * daemon's cost pass recorded it, for the first return brief after it: the brief of
- * an away that ended after the receipt (within a week) with no other away ending in
- * between. Stateless, so a reprint carries it again. No runs that week: nothing.
+ * daemon's cost pass recorded it, for the first return brief of its week: the brief of
+ * an away that ended after the week's end (local midnight of the first work day, within
+ * a week of it) with no other away ending in between. Stateless, so a reprint carries
+ * it again. No runs that week: nothing.
  * A scoped reader gets only its own top tasks, as with the morning cost line.
  */
 function costWeekLines(db: Db, until: number, lens: ScopeLens): string[] {
-  const last = lastCostWeek(db);
-  if (!last || last.week.runs === 0) return [];
-  if (until <= last.recorded_at || until - last.recorded_at > RECEIPT_SHOWN_FOR_MS) return [];
+  const week = lastCostWeek(db);
+  if (!week || week.runs === 0) return [];
+  if (until <= week.until || until - week.until > RECEIPT_SHOWN_FOR_MS) return [];
   const endedBetween = db
     .query("SELECT 1 FROM events WHERE kind = 'away.ended' AND json_extract(payload, '$.ended_at') > ?1 AND json_extract(payload, '$.ended_at') < ?2 LIMIT 1")
-    .get(last.recorded_at, until);
+    .get(week.until, until);
   if (endedBetween) return [];
-  const { week } = last;
   const top = week.top
     .filter((t) => lens.task(t.task))
     .slice(0, 3)

@@ -24,7 +24,7 @@ Leader: 212 wakes, 140 quiet ($9.30).
 ## When
 
 - **Recorded** by the daemon's hourly cost pass (`src/cost/watch.ts`), once, on the first work day of the week: a work day after a day off by `[away] work_days`. With no work hours set, or every day a work day, that is Monday. It covers the 7 full local days before that day (Monday to Sunday for `mon-fri`), priced by the same `costSources` → `readSessions` → `buildReport` path `flowryn cost` uses, and saved as one `cost.week` event. The numbers equal `flowryn cost` over those same days.
-- **Shown** on the first return brief after it was recorded: the brief of an away that ended after the receipt, within 7 days, with no other away ending in between. A manual `flowryn back` on Monday morning counts, a reprint of that brief carries it again, and every later brief that week carries nothing.
+- **Shown** on the first return brief of its week: the brief of an away that ended after the receipt's window ends (local midnight of the first work day), within 7 days of it, with no other away ending in between. It is matched on the window, not on when the pass ran, so a pass that runs after the work start (the Mac asleep at midnight) still reaches that morning's brief, which is composed when it is read. A manual `flowryn back` on Monday morning counts, a reprint of that brief carries it again, and every later brief that week carries nothing.
 - **A week with no runs** still records a receipt (`runs: 0`), so the pass does not price the week again each hour, and the brief shows nothing.
 
 The daemon never reads transcripts while composing a brief: the brief only reads the saved event.
@@ -36,10 +36,10 @@ The daemon never reads transcripts while composing a brief: the brief only reads
 ## Limits
 
 - The daemon down the whole first work day: no receipt that week.
-- An away that ended between local midnight and the pass that records the receipt does not carry it; the next one does.
+- A brief read before the pass records the receipt does not show it, and later briefs that week do not either.
 - The window is full days, not the rolling 168 hours `flowryn cost --since 7d` covers when run later, so the receipt reads the same all day.
 
 ## Tests
 
-- `test/unit/cost.test.ts`, "the weekly cost receipt": recorded once on the first work day with `buildReport`'s numbers for the same window; a `tue-sat` schedule records on Tuesday; a week with no runs records `runs: 0`; the first return brief after it carries the recorded numbers.
-- `test/unit/away.test.ts`: `firstWorkDay` per schedule; in "the return brief", the first brief carries the block and a reprint does too, the next does not; nothing with no runs, before the receipt or a week after; a scoped reader sees only its own tasks.
+- `test/unit/cost.test.ts`, "the weekly cost receipt": recorded once on the first work day with `buildReport`'s numbers for the same window; a `tue-sat` schedule records on Tuesday; a week with no runs records `runs: 0`; the first return brief after it carries the recorded numbers; cache share checked against a hand-priced week.
+- `test/unit/away.test.ts`: `firstWorkDay` per schedule; in "the return brief", the first brief carries the block and a reprint does too, the next does not; a receipt recorded after the first away ended still goes to that brief; nothing with no runs, before the receipt or a week after; a scoped reader sees only its own tasks.

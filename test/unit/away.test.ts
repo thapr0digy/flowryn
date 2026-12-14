@@ -295,7 +295,7 @@ describe("the return brief", () => {
       top: [1, 2, 3, 4].map((n) => ({ task: `web-${n}`, usd: 50 - n, driver: "cache churn" })),
       leader: { wakes: 40, quiet_wakes: 25, quiet_usd: 3.5 },
     });
-    const record = (runs = 2) => event(COST_WEEK_KIND, RECORDED, null, receipt(runs));
+    const record = (runs = 2, at = RECORDED) => event(COST_WEEK_KIND, at, null, receipt(runs));
     const brief = (until: number, lens?: ScopeLens) => composeReturnBrief(db, { since: until - 8 * HOUR, until, now: until, ageMs: DAY, reason: "schedule", lens }).split("\n");
     const awayEnded = (at: number) => event("away.ended", at, null, { since: at - HOUR, ended_at: at, reason: "back" });
 
@@ -312,6 +312,14 @@ describe("the return brief", () => {
       awayEnded(first);
       expect(block(brief(first))).toHaveLength(3);
       expect(block(brief(first + HOUR))).toEqual([]);
+    });
+
+    test("a receipt the pass records after the week's first away ended still goes to that away's brief, not a later one", () => {
+      const first = RECORDED + 3 * HOUR;
+      record(2, first + HOUR);
+      expect(block(brief(first))).toHaveLength(3);
+      awayEnded(first);
+      expect(block(brief(first + 2 * HOUR))).toEqual([]);
     });
 
     test("no block for a week with no runs, before the receipt, or a week after it", () => {

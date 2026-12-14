@@ -360,8 +360,10 @@ describe("the weekly cost receipt (docs/notes/2026-12-14-weekly-cost-receipt-mb.
     const until = new Date(2026, 11, 14).getTime();
     const sources = costSources(db, parseConfig(NO_ALERTS, h.home), { since, until, lens: SEES_ALL });
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
-    const cache = report.by_kind.cache_read + report.by_kind.cache_write_5m + report.by_kind.cache_write_1h;
-    expect(report.usd).toBeGreaterThan(0);
+    // Opus 5.5 list prices ($/M): output 20, cache read 0.2, 5m write 5, 1h write 8. In the window:
+    // output 70k = $1.40; reads 500k = $0.10; 5m writes 100k = $0.50; 1h writes 50k = $0.40.
+    // Total $2.40, of which cache $1.00: 42%.
+    expect(report.usd).toBeCloseTo(2.4, 6);
     expect(week).toEqual({
       date: "2026-12-14",
       since,
@@ -370,14 +372,14 @@ describe("the weekly cost receipt (docs/notes/2026-12-14-weekly-cost-receipt-mb.
       usd: report.usd,
       workers_usd: report.workers_usd,
       leader_usd: report.leader_usd,
-      cache_pct: Math.round((100 * cache) / report.usd),
+      cache_pct: 42,
       gaps: 0,
       top: report.tasks.map((t) => ({ task: t.task, usd: t.usd, driver: t.driver })),
       leader: { wakes: report.leader!.wakes, quiet_wakes: report.leader!.quiet_wakes, quiet_usd: report.leader!.quiet_usd },
     });
     expect(week.top.map((t) => t.task)).toEqual(["web-a", "web-b"]);
     // Today's response (b) is outside the window.
-    expect(lastCostWeek(db)?.week.usd).toBe(report.usd);
+    expect(lastCostWeek(db)?.usd).toBe(report.usd);
     expect((await watchAt(MONDAY + HOUR).pass()).week).toBeNull();
     expect((await watchAt(MONDAY + 24 * HOUR).pass()).week).toBeNull();
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(COST_WEEK_KIND)).toEqual({ n: 1 });
