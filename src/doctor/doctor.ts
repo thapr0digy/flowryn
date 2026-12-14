@@ -310,7 +310,6 @@ async function piExtensionCheck(): Promise<Check> {
   }
 }
 
-/** Is the Herdr session flowrynd drives reachable? Read-only: a ping on its socket. */
 /** Who goes without Herdr when it does not answer: workers, unless every project runs on herdr-core. */
 export function herdrNeededBy(config: FlowrynConfig): string {
   try {
@@ -321,6 +320,7 @@ export function herdrNeededBy(config: FlowrynConfig): string {
   return "workers cannot start";
 }
 
+/** Is the Herdr session flowrynd drives reachable? Read-only: a ping on its socket. */
 async function herdrCheck(config: FlowrynConfig): Promise<Check> {
   let resolution;
   try {
