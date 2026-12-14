@@ -60,7 +60,13 @@ describe("raiseRunItemOnce", () => {
     expect(items("pr_closed")).toHaveLength(0);
   });
 
-  test("a predicate that says not raised replaces the open item: one open per run", () => {
+  test("a predicate alone that says not raised leaves an open item open", () => {
+    const first = raise(closed)!;
+    const second = raise({ ...closed, raised: () => false });
+    expect(items("pr_closed")).toEqual([expect.objectContaining({ id: first, state: "open" }), expect.objectContaining({ id: second!, state: "open" })]);
+  });
+
+  test("a predicate that says not raised, with replacedBy, replaces the open item: one open per run", () => {
     const first = raise(closed)!;
     const second = raise({ ...closed, raised: () => false, replacedBy: "new head" });
     expect(second).not.toBeNull();

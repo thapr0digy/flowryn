@@ -206,12 +206,9 @@ export interface RunItemRaise {
   kind: ItemKind;
   line: string;
   event: { source: EventSource; kind: string; payload?: unknown };
-  /**
-   * Whether this item was already raised, in place of "an open one of its kind exists": a kind that stays
-   * dismissed for the same facts says so here. When it raises, any open one of its kind is resolved first
-   * (one open item per run), by `replacedBy`.
-   */
+  /** Whether this item was already raised, in place of "an open one of its kind exists": a kind that stays dismissed for the same facts says so here. */
   raised?: () => boolean;
+  /** When it raises, resolve any open one of its kind first with this reason (one open item per run). Only useful with `raised`. */
   replacedBy?: string;
 }
 
@@ -221,7 +218,7 @@ export interface RunItemRaise {
  */
 export function raiseRunItemOnce(db: Db, run: RunRef, raise: RunItemRaise, now: number): string | null {
   if (raise.raised ? raise.raised() : findOpenRunItem(db, raise.kind, run.id)) return null;
-  if (raise.raised) resolveRunItems(db, run.id, [raise.kind], raise.replacedBy ?? "raised again", now);
+  if (raise.replacedBy !== undefined) resolveRunItems(db, run.id, [raise.kind], raise.replacedBy, now);
   const event = appendEvent(db, { ...raise.event, runId: run.id, taskId: run.task_id, ts: now });
   return openItem(db, { kind: raise.kind, eventSeq: event.seq, line: raise.line, taskId: run.task_id, runId: run.id, now });
 }
