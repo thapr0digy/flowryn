@@ -5,7 +5,7 @@ import { FlowrynError } from "../../src/api/errors.ts";
 import type { Args, HandlerCtx } from "../../src/api/verbs.ts";
 import { validatorRefusal, type GateFacts } from "../../src/attention/gate-validator.ts";
 import { extractClaims, MAX_CLAIMS } from "../../src/claims/extract.ts";
-import { claimRoundsOfTask, claimsOf, createClaimRound, failedRoundsInARow, latestClaimRound, outcomeOf, parseClaimsFile, roundDir, trackedDiffSha, type ClaimRoundRow } from "../../src/claims/store.ts";
+import { claimRoundsOfTask, claimsOf, createClaimRound, failedStreak, latestClaimRound, outcomeOf, parseClaimsFile, roundDir, trackedDiffSha, type ClaimRoundRow } from "../../src/claims/store.ts";
 import { claimLines, claimsField } from "../../src/claims/view.ts";
 import { loadConfig, parseConfig } from "../../src/config/config.ts";
 import { buildStageBefore, VERIFIER_SKILL, workflowsConfig, type StageDef, type WorkflowDef } from "../../src/config/workflows.ts";
@@ -303,15 +303,23 @@ describe("routing the verdict", () => {
     expect(stageTextContext(db, config, run()).verifier).toContain("The last verifier failed c1 (500 not 400); check those first");
   });
 
+  /** Round i fails `ids` (c1 alone by default); the other claim is untestable. */
+  const failRound = async (i: number, ids: readonly string[] = ["c1"]) => {
+    if (i > 0) db.query("UPDATE runs SET stage = 'qa', stage_state = 'active' WHERE id = ?1").run(RUN);
+    const round = enterVerify(1_000 + i * 10_000);
+    for (const id of ids) evidence(round, `${id}.txt`);
+    const verdicts = ["c1", "c2"].map((id) => (ids.includes(id) ? verdict(id, "fail", { evidence: [`${id}.txt`] }) : verdict(id, "untestable")));
+    return finish(verdicts, {}, 5_000 + i * 10_000);
+  };
+  /** Different claims each round, so no two rounds in a row fail the same way. */
+  const alternating = (i: number) => (i % 2 === 0 ? ["c1"] : ["c2"]);
+
   test("a third failed round in a row waits at a page-less review gate; passing it resumes the builder in ship", async () => {
     for (let i = 0; i < 3; i++) {
-      if (i > 0) db.query("UPDATE runs SET stage = 'qa', stage_state = 'active' WHERE id = ?1").run(RUN);
-      const round = enterVerify(1_000 + i * 10_000);
-      evidence(round, "c1.txt");
-      const out = await finish([verdict("c1", "fail", { evidence: ["c1.txt"] }), verdict("c2", "untestable")], {}, 5_000 + i * 10_000);
+      const out = await failRound(i, alternating(i));
       expect(out.data.outcome).toBe("failed");
     }
-    expect(failedRoundsInARow(db, RUN, "verify")).toBe(3);
+    expect(failedStreak(db, RUN, "verify")).toHaveLength(3);
     const gate = openGate(db, RUN, "review")!;
     expect(gate).toMatchObject({ stage: "verify", review_url: null, open_state: "off", open_detail: "the verifier failed 3 rounds in a row" });
     expect(run()).toMatchObject({ stage: "verify", stage_state: "review", agent_session: VERIFIER });
@@ -325,18 +333,46 @@ describe("routing the verdict", () => {
   });
 
   test("a person's send-back at the gate starts a new streak: the next failure goes back to build", async () => {
-    const failRound = async (i: number) => {
-      if (i > 0) db.query("UPDATE runs SET stage = 'qa', stage_state = 'active' WHERE id = ?1").run(RUN);
-      const round = enterVerify(1_000 + i * 10_000);
-      evidence(round, "c1.txt");
-      return finish([verdict("c1", "fail", { evidence: ["c1.txt"] }), verdict("c2", "untestable")], {}, 5_000 + i * 10_000);
-    };
-    for (let i = 0; i < 3; i++) await failRound(i);
+    for (let i = 0; i < 3; i++) await failRound(i, alternating(i));
     const gate = openGate(db, RUN, "review")!;
     expect(tx(db, () => sendBack(db, run(), gate, "Fix the banner.", changesTarget(WF, VERIFY), "you", 26_000))).toBe("build");
-    const out = await failRound(3);
+    const out = await failRound(3, alternating(2));
     expect(out.data).toMatchObject({ outcome: "failed", next: "build", state: "requested" });
-    expect(failedRoundsInARow(db, RUN, "verify")).toBe(1);
+    expect(failedStreak(db, RUN, "verify")).toHaveLength(1);
+  });
+
+  test("two strikes: the same claims failing twice in a row wait at the review gate, with no second send-back", async () => {
+    expect((await failRound(0, ["c1", "c2"])).data).toMatchObject({ outcome: "failed", next: "build" });
+    const out = await failRound(1, ["c2", "c1"]);
+    expect(out.data).toMatchObject({ outcome: "failed", state: "review" });
+    const gate = openGate(db, RUN, "review")!;
+    expect(gate.open_detail).toBe("the same claims (c1, c2) failed in 2 rounds in a row");
+    expect(run()).toMatchObject({ stage: "verify", stage_state: "review" });
+    const escalated = db.query("SELECT payload FROM events WHERE kind = 'claims.escalated'").all() as { payload: string }[];
+    expect(escalated.map((e) => JSON.parse(e.payload).repeat)).toEqual([["c1", "c2"]]);
+    const items = db.query("SELECT line FROM items WHERE kind = 'gate_ready' AND state = 'open'").all() as { line: string }[];
+    expect(items).toHaveLength(1);
+    expect(items[0]!.line).toContain("the same claims (c1, c2) failed in 2 rounds in a row");
+  });
+
+  test("two strikes: a different second failure goes back to build as before", async () => {
+    await failRound(0, ["c1"]);
+    expect((await failRound(1, ["c1", "c2"])).data).toMatchObject({ outcome: "failed", next: "build", state: "requested" });
+    expect(openGate(db, RUN, "review")).toBeNull();
+  });
+
+  test("two strikes: after the leader sends the held stage back with words, the next round is judged afresh", async () => {
+    await failRound(0);
+    await failRound(1);
+    const gate = openGate(db, RUN, "review")!;
+    expect(tx(db, () => sendBack(db, run(), gate, "Try the other endpoint.", changesTarget(WF, VERIFY), "leader", 16_000))).toBe("build");
+    // The same claim failing once more after the gate is one failure in a new streak: back to build, not held again.
+    expect((await failRound(2)).data).toMatchObject({ outcome: "failed", next: "build", state: "requested" });
+    // And a pass after that moves on.
+    db.query("UPDATE runs SET stage = 'qa', stage_state = 'active' WHERE id = ?1").run(RUN);
+    const round = enterVerify(31_000);
+    evidence(round, "c1.txt");
+    expect((await finish([verdict("c1", "pass", { evidence: ["c1.txt"] }), verdict("c2", "untestable")], {}, 35_000)).data).toMatchObject({ outcome: "passed", state: "requested" });
   });
 
   test("a passed round resets the count of failures in a row", async () => {
@@ -347,7 +383,7 @@ describe("routing the verdict", () => {
     round = enterVerify(10_000);
     evidence(round, "c1.txt");
     await finish([verdict("c1", "pass", { evidence: ["c1.txt"] }), verdict("c2", "untestable")], {}, 15_000);
-    expect(failedRoundsInARow(db, RUN, "verify")).toBe(0);
+    expect(failedStreak(db, RUN, "verify")).toHaveLength(0);
   });
 
   test("nothing shown running (every verdict untestable) waits at the gate; a mixed round passes and lists them", async () => {

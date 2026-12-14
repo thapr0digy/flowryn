@@ -56,7 +56,7 @@ import {
   type RoundRow,
 } from "../panel/store.ts";
 import { sha256Hex } from "../util/hash.ts";
-import { cancelClaimRound, createClaimRound, failedRoundsInARow, FAILED_ROUNDS_LIMIT, getClaimRound, latestClaimRound, openClaimRound, parseClaimsFile, settleClaimRound, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
+import { cancelClaimRound, createClaimRound, failedStreak, FAILED_ROUNDS_LIMIT, getClaimRound, latestClaimRound, openClaimRound, parseClaimsFile, repeatedFailedClaims, settleClaimRound, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { failedNote, gateDetail, passedNote, verifierInstructions } from "../claims/view.ts";
 import { byValidator, carriedClaims, changedDesignGates, claimsCheckedBy } from "../claims/carried.ts";
 
@@ -1245,10 +1245,12 @@ function finishVerifier(ctx: HandlerCtx, run: RunWithPolicy, pos: StagePos, args
   const settled = getClaimRound(ctx.db, round.id)!;
   appendEvent(ctx.db, { source: "cli", kind: "stage.done", runId: run.id, taskId: run.task_id, payload: { stage: pos.stage.id, via: ctx.via, claims: round.id, outcome }, ts: now });
   resolveRunItems(ctx.db, run.id, ["worker_idle"], "stage.done", now);
-  const inARow = outcome === "failed" ? failedRoundsInARow(ctx.db, run.id, pos.stage.id) : 0;
+  const streak = outcome === "failed" ? failedStreak(ctx.db, run.id, pos.stage.id) : [];
+  // Two strikes: the same claims failing twice in a row wait for a person now, as three failures in a row do.
+  const repeated = repeatedFailedClaims(streak);
   const hints = ["end your turn: Flowryn routes the run from your verdict"];
-  if (outcome === "untested" || inARow >= FAILED_ROUNDS_LIMIT) {
-    const gate = openVerifierGate(ctx.db, run, pos.stage.id, gateDetail(outcome === "untested" ? "untested" : "failed", inARow), now);
+  if (outcome === "untested" || streak.length >= FAILED_ROUNDS_LIMIT || repeated) {
+    const gate = openVerifierGate(ctx.db, run, pos.stage.id, gateDetail(outcome === "untested" ? "untested" : "failed", streak.length, repeated), now, repeated);
     return { data: { stage: pos.stage.id, round: round.id, outcome, gate, state: "review" }, hints };
   }
   const target = outcome === "passed" ? pos.index + 1 : buildStageBefore(pos.def, pos.index)!;
@@ -1258,15 +1260,16 @@ function finishVerifier(ctx: HandlerCtx, run: RunWithPolicy, pos: StagePos, args
 
 /**
  * The review gate a verifier stage waits at when its verdict cannot route the run (three failed rounds in a row,
- * or nothing shown running): no page; `flowryn show <task>` lists the claims. A person (or the leader under an
- * autonomy grant) passes it to the next stage or sends it back to build. Call inside a transaction.
+ * the same claims failing twice in a row (`repeated`), or nothing shown running): no page; `flowryn show <task>`
+ * lists the claims. A person (or the leader under an autonomy grant) passes it to the next stage or sends it back
+ * to build. Call inside a transaction.
  */
-function openVerifierGate(db: Db, run: RunWithPolicy, stage: string, detail: string, now: number): string {
+function openVerifierGate(db: Db, run: RunWithPolicy, stage: string, detail: string, now: number, repeated: readonly string[] | null = null): string {
   const gateId = nextGateId(db);
   db.query("INSERT INTO gates (id, run_id, stage, kind, review_url, state, opened_at, open_state, open_detail) VALUES (?1, ?2, ?3, 'review', NULL, 'open', ?4, 'off', ?5)").run(gateId, run.id, stage, now, detail);
   db.query("UPDATE runs SET stage_state = 'review', updated_at = ?2 WHERE id = ?1").run(run.id, now);
   const event = appendEvent(db, { source: "daemon", kind: "gate.opened", runId: run.id, taskId: run.task_id, payload: { gate: gateId, stage, kind: "review", review: null, verifier: detail }, ts: now });
-  appendEvent(db, { source: "daemon", kind: "claims.escalated", runId: run.id, taskId: run.task_id, payload: { gate: gateId, stage, why: detail }, ts: now });
+  appendEvent(db, { source: "daemon", kind: "claims.escalated", runId: run.id, taskId: run.task_id, payload: { gate: gateId, stage, why: detail, ...(repeated ? { repeat: repeated } : {}) }, ts: now });
   openItem(db, { kind: "gate_ready", eventSeq: event.seq, taskId: run.task_id, runId: run.id, line: `${stage} waits for you (${gateId}): ${detail}: ${taskTitle(db, run.task_id)} (${run.project_id}); the claims: flowryn show ${run.task_id}; pass it or send it back to build`, now });
   return gateId;
 }
