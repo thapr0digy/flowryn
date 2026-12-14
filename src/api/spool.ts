@@ -85,7 +85,8 @@ export async function ingestSpool(spoolRoot: string, gateway: Gateway, isIngeste
         log(`spool: ${path} hit an internal error; will retry: ${reply.error.message}`);
         result.deferred++;
       } else {
-        if (!isIngested(ulid)) gateway.recordSpoolRejection(ulid, runDir, reply.error ?? "refused");
+        const { verb } = envelope as { verb?: unknown };
+        if (!isIngested(ulid)) gateway.recordSpoolRejection(ulid, runDir, reply.error ?? "refused", typeof verb === "string" ? verb : null);
         moveToRejected(spoolRoot, runDir, file);
         result.rejected++;
       }
