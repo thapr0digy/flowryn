@@ -53,6 +53,8 @@ export type ItemClass = "actionable" | "info";
  * from a dirty tree, or not merged yet); informational.
  * worker_report: a worker's `flowryn report` whose status word opens an item
  * (REPORT_EFFECT in src/lifecycle/worker.ts), such as a finding or a blocker.
+ * spool_refused: a worker's spooled call the daemon refused on ingest; the
+ * worker is steered with the reason (src/lifecycle/spool-refusal.ts).
  * validation_stuck: a ship holds its validation slot with no progress (its
  * no-mistakes step quiet, or its run gone or ended with nothing delivered).
  * worker_not_exited: the old worker of a fresh stage or a relaunch did not
@@ -180,6 +182,7 @@ export const LANE_TABLE = {
   restart_failed: { lane: "P1", class: "actionable" },
   build_refused: { lane: "P1", class: "actionable" },
   worker_report: { lane: "P1", class: "actionable" },
+  spool_refused: { lane: "P1", class: "actionable" },
   build_failed: { lane: "P1", class: "actionable" },
   laws_unproven: { lane: "P1", class: "actionable" },
   user_acted: { lane: "P1", class: "actionable" },
@@ -315,6 +318,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   restart_failed: "act",
   build_refused: "act",
   worker_report: "act",
+  spool_refused: "act",
   build_failed: "act",
   laws_unproven: "act",
   user_acted: "act",
