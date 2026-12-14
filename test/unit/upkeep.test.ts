@@ -109,7 +109,7 @@ function loop(over: Partial<UpkeepConfig> = {}, build: BuildPass = { outcome: "s
     log: (message) => l.logs.push(message),
     cost: async () => {
       l.costPasses += 1;
-      return cost ? cost() : { day: null, alerted: [] };
+      return cost ? cost() : { day: null, week: null, alerted: [] };
     },
     // No project has a checkout here, so a sync is a quiet skip.
     git: async (args) => {
@@ -141,7 +141,7 @@ function loop(over: Partial<UpkeepConfig> = {}, build: BuildPass = { outcome: "s
 describe("the upkeep pass", () => {
   test("the cost pass runs on the first pass, then waits an hour; a failure is logged and the pass goes on (src/cost/watch.ts)", async () => {
     const l = loop();
-    expect((await l.upkeep.pass()).cost).toEqual({ day: null, alerted: [] });
+    expect((await l.upkeep.pass()).cost).toEqual({ day: null, week: null, alerted: [] });
     expect((await l.upkeep.pass()).cost).toBeNull();
     expect(l.costPasses).toBe(1);
     const failing = loop({}, undefined, undefined, async () => {

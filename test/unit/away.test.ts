@@ -4,11 +4,11 @@ import { FlowrynError } from "../../src/api/errors.ts";
 import { ATTENTION_VERBS } from "../../src/attention/verbs.ts";
 import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
 import { AUTO_AWAY_BY, autoAway, AWAY_MAX_MS, AWAY_WAKE_KINDS, awayLine, awaySuggestion, awayWakeSql, endAutoAway, endAway, endAwayAsBack, expireAway, followConsent, getAway, lastAway, parseUntil, SCHEDULE_AWAY_BY, scheduleAway, scheduleStatus, startAway, storedAway, takePendingBrief, userStartedAway } from "../../src/attention/away.ts";
-import { parseWorkHours, workWindow, type WorkHours } from "../../src/attention/work-hours.ts";
+import { firstWorkDay, parseWorkHours, workWindow, type WorkHours } from "../../src/attention/work-hours.ts";
 import { canonicalTerms, getConsent, giveConsent, liveAutonomy, parseUnattendedRef, revokeConsent, startAutonomy, unattendedRef } from "../../src/policy/autonomy.ts";
 import { bindingRef, chatForm, mapAnswer, parseRef } from "../../src/policy/chat-questions.ts";
 import { MERGE_DEFAULTS } from "../../src/config/merge.ts";
-import { composeBriefing, composeReturnBrief } from "../../src/attention/briefing.ts";
+import { BRIEFING_MAX_CHARS, composeBriefing, composeReturnBrief } from "../../src/attention/briefing.ts";
 import { openItem, type ItemKind } from "../../src/attention/items.ts";
 import { followUpBatch, p0Candidate } from "../../src/attention/router.ts";
 import { parseConfig } from "../../src/config/config.ts";
@@ -17,6 +17,8 @@ import { tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { claim, closeSession, openSession } from "../../src/lease/lease.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
+import { COST_WEEK_KIND } from "../../src/cost/watch.ts";
+import { SEES_ALL, type ScopeLens } from "../../src/leader/scope.ts";
 
 /**
  * Away mode (autonomy spec 2, ship B): the posture in meta, its expiry, the
@@ -40,6 +42,11 @@ afterEach(() => {
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
+
+/** The dollar figures in a line, in order. */
+const dollars = (line: string) => [...line.matchAll(/\$(\d+\.\d\d)/g)].map((m) => Number(m[1]));
+/** A return brief's weekly cost receipt lines. */
+const block = (lines: string[]) => lines.filter((l) => l.startsWith("Cost last week") || l.startsWith("Top tasks") || l.startsWith("Leader:"));
 
 function task(id: string, yolo: 0 | 1): string {
   db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', 'ship', 'no-mistakes', ?2, 'feature', 0)").run(id, yolo);
@@ -273,6 +280,89 @@ describe("the return brief", () => {
     }
   });
 
+  describe("the weekly cost receipt (docs/notes/2026-12-14-weekly-cost-receipt-mb.md)", () => {
+    const RECORDED = Date.now() - 6 * HOUR;
+    const receipt = (runs: number) => ({
+      date: "2026-12-14",
+      since: RECORDED - 7 * DAY,
+      until: RECORDED,
+      runs,
+      usd: 120.5,
+      workers_usd: 100.25,
+      leader_usd: 20.25,
+      cache_pct: 72,
+      gaps: 0,
+      top: [1, 2, 3, 4].map((n) => ({ task: `web-${n}`, usd: 50 - n, driver: "cache churn" })),
+      leader: { wakes: 40, quiet_wakes: 25, quiet_usd: 3.5 },
+    });
+    const record = (runs = 2, at = RECORDED) => event(COST_WEEK_KIND, at, null, receipt(runs));
+    const brief = (until: number, lens?: ScopeLens) => composeReturnBrief(db, { since: until - 8 * HOUR, until, now: until, ageMs: DAY, reason: "schedule", lens }).split("\n");
+    const awayEnded = (at: number) => event("away.ended", at, null, { since: at - HOUR, ended_at: at, reason: "back" });
+
+    test("the first return brief after it carries its numbers; a reprint does too; the next brief does not", () => {
+      record();
+      const first = RECORDED + 3 * HOUR;
+      const lines = block(brief(first));
+      expect(lines).toHaveLength(3);
+      expect(dollars(lines[0]!)).toEqual([120.5, 100.25, 20.25]);
+      expect(lines[0]).toContain("72%");
+      expect(dollars(lines[1]!)).toEqual([49, 48, 47]);
+      expect(lines[2]).toContain("40 wakes, 25 quiet");
+      expect(dollars(lines[2]!)).toEqual([3.5]);
+      awayEnded(first);
+      expect(block(brief(first))).toHaveLength(3);
+      expect(block(brief(first + HOUR))).toEqual([]);
+    });
+
+    test("a receipt the pass records after the week's first away ended still goes to that away's brief, not a later one", () => {
+      const first = RECORDED + 3 * HOUR;
+      record(2, first + HOUR);
+      expect(block(brief(first))).toHaveLength(3);
+      awayEnded(first);
+      expect(block(brief(first + 2 * HOUR))).toEqual([]);
+    });
+
+    test("a brief cut for length keeps the receipt whole at its end", () => {
+      record();
+      const first = RECORDED + 3 * HOUR;
+      for (let n = 0; n < 20; n++) {
+        tx(db, () => {
+          const opened = appendEvent(db, { source: "cli", kind: "test.item", payload: {}, ts: first - HOUR });
+          return openItem(db, { kind: "gate_ready", eventSeq: opened.seq, line: `gate ${n} ${"x".repeat(400)}`, taskId: task(`web-long-${n}`, 0), now: first - HOUR });
+        });
+        if (n < 8) {
+          db.query("INSERT INTO decisions (id, task_id, question, options, blocking, state, answer, answered_by, answered_at, rationale) VALUES (?1, 't', ?2, '[]', 0, 'answered', 'yes', 'leader', ?3, ?2)").run(`q${100 + n}`, "y".repeat(200), first - HOUR);
+        }
+      }
+      const text = composeReturnBrief(db, { since: first - 8 * HOUR, until: first, now: first, ageMs: DAY, reason: "schedule" });
+      expect(text.length).toBeLessThanOrEqual(BRIEFING_MAX_CHARS);
+      expect(text).toContain("… (truncated: flowryn fleet)");
+      const lines = text.split("\n");
+      expect(block(lines)).toHaveLength(3);
+      expect(lines.at(-3)).toStartWith("Cost last week");
+      expect(dollars(lines.at(-1)!)).toEqual([3.5]);
+    });
+
+    test("no block for a week with no runs, before the receipt, or a week after it", () => {
+      expect(block(brief(RECORDED + HOUR))).toEqual([]);
+      record(0);
+      expect(block(brief(RECORDED + HOUR))).toEqual([]);
+      record(2);
+      expect(block(brief(RECORDED - HOUR))).toEqual([]);
+      expect(block(brief(RECORDED + 8 * DAY))).toEqual([]);
+    });
+
+    test("a scoped reader sees only its own top tasks, never the fleet's totals or the leader's wakes", () => {
+      record();
+      const scoped: ScopeLens = { ...SEES_ALL, restricted: true, task: (id) => id === "web-2" };
+      const lines = block(brief(RECORDED + HOUR, scoped));
+      expect(lines).toHaveLength(1);
+      expect(dollars(lines[0]!)).toEqual([48]);
+      const none: ScopeLens = { ...SEES_ALL, restricted: true, task: () => false };
+      expect(block(brief(RECORDED + HOUR, none))).toEqual([]);
+    });
+  });
+
   test("the briefing says the user is away, with their words", () => {
     const now = Date.now();
     away(now - HOUR, now + HOUR, "on the train");
@@ -453,6 +543,16 @@ describe("work hours ([away] work_hours, work_days)", () => {
     expect(workWindow(WORK, local(11,18))).toEqual({ working: false, since: local(11,17), next: local(14,9) });
     expect(workWindow(WORK, local(12,12))).toEqual({ working: false, since: local(11,17), next: local(14,9) });
     expect(workWindow(WORK, new Date(2027, 2, 12, 18).getTime()).next).toBe(new Date(2027, 2, 15, 9).getTime());
+  });
+
+  test("the first work day of a week: a work day after a day off; Monday with no schedule or every day on", () => {
+    const days = [7, 8, 9, 10, 11, 12, 13].map((d) => local(d, 12)); // Mon Dec 7 .. Sun Dec 13
+    const firsts = (work: WorkHours | null) => days.map((t) => firstWorkDay(work, t));
+    expect(firsts(WORK)).toEqual([true, false, false, false, false, false, false]);
+    expect(firsts(parseWorkHours("09:00-17:00", "tue-sat")!)).toEqual([false, true, false, false, false, false, false]);
+    expect(firsts(parseWorkHours("09:00-17:00", "mon,wed-fri")!)).toEqual([true, false, true, false, false, false, false]);
+    expect(firsts(parseWorkHours("09:00-17:00", "mon-sun")!)).toEqual([true, false, false, false, false, false, false]);
+    expect(firsts(null)).toEqual([true, false, false, false, false, false, false]);
   });
 
   test("boundary out: at the work end away starts until the next work start, by the schedule, from the daemon", () => {
