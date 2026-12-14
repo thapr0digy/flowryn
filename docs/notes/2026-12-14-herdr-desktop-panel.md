@@ -3,7 +3,7 @@
 - Status: done
 - Open: the copied layout and tab bar (`flowryn`, `flowryn-tabs`) live only in `~/.config/herdr-app` and miss Herdr's later changes to `main` and `sheet-tabs`
 
-`integrations/herdr-app/mods/flowryn/` is a Herdr Desktop mod: a native panel beside Files and Changes. Top to bottom: count chips, "Decisions for you" (reserved decisions), "Needs you" (each item's kind, title, project and check state, P0 marked) and "In flight" (workers by project, a spinner while busy, stage and age). It reads `flowryn brief --json` and `flowryn fleet --json` every 10 s while the window is visible. Clicking a row opens a tab running `flowryn show <id>`.
+`integrations/herdr-app/mods/flowryn/` is a Herdr Desktop mod: a native panel beside Files and Changes. Top to bottom: count chips, "Decisions for you" (reserved decisions), "Needs you" (each item's kind, title, project and check state, P0 marked) and "In flight" (workers by project, a spinner while busy, stage and age). It reads `flowryn brief --json` and `flowryn fleet --json` every 30 s while the window is visible (Refresh reads at once). Clicking a row opens a tab running `flowryn show <id>`.
 
 `brief --json` now carries `needs` (every actionable item, uncut: `id`, `lane`, `kind`, `task`, `line`, `opened_at`) and `decisions` (reserved: `id`, `task`, `question`, `reason`) beside the text `briefing`.
 

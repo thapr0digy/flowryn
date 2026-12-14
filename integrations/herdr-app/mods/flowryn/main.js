@@ -4,7 +4,8 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { exec, home, run, theme, props, window, checking } from "herdr";
 
-const POLL_MS = 10000;
+// Each poll is two daemon reads (brief + fleet); keep them rare beside the workers' traffic.
+const POLL_MS = 30000;
 const FINISHED = new Set(["cleaned", "cancelled", "landed", "merged"]);
 const SPINNER = "mods/workspace-chrome/spinner.svg";
 
