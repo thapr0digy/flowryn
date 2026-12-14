@@ -45,7 +45,7 @@ export async function openHerdrRuntime(config: FlowrynConfig, log: (line: string
 
 /** The host a run's recorded endpoint (runs.herdr_session) names: hc endpoints carry an `hc:` prefix, Herdr's are a bare socket path. */
 export function endpointBackend(endpoint: string | null): TerminalBackend | null {
-  if (endpoint === null || endpoint === "") return null;
+  if (!endpoint) return null;
   return endpoint.startsWith("hc:") ? "hc" : "herdr";
 }
 

@@ -47,6 +47,19 @@ describe("the worker pane shell", () => {
     expect(typeInto(null, 'echo "shell:$SHELL"\nexit\n').stdout).not.toContain("pane-shell");
   });
 
+  test("exec mode (hc's terminal.run argv): the listed names are unset, SHELL restored, and the program replaces the shell in the same pid", () => {
+    const dir = scratch();
+    const shell = ensurePaneShell(dir, "/bin/zsh");
+    const result = Bun.spawnSync([shell, "/bin/sh", "-c", 'echo "pid:$$ shell:$SHELL gone:${GONE-unset} env:${ENV-unset}"; echo "ppid:$PPID"'], {
+      cwd: dir,
+      env: { PATH: "/usr/bin:/bin", HOME: dir, SHELL: shell, GONE: "x", ENV: join(dir, "rc"), FLOWRYN_UNSET: "GONE" },
+    });
+    const out = result.stdout.toString();
+    expect(out).toContain("shell:/bin/zsh gone:unset env:unset");
+    // exec keeps the pid: the program's parent is this test, not a pane shell left behind.
+    expect(out).toContain(`ppid:${process.pid}`);
+  });
+
   test("the script is written 0700 and rewritten only when its text changes", () => {
     const dir = scratch();
     const path = ensurePaneShell(dir, "/bin/zsh");
