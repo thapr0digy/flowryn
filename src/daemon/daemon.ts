@@ -324,7 +324,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     };
     const info: DaemonInfo = { pid: process.pid, version: VERSION, proto: PROTO, instance, startedAt, execPath: process.execPath, build, commit, socket: sock, stateDir: config.state_dir };
 
-    // M2: the Herdr runtime, launcher and reconciler (design sections 5 and 6).
+    // M2: the terminal runtime ([workers] terminal), launcher and reconciler (design sections 5 and 6).
     const opened = await openTerminalRuntime(config, log);
     let runtime = opened.runtime;
     log(runtime ? `${opened.backend}: ${runtime.endpoint}` : `${opened.backend}: not available (${opened.reason}); workers cannot start until it is`);
