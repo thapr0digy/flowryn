@@ -366,6 +366,7 @@ export class Launcher {
     }
     for (const file of plan.files) writeFileAtomic(file.path, file.content, file.mode ?? 0o600);
 
+    const paneShell = ensurePaneShell(config.state_dir);
     const env: Record<string, string> = {
       ...Object.fromEntries(BLANKED_ENV.map((k) => [k, ""])),
       ...plan.env,
@@ -383,7 +384,7 @@ export class Launcher {
       LAVISH_AXI_NO_OPEN: "1",
       PATH: `${ensureHarnessShim(config.state_dir, run.harness, binary)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       // The pane's shell, which reads no rc file the user's startup prompts could eat the typed launch in (pane-shell.ts).
-      SHELL: ensurePaneShell(config.state_dir),
+      SHELL: paneShell,
     };
 
     const paneId = await this.ensurePane(runtime, run, worktree, env);
@@ -412,7 +413,7 @@ export class Launcher {
     });
     if (!claimed) return false;
     if (trust.reassert) this.guardTrust(run, launchedAt, trust.reassert, timing.trust_wedge_ms);
-    await runtime.startAgent(paneId, { kind: plan.kind, name: agentName, args: plan.args });
+    await runtime.startAgent(paneId, { kind: plan.kind, name: agentName, args: plan.args, shell: paneShell });
     const harness = await runtime.harnessProcess(paneId, (p) => adapter.matchesProcess(p, binary), timing.launch_timeout_ms);
     if (!harness) throw new Error(`the ${run.harness} process did not appear in pane ${paneId} within ${timing.launch_timeout_ms} ms${paneEvidence(await this.paneScreen(runtime, paneId))}`);
     return this.recordWorker(run, mode, claimed, paneId, harness, choice, plan.subagentModel);

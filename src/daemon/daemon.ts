@@ -51,7 +51,8 @@ import { declaresNoCi } from "../lifecycle/ci-wait.ts";
 import { configureOwnedProcesses, recoverOwnedProcesses, runBounded, stopOwnedProcesses } from "../runtime/bounded.ts";
 import { Operations } from "../lifecycle/operation-recovery.ts";
 import { adapterFor } from "../harness/registry.ts";
-import { openTerminalRuntime } from "../runtime/terminal-backend.ts";
+import { openHerdrRuntime, openTerminalRuntime } from "../runtime/terminal-backend.ts";
+import type { TerminalRuntime } from "../runtime/terminal.ts";
 import { LeaderRewake } from "../leader/rewake.ts";
 import { LeaderFresh } from "../leader/fresh.ts";
 import { HerdrWatcher } from "../watch/herdr.ts";
@@ -116,6 +117,8 @@ export interface DaemonOptions {
 const DEFAULT_PASS_MS = 60_000;
 /** The attention pump: notifications, and a nudge to leader waiters when an item opens. */
 const ATTENTION_TICK_MS = 1_000;
+/** With workers on herdr-core: how often a missing Herdr for the leader is looked up again. */
+const LEADER_HERDR_RETRY_MS = 30_000;
 const TOOL_TIMEOUT_MS = 10_000;
 const SHUTDOWN_GRACE_MS = 12_000;
 /** The daemon's own external commands still running at its stop get this long after SIGTERM. */
@@ -337,6 +340,27 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       log(`${found.backend}: ${runtime.endpoint}`);
       return true;
     };
+    // The leader runs in a Herdr pane, and Herdr shows notifications, until the leader moves (plan p365 phase 5):
+    // with workers on herdr-core, the leader's rewake and the notifier keep their own Herdr runtime, looked up again
+    // at most every LEADER_HERDR_RETRY_MS while it is missing. With workers on Herdr both are the one runtime.
+    let leaderHerdr: TerminalRuntime | null = null;
+    let leaderHerdrLookup = 0;
+    const leaderRuntime = (): TerminalRuntime | null => {
+      if (opened.backend === "herdr") return runtime;
+      if (!leaderHerdr && Date.now() - leaderHerdrLookup >= LEADER_HERDR_RETRY_MS) {
+        leaderHerdrLookup = Date.now();
+        void openHerdrRuntime(config, log)
+          .then((found) => {
+            if (found.runtime && !leaderHerdr) {
+              leaderHerdr = found.runtime;
+              log(`herdr (leader): ${found.runtime.endpoint}`);
+            }
+          })
+          .catch((error: unknown) => log(`herdr (leader): ${(error as Error).message}`));
+      }
+      return leaderHerdr;
+    };
+    leaderRuntime();
     const bus = new SteerBus();
     const timing = () => timingConfig(config);
     const git = (args: string[], cwd?: string) => runTool(resolveTool(config, "git"), args, cwd);
@@ -463,7 +487,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     const notifyPump = new NotifyPump({
       db: database,
       config: () => config,
-      runtime: () => runtime,
+      runtime: leaderRuntime,
       now: Date.now,
       log,
       off: () => notificationsOff(env),
@@ -795,7 +819,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       harnessVersion,
       restartBusy,
       herdrDown: () => {
-        if (!runtime) return "no Herdr socket";
+        if (!runtime) return `no ${opened.backend} socket`;
         const episode = herdrEpisode(database);
         return episode ? episode.detail || "unreachable" : null;
       },
@@ -1105,7 +1129,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       }
     };
     guardScopes();
-    const leaderKeys = { db: database, attention, config: () => config, runtime: () => runtime, now: Date.now, log, startedAt: Date.now() };
+    const leaderKeys = { db: database, attention, config: () => config, runtime: leaderRuntime, now: Date.now, log, startedAt: Date.now() };
     const rewake = new LeaderRewake(leaderKeys);
     // A ready leader's conversation is cleared in place at a quiet moment (src/leader/fresh.ts).
     const fresh = new LeaderFresh(leaderKeys);

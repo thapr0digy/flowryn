@@ -4,6 +4,7 @@ import { tx } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
 import type { HarnessId, Verified } from "../harness/types.ts";
 import { TerminalError, type PaneProcess, type TerminalRuntime } from "../runtime/terminal.ts";
+import { otherHost } from "../runtime/terminal-backend.ts";
 import { PsUnavailable, readIdentity, type ProcIdentity, type PsRunner } from "../runtime/proc.ts";
 import { cancelRun, getRun, isTerminal, type RunRow } from "./runs.ts";
 import {
@@ -166,7 +167,8 @@ export class Operations {
   private async checkCandidate(run: RunRow, op: OperationRow): Promise<CandidateVerdict> {
     const { db, now } = this.deps;
     const runtime = this.deps.runtime();
-    if (!runtime) return "unknown";
+    // Its pane is on the other terminal host (`[workers] terminal` changed since): unreadable here, so never reissued.
+    if (!runtime || otherHost(run.herdr_session, runtime)) return "unknown";
     let info: Awaited<ReturnType<TerminalRuntime["processes"]>> = null;
     if (op.pane_id) {
       try {

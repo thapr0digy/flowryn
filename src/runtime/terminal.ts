@@ -1,10 +1,11 @@
-import type { ProcIdentity } from "./proc.ts";
+import { PsUnavailable, readIdentity, type ProcIdentity, type PsRunner } from "./proc.ts";
 
 /**
  * The terminal contract (docs/notes/2026-12-14-terminalruntime-seam-sb.md):
- * what a terminal host does for Flowryn's workers. Herdr is the only host
- * today (src/runtime/herdr); `[workers] terminal` picks it, and
- * src/runtime/terminal-backend.ts builds it. Callers depend on this file,
+ * what a terminal host does for Flowryn's workers. The hosts are Herdr
+ * (src/runtime/herdr) and herdr-core (src/runtime/hc,
+ * docs/notes/2026-12-14-hc-backend-s5.md); `[workers] terminal` picks one,
+ * and src/runtime/terminal-backend.ts builds it. Callers depend on this file,
  * never on a host's own module.
  *
  * "Pane" and "workspace" are Flowryn's words for a worker's terminal and the
@@ -41,7 +42,8 @@ export interface PaneProcess {
 
 export interface PaneProcesses {
   paneId: string;
-  shellPid: number;
+  /** The pane's shell; null when the host runs the program itself, with no shell (herdr-core). */
+  shellPid: number | null;
   /** Null while the pane has no foreground job the host can name (the shell-to-job handoff, M0 h02): not started yet, never gone. */
   foregroundGroup: number | null;
   processes: PaneProcess[];
@@ -67,6 +69,51 @@ export interface AgentLaunch {
   kind: "claude" | "pi";
   name: string;
   args: string[];
+  /**
+   * The worker pane shell (src/lifecycle/pane-shell.ts). Herdr's pane already
+   * runs it, and Herdr types the launch into it; a host with no shell runs
+   * `<shell> <kind> <args>`, so the same script applies FLOWRYN_UNSET and
+   * restores SHELL before it execs the harness.
+   */
+  shell: string;
+}
+
+/**
+ * The harness running in a pane: the leader of the foreground process group
+ * when that is not the shell and `matches` accepts it, with its start time
+ * from ps (no host reports one). Polls up to `waitMs`, through reads with no
+ * foreground group yet, and through a ps that cannot answer: one still
+ * failing at the deadline is thrown, never read as no process.
+ */
+export async function foregroundHarness(
+  processes: (paneId: string) => Promise<PaneProcesses | null>,
+  paneId: string,
+  matches: (p: PaneProcess) => boolean,
+  options: { waitMs: number; pollMs: number; ps: PsRunner },
+): Promise<HarnessProcess | null> {
+  const deadline = Date.now() + options.waitMs;
+  for (;;) {
+    const info = await processes(paneId);
+    if (!info) return null;
+    let psFailure: PsUnavailable | null = null;
+    if (info.foregroundGroup !== null && info.foregroundGroup !== 0 && info.foregroundGroup !== info.shellPid) {
+      const leader = info.processes.find((p) => p.pid === info.foregroundGroup);
+      if (leader && matches(leader)) {
+        try {
+          const identity = await readIdentity(leader.pid, options.ps);
+          if (identity) return { identity, process: leader };
+        } catch (error) {
+          if (!(error instanceof PsUnavailable)) throw error;
+          psFailure = error;
+        }
+      }
+    }
+    if (Date.now() >= deadline) {
+      if (psFailure) throw psFailure;
+      return null;
+    }
+    await Bun.sleep(options.pollMs);
+  }
 }
 
 export interface TerminalRuntime {

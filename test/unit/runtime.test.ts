@@ -306,7 +306,7 @@ describe("Herdr runtime", () => {
         return { type: "agent_started" };
       },
     });
-    await new HerdrRuntime(transport, { pollMs: 5 }).startAgent("w1:p2", { kind: "pi", name: "x", args: ["hi"] });
+    await new HerdrRuntime(transport, { pollMs: 5 }).startAgent("w1:p2", { kind: "pi", name: "x", args: ["hi"], shell: "/state/pane-shell" });
     expect(attempts).toBe(3);
   });
 
