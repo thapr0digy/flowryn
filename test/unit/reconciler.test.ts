@@ -52,6 +52,7 @@ describe("reconciler", () => {
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
+      hostsInUse: () => (runtime ? [runtime] : []),
       launch: (runId, mode) => launches.push(`${runId}:${mode}`),
       isLaunching: () => false,
       bus: { notify() {} } as unknown as SteerBus,
@@ -84,6 +85,7 @@ describe("reconciler", () => {
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
+      hostsInUse: () => (runtime ? [runtime] : []),
       launch: (runId, mode) => launches.push(`${runId}:${mode}`),
       isLaunching: () => false,
       bus: { notify() {} } as unknown as SteerBus,
@@ -119,6 +121,7 @@ describe("reconciler", () => {
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
+      hostsInUse: () => (runtime ? [runtime] : []),
       launch: (runId, mode) => launches.push(`${runId}:${mode}`),
       isLaunching: () => false,
       bus: { notify() {} } as unknown as SteerBus,
@@ -148,6 +151,7 @@ describe("reconciler", () => {
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
+      hostsInUse: () => (runtime ? [runtime] : []),
       launch: (runId, mode) => launches.push(`${runId}:${mode}`),
       isLaunching: () => false,
       bus: { notify() {} } as unknown as SteerBus,
@@ -167,7 +171,7 @@ describe("reconciler", () => {
 
   test("a Herdr read that answers ends a Herdr outage episode", async () => {
     const db = deadRunDb();
-    tx(db, () => noteHerdrDown(db, "ping timed out", "cli", Date.now() - 120_000));
+    tx(db, () => noteHerdrDown(db, "herdr", "ping timed out", "cli", Date.now() - 120_000));
     const runtime = {
       processes: (paneId: string) => Promise.resolve({ paneId, shellPid: 1, foregroundGroup: 1, processes: [] }),
       snapshotPanes: () => Promise.resolve([]),
@@ -176,6 +180,7 @@ describe("reconciler", () => {
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
+      hostsInUse: () => (runtime ? [runtime] : []),
       launch: () => {},
       isLaunching: () => false,
       bus: { notify() {} } as unknown as SteerBus,
@@ -188,7 +193,7 @@ describe("reconciler", () => {
     await reconciler.passNow("steady");
     reconciler.stop();
 
-    expect(herdrEpisode(db)).toBeNull();
+    expect(herdrEpisode(db, "herdr")).toBeNull();
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'herdr.reachable'").get()).toEqual({ n: 1 });
   });
 
@@ -208,6 +213,7 @@ describe("reconciler", () => {
     const reconciler = new Reconciler({
       db,
       runtime: () => runtime,
+      hostsInUse: () => (runtime ? [runtime] : []),
       launch: () => {},
       isLaunching: () => false,
       bus: { notify() {} } as unknown as SteerBus,

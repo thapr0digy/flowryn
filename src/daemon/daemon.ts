@@ -34,7 +34,7 @@ import { ulid } from "../util/ulid.ts";
 import { PROTO, VERSION } from "../version.ts";
 import { fileLogger, type Log } from "./logger.ts";
 import { PING_VERB } from "./system-verbs.ts";
-import { herdrConfig, timingConfig, workersConfig } from "../config/workers.ts";
+import { herdrConfig, timingConfig, workersConfig, type TerminalBackend } from "../config/workers.ts";
 import { removeRunTmp, sweepRunTmp } from "../lifecycle/run-tmp.ts";
 import { configSectionProblems, type ConfigStatus } from "../config/effective.ts";
 import { exitRun, interruptRun, type ControlDeps } from "../lifecycle/control.ts";
@@ -51,7 +51,7 @@ import { declaresNoCi } from "../lifecycle/ci-wait.ts";
 import { configureOwnedProcesses, recoverOwnedProcesses, runBounded, stopOwnedProcesses } from "../runtime/bounded.ts";
 import { Operations } from "../lifecycle/operation-recovery.ts";
 import { adapterFor } from "../harness/registry.ts";
-import { openHerdrRuntime, openTerminalRuntime, runtimeForRun } from "../runtime/terminal-backend.ts";
+import { TerminalHosts, type HostKey } from "../runtime/terminal-backend.ts";
 import type { TerminalRuntime } from "../runtime/terminal.ts";
 import { LeaderRewake } from "../leader/rewake.ts";
 import { LeaderFresh } from "../leader/fresh.ts";
@@ -117,8 +117,8 @@ export interface DaemonOptions {
 const DEFAULT_PASS_MS = 60_000;
 /** The attention pump: notifications, and a nudge to leader waiters when an item opens. */
 const ATTENTION_TICK_MS = 1_000;
-/** With workers on herdr-core: how often a missing Herdr for the leader is looked up again. */
-const LEADER_HERDR_RETRY_MS = 30_000;
+/** How often a missing terminal host (Herdr's socket) is looked up again by a read; the event watchers retry on their own backoff. */
+const HOST_RETRY_MS = 30_000;
 const TOOL_TIMEOUT_MS = 10_000;
 const SHUTDOWN_GRACE_MS = 12_000;
 /** The daemon's own external commands still running at its stop get this long after SIGTERM. */
@@ -328,38 +328,14 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     const info: DaemonInfo = { pid: process.pid, version: VERSION, proto: PROTO, instance, startedAt, execPath: process.execPath, build, commit, socket: sock, stateDir: config.state_dir };
 
     // M2: the terminal runtime ([workers] terminal), launcher and reconciler (design sections 5 and 6).
-    const opened = await openTerminalRuntime(config, log);
-    let runtime = opened.runtime;
-    log(runtime ? `${opened.backend}: ${runtime.endpoint}` : `${opened.backend}: not available (${opened.reason}); workers cannot start until it is`);
-    // Herdr may start after the daemon (launchd starts it at login): the watcher looks for its socket again with backoff.
-    const resolveRuntime = async (): Promise<boolean> => {
-      if (runtime) return true;
-      const found = await openTerminalRuntime(config, log);
-      if (!found.runtime) return false;
-      runtime = found.runtime;
-      log(`${found.backend}: ${runtime.endpoint}`);
-      return true;
-    };
+    // Every host in use: the global one, each project's own (docs/notes/2026-12-14-opt-in-live-db.md) and the ones
+    // live runs are on. A run is always reached on its own host (`runtime(run)`); a project's next terminal on its project's.
+    const hosts = new TerminalHosts({ db: database, config: () => config, log, retryMs: HOST_RETRY_MS, now: Date.now });
+    for (const backend of hosts.inUse()) if (!(await hosts.resolve(backend))) log(`${backend}: not available; workers cannot start on it until it is`);
+    const runtime = (at: HostKey): TerminalRuntime | null => hosts.lookup(at);
     // The leader runs in a Herdr pane, and Herdr shows notifications, until the leader moves (plan p365 phase 5):
-    // with workers on herdr-core, the leader's rewake and the notifier keep their own Herdr runtime, looked up again
-    // at most every LEADER_HERDR_RETRY_MS while it is missing. With workers on Herdr both are the one runtime.
-    let leaderHerdr: TerminalRuntime | null = null;
-    let leaderHerdrLookup = 0;
-    const leaderRuntime = (): TerminalRuntime | null => {
-      if (opened.backend === "herdr") return runtime;
-      if (!leaderHerdr && Date.now() - leaderHerdrLookup >= LEADER_HERDR_RETRY_MS) {
-        leaderHerdrLookup = Date.now();
-        void openHerdrRuntime(config, log)
-          .then((found) => {
-            if (found.runtime && !leaderHerdr) {
-              leaderHerdr = found.runtime;
-              log(`herdr (leader): ${found.runtime.endpoint}`);
-            }
-          })
-          .catch((error: unknown) => log(`herdr (leader): ${(error as Error).message}`));
-      }
-      return leaderHerdr;
-    };
+    // the leader's rewake and the notifier use Herdr's host, looked up again at most every HOST_RETRY_MS while it is missing.
+    const leaderRuntime = (): TerminalRuntime | null => hosts.host("herdr");
     leaderRuntime();
     const bus = new SteerBus();
     const timing = () => timingConfig(config);
@@ -371,7 +347,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     const launcher = new Launcher({
       db: database,
       config: () => config,
-      runtime: () => runtime,
+      runtime,
       log,
       now: Date.now,
       git,
@@ -385,12 +361,12 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         scheduler?.kick();
       },
     });
-    const control: ControlDeps = { db: database, runtime: () => runtime, bus, timing, now: Date.now };
-    const urgent = new UrgentPreempter({ db: database, timing, now: Date.now, runtime: () => runtime, interrupt: (runId) => interruptRun(control, runId, undefined, { recordRefusal: false }), log });
+    const control: ControlDeps = { db: database, runtime, bus, timing, now: Date.now };
+    const urgent = new UrgentPreempter({ db: database, timing, now: Date.now, runtime, interrupt: (runId) => interruptRun(control, runId, undefined, { recordRefusal: false }), log });
     // Launch, resume and cancel as operations (docs/notes/2026-10-13-next-steps-md-rz.md).
     const operations = new Operations({
       db: database,
-      runtime: () => runtime,
+      runtime,
       timing,
       now: Date.now,
       log,
@@ -399,7 +375,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         bus.forget(runId);
         scheduler?.kick();
         const run = getRun(database, runId);
-        const host = runtimeForRun(run?.herdr_session ?? null, runtime);
+        const host = run ? runtime(run) : null;
         if (run?.workspace_id && host) await host.closeWorkspace(run.workspace_id).catch(() => undefined);
       },
       matchesHarness: (harness) => {
@@ -409,7 +385,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       isLaunching: (runId) => launcher.isActive(runId),
     });
     const fleet: FleetServices = {
-      runtime: () => runtime,
+      runtime,
       bus,
       timing,
       launch: (runId, mode, operation) => launcher.start(runId, mode, operation),
@@ -433,7 +409,8 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     let restartBusyNow: () => boolean = () => true;
     reconciler = new Reconciler({
       db: database,
-      runtime: () => runtime,
+      runtime,
+      hostsInUse: () => hosts.openInUse(),
       launch: (runId, mode, operation) => launcher.start(runId, mode, operation),
       recoverOperation: (run, op) => operations.recover(run, op),
       isLaunching: (runId) => launcher.isActive(runId),
@@ -462,24 +439,46 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         if (outcome.recovered.length + outcome.itemized.length > 0) log(`waits: recovered ${outcome.recovered.join(", ") || "none"}; itemized ${outcome.itemized.join(", ") || "none"}`);
       },
     });
-    const herdrWatcher = new HerdrWatcher({
-      runtime: () => runtime,
-      resolve: resolveRuntime,
-      onPane: (paneId) => reconciler?.onPane(paneId),
-      onConnected: (first) => {
-        if (tx(database, () => noteHerdrUp(database, "herdr", Date.now()))) log("herdr: reachable again");
-        reconciler?.schedule(undefined, first ? "startup" : "reconnect");
-        // Launches deferred while Herdr was away go now.
-        scheduler?.kick();
-      },
-      // Design section 16: Herdr unreachable is one P1 per episode, once it matters.
-      onDown: (reason) =>
-        tx(database, () => {
-          noteHerdrDown(database, reason, "herdr", Date.now());
-          alertHerdrIfDue(database, herdrConfig(config).unreachable_alert_ms, Date.now());
-        }),
-      log,
-    });
+    // One event subscription per host in use, kept in step with the config (a reload) and live runs (each steady pass).
+    const hostWatchers = new Map<TerminalBackend, HerdrWatcher>();
+    const watchHost = (backend: TerminalBackend): HerdrWatcher =>
+      new HerdrWatcher({
+        runtime: () => hosts.host(backend),
+        resolve: async () => (await hosts.resolve(backend)) !== null,
+        onPane: (paneId) => reconciler?.onPane(paneId),
+        onConnected: (first) => {
+          if (tx(database, () => noteHerdrUp(database, backend, "herdr", Date.now()))) log(`${backend}: reachable again`);
+          reconciler?.schedule(undefined, first ? "startup" : "reconnect");
+          // Launches deferred while the host was away go now.
+          scheduler?.kick();
+        },
+        // Design section 16: a host unreachable is one P1 per episode, once it matters.
+        onDown: (reason) =>
+          tx(database, () => {
+            noteHerdrDown(database, backend, reason, "herdr", Date.now());
+            alertHerdrIfDue(database, backend, herdrConfig(config).unreachable_alert_ms, Date.now());
+          }),
+        log,
+      });
+    let watchersStopped = false;
+    const syncWatchers = async (): Promise<void> => {
+      if (watchersStopped) return;
+      const used = new Set(hosts.inUse());
+      for (const [backend, watcher] of hostWatchers) {
+        if (used.has(backend)) continue;
+        watcher.stop();
+        hostWatchers.delete(backend);
+        log(`${backend}: no longer in use; its event subscription stopped`);
+      }
+      const started: Promise<void>[] = [];
+      for (const backend of used) {
+        if (hostWatchers.has(backend)) continue;
+        const watcher = watchHost(backend);
+        hostWatchers.set(backend, watcher);
+        started.push(watcher.start());
+      }
+      await Promise.all(started);
+    };
 
     // M3: leader waiters, the leader clocks and notifications (design sections 9 and 10).
     const recorder = recordingNotifierPath(env);
@@ -536,7 +535,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       },
       closeWorkspace: async (runId) => {
         const run = getRun(database, runId);
-        const host = runtimeForRun(run?.herdr_session ?? null, runtime);
+        const host = run ? runtime(run) : null;
         if (run?.workspace_id && host) await host.closeWorkspace(run.workspace_id);
       },
       treehouse: () => {
@@ -617,7 +616,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     const startDeps: StartDeps = {
       db: database,
       config: () => config,
-      runtime: () => runtime,
+      runtime,
       harnessVersion,
       git: async (cwd, args) => {
         const result = await git(["-C", cwd, ...args]);
@@ -821,8 +820,8 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       harnessVersion,
       restartBusy,
       herdrDown: () => {
-        if (!runtime) return `no ${opened.backend} socket`;
-        const episode = herdrEpisode(database);
+        if (!hosts.host("herdr")) return "no herdr socket";
+        const episode = herdrEpisode(database, "herdr");
         return episode ? episode.detail || "unreachable" : null;
       },
       afterPass: () => {
@@ -1113,13 +1112,17 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
 
     // Reconciler startup (design section 6, steps 4-7): subscribe first so events buffer,
     // then reconcile every open run; afterwards every event plus a steady pass.
-    await herdrWatcher.start();
+    await syncWatchers();
     await reconciler.passNow("startup");
     deliveryWatcher.start();
     scheduler.start();
     autoMerger.start();
     lavishPoller.kick();
-    const steady = setInterval(() => reconciler?.schedule(undefined, "steady"), timing().pass_ms);
+    const steady = setInterval(() => {
+      reconciler?.schedule(undefined, "steady");
+      // A host whose last run ended stops being watched; one a run moved onto starts.
+      void syncWatchers().catch((error: unknown) => log(`terminal: syncing event subscriptions failed: ${(error as Error).message}`));
+    }, timing().pass_ms);
     let seenItem = lastItemNo(database);
     // The leader waiter fallback: a holder whose waiter is gone gets a fixed line typed when a wake is due.
     // Each scope's list of other scopes' folders, for its leaders' folder guard (src/leader/scope-guard.ts).
@@ -1195,6 +1198,8 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         configStatus = { loaded_at: at, reload: { at, outcome: "accepted", error: null } };
         watcher.rewatch();
         void watcher.checkAll("sighup");
+        // A project moved to another terminal host: watch it from now, so its next worker is seen at once.
+        void syncWatchers().catch((error: unknown) => log(`terminal: syncing event subscriptions failed: ${(error as Error).message}`));
         log("SIGHUP: configuration reloaded");
       } catch (error) {
         // The last valid configuration stays in force; only the outcome is recorded.
@@ -1225,7 +1230,8 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     lavishPoller.stop();
     reviewOpener.stop();
     draining.push({ name: "delivery watcher", done: deliveryWatcher.stop() });
-    herdrWatcher.stop();
+    watchersStopped = true;
+    for (const hostWatcher of hostWatchers.values()) hostWatcher.stop();
     bus.close();
     urgent.close();
     attention.bus.close();

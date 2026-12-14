@@ -51,12 +51,12 @@ describe("Herdr outage episode", () => {
     const project = { id: "web", path: dir, default_branch: "main" } as ProjectRow;
 
     await expect(checkStart(deps, project, accountById(defaultConfig(dir), "claude"))).rejects.toMatchObject({ code: "herdr_unavailable" });
-    expect(herdrEpisode(db)).toEqual({ since: 1_000, detail: "connect ENOENT" });
+    expect(herdrEpisode(db, "herdr")).toEqual({ since: 1_000, detail: "connect ENOENT" });
 
     reachable = true;
     clock = 5_000;
     await expect(checkStart(deps, project, accountById(defaultConfig(dir), "claude"))).rejects.not.toMatchObject({ code: "herdr_unavailable" });
-    expect(herdrEpisode(db)).toBeNull();
+    expect(herdrEpisode(db, "herdr")).toBeNull();
     expect(eventCount(db, "herdr.reachable")).toBe(1);
 
     await expect(checkStart(deps, project, accountById(defaultConfig(dir), "claude"))).rejects.not.toMatchObject({ code: "herdr_unavailable" });

@@ -7,11 +7,12 @@ import { HerdrClient, HerdrError, type HerdrEvent, type HerdrTransport } from ".
 import { HerdrRuntime, eventPaneId } from "../../src/runtime/herdr/runtime.ts";
 import { resolveHerdrSocket } from "../../src/runtime/herdr/socket.ts";
 import { TerminalError } from "../../src/runtime/terminal.ts";
-import { endpointBackend, openTerminalRuntime, otherHost, runtimeForRun } from "../../src/runtime/terminal-backend.ts";
+import { endpointBackend, hostOf, newTerminal, openHost, TerminalHosts } from "../../src/runtime/terminal-backend.ts";
 import { HcClient } from "../../src/runtime/hc/client.ts";
 import { HcRuntime } from "../../src/runtime/hc/runtime.ts";
 import { defaultHcSocket } from "../../src/runtime/hc/socket.ts";
-import { hcConfig } from "../../src/config/workers.ts";
+import { configuredTerminals, hcConfig, terminalFor, workersConfig } from "../../src/config/workers.ts";
+import { migrate, openDb, type Db } from "../../src/db/db.ts";
 import { descendantCommands, isAlive, parseLstart, parseProcessTable, parsePsLine, PsUnavailable, readIdentity, readProcessTable, sameProcess, terminate, type PsRunner } from "../../src/runtime/proc.ts";
 import { defaultConfig } from "../../src/config/config.ts";
 import { FakeHerdr } from "../helpers/fake-herdr.ts";
@@ -604,38 +605,49 @@ describe("Herdr socket resolution", () => {
 describe("terminal host choice ([workers] terminal)", () => {
   test("herdr, the default, is built on the resolved socket", async () => {
     const config = { ...defaultConfig("/h"), extra: { herdr: { socket: "/s/herdr.sock" } } };
-    const opened = await openTerminalRuntime(config, () => {}, refuseToList);
+    const opened = await openHost(config, "herdr", () => {}, refuseToList);
     expect(opened.backend).toBe("herdr");
     expect(opened.runtime).toBeInstanceOf(HerdrRuntime);
     expect(opened.runtime?.endpoint).toBe("/s/herdr.sock");
-    const explicit = await openTerminalRuntime({ ...config, extra: { ...config.extra, workers: { terminal: "herdr" } } }, () => {}, refuseToList);
-    expect(explicit.runtime?.endpoint).toBe("/s/herdr.sock");
+    expect(workersConfig(config).terminal).toBe("herdr");
   });
 
   test("no runtime, with Herdr's own reason, when no socket is found", async () => {
     const lister = async () => ({ exitCode: 0, stdout: JSON.stringify({ sessions: [] }) });
-    const opened = await openTerminalRuntime({ ...defaultConfig("/h"), tools: { herdr: "/bin/echo" } }, () => {}, lister);
+    const opened = await openHost({ ...defaultConfig("/h"), tools: { herdr: "/bin/echo" } }, "herdr", () => {}, lister);
     expect(opened).toEqual({ backend: "herdr", runtime: null, reason: "Herdr has no default session" });
   });
 
-  test("any other value is refused before a host is looked up", async () => {
+  test("any other value is refused, globally and per project", () => {
     for (const terminal of ["tmux", 42]) {
-      const config = { ...defaultConfig("/h"), extra: { workers: { terminal } } };
-      await expect(openTerminalRuntime(config, () => {}, refuseToList)).rejects.toMatchObject({ code: "config_invalid", message: "[workers] terminal must be one of herdr, hc" });
+      expect(() => workersConfig({ ...defaultConfig("/h"), extra: { workers: { terminal } } })).toThrow("[workers] terminal must be one of herdr, hc");
+      expect(() => workersConfig({ ...defaultConfig("/h"), extra: { projects: { web: { terminal } } } })).toThrow("[projects.web] terminal must be one of herdr, hc");
     }
   });
 
-  test("hc is built on [hc] socket when it exists, and never looks Herdr up; a missing socket waits with the reason", async () => {
+  test("a project's own terminal wins over [workers] terminal; projects without one take the global", () => {
+    const workers = workersConfig({ ...defaultConfig("/h"), extra: { projects: { flowryn: { terminal: "hc" }, web: {} } } });
+    expect(workers.project_terminals).toEqual({ flowryn: "hc" });
+    expect(terminalFor(workers, "flowryn")).toBe("hc");
+    expect(terminalFor(workers, "web")).toBe("herdr");
+    expect(terminalFor(workers, "unknown")).toBe("herdr");
+    expect([...configuredTerminals(workers)].sort()).toEqual(["hc", "herdr"]);
+    const back = workersConfig({ ...defaultConfig("/h"), extra: { workers: { terminal: "hc" }, projects: { web: { terminal: "herdr" } } } });
+    expect(terminalFor(back, "web")).toBe("herdr");
+    expect(terminalFor(back, "flowryn")).toBe("hc");
+  });
+
+  test("hc is built on [hc] socket without asking anything and never looks Herdr up; a core that is not running is unreachable, not missing", async () => {
     const sock = join(tempDir(), "hc.sock");
     const config = { ...defaultConfig("/h"), extra: { workers: { terminal: "hc" }, hc: { socket: sock } } };
-    const missing = await openTerminalRuntime(config, () => {}, refuseToList);
-    expect(missing).toMatchObject({ backend: "hc", runtime: null });
-    expect(missing.reason).toContain("flowryn never starts a core");
+    const missing = await openHost(config, "hc", () => {}, refuseToList);
+    expect(missing.runtime).toBeInstanceOf(HcRuntime);
+    await expect(missing.runtime!.ping()).rejects.toMatchObject({ code: "unreachable" });
     const fake = await FakeHerdr.start(sock, { env: {}, logDir: tempDir(), dialect: "hc" });
     try {
-      const opened = await openTerminalRuntime(config, () => {}, refuseToList);
-      expect(opened.runtime).toBeInstanceOf(HcRuntime);
+      const opened = await openHost(config, "hc", () => {}, refuseToList);
       expect(opened.runtime?.endpoint).toBe(`hc:${sock}`);
+      await opened.runtime!.ping();
     } finally {
       await fake.stop();
     }
@@ -653,29 +665,104 @@ describe("terminal host choice ([workers] terminal)", () => {
     expect(defaultHcSocket({})).toEndWith("/.local/state/herdr-core/default/default.sock");
   });
 
-  test("a run's recorded endpoint names its host; a run on the other host is never read through this one", () => {
+  test("a run's recorded endpoint names its host", () => {
     expect(endpointBackend("hc:/x/default.sock")).toBe("hc");
     expect(endpointBackend("/x/herdr.sock")).toBe("herdr");
     expect(endpointBackend(null)).toBeNull();
-    const hc = new HcRuntime(new HcClient("/x/hc.sock"));
-    const herdr = new HerdrRuntime(new HerdrClient("/x/herdr.sock"));
-    expect(otherHost("/x/herdr.sock", hc)).toBe("the run is on herdr, and workers now run on hc");
-    expect(otherHost("hc:/x/hc.sock", herdr)).toBe("the run is on hc, and workers now run on herdr");
-    expect(otherHost("hc:/x/hc.sock", hc)).toBeNull();
-    expect(otherHost(null, hc)).toBeNull();
+    expect(hostOf(new HcRuntime(new HcClient("/x/hc.sock")))).toBe("hc");
+    expect(hostOf(new HerdrRuntime(new HerdrClient("/x/herdr.sock")))).toBe("herdr");
+    expect(hostOf(null)).toBe("herdr");
+  });
+});
+
+describe("terminal hosts (one project on hc beside the rest on Herdr)", () => {
+  const dbs: Db[] = [];
+  afterEach(() => {
+    for (const db of dbs.splice(0)) db.close();
   });
 
-  test("a run left on the other host by a terminal flip is closed through its own host, not refused by the current one", () => {
-    const hc = new HcRuntime(new HcClient("/x/hc.sock"));
-    const herdr = new HerdrRuntime(new HerdrClient("/x/herdr.sock"));
-    const left = runtimeForRun("/y/herdr.sock", hc);
-    expect(left).toBeInstanceOf(HerdrRuntime);
-    expect(left!.endpoint).toBe("/y/herdr.sock");
-    const back = runtimeForRun("hc:/y/hc.sock", herdr);
-    expect(back).toBeInstanceOf(HcRuntime);
-    expect(back!.endpoint).toBe("hc:/y/hc.sock");
-    expect(runtimeForRun("hc:/x/hc.sock", hc)).toBe(hc);
-    expect(runtimeForRun(null, hc)).toBe(hc);
-    expect(runtimeForRun("/y/herdr.sock", null)).toBeNull();
+  /** A scratch db with task `<project>-t` per project and, per entry, a run on `endpoint` in `state`. */
+  function hostsFor(extra: Record<string, unknown>, runs: { id: string; project: string; endpoint: string | null; state?: string }[] = [], lister = refuseToList) {
+    const db = openDb(join(tempDir(), "flowryn.db"));
+    dbs.push(db);
+    migrate(db);
+    const now = Date.now();
+    for (const run of runs) {
+      const task = `${run.project}-${run.id}`;
+      db.query("INSERT OR IGNORE INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES (?1, 'https://example.test/x.git', '/tmp/x', 'main', 'no-mistakes')").run(run.project);
+      db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, ?2, 'ship', 'no-mistakes', 0, 'fix', ?3)").run(task, run.project, now);
+      db.query(
+        `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at, herdr_session)
+         VALUES (?1, ?2, 'claude', '2.1.281', ?3, 'busy', 'fix', 'build', '/tmp/wt', 'fm/x', 'abc123', 'h', ?4, ?4, ?5)`,
+      ).run(run.id, task, run.state ?? "running", now, run.endpoint);
+    }
+    let clock = 1_000;
+    const lookups: string[] = [];
+    const hosts = new TerminalHosts({
+      db,
+      config: () => ({ ...defaultConfig("/h"), tools: { herdr: "/bin/echo" }, extra }),
+      log: () => {},
+      retryMs: 30_000,
+      now: () => clock,
+      lister: async () => {
+        lookups.push("herdr");
+        return lister();
+      },
+    });
+    return { hosts, tick: (ms: number) => (clock += ms), lookups };
+  }
+
+  const both = { herdr: { socket: "/s/herdr.sock" }, hc: { socket: "/s/hc.sock" }, projects: { flowryn: { terminal: "hc" } } };
+
+  test("a project's next terminal opens on its own host; other projects on the global one", async () => {
+    const { hosts } = hostsFor(both);
+    await hosts.resolve("herdr");
+    expect(hosts.lookup(newTerminal("flowryn"))?.endpoint).toBe("hc:/s/hc.sock");
+    expect(hosts.lookup(newTerminal("web"))?.endpoint).toBe("/s/herdr.sock");
+  });
+
+  test("a run is reached on the host it started on, whatever its project uses now", async () => {
+    const { hosts } = hostsFor(both, [
+      { id: "r1", project: "flowryn", endpoint: "/s/herdr.sock" },
+      { id: "r2", project: "web", endpoint: "hc:/s/hc.sock" },
+      { id: "r3", project: "flowryn", endpoint: null },
+      { id: "r4", project: "flowryn", endpoint: "hc:/lab/other.sock" },
+    ]);
+    await hosts.resolve("herdr");
+    expect(hosts.lookup({ herdr_session: "/s/herdr.sock", task_id: "flowryn-r1" })?.endpoint).toBe("/s/herdr.sock");
+    expect(hosts.lookup({ herdr_session: "hc:/s/hc.sock", task_id: "web-r2" })?.endpoint).toBe("hc:/s/hc.sock");
+    // Nothing recorded yet: its project's host.
+    expect(hosts.lookup({ herdr_session: null, task_id: "flowryn-r3" })?.endpoint).toBe("hc:/s/hc.sock");
+    // An hc run recorded on another socket is reached at its own.
+    expect(hosts.lookup({ herdr_session: "hc:/lab/other.sock", task_id: "flowryn-r4" })?.endpoint).toBe("hc:/lab/other.sock");
+    // A run from before phase 3 (a bare Herdr socket, even a moved one) still reaches the open Herdr.
+    expect(hosts.lookup({ herdr_session: "/old/herdr.sock", task_id: "flowryn-r1" })?.endpoint).toBe("/s/herdr.sock");
+  });
+
+  test("hosts in use: the config's and those of runs not yet ended", () => {
+    expect(hostsFor({}).hosts.inUse()).toEqual(["herdr"]);
+    expect(hostsFor(both).hosts.inUse()).toEqual(["hc", "herdr"]);
+    expect(hostsFor({}, [{ id: "r1", project: "web", endpoint: "hc:/s/hc.sock" }]).hosts.inUse()).toEqual(["hc", "herdr"]);
+    expect(hostsFor({}, [{ id: "r1", project: "web", endpoint: "hc:/s/hc.sock", state: "cleaned" }]).hosts.inUse()).toEqual(["herdr"]);
+  });
+
+  test("an hc host is never opened while nothing uses it", () => {
+    const { hosts } = hostsFor({ herdr: { socket: "/s/herdr.sock" } });
+    expect(hosts.openInUse()).toEqual([]);
+    expect(hosts.inUse()).not.toContain("hc");
+  });
+
+  test("a missing Herdr is looked up again only after the retry interval, in the background", async () => {
+    const empty = async () => ({ exitCode: 0, stdout: JSON.stringify({ sessions: [] }) });
+    const { hosts, tick, lookups } = hostsFor({}, [], empty as unknown as typeof refuseToList);
+    expect(hosts.host("herdr")).toBeNull();
+    await Bun.sleep(0);
+    expect(hosts.host("herdr")).toBeNull();
+    await Bun.sleep(0);
+    expect(lookups).toEqual(["herdr"]);
+    tick(30_000);
+    expect(hosts.host("herdr")).toBeNull();
+    await Bun.sleep(0);
+    expect(lookups).toEqual(["herdr", "herdr"]);
   });
 });

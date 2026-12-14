@@ -19,7 +19,7 @@ import { adapterFor } from "../harness/registry.ts";
 import type { RunContext, Trust } from "../harness/types.ts";
 import { TerminalError, type HarnessProcess, type TerminalRuntime } from "../runtime/terminal.ts";
 import { terminate } from "../runtime/proc.ts";
-import { runtimeForRun } from "../runtime/terminal-backend.ts";
+import { hostOf, newTerminal, type HostKey } from "../runtime/terminal-backend.ts";
 import { withRepoLock } from "../runtime/repo-lock.ts";
 import { acquireSlot, adoptSlot, leaseHolder, poolRoot, returnSlot } from "../runtime/treehouse.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
@@ -61,7 +61,8 @@ export interface GitResult {
 export interface LauncherDeps {
   db: Db;
   config(): FlowrynConfig;
-  runtime(): TerminalRuntime | null;
+  /** The host a project's next terminal opens on, or a run's (src/runtime/terminal-backend.ts TerminalHosts.lookup). */
+  runtime(at: HostKey): TerminalRuntime | null;
   log(message: string): void;
   now(): number;
   git(args: string[], cwd?: string): Promise<GitResult>;
@@ -242,8 +243,10 @@ export class Launcher {
         tx(db, () => {
           appendEvent(db, { source: "daemon", kind: "run.launch_deferred", runId, payload: { mode, reason: (error as Error).message }, ts: now() });
           // Herdr away holds this launch up (design section 16): its episode's P1, when due.
-          noteHerdrNeeded(db, (error as Error).message, "daemon", now());
-          alertHerdrIfDue(db, herdrConfig(this.deps.config()).unreachable_alert_ms, now());
+          const run = getRunWithPolicy(db, runId);
+          const host = hostOf(run ? this.deps.runtime(newTerminal(run.project_id)) : null);
+          noteHerdrNeeded(db, host, (error as Error).message, "daemon", now());
+          alertHerdrIfDue(db, host, herdrConfig(this.deps.config()).unreachable_alert_ms, now());
         });
         return "deferred";
       }
@@ -290,7 +293,8 @@ export class Launcher {
     const choice = resolveModelChoice(config, { pins, workflow: currentWorkflow(config, run.workflow), account, stage });
     const workers = workersFor(workersConfig(config), account, choice);
     const timing = timingConfig(config);
-    const runtime = this.deps.runtime();
+    // A new terminal opens on the project's host now, wherever the run's last one was (a relaunch after a flip).
+    const runtime = this.deps.runtime(newTerminal(run.project_id));
     if (!runtime) throw new TransientLaunchError("Herdr is not reachable");
     const adapter = adapterFor(run.harness);
     const binary = resolveTool(config, run.harness);
@@ -389,7 +393,7 @@ export class Launcher {
     };
 
     const paneId = await this.ensurePane(runtime, run, worktree, env);
-    tx(db, () => noteHerdrUp(db, "daemon", now()));
+    tx(db, () => noteHerdrUp(db, hostOf(runtime), "daemon", now()));
     const beforeKeys = trust.reassert?.();
     if (beforeKeys && !beforeKeys.ok) throw new Error(`workspace trust: ${beforeKeys.detail}`);
     const trustDetail = beforeKeys?.wrote ? `${trust.detail}; written again before launch, after another write dropped it` : trust.detail;
@@ -688,15 +692,18 @@ export class Launcher {
       appendEvent(db, { source: "daemon", kind: "run.pane", runId: run.id, taskId: run.task_id, payload: { pane: paneId, workspace: workspace.workspaceId, previous: run.pane_id } });
     });
     const replaced = run.workspace_id && run.workspace_id !== workspace.workspaceId ? run.workspace_id : null;
-    if (replaced && !escalatedStart(db, run.id)) await this.closeReplacedWorkspace(runtime, run, replaced);
+    if (replaced && !escalatedStart(db, run.id)) await this.closeReplacedWorkspace(run, replaced);
     return paneId;
   }
 
   /** Close the workspace a relaunch replaced; a failure is logged and recorded, never fails the launch. */
-  private async closeReplacedWorkspace(runtime: TerminalRuntime, run: RunWithPolicy, workspaceId: string): Promise<void> {
+  private async closeReplacedWorkspace(run: RunWithPolicy, workspaceId: string): Promise<void> {
     const { db, now } = this.deps;
     try {
-      await runtimeForRun(run.herdr_session, runtime).closeWorkspace(workspaceId);
+      // `run` is the row read before this launch: its endpoint still names the replaced workspace's host.
+      const host = this.deps.runtime(run);
+      if (!host) throw new Error("its terminal host is not reachable");
+      await host.closeWorkspace(workspaceId);
     } catch (error) {
       const message = (error as Error).message;
       this.deps.log(`launch ${run.id}: the replaced workspace ${workspaceId} was not closed: ${message}`);

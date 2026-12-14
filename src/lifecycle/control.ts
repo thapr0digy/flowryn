@@ -6,6 +6,7 @@ import { appendEvent } from "../db/events.ts";
 import { adapterFor } from "../harness/registry.ts";
 import type { Verified } from "../harness/types.ts";
 import type { TerminalRuntime } from "../runtime/terminal.ts";
+import type { HostKey } from "../runtime/terminal-backend.ts";
 import { aliveOrUnknown, terminate, type ProcIdentity, type PsRunner } from "../runtime/proc.ts";
 import { findOpenRunItem } from "../attention/items.ts";
 import { getRun, type RunRow } from "./runs.ts";
@@ -14,7 +15,8 @@ import { DIALOG_QUESTION } from "./prompt-wedge.ts";
 
 export interface ControlDeps {
   db: Db;
-  runtime(): TerminalRuntime | null;
+  /** The host a run lives on (src/runtime/terminal-backend.ts TerminalHosts.lookup). */
+  runtime(at: HostKey): TerminalRuntime | null;
   bus: SteerBus;
   timing(): Timing;
   now(): number;
@@ -161,8 +163,8 @@ export async function interruptRun(deps: ControlDeps, runId: string, waitMs = 10
   const deadline = started + waitMs;
   let verified: Verified | null = null;
   if (adapter.interruptVia === "keys") {
-    const runtime = deps.runtime();
-    if (!runtime || !run.pane_id) return { ok: false, evidence: "timeout", detail: "Herdr is not reachable" };
+    const runtime = deps.runtime(run);
+    if (!runtime || !run.pane_id) return { ok: false, evidence: "timeout", detail: "the worker's terminal host is not reachable" };
     const refusal = await interruptKeyRefusal(deps, run, runtime);
     if (refusal) {
       if (options.recordRefusal !== false)

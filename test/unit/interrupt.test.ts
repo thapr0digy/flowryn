@@ -109,7 +109,7 @@ describe("the Claude interrupt key never answers a dialog", () => {
 
   test("Herdr unreadable refuses rather than guessing", async () => {
     const d = deps();
-    const runtime = d.runtime()!;
+    const runtime = d.runtime({ project_id: "web" })!;
     (runtime as unknown as { agentStatus: () => Promise<string> }).agentStatus = async () => {
       throw new Error("socket closed");
     };
