@@ -621,14 +621,17 @@ describe("routine wakes: what the loop polled for wakes the leader instead", () 
   });
 });
 
-describe("rewake: a leader in a herdr-core terminal (docs/notes/2026-12-14-leader-on-hc-sn.md)", () => {
-  /** `flowryn lead` (LAUNCHER) under the terminal, the leader harness (PID) its child. */
-  const table: ProcessTable = async () => [
+/** `flowryn lead` (LAUNCHER) under the terminal, the leader harness (PID) its child. */
+async function table(): ReturnType<ProcessTable> {
+  return [
     { pid: 1, ppid: 0, command: "launchd" },
     { pid: LAUNCHER, ppid: 1, command: "flowryn lead" },
     { pid: PID, ppid: LAUNCHER, command: "claude" },
     { pid: 5000, ppid: 1, command: "other" },
   ];
+}
+
+describe("rewake: a leader in a herdr-core terminal (docs/notes/2026-12-14-leader-on-hc-sn.md)", () => {
   /** hc reads no escape codes: the empty composer as plain text. */
   const PLAIN_EMPTY = ["● Done.", "─".repeat(40), "> ", "─".repeat(40), "  ? for shortcuts"].join("\n");
 

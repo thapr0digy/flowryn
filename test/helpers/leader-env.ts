@@ -44,10 +44,12 @@ export interface LeaderEnv {
   h: TestHome;
   daemon: DaemonProc;
   herdr: FakeHerdr | null;
+  hc: FakeHerdr | null;
   files: LeaderFiles;
   worker: SeededRun;
   call(verb: string, args: Record<string, unknown>, token: string | null): Promise<Reply>;
-  openSession(harness: LeaderHarness, pane?: string): Promise<OpenedSession>;
+  /** `lead.open`; `paneSocket` is the terminal's HC_TERMINAL_SOCKET, for an `hc:` pane. */
+  openSession(harness: LeaderHarness, pane?: string, paneSocket?: string): Promise<OpenedSession>;
   claude(pane?: string): Promise<FakeClaudeLeader>;
   pi(): Promise<FakePiLeader>;
   /** Hand a fake leader built outside the env to its teardown, which kills it. */
@@ -102,6 +104,8 @@ export interface LeaderEnvOptions {
   extraConfig?: string;
   /** Run a fake Herdr on the home's socket (notifications and agent status go there). */
   herdr?: boolean;
+  /** Run a fake herdr-core on `[hc] socket` (`env.hc`), for a leader in an hc terminal. */
+  hc?: boolean;
 }
 
 /** A daemon, the leader files `flowryn lead` writes, and a worker run to raise items with. */
@@ -109,9 +113,11 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
   const begun = teardowns;
   const extra = options.extraConfig ?? "";
   const h = makeHome({
-    extraConfig: (home) => `${LEADER_TEST_CONFIG}\n${extra}${options.herdr ? `\n[herdr]\nsocket = ${JSON.stringify(join(home, "herdr.sock"))}` : ""}`,
+    extraConfig: (home) =>
+      `${LEADER_TEST_CONFIG}\n${extra}${options.herdr ? `\n[herdr]\nsocket = ${JSON.stringify(join(home, "herdr.sock"))}` : ""}${options.hc ? `\n[hc]\nsocket = ${JSON.stringify(join(home, "hc.sock"))}` : ""}`,
   });
   const herdr = options.herdr ? await FakeHerdr.start(join(h.home, "herdr.sock"), { env: h.env, logDir: h.home }) : null;
+  const hc = options.hc ? await FakeHerdr.start(join(h.home, "hc.sock"), { env: h.env, logDir: h.home, dialect: "hc" }) : null;
   // A worker run that has delivered: the reconciler leaves it alone, and it can still fail or ask.
   const worker = seedRun(h, "web-billing-q4", "r01LEADER");
   {
@@ -138,8 +144,8 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
     }
   };
 
-  const openSession = async (harness: LeaderHarness, pane?: string): Promise<OpenedSession> => {
-    const reply = await call("lead.open", { harness, pane: pane ?? `w9:p${Math.floor(Math.random() * 90) + 10}`, cwd }, null);
+  const openSession = async (harness: LeaderHarness, pane?: string, paneSocket?: string): Promise<OpenedSession> => {
+    const reply = await call("lead.open", { harness, pane: pane ?? `w9:p${Math.floor(Math.random() * 90) + 10}`, ...(paneSocket ? { "pane-socket": paneSocket } : {}), cwd }, null);
     if (!reply.ok) throw new Error(`lead.open: ${JSON.stringify(reply.error)}`);
     const { session, token } = reply.data as { session: string; token: string };
     return { session, token, env: leaderEnv({ ...h.env }, { token, session, files, inactiveMs: 400 }) };
@@ -159,6 +165,7 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
     h,
     daemon,
     herdr,
+    hc,
     files,
     worker,
     call,
@@ -252,6 +259,7 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
         await reapOwned(h);
       } finally {
         await herdr?.stop().catch(() => {});
+        await hc?.stop().catch(() => {});
         if (process.env.FLOWRYN_TEST_KEEP === "1") process.stderr.write(`kept test home: ${h.home}\n`);
         else h.cleanup();
       }

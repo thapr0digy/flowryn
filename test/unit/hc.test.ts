@@ -80,6 +80,31 @@ describe("hc client: what it will send", () => {
     expect(refusal("hello", { generation: 1 })).toBeNull();
   });
 
+  test("a leader's terminal: only status, screen and a pasted line, and only an address in the leader set", () => {
+    const leaders = new Set(["t7"]);
+    for (const method of ["terminal.get", "terminal.read", "terminal.send"]) {
+      expect(refusal(method, { terminal: "t7" }, leaders)).toBeNull();
+      expect(refusal(method, { terminal: "t8" }, leaders)?.code).toBe("method_refused");
+      expect(refusal(method, { terminal: "t7" })?.code).toBe("method_refused");
+    }
+    for (const method of ["terminal.interrupt", "terminal.kill", "terminal.rm", "terminal.label"]) expect(refusal(method, { terminal: "t7" }, leaders)?.code).toBe("method_refused");
+    expect(refusal("terminal.run", { name: "t7" }, leaders)?.code).toBe("method_refused");
+    expect(refusal("terminal.list", { labels: {} }, leaders)?.code).toBe("method_refused");
+  });
+
+  test("the client reads its leader set on each call, and still refuses a kill of a leader's terminal before sending", async () => {
+    const { fake } = await core();
+    const address = fake.addLeaderTerminal(process.pid, "idle", "> ");
+    let leaders: ReadonlySet<string> = new Set();
+    const client = new HcClient(fake.socket, { leaders: () => leaders });
+    await expect(client.call("terminal.get", { terminal: address })).rejects.toMatchObject({ code: "method_refused" });
+    leaders = new Set([address]);
+    expect((await client.call("terminal.get", { terminal: address })).address).toBe(address);
+    const before = fake.calls.length;
+    await expect(client.call("terminal.kill", { terminal: address })).rejects.toMatchObject({ code: "method_refused" });
+    expect(fake.calls.length).toBe(before);
+  });
+
   test("a refused call sends nothing", async () => {
     let requests = 0;
     const peer = await rawPeer((r) => {
@@ -273,6 +298,19 @@ describe("hc runtime", () => {
     await expect(runtime.typeLine(rootPaneId, "go on")).rejects.toMatchObject({ code: "blocked" });
     expect(fake.calls.at(-1)!.params.force).toBeUndefined();
     await runtime.closeWorkspace(rootPaneId);
+  });
+
+  test("typeLine with ifIdle sends hc's `if: idle`; a terminal no longer idle refuses it with status_mismatch", async () => {
+    const { fake } = await core();
+    const address = fake.addLeaderTerminal(process.pid, "idle", "> ");
+    const runtime = new HcRuntime(new HcClient(fake.socket, { leaders: () => new Set([address]) }));
+    await runtime.typeLine(address, "wake", { ifIdle: true });
+    expect(fake.calls.at(-1)!.params).toMatchObject({ terminal: address, text: "wake", if: "idle" });
+    await runtime.typeLine(address, "plain");
+    expect(fake.calls.at(-1)!.params.if).toBeUndefined();
+    fake.setStatus(address, "working");
+    await expect(runtime.typeLine(address, "late", { ifIdle: true })).rejects.toMatchObject({ code: "status_mismatch" });
+    expect(fake.sentTo(address)).toEqual(["wake", "plain"]);
   });
 
   test("snapshotPanes lists only worker-labelled terminals, by name", async () => {
