@@ -20,12 +20,12 @@ function scratch(): string {
  * environment whose every startup file reads one line from the terminal (an
  * update prompt eating typeahead) and says so.
  */
-function typeInto(userShell: string | null, input: string): { stdout: string; stderr: string } {
+function typeInto(userShell: string | null, input: string, args: string[] = []): { stdout: string; stderr: string } {
   const dir = scratch();
   const eater = 'IFS= read -r eaten; echo "rc-ate:$eaten"\n';
   for (const rc of [".profile", ".shrc", ".bashrc", ".bash_profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", "env-rc"]) writeFileSync(join(dir, rc), eater);
   const shell = ensurePaneShell(dir, userShell);
-  const result = Bun.spawnSync([shell], {
+  const result = Bun.spawnSync([shell, ...args], {
     cwd: dir,
     stdin: new TextEncoder().encode(input),
     env: { PATH: "/usr/bin:/bin", HOME: dir, ZDOTDIR: dir, ENV: join(dir, "env-rc"), BASH_ENV: join(dir, "env-rc"), SHELL: shell, FLOWRYN_RUN: "r1" },
@@ -40,6 +40,12 @@ describe("the worker pane shell", () => {
     expect(stdout).not.toContain("rc-ate");
   });
 
+  test("a host that starts the pane shell with its own flag (-l) still gets the interactive shell: only --exec first switches to exec mode", () => {
+    const { stdout } = typeInto("/bin/zsh", 'echo "typed:$FLOWRYN_RUN"\nexit\n', ["-l"]);
+    expect(stdout).toContain("typed:r1");
+    expect(stdout).not.toContain("rc-ate");
+  });
+
   test("the harness sees the user's login shell in SHELL, not the pane shell, even one with a quote in its path", () => {
     expect(typeInto("/opt/it's/zsh", 'echo "shell:$SHELL"\nexit\n').stdout).toContain("shell:/opt/it's/zsh");
     // With no login shell known the pane shell's own path is dropped (bash then fills SHELL in from the account itself).
@@ -50,7 +56,7 @@ describe("the worker pane shell", () => {
   test("exec mode (hc's terminal.run argv): the listed names are unset, SHELL restored, and the program replaces the shell in the same pid", () => {
     const dir = scratch();
     const shell = ensurePaneShell(dir, "/bin/zsh");
-    const result = Bun.spawnSync([shell, "/bin/sh", "-c", 'echo "pid:$$ shell:$SHELL gone:${GONE-unset} env:${ENV-unset}"; echo "ppid:$PPID"'], {
+    const result = Bun.spawnSync([shell, "--exec", "/bin/sh", "-c", 'echo "pid:$$ shell:$SHELL gone:${GONE-unset} env:${ENV-unset}"; echo "ppid:$PPID"'], {
       cwd: dir,
       env: { PATH: "/usr/bin:/bin", HOME: dir, SHELL: shell, GONE: "x", ENV: join(dir, "rc"), FLOWRYN_UNSET: "GONE" },
     });

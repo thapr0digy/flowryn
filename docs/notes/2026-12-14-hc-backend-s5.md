@@ -16,7 +16,7 @@ terminal = "hc"            # "herdr" (default) or "hc"
 socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
 ```
 
-- `[hc] socket` is unset by default. Flowryn then uses the user's default core: `$XDG_STATE_HOME/herdr-core/default/default.sock`, or `~/.local/state/herdr-core/default/default.sock` when `XDG_STATE_HOME` is unset (launchd does not set it).
+- `[hc] socket` is unset by default. Flowryn then uses the user's default core, where hc puts it: `$XDG_RUNTIME_DIR/herdr-core/default.sock` when `XDG_RUNTIME_DIR` is set, else `$XDG_STATE_HOME/herdr-core/default/default.sock`, or `~/.local/state/herdr-core/default/default.sock` when `XDG_STATE_HOME` is unset too (launchd sets neither).
 - With `terminal = "hc"` the daemon holds two runtimes: the workers' (hc) and the leader's (Herdr, which the notifier, rewake and leader keys use). With `"herdr"` both are the same object.
 
 ## Behaviour
@@ -24,9 +24,9 @@ socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
 - **No core start** (spike finding 2). The daemon never runs the `hc` CLI, because any CLI call starts a stopped core. It only connects to the socket. A socket that does not answer is `unreachable`.
 - **Allow-lists.** `HcClient` (`src/runtime/hc/client.ts`) can send only `hello`, `terminal.{run,list,get,label,read,send,interrupt,kill,rm}` and `events.subscribe`. It acts only on terminals named `flowryn-*`, and lists and subscribes only to `flowryn=worker`. Anything else is refused with `method_refused` before a byte is sent. So it cannot stop or restart the user's core.
 - **Generation pin.** `hello {generation: 1}` is sent on ping and on every subscription. Any other generation is `unsupported_generation`, which the daemon handles like unreachable.
-- **Launch.** `openWorkspace` reserves a name and calls nothing. `startAgent` makes the one `terminal.run` call, with `argv = [pane-shell, kind, ...args]`, `keep: false` (finding 6), `no_parent`, `no_notify`, 200×50, and the labels `flowryn=worker`, `flowryn_run=<run>`, `herdr.space=flowryn` and `herdr.tab=<task>`.
+- **Launch.** `openWorkspace` reserves a name and calls nothing. `startAgent` makes the one `terminal.run` call, with `argv = [pane-shell, --exec, kind, ...args]`, `keep: false` (finding 6), `no_parent`, `no_notify`, 200×50, and the labels `flowryn=worker`, `flowryn_run=<run>`, `herdr.space=flowryn` and `herdr.tab=<task>`.
   - The launcher's env goes only in `terminal.run`'s env (findings 1, 10), and no leader token is ever in it.
-  - The pane shell's new exec mode (`pane-shell <kind> <args>`) applies `FLOWRYN_UNSET`, restores `SHELL`, drops `ENV`/`BASH_ENV`, then `exec`s. The harness keeps the pid, so the terminal's foreground is the harness.
+  - The pane shell's new exec mode (`pane-shell --exec <kind> <args>`; without `--exec` first it ignores its arguments, so a Herdr pane started with `-l` is still an interactive `/bin/sh`) applies `FLOWRYN_UNSET`, restores `SHELL`, drops `ENV`/`BASH_ENV`, then `exec`s. The harness keeps the pid, so the terminal's foreground is the harness.
 - **Names.** Terminal names are `flowryn-<task slug, ≤12>-<8 base36 ms><2 counter>`. hc refuses names over 32 characters, which the live terminal suite found.
 - **Reads.**
   - A finished or missing terminal reads as no processes, so the existing harness-gone rule applies unchanged. `PaneProcesses.shellPid` is `null` on hc, where no shell sits in front.

@@ -60,3 +60,8 @@ export function otherHost(endpoint: string | null, runtime: TerminalRuntime): st
   const current = endpointBackend(runtime.endpoint);
   return recorded && current && recorded !== current ? `the run is on ${recorded}, and workers now run on ${current}` : null;
 }
+
+/** The runtime that reaches a run recorded on `endpoint`: the current one, or, for a run left on the other host by a `[workers] terminal` flip, one built at its endpoint. */
+export function runtimeForRun(endpoint: string | null, runtime: TerminalRuntime | null): TerminalRuntime | null {
+  return endpoint && runtime && otherHost(endpoint, runtime) ? runtimeAt(endpoint) : runtime;
+}

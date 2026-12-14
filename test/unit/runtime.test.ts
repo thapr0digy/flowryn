@@ -7,7 +7,7 @@ import { HerdrClient, HerdrError, type HerdrEvent, type HerdrTransport } from ".
 import { HerdrRuntime, eventPaneId } from "../../src/runtime/herdr/runtime.ts";
 import { resolveHerdrSocket } from "../../src/runtime/herdr/socket.ts";
 import { TerminalError } from "../../src/runtime/terminal.ts";
-import { endpointBackend, openTerminalRuntime, otherHost } from "../../src/runtime/terminal-backend.ts";
+import { endpointBackend, openTerminalRuntime, otherHost, runtimeForRun } from "../../src/runtime/terminal-backend.ts";
 import { HcClient } from "../../src/runtime/hc/client.ts";
 import { HcRuntime } from "../../src/runtime/hc/runtime.ts";
 import { defaultHcSocket } from "../../src/runtime/hc/socket.ts";
@@ -663,5 +663,19 @@ describe("terminal host choice ([workers] terminal)", () => {
     expect(otherHost("hc:/x/hc.sock", herdr)).toBe("the run is on hc, and workers now run on herdr");
     expect(otherHost("hc:/x/hc.sock", hc)).toBeNull();
     expect(otherHost(null, hc)).toBeNull();
+  });
+
+  test("a run left on the other host by a terminal flip is closed through its own host, not refused by the current one", () => {
+    const hc = new HcRuntime(new HcClient("/x/hc.sock"));
+    const herdr = new HerdrRuntime(new HerdrClient("/x/herdr.sock"));
+    const left = runtimeForRun("/y/herdr.sock", hc);
+    expect(left).toBeInstanceOf(HerdrRuntime);
+    expect(left!.endpoint).toBe("/y/herdr.sock");
+    const back = runtimeForRun("hc:/y/hc.sock", herdr);
+    expect(back).toBeInstanceOf(HcRuntime);
+    expect(back!.endpoint).toBe("hc:/y/hc.sock");
+    expect(runtimeForRun("hc:/x/hc.sock", hc)).toBe(hc);
+    expect(runtimeForRun(null, hc)).toBe(hc);
+    expect(runtimeForRun("/y/herdr.sock", null)).toBeNull();
   });
 });

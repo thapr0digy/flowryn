@@ -51,7 +51,7 @@ import { declaresNoCi } from "../lifecycle/ci-wait.ts";
 import { configureOwnedProcesses, recoverOwnedProcesses, runBounded, stopOwnedProcesses } from "../runtime/bounded.ts";
 import { Operations } from "../lifecycle/operation-recovery.ts";
 import { adapterFor } from "../harness/registry.ts";
-import { openHerdrRuntime, openTerminalRuntime } from "../runtime/terminal-backend.ts";
+import { openHerdrRuntime, openTerminalRuntime, runtimeForRun } from "../runtime/terminal-backend.ts";
 import type { TerminalRuntime } from "../runtime/terminal.ts";
 import { LeaderRewake } from "../leader/rewake.ts";
 import { LeaderFresh } from "../leader/fresh.ts";
@@ -399,7 +399,8 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         bus.forget(runId);
         scheduler?.kick();
         const run = getRun(database, runId);
-        if (run?.workspace_id && runtime) await runtime.closeWorkspace(run.workspace_id).catch(() => undefined);
+        const host = runtimeForRun(run?.herdr_session ?? null, runtime);
+        if (run?.workspace_id && host) await host.closeWorkspace(run.workspace_id).catch(() => undefined);
       },
       matchesHarness: (harness) => {
         const binary = resolveTool(config, harness);
@@ -535,7 +536,8 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       },
       closeWorkspace: async (runId) => {
         const run = getRun(database, runId);
-        if (run?.workspace_id && runtime) await runtime.closeWorkspace(run.workspace_id);
+        const host = runtimeForRun(run?.herdr_session ?? null, runtime);
+        if (run?.workspace_id && host) await host.closeWorkspace(run.workspace_id);
       },
       treehouse: () => {
         const bin = resolveTool(config, "treehouse");

@@ -41,9 +41,9 @@ describe("a worker on hc", () => {
       expect(params.keep).toBe(false);
       expect(params.no_parent).toBe(true);
       expect(params.labels).toMatchObject({ flowryn: "worker", flowryn_run: run });
-      // The pane shell execs the harness: <pane-shell> claude <args>.
+      // The pane shell execs the harness: <pane-shell> --exec claude <args>.
       expect(params.argv[0]).toEndWith("pane-shell");
-      expect(params.argv[1]).toBe("claude");
+      expect(params.argv.slice(1, 3)).toEqual(["--exec", "claude"]);
       // Never a leader token.
       expect(Object.values(params.env)).not.toContain(env.leader);
       // Every terminal call named one of Flowryn's terminals, and lists and subscriptions filtered on the worker label.

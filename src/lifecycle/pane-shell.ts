@@ -21,15 +21,19 @@ import { sanitizeLine } from "../util/sanitize.ts";
  * environment can only set values, and an account's login needs some unset
  * outright (src/harness/claude/adapter.ts loginEnv).
  *
- * Given arguments, it execs them instead of the interactive shell: a host
- * with no shell (herdr-core, src/runtime/hc) runs `<pane-shell> <kind>
- * <args>`, so the same rules apply and the harness keeps the terminal's pid.
- * The command name resolves on the launch's PATH, the harness shim first.
+ * Given PANE_SHELL_EXEC first, it execs the rest instead of the interactive
+ * shell: a host with no shell (herdr-core, src/runtime/hc) runs
+ * `<pane-shell> --exec <kind> <args>`, so the same rules apply and the
+ * harness keeps the terminal's pid. Any other arguments (a host starting the
+ * shell with `-l`, say) are ignored, as before. The command name resolves on
+ * the launch's PATH, the harness shim first.
  */
+export const PANE_SHELL_EXEC = "--exec";
+
 export function paneShellScript(userShell: string | null): string {
   const restore = userShell ? `SHELL=${shellQuoted(userShell)}\nexport SHELL\n` : "unset SHELL\n";
   const unsetListed = `for name in $FLOWRYN_UNSET; do\n  case "$name" in *[!A-Za-z0-9_]*|[0-9]*) ;; *) unset "$name" ;; esac\ndone\nunset FLOWRYN_UNSET\n`;
-  return `#!/bin/sh\n# Flowryn's worker pane shell: no rc files, so nothing reads the terminal before Herdr types the launch.\n${restore}${unsetListed}unset ENV BASH_ENV\n[ "$#" -gt 0 ] && exec "$@"\nexec /bin/sh -i\n`;
+  return `#!/bin/sh\n# Flowryn's worker pane shell: no rc files, so nothing reads the terminal before Herdr types the launch.\n${restore}${unsetListed}unset ENV BASH_ENV\nif [ "$1" = ${PANE_SHELL_EXEC} ]; then\n  shift\n  exec "$@"\nfi\nexec /bin/sh -i\n`;
 }
 
 /** The user's login shell: the daemon's SHELL, else the account's. */

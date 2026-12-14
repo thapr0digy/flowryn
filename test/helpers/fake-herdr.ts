@@ -324,7 +324,7 @@ export class FakeHerdr {
     return Object.entries((labels as Record<string, string> | undefined) ?? {}).every(([k, v]) => pane.tokens[k] === v);
   }
 
-  /** terminal.run: one workspace, one pane, named by the caller; a `<shell> claude|pi <args>` argv starts the fake harness as that shell's exec would. */
+  /** terminal.run: one workspace, one pane, named by the caller; a `<shell> --exec claude|pi <args>` argv starts the fake harness as that shell's exec would. */
   private hcRun(params: Record<string, unknown>): Record<string, unknown> {
     const name = String(params.name ?? "");
     // hc 0.1.23's own name rule (seen live).
@@ -340,10 +340,10 @@ export class FakeHerdr {
     const pane: FakePane = { paneId: name, workspaceId: name, cwd: String(params.cwd ?? "/"), env, tokens: { ...(params.labels as Record<string, string> | undefined) }, title: null, revision: 0, child: null, kind: null, args: [], starts: 0, typed: "", handoff: 0, exitedAt: null, address: `t${this.nextAddress++}`, finish: null, argv };
     this.panes.set(name, pane);
     this.workspaces.set(name, { workspaceId: name, cwd: pane.cwd, label: name, panes: [name], nextPane: 2 });
-    const kind = argv[1] ?? "";
+    const kind = argv[1] === "--exec" ? (argv[2] ?? "") : "";
     if (HC_HARNESS_KINDS.has(kind)) {
-      if (this.holdStarts) this.heldStarts.push({ pane, kind, args: argv.slice(2) });
-      else this.startHarness(pane, kind, argv.slice(2));
+      if (this.holdStarts) this.heldStarts.push({ pane, kind, args: argv.slice(3) });
+      else this.startHarness(pane, kind, argv.slice(3));
     } else if (argv.length > 0) this.startProgram(pane, argv);
     this.emitHc("created", pane, this.hcView(pane));
     return this.hcView(pane);

@@ -213,7 +213,7 @@ describe("hc runtime", () => {
     const [run] = fake.calls;
     expect(run!.method).toBe("terminal.run");
     expect(run!.params).toMatchObject({
-      argv: ["/state/pane-shell", "claude", "--x"],
+      argv: ["/state/pane-shell", "--exec", "claude", "--x"],
       name: rootPaneId,
       cwd,
       env: { FLOWRYN_RUN: "r1" },

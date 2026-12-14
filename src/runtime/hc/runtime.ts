@@ -1,5 +1,6 @@
 import { generationProblem, HcError, WORKER_LABEL, type HcEvent, type HcTransport } from "./client.ts";
 import { psRunner, type PsRunner } from "../proc.ts";
+import { PANE_SHELL_EXEC } from "../../lifecycle/pane-shell.ts";
 import {
   RUN_TOKEN,
   foregroundHarness,
@@ -172,7 +173,7 @@ export class HcRuntime implements TerminalRuntime {
    * no parent and no notes, and no `keep` (finding 6).
    */
   async startAgent(paneId: string, launch: AgentLaunch): Promise<void> {
-    await this.run(paneId, [launch.shell, launch.kind, ...launch.args]);
+    await this.run(paneId, [launch.shell, PANE_SHELL_EXEC, launch.kind, ...launch.args]);
   }
 
   /** `terminal.run` of `argv` in a terminal openWorkspace named; the terminal contract suite's probes use it too. */
