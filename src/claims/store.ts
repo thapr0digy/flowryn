@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { isUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { getMeta, setMeta, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
@@ -313,7 +314,7 @@ function evidenceRoot(reportDir: string, round: ClaimRoundRow, problems: string[
   const dir = roundDir(reportDir, round);
   try {
     const real = realpathSync(dir);
-    if (!inside(realpathSync(reportDir), real)) {
+    if (!isUnder(real, realpathSync(reportDir))) {
       problems.push(`${roundDirForWorker(round)} resolves outside $FLOWRYN_REPORT_DIR`);
       return null;
     }
@@ -321,11 +322,6 @@ function evidenceRoot(reportDir: string, round: ClaimRoundRow, problems: string[
   } catch {
     return null;
   }
-}
-
-function inside(root: string, path: string): boolean {
-  const rel = relative(root, path);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
 // oxlint-disable-next-line no-control-regex
@@ -347,7 +343,7 @@ function evidenceFile(id: string, path: string, dir: string | null, round: Claim
     const st = lstatSync(full);
     if (!st.isFile()) throw new Error("not a regular file");
     const real = realpathSync(full);
-    if (!inside(dir, real)) throw new Error(`resolves outside ${roundDirForWorker(round)}/`);
+    if (!isUnder(real, dir)) throw new Error(`resolves outside ${roundDirForWorker(round)}/`);
     if (st.size === 0) throw new Error("empty");
     if (st.size > EVIDENCE_MAX_BYTES) throw new Error(`over ${EVIDENCE_MAX_BYTES / 1024 / 1024} MB`);
     if (st.mtimeMs + MTIME_SLACK_MS < round.created_at) throw new Error("written before this round began");

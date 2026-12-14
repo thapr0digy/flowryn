@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, normalize } from "node:path";
+import { isUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { accountsConfig, CLAUDE_CREDENTIAL_ENV, type Account } from "../config/accounts.ts";
 import type { FlowrynConfig } from "../config/config.ts";
@@ -134,7 +135,7 @@ export function confirmLogin(config: FlowrynConfig, session: Pick<LeaderSessionR
   }
   if (account.harness === "claude" && seen.transcriptPath) {
     const transcript = real(seen.transcriptPath);
-    if (!transcript.startsWith(`${real(join(expected, "projects"))}/`)) return `Claude's transcript ${seen.transcriptPath} is not under ${join(expected, "projects")}`;
+    if (!isUnder(transcript, real(join(expected, "projects")))) return `Claude's transcript ${seen.transcriptPath} is not under ${join(expected, "projects")}`;
   }
   return null;
 }

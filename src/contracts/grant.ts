@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isUnder } from "../runtime/paths.ts";
+import { realUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import type { Role } from "../api/verbs.ts";
 import type { PolicyMode } from "../config/policy.ts";
@@ -91,7 +91,7 @@ export function reportProblem(dataDir: string, report: string | null, expected: 
   const dir = join(dataDir, "contracts");
   if (!existsSync(report)) return `${report} does not exist`;
   if (!existsSync(dir)) return `${dir} does not exist`;
-  if (!isUnder(realpathSync(report), realpathSync(dir))) return `${report} is not in ${dir}`;
+  if (!realUnder(report, dir)) return `${report} is not in ${dir}`;
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(readFileSync(report, "utf8")) as Record<string, unknown>;

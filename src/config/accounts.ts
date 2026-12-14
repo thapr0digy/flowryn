@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, normalize } from "node:path";
-import { isAtOrUnder } from "../runtime/paths.ts";
+import { isAtOrUnder, isUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { HARNESS_IDS, type HarnessId } from "../harness/types.ts";
 import { table, type FlowrynConfig } from "./config.ts";
@@ -289,7 +289,7 @@ function real(path: string): string {
 export function accountOfTranscript(config: FlowrynConfig, transcriptPath: string | null): Account | null {
   if (!transcriptPath) return null;
   const transcript = real(transcriptPath);
-  return harnessAccounts(config, "claude").find((a) => transcript.startsWith(`${real(join(claudeConfigDir(a), "projects"))}/`)) ?? null;
+  return harnessAccounts(config, "claude").find((a) => isUnder(transcript, real(join(claudeConfigDir(a), "projects")))) ?? null;
 }
 
 // --- a project's scope and a run's account ------------------------------------------------------

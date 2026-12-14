@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { isUnder } from "../runtime/paths.ts";
+import { realUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { stringArg, type Args, type HandlerCtx } from "../api/verbs.ts";
 import { grantsConfig } from "../config/leader.ts";
@@ -508,15 +508,6 @@ export function claudeProjectSlug(cwd: string): string {
 function sameDir(a: string, b: string): boolean {
   try {
     return realpathSync(a) === realpathSync(b);
-  } catch {
-    return false;
-  }
-}
-
-/** `path` inside `root` once both are real-pathed, so no symlink leads out; false when either is missing. */
-function realUnder(path: string, root: string): boolean {
-  try {
-    return isUnder(realpathSync(path), realpathSync(root));
   } catch {
     return false;
   }

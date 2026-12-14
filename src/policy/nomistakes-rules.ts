@@ -1,4 +1,5 @@
-import { isAbsolute, relative } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
+import { isAtOrUnder } from "../runtime/paths.ts";
 import { irreversibleText, NM_FLOOR, type FileClass, type NmRule, type RuleAnswer } from "../attention/decisions-policy.ts";
 import type { GitRunner } from "./landed.ts";
 import { FINDING_CLASS_TABLE } from "./nomistakes-classes.ts";
@@ -71,10 +72,7 @@ export function parseHunks(text: string): Map<string, [number, number][]> {
 export function findingPath(file: string, worktree: string): string {
   const trimmed = file.trim();
   if (trimmed === "") return "";
-  if (isAbsolute(trimmed)) {
-    const rel = relative(worktree, trimmed);
-    return rel.startsWith("..") || isAbsolute(rel) ? trimmed : rel;
-  }
+  if (isAbsolute(trimmed)) return isAtOrUnder(resolve(trimmed), resolve(worktree)) ? relative(worktree, trimmed) : trimmed;
   return trimmed.replace(/^(\.\/)+/, "");
 }
 
