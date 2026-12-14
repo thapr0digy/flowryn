@@ -53,8 +53,9 @@ describe("a worker on hc", () => {
         if (c.method === "terminal.list" || c.method === "events.subscribe") expect(c.params.labels).toEqual({ flowryn: "worker" });
         else if (c.method.startsWith("terminal.")) expect(String(c.params.terminal ?? c.params.name)).toMatch(FLOWRYN_TERMINAL);
       }
-      expect(env.herdr.calls.map((c) => c.method)).toContain("terminal.rm");
+      // Cleanup commits `cleaned` before it closes the workspace (src/lifecycle/landing.ts), so wait for the close.
       await waitUntil(() => !env.herdr.panes.has(cleaned.pane_id!), 5_000, "the terminal removed");
+      expect(env.herdr.calls.map((c) => c.method)).toContain("terminal.rm");
     },
     { timeout: 30_000 },
   );
