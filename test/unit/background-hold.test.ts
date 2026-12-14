@@ -94,7 +94,10 @@ describe("the background hold", () => {
     const line = stop(12 * 60_000);
     expect(line).toStartWith(BACKGROUND_HOLD_PREFIX);
     expect(line).toContain("your background job (Bash bui1, started 12m ago) is still running");
-    expect(line).toContain("Monitor");
+    // Each check stays under the 5-minute prompt cache (docs/notes/2026-12-14-workers-never-block-pc.md); Monitor returns at once, so it is not offered.
+    expect(line).toContain("a foreground Bash until-loop on its completion, 270 s or less a call");
+    expect(line).not.toContain("Monitor");
+    expect(line).not.toContain("10 min");
     expect(line).toContain("TaskStop");
     expect(payloads(HOLD_KIND)).toEqual([{ tool_use_ids: ["toolu_1"], jobs: ["bui1"] }]);
   });

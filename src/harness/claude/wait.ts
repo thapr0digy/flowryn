@@ -1,0 +1,20 @@
+/**
+ * How long one Claude worker tool call may block (docs/notes/2026-12-14-workers-never-block-pc.md).
+ * A worker's prompt cache lives 5 minutes (promptCacheTtl("5m")); a step that blocks longer makes
+ * the next one rewrite the whole conversation. Claude Code 2.1.346 moves a foreground Bash call
+ * still running at CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS to the background without stopping it,
+ * whatever the call's own timeout, and notifies its end (spike c17). BASH_MAX_TIMEOUT_MS does not
+ * cut a call short, so it stays unset. Its own module, so the hook's toolkit rule and the contract
+ * text quote the same values without loading the adapter.
+ */
+export const WORKER_WAIT_MS = 270_000;
+
+/** The Claude env switch that moves a foreground Bash call to the background at its value (spike c17). */
+export const AUTO_BACKGROUND_ENV = "CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS";
+
+/** no-mistakes' --wait for a Claude worker: it returns on elapsed wait before WORKER_WAIT_MS moves the call. */
+export const PIPELINE_WAIT_MINUTES = 4;
+
+/** The pipeline drive call a Claude worker makes, and its Bash timeout (so it is not moved at Claude's 2-minute default). */
+export const PIPELINE_DRIVE = `no-mistakes axi run --wait ${PIPELINE_WAIT_MINUTES}m`;
+export const PIPELINE_TIMEOUT = `Bash timeout ${WORKER_WAIT_MS}`;
