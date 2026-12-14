@@ -9,8 +9,7 @@ import { getRun, isTerminal, openRunItemOnce, openRuns, recordEvidence, setLiven
 import { observedTransition, observeLiveness } from "../lifecycle/observed.ts";
 import { claimAutoResume, deathFacts, deferAutoResume } from "../lifecycle/auto-resume.ts";
 import { flagUnackedSteers, unackedSteers, type MessageRow, type SteerBus } from "../lifecycle/steers.ts";
-import { HerdrError } from "../runtime/herdr/client.ts";
-import { RUN_TOKEN, type HerdrRuntime, type PaneProcesses } from "../runtime/herdr/runtime.ts";
+import { RUN_TOKEN, TerminalError, type PaneProcesses, type TerminalRuntime } from "../runtime/terminal.ts";
 import { aliveOrUnknown, type PsRunner } from "../runtime/proc.ts";
 import { openDivergence } from "./divergence.ts";
 import { clearPrompt, idleByDesign, openBlockedPrompt } from "../lifecycle/prompt-wedge.ts";
@@ -48,7 +47,7 @@ import { contractRevision } from "../contracts/revision.ts";
 
 export interface ReconcilerDeps {
   db: Db;
-  runtime(): HerdrRuntime | null;
+  runtime(): TerminalRuntime | null;
   launch(runId: string, mode: OperationMode, operation?: string): void;
   isLaunching(runId: string): boolean;
   /**
@@ -302,7 +301,7 @@ export class Reconciler {
     try {
       panes = run.pane_id ? await runtime.processes(run.pane_id) : null;
     } catch (error) {
-      if (error instanceof HerdrError) {
+      if (error instanceof TerminalError) {
         this.setLive(run, "unknown", "unknown", { reason: `Herdr: ${error.code}` });
         return "unknown";
       }
@@ -399,7 +398,7 @@ export class Reconciler {
   }
 
   /** Liveness of a run whose process is ours and alive, and the judgment pointers (design section 6). */
-  private async liveChecks(run: RunRow, runtime: HerdrRuntime): Promise<void> {
+  private async liveChecks(run: RunRow, runtime: TerminalRuntime): Promise<void> {
     const { db, now, timing } = this.deps;
     const t = now();
     const tm = timing();
@@ -526,7 +525,7 @@ export class Reconciler {
    * (src/lifecycle/idle-carry.ts). A live waiter reconnecting to a restarted
    * daemon registers well within the grace and takes it instead.
    */
-  private async idleCarry(run: RunRow, runtime: HerdrRuntime, herdrStatus: string | null, t: number): Promise<void> {
+  private async idleCarry(run: RunRow, runtime: TerminalRuntime, herdrStatus: string | null, t: number): Promise<void> {
     const tm = this.deps.timing();
     if (idleCarryBlocker(this.deps.db, this.deps.bus, run, herdrStatus, t, tm) !== null) {
       this.waiterless.delete(run.id);

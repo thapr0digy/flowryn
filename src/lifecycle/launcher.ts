@@ -17,8 +17,7 @@ import { shipGitAccess } from "../harness/git-access.ts";
 import { loadExtensionSource } from "../harness/pi/adapter.ts";
 import { adapterFor } from "../harness/registry.ts";
 import type { RunContext, Trust } from "../harness/types.ts";
-import { HerdrError } from "../runtime/herdr/client.ts";
-import type { HarnessProcess, HerdrRuntime } from "../runtime/herdr/runtime.ts";
+import { TerminalError, type HarnessProcess, type TerminalRuntime } from "../runtime/terminal.ts";
 import { terminate } from "../runtime/proc.ts";
 import { withRepoLock } from "../runtime/repo-lock.ts";
 import { acquireSlot, adoptSlot, leaseHolder, poolRoot, returnSlot } from "../runtime/treehouse.ts";
@@ -61,7 +60,7 @@ export interface GitResult {
 export interface LauncherDeps {
   db: Db;
   config(): FlowrynConfig;
-  runtime(): HerdrRuntime | null;
+  runtime(): TerminalRuntime | null;
   log(message: string): void;
   now(): number;
   git(args: string[], cwd?: string): Promise<GitResult>;
@@ -237,7 +236,7 @@ export class Launcher {
       return (await this.run(runId, mode, operation)) ? "launched" : "skipped";
     } catch (error) {
       const { db, log, now } = this.deps;
-      if (error instanceof TransientLaunchError || (error instanceof HerdrError && (error.code === "unreachable" || error.code === "timeout"))) {
+      if (error instanceof TransientLaunchError || (error instanceof TerminalError && (error.code === "unreachable" || error.code === "timeout"))) {
         log(`launch ${runId}: deferred: ${(error as Error).message}`);
         tx(db, () => {
           appendEvent(db, { source: "daemon", kind: "run.launch_deferred", runId, payload: { mode, reason: (error as Error).message }, ts: now() });
@@ -501,7 +500,7 @@ export class Launcher {
    * What a pane shows, for a launch failure: its recent lines (unwrapped, so
    * a secret is redacted whole), null when it is gone, or the read's error.
    */
-  private async paneScreen(runtime: HerdrRuntime, paneId: string): Promise<string | null | Error> {
+  private async paneScreen(runtime: TerminalRuntime, paneId: string): Promise<string | null | Error> {
     try {
       return await runtime.readPane(paneId, TAIL_READ_LINES);
     } catch (error) {
@@ -671,7 +670,7 @@ export class Launcher {
    * live in the old pane, and a resume never stops it
    * (docs/notes/2026-10-13-next-steps-md-rz.md), so that workspace stays open.
    */
-  private async ensurePane(runtime: HerdrRuntime, run: RunWithPolicy, worktree: string, env: Record<string, string>): Promise<string> {
+  private async ensurePane(runtime: TerminalRuntime, run: RunWithPolicy, worktree: string, env: Record<string, string>): Promise<string> {
     const { db, now } = this.deps;
     const workspace = await runtime.openWorkspace(worktree, run.task_id, env);
     const paneId = workspace.rootPaneId;
@@ -681,7 +680,7 @@ export class Launcher {
         run.id,
         paneId,
         workspace.workspaceId,
-        (runtime.transport as { socketPath?: string }).socketPath ?? null,
+        runtime.endpoint,
         now(),
       );
       appendEvent(db, { source: "daemon", kind: "run.pane", runId: run.id, taskId: run.task_id, payload: { pane: paneId, workspace: workspace.workspaceId, previous: run.pane_id } });
@@ -692,7 +691,7 @@ export class Launcher {
   }
 
   /** Close the workspace a relaunch replaced; a failure is logged and recorded, never fails the launch. */
-  private async closeReplacedWorkspace(runtime: HerdrRuntime, run: RunWithPolicy, workspaceId: string): Promise<void> {
+  private async closeReplacedWorkspace(runtime: TerminalRuntime, run: RunWithPolicy, workspaceId: string): Promise<void> {
     const { db, now } = this.deps;
     try {
       await runtime.closeWorkspace(workspaceId);

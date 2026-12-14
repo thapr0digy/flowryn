@@ -10,7 +10,7 @@ import { openBlockedPrompt } from "../../src/lifecycle/prompt-wedge.ts";
 import { getRun, setLiveness } from "../../src/lifecycle/runs.ts";
 import { ackSteer, createSteer, dueUrgent, getMessage, loseUnseenUrgent, markRung, markSeen, noteDeliveryMode, preemptCandidate, steerBrief, steerStatus } from "../../src/lifecycle/steers.ts";
 import { DeferralLog, piPreempt, ToolTracker, UrgentPreempter } from "../../src/lifecycle/urgent.ts";
-import type { HerdrRuntime } from "../../src/runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
 import { waitUntil } from "../helpers/harness.ts";
 
 /**
@@ -75,7 +75,7 @@ function makePreempter(): UrgentPreempter {
       if (statusDelayMs > 0) await Bun.sleep(statusDelayMs);
       return herdrStatus;
     },
-  } as unknown as HerdrRuntime;
+  } as unknown as TerminalRuntime;
   preempter = new UrgentPreempter({
     db,
     timing: () => timing,

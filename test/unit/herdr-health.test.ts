@@ -8,7 +8,7 @@ import { migrate, openDb, type Db } from "../../src/db/db.ts";
 import { checkStart, type StartDeps } from "../../src/lifecycle/dispatch.ts";
 import type { ProjectRow } from "../../src/lifecycle/projects.ts";
 import { herdrEpisode } from "../../src/reconcile/herdr-health.ts";
-import type { HerdrRuntime } from "../../src/runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
 
 const dirs: string[] = [];
 const dbs: Db[] = [];
@@ -39,7 +39,7 @@ describe("Herdr outage episode", () => {
       ping: async () => {
         if (!reachable) throw new Error("connect ENOENT");
       },
-    } as unknown as HerdrRuntime;
+    } as unknown as TerminalRuntime;
     const deps: StartDeps = {
       db,
       config: () => defaultConfig(dir),

@@ -5,7 +5,7 @@ import { tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { adapterFor } from "../harness/registry.ts";
 import type { Verified } from "../harness/types.ts";
-import type { HerdrRuntime } from "../runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../runtime/terminal.ts";
 import { aliveOrUnknown, terminate, type ProcIdentity, type PsRunner } from "../runtime/proc.ts";
 import { findOpenRunItem } from "../attention/items.ts";
 import { getRun, type RunRow } from "./runs.ts";
@@ -14,7 +14,7 @@ import { DIALOG_QUESTION } from "./prompt-wedge.ts";
 
 export interface ControlDeps {
   db: Db;
-  runtime(): HerdrRuntime | null;
+  runtime(): TerminalRuntime | null;
   bus: SteerBus;
   timing(): Timing;
   now(): number;
@@ -101,7 +101,7 @@ export function transcriptSize(path: string | null): number {
  * dialog that opens in the milliseconds after the second read is the
  * remaining window.
  */
-export async function interruptKeyRefusal(deps: Pick<ControlDeps, "db" | "secondReadMs">, run: RunRow, runtime: HerdrRuntime): Promise<string | null> {
+export async function interruptKeyRefusal(deps: Pick<ControlDeps, "db" | "secondReadMs">, run: RunRow, runtime: TerminalRuntime): Promise<string | null> {
   const known = knownDialogRefusal(deps.db, run);
   if (known) return known;
   const first = await herdrStatusRefusal(runtime, run.pane_id!);
@@ -126,7 +126,7 @@ export function knownDialogRefusal(db: Db, run: RunRow): string | null {
   return null;
 }
 
-async function herdrStatusRefusal(runtime: HerdrRuntime, paneId: string): Promise<string | null> {
+async function herdrStatusRefusal(runtime: TerminalRuntime, paneId: string): Promise<string | null> {
   let status: string | null;
   try {
     status = await runtime.agentStatus(paneId);

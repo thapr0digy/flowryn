@@ -19,7 +19,7 @@ import { recordIntent } from "../journal/journal.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { durationLabel } from "../util/age.ts";
-import type { HerdrRuntime } from "../runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../runtime/terminal.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { ulid } from "../util/ulid.ts";
 import { reserveDecision } from "./decisions.ts";
@@ -72,7 +72,7 @@ export function taskTitleFrom(explicit: string | undefined, body: string): strin
 export interface StartDeps {
   db: Db;
   config(): FlowrynConfig;
-  runtime(): HerdrRuntime | null;
+  runtime(): TerminalRuntime | null;
   harnessVersion(harness: HarnessId, binary: string): Promise<string | null>;
   /** `git -C <cwd> <args>`: stdout trimmed, or null on failure. */
   git(cwd: string, args: string[]): Promise<string | null>;

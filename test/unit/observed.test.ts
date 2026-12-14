@@ -13,7 +13,7 @@ import { contractRevision } from "../../src/contracts/revision.ts";
 import { Reconciler } from "../../src/reconcile/reconciler.ts";
 import { FREED_WHILE_HELD } from "../../src/sched/pools.ts";
 import { HerdrError } from "../../src/runtime/herdr/client.ts";
-import type { HerdrRuntime, PaneProcesses } from "../../src/runtime/herdr/runtime.ts";
+import type { PaneProcesses, TerminalRuntime } from "../../src/runtime/terminal.ts";
 
 /**
  * Guarded observation transitions (docs/notes/2026-10-12-next-steps-md-s9.md):
@@ -81,7 +81,7 @@ function reconcilerFor(db: Db, fakes: Fakes, launches: string[] = []): Reconcile
     processes: fakes.processes ?? ((paneId: string) => Promise.resolve({ paneId, shellPid: 1, foregroundGroup: PID, processes: [{ pid: PID, cwd: "" }] })),
     snapshotPanes: () => Promise.resolve([]),
     agentStatus: fakes.agentStatus ?? (() => Promise.resolve(null)),
-  } as unknown as HerdrRuntime;
+  } as unknown as TerminalRuntime;
   const reconciler = new Reconciler({
     db,
     runtime: () => runtime,

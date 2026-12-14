@@ -3,9 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HerdrClient, HerdrError, type HerdrTransport } from "../../src/runtime/herdr/client.ts";
+import { HerdrClient, HerdrError, type HerdrEvent, type HerdrTransport } from "../../src/runtime/herdr/client.ts";
 import { HerdrRuntime, eventPaneId } from "../../src/runtime/herdr/runtime.ts";
 import { resolveHerdrSocket } from "../../src/runtime/herdr/socket.ts";
+import { TerminalError } from "../../src/runtime/terminal.ts";
+import { openTerminalRuntime } from "../../src/runtime/terminal-backend.ts";
 import { descendantCommands, isAlive, parseLstart, parseProcessTable, parsePsLine, PsUnavailable, readIdentity, readProcessTable, sameProcess, terminate, type PsRunner } from "../../src/runtime/proc.ts";
 import { defaultConfig } from "../../src/config/config.ts";
 import { FakeHerdr } from "../helpers/fake-herdr.ts";
@@ -422,6 +424,37 @@ describe("Herdr runtime", () => {
     expect(eventPaneId({ event: "layout.updated", data: {} })).toBeNull();
   });
 
+  test("subscribe hands the watcher pane ids only, and drops an event that names no pane", async () => {
+    let emit: (event: HerdrEvent) => void = () => {};
+    let asked: Record<string, unknown>[] = [];
+    const transport: HerdrTransport = {
+      call: async () => ({}),
+      async subscribe(subscriptions, onEvent) {
+        asked = subscriptions;
+        emit = onEvent;
+        return { close() {} };
+      },
+    };
+    const panes: string[] = [];
+    await new HerdrRuntime(transport).subscribe((pane) => panes.push(pane), () => {});
+    emit({ event: "pane.updated", data: { pane_id: "w1:p2" } });
+    emit({ event: "pane_updated", data: { pane: { pane_id: "w1:p3" } } });
+    emit({ event: "layout.updated", data: {} });
+    expect(panes).toEqual(["w1:p2", "w1:p3"]);
+    expect(asked.map((s) => s.type)).toEqual(["pane.updated", "pane.exited", "pane.closed", "pane.agent_detected"]);
+  });
+
+  test("a Herdr failure is a terminal failure with Herdr's code, for host-neutral callers", () => {
+    const error = new HerdrError("unreachable", "gone");
+    expect(error).toBeInstanceOf(TerminalError);
+    expect({ code: error.code, name: error.name }).toEqual({ code: "unreachable", name: "HerdrError" });
+  });
+
+  test("endpoint is the socket a client drives, null for a transport with none", () => {
+    expect(new HerdrRuntime(new HerdrClient("/s/herdr.sock")).endpoint).toBe("/s/herdr.sock");
+    expect(new HerdrRuntime(scriptedTransport({})).endpoint).toBeNull();
+  });
+
   test("readPane returns the pane's recent text, null for a gone pane", async () => {
     const seen: Record<string, unknown>[] = [];
     const runtime = new HerdrRuntime(
@@ -561,5 +594,30 @@ describe("Herdr socket resolution", () => {
     expect((await resolveHerdrSocket({ ...base, extra: { herdr: { session: "lab" } } }, lister)).socket).toBe("/l.sock");
     expect((await resolveHerdrSocket({ ...base, extra: {} }, lister)).socket).toBe("/d.sock");
     expect((await resolveHerdrSocket({ ...base, extra: { herdr: { session: "nope" } } }, lister)).reason).toContain("no Herdr session named nope");
+  });
+});
+
+describe("terminal host choice ([workers] terminal)", () => {
+  test("herdr, the default, is built on the resolved socket", async () => {
+    const config = { ...defaultConfig("/h"), extra: { herdr: { socket: "/s/herdr.sock" } } };
+    const opened = await openTerminalRuntime(config, () => {}, refuseToList);
+    expect(opened.backend).toBe("herdr");
+    expect(opened.runtime).toBeInstanceOf(HerdrRuntime);
+    expect(opened.runtime?.endpoint).toBe("/s/herdr.sock");
+    const explicit = await openTerminalRuntime({ ...config, extra: { ...config.extra, workers: { terminal: "herdr" } } }, () => {}, refuseToList);
+    expect(explicit.runtime?.endpoint).toBe("/s/herdr.sock");
+  });
+
+  test("no runtime, with Herdr's own reason, when no socket is found", async () => {
+    const lister = async () => ({ exitCode: 0, stdout: JSON.stringify({ sessions: [] }) });
+    const opened = await openTerminalRuntime({ ...defaultConfig("/h"), tools: { herdr: "/bin/echo" } }, () => {}, lister);
+    expect(opened).toEqual({ backend: "herdr", runtime: null, reason: "Herdr has no default session" });
+  });
+
+  test("any other value is refused before a host is looked up", async () => {
+    for (const terminal of ["hc", 42]) {
+      const config = { ...defaultConfig("/h"), extra: { workers: { terminal } } };
+      await expect(openTerminalRuntime(config, () => {}, refuseToList)).rejects.toMatchObject({ code: "config_invalid", message: "[workers] terminal must be one of herdr" });
+    }
   });
 });

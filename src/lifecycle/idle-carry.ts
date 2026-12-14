@@ -4,7 +4,7 @@ import { tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { findOpenRunItem } from "../attention/items.ts";
 import { steerPointer } from "../harness/contract-text.ts";
-import type { HerdrRuntime } from "../runtime/herdr/runtime.ts";
+import type { TerminalRuntime } from "../runtime/terminal.ts";
 import { getRun, isTerminal, type RunRow } from "./runs.ts";
 import { dueSteers, markRung, type MessageRow, type SteerBus } from "./steers.ts";
 
@@ -56,7 +56,7 @@ export interface IdleCarryDeps {
  * null when the re-check refused (recorded as an event when it was the
  * status).
  */
-export async function carryIdleSteer(deps: IdleCarryDeps, runId: string, runtime: HerdrRuntime): Promise<string | null> {
+export async function carryIdleSteer(deps: IdleCarryDeps, runId: string, runtime: TerminalRuntime): Promise<string | null> {
   const { db, bus } = deps;
   const before = getRun(db, runId);
   if (!before?.pane_id) return null;

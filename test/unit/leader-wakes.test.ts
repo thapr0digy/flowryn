@@ -14,7 +14,7 @@ import { rewakeState, wakeBlockedLine } from "../../src/leader/wake-state.ts";
 import { claim, getSession, openSession, type LeaderSessionRow } from "../../src/lease/lease.ts";
 import { landRun } from "../../src/lifecycle/landing.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
-import type { PaneProcesses } from "../../src/runtime/herdr/runtime.ts";
+import type { PaneProcesses } from "../../src/runtime/terminal.ts";
 import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
 
 const GRACE = 1_000;

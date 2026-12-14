@@ -51,11 +51,9 @@ import { declaresNoCi } from "../lifecycle/ci-wait.ts";
 import { configureOwnedProcesses, recoverOwnedProcesses, runBounded, stopOwnedProcesses } from "../runtime/bounded.ts";
 import { Operations } from "../lifecycle/operation-recovery.ts";
 import { adapterFor } from "../harness/registry.ts";
-import { HerdrClient } from "../runtime/herdr/client.ts";
-import { HerdrRuntime } from "../runtime/herdr/runtime.ts";
+import { openTerminalRuntime } from "../runtime/terminal-backend.ts";
 import { LeaderRewake } from "../leader/rewake.ts";
 import { LeaderFresh } from "../leader/fresh.ts";
-import { resolveHerdrSocket } from "../runtime/herdr/socket.ts";
 import { HerdrWatcher } from "../watch/herdr.ts";
 import { decisionsConfig } from "../attention/decisions-policy.ts";
 import { deadlineDefaults } from "../attention/deadline-defaults.ts";
@@ -326,17 +324,17 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     };
     const info: DaemonInfo = { pid: process.pid, version: VERSION, proto: PROTO, instance, startedAt, execPath: process.execPath, build, commit, socket: sock, stateDir: config.state_dir };
 
-    // M2: the Herdr runtime, launcher and reconciler (design sections 5 and 6).
-    const herdrSocket = await resolveHerdrSocket(config);
-    let runtime = herdrSocket.socket ? new HerdrRuntime(new HerdrClient(herdrSocket.socket, { log })) : null;
-    log(runtime ? `herdr: ${herdrSocket.socket}` : `herdr: not available (${herdrSocket.reason}); workers cannot start until it is`);
+    // M2: the terminal runtime ([workers] terminal), launcher and reconciler (design sections 5 and 6).
+    const opened = await openTerminalRuntime(config, log);
+    let runtime = opened.runtime;
+    log(runtime ? `${opened.backend}: ${runtime.endpoint}` : `${opened.backend}: not available (${opened.reason}); workers cannot start until it is`);
     // Herdr may start after the daemon (launchd starts it at login): the watcher looks for its socket again with backoff.
     const resolveRuntime = async (): Promise<boolean> => {
       if (runtime) return true;
-      const found = await resolveHerdrSocket(config);
-      if (!found.socket) return false;
-      runtime = new HerdrRuntime(new HerdrClient(found.socket, { log }));
-      log(`herdr: ${found.socket}`);
+      const found = await openTerminalRuntime(config, log);
+      if (!found.runtime) return false;
+      runtime = found.runtime;
+      log(`${found.backend}: ${runtime.endpoint}`);
       return true;
     };
     const bus = new SteerBus();

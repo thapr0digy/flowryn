@@ -87,7 +87,15 @@ export interface PiWorkerConfig {
 export const WORKTREE_PROVIDERS = ["treehouse", "git"] as const;
 export type WorktreeProvider = (typeof WORKTREE_PROVIDERS)[number];
 
+/**
+ * `[workers] terminal` (docs/notes/2026-12-14-terminalruntime-seam-sb.md): the host workers' terminals
+ * run in, built by src/runtime/terminal-backend.ts. Herdr is the only one until the hc backend lands.
+ */
+export const TERMINAL_BACKENDS = ["herdr"] as const;
+export type TerminalBackend = (typeof TERMINAL_BACKENDS)[number];
+
 export interface WorkersConfig {
+  terminal: TerminalBackend;
   worktree_root: string;
   worktree_provider: WorktreeProvider;
   /** Each run's private temp directory (its TMPDIR) is made under it (src/lifecycle/run-tmp.ts); short, for Claude's 44-byte limit. */
@@ -201,6 +209,7 @@ export function workersConfig(config: FlowrynConfig): WorkersConfig {
   const pi = table(raw.pi, "[workers.pi]");
   const configDir = absPath(optString(claude.config_dir, "[workers.claude] config_dir"), config.home);
   return {
+    terminal: oneOf(raw.terminal, TERMINAL_BACKENDS, "[workers] terminal", "herdr"),
     worktree_root: absPath(optString(raw.worktree_root, "[workers] worktree_root"), config.home) ?? join(config.data_dir, "worktrees"),
     worktree_provider: oneOf(raw.worktree_provider, WORKTREE_PROVIDERS, "[workers] worktree_provider", "treehouse"),
     tmp_root: tmpRoot(config),

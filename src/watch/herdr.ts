@@ -1,8 +1,7 @@
-import type { Subscription } from "../runtime/herdr/client.ts";
-import { eventPaneId, type HerdrRuntime } from "../runtime/herdr/runtime.ts";
+import type { Subscription, TerminalRuntime } from "../runtime/terminal.ts";
 
 export interface HerdrWatcherDeps {
-  runtime(): HerdrRuntime | null;
+  runtime(): TerminalRuntime | null;
   /**
    * No runtime yet (Herdr was not running when the daemon started, so no
    * socket was found): look for it again; whether one exists now.
@@ -57,10 +56,7 @@ export class HerdrWatcher {
     if (!runtime) return this.retry("no Herdr socket");
     try {
       this.subscription = await runtime.subscribe(
-        (event) => {
-          const pane = eventPaneId(event);
-          if (pane) this.deps.onPane(pane);
-        },
+        (pane) => this.deps.onPane(pane),
         (error) => {
           this.subscription = null;
           if (!this.stopped) this.retry(error ? error.message : "subscription closed");

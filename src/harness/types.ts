@@ -1,5 +1,5 @@
 import type { WorkersConfig } from "../config/workers.ts";
-import type { PaneProcess } from "../runtime/herdr/runtime.ts";
+import type { PaneProcess } from "../runtime/terminal.ts";
 
 /** Design section 5: one adapter per harness, implemented twice in v1. */
 export const HARNESS_IDS = ["claude", "pi"] as const;
