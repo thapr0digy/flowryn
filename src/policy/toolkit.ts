@@ -659,10 +659,10 @@ const RG_FILTER: FilterSpec = {
 };
 
 const GREP_FILTER: FilterSpec = {
-  valued: ["-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--group-separator", "--include", "--exclude", "--exclude-dir", "-d", "--directories", "-D", "--devices", "--label", "--binary-files"],
-  // -f and --exclude-from read a file of patterns. --color, --colour and BSD's --context take a value only after `=`.
+  valued: ["-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--include", "--exclude", "--exclude-dir", "-d", "--directories", "-D", "--devices", "--label", "--binary-files"],
+  // -f and --exclude-from read a file of patterns. --color, --colour, ugrep's --group-separator and BSD's --context take a value only after `=`.
   never: ["-f", "--file", "--exclude-from"],
-  bare: ["--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--ignore-case", "--no-ignore-case", "--invert-match", "--word-regexp", "--line-regexp", "--count", "--files-with-matches", "--files-without-match", "--only-matching", "--quiet", "--silent", "--no-messages", "--byte-offset", "--with-filename", "--no-filename", "--line-number", "--null", "--null-data", "--text", "--recursive", "--dereference-recursive", "--initial-tab", "--line-buffered", "--color", "--colour", "--version", "--help"],
+  bare: ["--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--ignore-case", "--no-ignore-case", "--invert-match", "--word-regexp", "--line-regexp", "--count", "--files-with-matches", "--files-without-match", "--only-matching", "--quiet", "--silent", "--no-messages", "--byte-offset", "--with-filename", "--no-filename", "--line-number", "--null", "--null-data", "--text", "--recursive", "--dereference-recursive", "--initial-tab", "--line-buffered", "--group-separator", "--color", "--colour", "--version", "--help"],
   abbreviates: true,
   patternFlags: ["-e", "--regexp"],
   patterns: () => 1,

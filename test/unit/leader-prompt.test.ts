@@ -253,6 +253,7 @@ describe("leader-prompt: never allowed", () => {
     ["uniq with an output file", `uniq ${SIGNAL}/README.md ${SIGNAL}/src`],
     ["rg --pre runs a program", "rg --pre ./x foo src"],
     ["grep --exclude-from reads a file it does not name as an operand", `grep --exclude-from /etc/x foo ${SIGNAL}/README.md`],
+    ["grep --group-separator takes its value only after =", "grep --group-separator x /etc/passwd"],
     ["an unknown grep long flag may take the next word as a file", `grep --include-from /etc/x foo ${SIGNAL}/README.md`],
     ["git push", `git -C ${SIGNAL} push`],
     ["a merge that is not fast-forward only", `git -C ${SIGNAL} merge origin/main`],

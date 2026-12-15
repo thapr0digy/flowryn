@@ -475,6 +475,7 @@ describe("the folder guard", () => {
       `rg --ignore-file ${denied} x`,
       `grep --color secret ${denied}`,
       `grep --colour secret ${denied}`,
+      `grep --group-separator secret ${denied}`,
       `grep --context secret ${denied}`,
       `grep --include-from ${denied} x .`,
       `grep -p secret ${denied}`,
