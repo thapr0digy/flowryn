@@ -652,6 +652,7 @@ const RG_FILTER: FilterSpec = {
   valued: ["-e", "--regexp", "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--context", "-M", "--max-columns", "-j", "--threads", "--sort", "--sortr", "--color", "--colors", "-E", "--encoding", "-d", "--max-depth", "--max-filesize", "-r", "--replace", "--type-add", "--path-separator"],
   // --pre, --hostname-bin and -z run other programs; -f and --ignore-file read a file of patterns.
   never: ["--pre", "--pre-glob", "--hostname-bin", "-f", "--file", "--ignore-file", "-z", "--search-zip"],
+  bare: ["--hidden", "--heading", "--no-heading", "--no-ignore", "--no-ignore-vcs", "--no-ignore-parent", "--no-ignore-dot", "--no-ignore-global", "--no-ignore-exclude", "--no-ignore-files", "--no-require-git", "--ignore-case", "--case-sensitive", "--smart-case", "--fixed-strings", "--word-regexp", "--line-regexp", "--invert-match", "--count", "--count-matches", "--files-with-matches", "--files-without-match", "--files", "--type-list", "--line-number", "--no-line-number", "--column", "--no-column", "--with-filename", "--no-filename", "--only-matching", "--quiet", "--follow", "--multiline", "--multiline-dotall", "--pcre2", "--json", "--vimgrep", "--null", "--null-data", "--text", "--binary", "--trim", "--unrestricted", "--stats", "--sort-files", "--no-messages", "--passthru", "--byte-offset", "--crlf", "--one-file-system", "--pretty", "--no-config", "--glob-case-insensitive", "--version", "--help"],
   patternFlags: ["-e", "--regexp"],
   patterns: (flags) => (flags.includes("--files") || flags.includes("--type-list") ? 0 : 1),
   cwdDefault: () => true,
@@ -661,6 +662,7 @@ const GREP_FILTER: FilterSpec = {
   valued: ["-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--group-separator", "--include", "--exclude", "--exclude-dir", "-d", "--directories", "-D", "--devices", "--label", "--binary-files"],
   // -f and --exclude-from read a file of patterns. --color, --colour and BSD's --context take a value only after `=`.
   never: ["-f", "--file", "--exclude-from"],
+  bare: ["--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--ignore-case", "--no-ignore-case", "--invert-match", "--word-regexp", "--line-regexp", "--count", "--files-with-matches", "--files-without-match", "--only-matching", "--quiet", "--silent", "--no-messages", "--byte-offset", "--with-filename", "--no-filename", "--line-number", "--null", "--null-data", "--text", "--recursive", "--dereference-recursive", "--initial-tab", "--line-buffered", "--color", "--colour", "--version", "--help"],
   abbreviates: true,
   patternFlags: ["-e", "--regexp"],
   patterns: () => 1,
@@ -722,6 +724,8 @@ interface FilterSpec {
   valued?: readonly string[];
   /** Flags whose value is the next two words (jq's --arg name value). */
   pairs?: readonly string[];
+  /** Long flags that take no value; with this list, a long flag in none of them and without `=` makes the parse unsure. */
+  bare?: readonly string[];
   /** Flags that write or run a program; a short one is refused anywhere in a cluster before a valued letter (`sort -uo out`). */
   never?: readonly string[];
   /** Flags whose value is the pattern or script; when one is given, no operand is. */
@@ -765,6 +769,7 @@ function parseFilterArgs(spec: FilterSpec, args: readonly string[]): FilterArgs 
   const pairs = new Set(spec.pairs ?? []);
   const never = new Set(spec.never ?? []);
   const patternFlags = new Set(spec.patternFlags ?? []);
+  const bare = spec.bare ? new Set(spec.bare) : null;
   const parsed: FilterArgs = { flags: [], patternValues: [], patternValueAt: [], operandAt: [], flagFiles: [], unsure: false, patternCount: 0 };
   const patternValue = (value: string | undefined, at: number) => {
     if (value === undefined) return;
@@ -784,14 +789,14 @@ function parseFilterArgs(spec: FilterSpec, args: readonly string[]): FilterArgs 
     if (a.startsWith("--")) {
       const name = flagName(a);
       const attached = name !== a;
-      const known = valued.has(name) || pairs.has(name) || never.has(name);
+      const known = valued.has(name) || pairs.has(name) || never.has(name) || !!bare?.has(name);
       if (never.has(name) || (spec.abbreviates && !known && [...never].some((n) => n.startsWith(name)))) return null;
       parsed.flags.push(name);
       const value = attached ? a.slice(name.length + 1) : valued.has(name) ? args[++i] : undefined;
       if (pairs.has(name)) i += 2;
       if (patternFlags.has(name)) patternValue(value, i);
       else if (attached && !known) parsed.flagFiles.push(a.slice(name.length + 1));
-      else if (!known) parsed.unsure = true;
+      else if (!known && bare) parsed.unsure = true;
       continue;
     }
     // A short cluster: letters until one that takes a value, which takes the rest or the next word.
@@ -816,7 +821,7 @@ function parseFilterArgs(spec: FilterSpec, args: readonly string[]): FilterArgs 
 function filterSafe(spec: FilterSpec): SafeCheck {
   return (args, ctx) => {
     const parsed = parseFilterArgs(spec, args);
-    if (!parsed) return false;
+    if (!parsed || parsed.unsure) return false;
     const { flags, patternValues, flagFiles, patternCount } = parsed;
     const operands = parsed.operandAt.map((i) => args[i]!);
     if (spec.flagsSafe && !spec.flagsSafe(flags)) return false;

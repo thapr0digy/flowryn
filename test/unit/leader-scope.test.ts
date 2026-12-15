@@ -457,6 +457,9 @@ describe("the folder guard", () => {
       `rg -n 'foo|bar' "${notes}"`,
       `grep -- -x "${notes}"`,
       `egrep 'a|b' "${notes}"`,
+      `grep --line-number --extended-regexp '^#|task 12' "${notes}"`,
+      `grep --color 'a/b' "${notes}"`,
+      `rg --hidden --no-heading 'a|b' "${notes}"`,
     ]) {
       expect(at(join(WORK, "api"), "Bash", { command })).toBeNull();
     }
