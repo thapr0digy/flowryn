@@ -456,9 +456,12 @@ describe("the folder guard", () => {
       `grep --regexp=x "${notes}"`,
       `rg -n 'foo|bar' "${notes}"`,
       `grep -- -x "${notes}"`,
+      `egrep 'a|b' "${notes}"`,
     ]) {
       expect(at(join(WORK, "api"), "Bash", { command })).toBeNull();
     }
+    // A flag's value is not the pattern: the pattern after it is still skipped.
+    expect(at(root, "Bash", { command: `grep -A 3 --max-count=2 work/api "${notes}"` })).toBeNull();
     for (const command of [
       `grep foo ${denied}`,
       `grep -e x -- ${denied}`,
@@ -467,6 +470,9 @@ describe("the folder guard", () => {
       `grep -rf ${denied} x`,
       `grep --exclude-from ${denied} x ${notes}`,
       `rg --ignore-file ${denied} x`,
+      `grep -p secret ${denied}`,
+      `rg -p secret ${denied}`,
+      `ag secret ${denied}`,
     ]) {
       expect(at(CODE, "Bash", { command })).toBe("scope-paths");
     }

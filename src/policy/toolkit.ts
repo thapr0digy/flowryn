@@ -457,48 +457,18 @@ function recursiveCommand(c: Command): boolean {
   return false;
 }
 
-const SEARCHES = new Set([...GREPS, "rg", "ag", "ack"]);
-/** Flags that supply the pattern (or, for ack and ag, drop it), so no operand is one. */
-const PATTERN_SOURCE_FLAGS = new Set(["-e", "--regexp", "-f", "--file"]);
-/** `-e` alone or after grep and rg flags that take no value (`-ie` is `-i -e`): the next word is a pattern. */
-const SHORT_PATTERN_FLAG = /^-[iInwxlLcHhsoqFvaz]*e$/;
-/** Flags of grep, rg, ag and ack whose next word is a file or program they read: never the pattern. */
-const FILE_VALUE_FLAGS = new Set(["--exclude-from", "--ignore-file", "--pre", "--hostname-bin", "-p", "--path-to-ignore", "--pager", "--ackrc", "--files-from"]);
-
-/** The long flag a word names, without its `=value`. */
-function longFlag(word: string): string {
-  return word.startsWith("--") && word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
-}
-
 /**
- * The argv indexes of a search command's patterns: each `-e`/`--regexp` value, and the first operand
- * when no flag supplies one (`-e`, `-f`, and any other short-flag group holding an `e` or `f`).
+ * The argv indexes of a grep or rg pattern, read by the same parser as its known-safe check
+ * (SEARCH_FILTERS): each `-e`/`--regexp` value, or else the first operand. With a flag that reads
+ * a file or runs a program (`-f`, `--ignore-file`, `--pre`) none is skipped, so every word is checked.
  * A shell wildcard word is never a pattern: the shell expands it into names first.
  */
 function searchPatterns(c: Command): Set<number> {
-  const patterns = new Set<number>();
-  if (!SEARCHES.has(c.name)) return patterns;
-  let supplied = false;
-  let firstOperand = -1;
-  let afterOptions = false;
-  for (let i = 1; i < c.argv.length; i++) {
-    const word = c.argv[i]!;
-    if (!afterOptions && word === "--") {
-      afterOptions = true;
-    } else if (!afterOptions && word.startsWith("-")) {
-      const flag = longFlag(word);
-      const shortGroup = /^-[^-]/.test(word);
-      if (PATTERN_SOURCE_FLAGS.has(flag) || (shortGroup && /[ef]/.test(word))) supplied = true;
-      if (flag === "--regexp" && word.includes("=")) patterns.add(i);
-      else if ((word === "--regexp" || SHORT_PATTERN_FLAG.test(word)) && i + 1 < c.argv.length) patterns.add(++i);
-      else if (FILE_VALUE_FLAGS.has(word)) i++;
-    } else if (firstOperand < 0) {
-      firstOperand = i;
-    }
-  }
-  if (!supplied && firstOperand > 0) patterns.add(firstOperand);
-  for (const i of patterns) if (c.globs.includes(c.argv[i]!)) patterns.delete(i);
-  return patterns;
+  const spec = SEARCH_FILTERS[c.name];
+  const parsed = spec ? parseFilterArgs(spec, c.argv.slice(1)) : null;
+  if (!parsed) return new Set();
+  const at = [...parsed.patternValueAt, ...parsed.operandAt.slice(0, parsed.patternCount)].map((i) => i + 1);
+  return new Set(at.filter((i) => !c.globs.includes(c.argv[i]!)));
 }
 
 /** A word that plainly names a folder rather than a pattern. */
@@ -677,6 +647,28 @@ function flowrynSafe(args: string[]): boolean {
   return !FLOWRYN_UNSAFE_VERBS.has(verbWords[0] ?? "") && !FLOWRYN_UNSAFE_VERBS.has(verbWords.slice(0, 2).join(" "));
 }
 
+const RG_FILTER: FilterSpec = {
+  valued: ["-e", "--regexp", "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--context", "-M", "--max-columns", "-j", "--threads", "--sort", "--sortr", "--color", "--colors", "-E", "--encoding", "-d", "--max-depth", "--max-filesize", "-r", "--replace", "--type-add", "--path-separator"],
+  // --pre, --hostname-bin and -z run other programs; -f and --ignore-file read a file of patterns.
+  never: ["--pre", "--pre-glob", "--hostname-bin", "-f", "--file", "--ignore-file", "-z", "--search-zip"],
+  patternFlags: ["-e", "--regexp"],
+  patterns: (flags) => (flags.includes("--files") || flags.includes("--type-list") ? 0 : 1),
+  cwdDefault: () => true,
+};
+
+const GREP_FILTER: FilterSpec = {
+  valued: ["-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--context", "--group-separator", "--include", "--exclude", "--exclude-dir", "--color", "--colour", "-d", "--directories", "-D", "--devices", "--label", "--binary-files"],
+  // -f and --exclude-from read a file of patterns.
+  never: ["-f", "--file", "--exclude-from"],
+  abbreviates: true,
+  patternFlags: ["-e", "--regexp"],
+  patterns: () => 1,
+  cwdDefault: (flags) => flags.some((f) => f === "--recursive" || f === "--dereference-recursive" || /^-[^-]*[rR]/.test(f)),
+};
+
+/** The searches whose pattern the scope-paths rule skips (searchPatterns). */
+const SEARCH_FILTERS: Record<string, FilterSpec> = { rg: RG_FILTER, grep: GREP_FILTER, egrep: GREP_FILTER, fgrep: GREP_FILTER };
+
 const SAFE_COMMANDS: Record<string, SafeCheck> = {
   flowryn: flowrynSafe,
   git: gitSafe,
@@ -692,22 +684,8 @@ const SAFE_COMMANDS: Record<string, SafeCheck> = {
   memory_pressure: (args) => args.length === 0 || (args.length === 1 && args[0] === "-Q"),
   echo: () => true,
   pwd: () => true,
-  rg: filterSafe({
-    valued: ["-e", "--regexp", "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--context", "-M", "--max-columns", "-j", "--threads", "--sort", "--sortr", "--color", "--colors", "-E", "--encoding", "-d", "--max-depth", "--max-filesize", "-r", "--replace", "--type-add", "--path-separator"],
-    // --pre, --hostname-bin and -z run other programs; -f reads patterns from a file.
-    never: ["--pre", "--pre-glob", "--hostname-bin", "-f", "--file", "--ignore-file", "-z", "--search-zip"],
-    patternFlags: ["-e", "--regexp"],
-    patterns: (flags) => (flags.includes("--files") || flags.includes("--type-list") ? 0 : 1),
-    cwdDefault: () => true,
-  }),
-  grep: filterSafe({
-    valued: ["-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--context", "--include", "--exclude", "--exclude-dir", "--color", "--colour", "-d", "--directories", "-D", "--devices", "--label", "--binary-files"],
-    never: ["-f", "--file"],
-    abbreviates: true,
-    patternFlags: ["-e", "--regexp"],
-    patterns: () => 1,
-    cwdDefault: (flags) => flags.some((f) => f === "--recursive" || f === "--dereference-recursive" || /^-[^-]*[rR]/.test(f)),
-  }),
+  rg: filterSafe(RG_FILTER),
+  grep: filterSafe(GREP_FILTER),
   sed: filterSafe({
     valued: ["-e", "--expression", "-l", "--line-length"],
     never: ["-f", "--file"],
@@ -759,56 +737,85 @@ interface FilterSpec {
   scriptsSafe?: (scripts: readonly string[]) => boolean;
 }
 
+/** A filter's arguments as its spec reads them. */
+interface FilterArgs {
+  flags: string[];
+  patternValues: string[];
+  /** The index in args of the word holding each pattern value (`-e x`'s `x`, or `--regexp=x` itself). */
+  patternValueAt: number[];
+  /** The index in args of each operand. */
+  operandAt: number[];
+  /** Values of `--flag=value` flags the spec does not know: read as files. */
+  flagFiles: string[];
+  /** How many leading operands are the pattern, filter or script. */
+  patternCount: number;
+}
+
+/** The name of a `--flag=value` word, without its value. */
+function flagName(word: string): string {
+  return word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
+}
+
+/** A filter's arguments split by its spec; null when one is a `never` flag. */
+function parseFilterArgs(spec: FilterSpec, args: readonly string[]): FilterArgs | null {
+  const valued = new Set(spec.valued ?? []);
+  const pairs = new Set(spec.pairs ?? []);
+  const never = new Set(spec.never ?? []);
+  const patternFlags = new Set(spec.patternFlags ?? []);
+  const parsed: FilterArgs = { flags: [], patternValues: [], patternValueAt: [], operandAt: [], flagFiles: [], patternCount: 0 };
+  const patternValue = (value: string | undefined, at: number) => {
+    if (value === undefined) return;
+    parsed.patternValues.push(value);
+    parsed.patternValueAt.push(at);
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") {
+      for (let k = i + 1; k < args.length; k++) parsed.operandAt.push(k);
+      break;
+    }
+    if (!a.startsWith("-") || a === "-") {
+      parsed.operandAt.push(i);
+      continue;
+    }
+    if (a.startsWith("--")) {
+      const name = flagName(a);
+      const attached = name !== a;
+      const known = valued.has(name) || pairs.has(name) || never.has(name);
+      if (never.has(name) || (spec.abbreviates && !known && [...never].some((n) => n.startsWith(name)))) return null;
+      parsed.flags.push(name);
+      const value = attached ? a.slice(name.length + 1) : valued.has(name) ? args[++i] : undefined;
+      if (pairs.has(name)) i += 2;
+      if (patternFlags.has(name)) patternValue(value, i);
+      else if (attached && !known) parsed.flagFiles.push(a.slice(name.length + 1));
+      continue;
+    }
+    // A short cluster: letters until one that takes a value, which takes the rest or the next word.
+    parsed.flags.push(a);
+    for (let j = 1; j < a.length; j++) {
+      const letter = `-${a[j]}`;
+      if (never.has(letter)) return null;
+      if (!valued.has(letter)) continue;
+      const value = j + 1 < a.length ? a.slice(j + 1) : args[++i];
+      if (patternFlags.has(letter)) patternValue(value, i);
+      break;
+    }
+  }
+  parsed.patternCount = parsed.patternValues.length > 0 ? 0 : (spec.patterns?.(parsed.flags) ?? 0);
+  return parsed;
+}
+
 /**
  * A read-only filter: no flag that writes or runs a program, and every file it reads inside a known
  * folder. A value of a flag the spec does not know counts as a file, so an unknown shape is never allowed.
  */
 function filterSafe(spec: FilterSpec): SafeCheck {
-  const valued = new Set(spec.valued ?? []);
-  const pairs = new Set(spec.pairs ?? []);
-  const never = new Set(spec.never ?? []);
-  const patternFlags = new Set(spec.patternFlags ?? []);
   return (args, ctx) => {
-    const flags: string[] = [];
-    const patternValues: string[] = [];
-    const operands: string[] = [];
-    const flagFiles: string[] = [];
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i]!;
-      if (a === "--") {
-        operands.push(...args.slice(i + 1));
-        break;
-      }
-      if (!a.startsWith("-") || a === "-") {
-        operands.push(a);
-        continue;
-      }
-      if (a.startsWith("--")) {
-        const eq = a.indexOf("=");
-        const name = eq === -1 ? a : a.slice(0, eq);
-        const known = valued.has(name) || pairs.has(name) || never.has(name);
-        if (never.has(name) || (spec.abbreviates && !known && [...never].some((n) => n.startsWith(name)))) return false;
-        flags.push(name);
-        const value = eq !== -1 ? a.slice(eq + 1) : valued.has(name) ? args[++i] : undefined;
-        if (pairs.has(name)) i += 2;
-        if (patternFlags.has(name)) {
-          if (value !== undefined) patternValues.push(value);
-        } else if (eq !== -1 && !known) flagFiles.push(a.slice(eq + 1));
-        continue;
-      }
-      // A short cluster: letters until one that takes a value, which takes the rest or the next word.
-      flags.push(a);
-      for (let j = 1; j < a.length; j++) {
-        const letter = `-${a[j]}`;
-        if (never.has(letter)) return false;
-        if (!valued.has(letter)) continue;
-        const value = j + 1 < a.length ? a.slice(j + 1) : args[++i];
-        if (patternFlags.has(letter) && value !== undefined) patternValues.push(value);
-        break;
-      }
-    }
+    const parsed = parseFilterArgs(spec, args);
+    if (!parsed) return false;
+    const { flags, patternValues, flagFiles, patternCount } = parsed;
+    const operands = parsed.operandAt.map((i) => args[i]!);
     if (spec.flagsSafe && !spec.flagsSafe(flags)) return false;
-    const patternCount = patternValues.length > 0 ? 0 : (spec.patterns?.(flags) ?? 0);
     if (operands.length < patternCount) return false;
     const scripts = [...patternValues, ...operands.slice(0, patternCount)];
     if (spec.scriptsSafe && !spec.scriptsSafe(scripts)) return false;
@@ -897,7 +904,7 @@ const GIT_NEVER = ["--output", "--no-index", "--upload-pack", "--receive-pack", 
 /** A GIT_NEVER flag, by its name or a longer one (`--output-directory`), or by a prefix git's parse_options takes for it (`ls-remote --uploa=x`). */
 function gitNeverFlag(arg: string): boolean {
   if (!arg.startsWith("--") || arg === "--") return false;
-  const name = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+  const name = flagName(arg);
   return GIT_NEVER.some((never) => name.startsWith(never) || never.startsWith(name));
 }
 const BRANCH_FLAGS = new Set(["-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current", "--no-color", "--color", "--column", "--no-column", "--list", "-l"]);
@@ -912,7 +919,7 @@ function listsOnly(rest: string[], flags: ReadonlySet<string>): boolean {
   const listing = rest.includes("-l") || rest.includes("--list");
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
-    const name = a.includes("=") ? a.slice(0, a.indexOf("=")) : a;
+    const name = flagName(a);
     if (LIST_VALUED.has(name)) {
       if (name === a) i++;
     } else if (a.startsWith("-") ? !flags.has(a) : !listing) return false;

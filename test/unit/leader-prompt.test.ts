@@ -251,6 +251,7 @@ describe("leader-prompt: never allowed", () => {
     ["sort -o in a cluster", `sort -uo ${SIGNAL}/README.md ${SIGNAL}/README.md`],
     ["uniq with an output file", `uniq ${SIGNAL}/README.md ${SIGNAL}/src`],
     ["rg --pre runs a program", "rg --pre ./x foo src"],
+    ["grep --exclude-from reads a file it does not name as an operand", `grep --exclude-from /etc/x foo ${SIGNAL}/README.md`],
     ["git push", `git -C ${SIGNAL} push`],
     ["a merge that is not fast-forward only", `git -C ${SIGNAL} merge origin/main`],
     ["a forced fetch refspec", `git -C ${SIGNAL} fetch origin +main:main`],
