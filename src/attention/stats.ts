@@ -61,7 +61,8 @@ export function parseSince(text: string, now: number): number {
  * grows (the daemon appends with its own clock). MAX(seq) + 1 when none is.
  */
 export function firstSeqAtOrAfter(db: Db, ts: number): number {
-  const bounds = db.query("SELECT MIN(seq) AS lo, MAX(seq) AS hi FROM events").get() as { lo: number | null; hi: number | null };
+  // Two subqueries, not MIN and MAX in one: SQLite seeks the primary key only for a lone MIN or MAX, and scans otherwise.
+  const bounds = db.query("SELECT (SELECT MIN(seq) FROM events) AS lo, (SELECT MAX(seq) FROM events) AS hi").get() as { lo: number | null; hi: number | null };
   if (bounds.lo === null || bounds.hi === null) return 1;
   const at = db.query("SELECT ts FROM events WHERE seq >= ?1 ORDER BY seq LIMIT 1");
   let lo = bounds.lo;

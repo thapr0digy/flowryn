@@ -263,7 +263,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     }
 
     const log: Log = fileLogger(files.logs, options.logToStderr ?? false);
-    db = openDb(files.db);
+    db = openDb(files.db, { onSlowStatement: log });
     const problems = integrityProblems(db);
     if (problems.length > 0) {
       log(`integrity check failed: ${problems.join("; ")}`);

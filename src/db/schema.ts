@@ -1531,6 +1531,18 @@ CREATE UNIQUE INDEX auto_merges_live ON auto_merges(run_id) WHERE state IN ('que
 CREATE INDEX auto_merges_merge ON auto_merges(merge_id);
 `;
 
+/**
+ * Lookups of events by kind ("the latest X", "count of X for this merge") scanned the whole
+ * log, which froze the daemon for minutes on a large database. events_kind serves kind-only
+ * lookups; events_run_kind keeps "this run's events of kind X" on a per-run seek, because with
+ * events_kind alone and no statistics SQLite picks events_kind for those and reads every row
+ * of a common kind. events_run stays for run-ordered reads. docs/notes/2026-12-15-the-daemon-stops-uw.md
+ */
+const EVENTS_KIND_INDEX_SQL = /* sql */ `
+CREATE INDEX events_kind ON events(kind, seq);
+CREATE INDEX events_run_kind ON events(run_id, kind, seq);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1614,6 +1626,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 80, name: "shared-failures", sql: SHARED_FAILURES_SQL },
   { version: 81, name: "unattended-consent", sql: UNATTENDED_CONSENT_SQL },
   { version: 82, name: "merge-check", sql: MERGE_CHECK_SQL },
+  { version: 83, name: "events-kind-index", sql: EVENTS_KIND_INDEX_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
