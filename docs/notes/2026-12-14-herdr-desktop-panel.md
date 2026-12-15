@@ -16,7 +16,7 @@ Count chips head it, then folding lanes by what you do next, each hidden when em
 | Waiting on checks | the same kinds pending, with no checks or checks unknown; folded by default, grouped by project |
 | In flight | workers by project, a spinner while busy, stage and age |
 
-A lane is picked from the item's kind and the check words of its line (`checksLine`, src/forge/types.ts). Folds persist in Herdr's `localStorage` (`flowryn.panel.folds`). P0 rows keep a P0 pill.
+A lane is picked from the item's kind and the check words of its line (`checksLine`, src/forge/types.ts); a line starting `Branch ready` or `Sensitive local-only branch` (src/lifecycle/delivery.ts) is a local-only branch. Folds persist in Herdr's `localStorage` (`flowryn.panel.folds`). P0 rows keep a P0 pill.
 
 Clicking a row opens its `url` in the browser through Herdr's `cx.open_url` (absolute http(s) only; no process starts); a row without one opens a tab running `flowryn show <id>`, as does the `›_` button on every row. The second line names the link (`#2920`, `SEC-174`, `review page`) and the check summary.
 
