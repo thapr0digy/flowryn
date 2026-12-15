@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reruns every hc go/no-go proof (x01..x06), each in its own scratch core, and
+# Reruns every hc go/no-go proof (x01..x06, x08), each in its own scratch core, and
 # prints one PASS / FAIL / INCONCLUSIVE line per proof. x07 (the user's default
 # core) never runs from here: run it by name, and only with the user's OK.
 #   spikes/hc/run.sh [x01 x03 ...]
@@ -7,7 +7,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 results="${SPIKES_RUNS:-$here/../.runs}/results"
 ids=("$@")
-[ "${#ids[@]}" -gt 0 ] || ids=(x01 x02 x03 x04 x05 x06)
+[ "${#ids[@]}" -gt 0 ] || ids=(x01 x02 x03 x04 x05 x06 x08)
 status=0
 for id in "${ids[@]}"; do
   case "$id" in x07*) echo "skip $id: run spikes/hc/x07-default-core.sh by name"; continue ;; esac

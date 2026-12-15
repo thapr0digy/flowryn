@@ -22,6 +22,7 @@ import { selfCommand } from "../../service/launchd.ts";
 import { request, TransportError } from "../../transport/unix.ts";
 import { ulid } from "../../util/ulid.ts";
 import { PROTO } from "../../version.ts";
+import { hcLeaderPane } from "../../runtime/terminal.ts";
 import { notHumanReason } from "../human.ts";
 import { exitCodeOf, renderReply } from "../render.ts";
 
@@ -103,6 +104,18 @@ async function call(io: CliIo, verb: string, args: Record<string, unknown>, toke
 
 function ignore(): void {}
 
+/**
+ * The terminal this leader runs in, from that terminal's own env: a herdr-core
+ * terminal (`hc:<HC_TERMINAL_ID>`, with its core's socket for the daemon to
+ * check) before a Herdr pane, since Herdr.app shows hc terminals. None when
+ * neither is set. docs/notes/2026-12-14-leader-on-hc-sn.md.
+ */
+export function leaderPane(env: Record<string, string | undefined>): { pane?: string; "pane-socket"?: string } {
+  if (env.HC_TERMINAL_ID) return { pane: hcLeaderPane(env.HC_TERMINAL_ID), ...(env.HC_TERMINAL_SOCKET ? { "pane-socket": env.HC_TERMINAL_SOCKET } : {}) };
+  if (env.HERDR_PANE_ID) return { pane: env.HERDR_PANE_ID };
+  return {};
+}
+
 function print(io: CliIo, reply: Reply): number {
   io.stdout(renderReply(reply, { json: io.json }));
   return exitCodeOf(reply);
@@ -143,10 +156,11 @@ const lead: VerbSpec = {
       throw error;
     }
 
-    const opened = await call(io, "lead.open", { harness, pane: io.env.HERDR_PANE_ID || undefined, cwd: process.cwd(), account: account.id }, null);
+    const opened = await call(io, "lead.open", { harness, ...leaderPane(io.env), cwd: process.cwd(), account: account.id }, null);
     if (!opened) return print(io, errorReply({ code: "daemon_unavailable", message: "the daemon is not running", help: "flowryn daemon start" }));
     if (!opened.ok) return print(io, opened);
-    const { session, token } = opened.data as { session: string; token: string };
+    const { session, token, pane_refused: paneRefused } = opened.data as { session: string; token: string; pane_refused?: string };
+    if (paneRefused) io.stderr(`flowryn: Flowryn cannot wake this leader by typing to it (${paneRefused}); type to it when its waiter lapses\n`);
 
     // A compiled leader's hooks run the build the daemon runs (src/daemon/caller-binary.ts), so a rebuild never strands them on a newer protocol.
     const self = selfCommand();

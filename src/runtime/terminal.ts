@@ -16,6 +16,28 @@ import { PsUnavailable, readIdentity, type ProcIdentity, type PsRunner } from ".
 /** The metadata token that names a pane's run. A correlator only: a run is never adopted by label (section 6). */
 export const RUN_TOKEN = "flowryn_run";
 
+/**
+ * A leader's terminal as leader_sessions.pane_id holds it: a Herdr pane id as
+ * Herdr gives it (`w1:p2`), or `hc:<address>` for a herdr-core terminal
+ * (docs/notes/2026-12-14-leader-on-hc-sn.md). The prefix names the host, as
+ * runs.herdr_session's `hc:<socket>` does, so no column says it.
+ */
+export interface LeaderTerminal {
+  host: "herdr" | "hc";
+  /** What the host calls it: the Herdr pane id, or hc's terminal address. */
+  address: string;
+}
+
+const LEADER_HC_PREFIX = "hc:";
+
+export function leaderTerminal(paneId: string): LeaderTerminal {
+  return paneId.startsWith(LEADER_HC_PREFIX) ? { host: "hc", address: paneId.slice(LEADER_HC_PREFIX.length) } : { host: "herdr", address: paneId };
+}
+
+export function hcLeaderPane(address: string): string {
+  return `${LEADER_HC_PREFIX}${address}`;
+}
+
 export class TerminalError extends Error {
   /** The host's own error code, or `unreachable`, `timeout`, `protocol` for transport failures. */
   readonly code: string;
@@ -135,8 +157,12 @@ export interface TerminalRuntime {
   readPane(paneId: string, lines: number, opts?: { ansi?: boolean }): Promise<string | null>;
   /** The interrupt key (design section 5). */
   sendInterrupt(paneId: string): Promise<void>;
-  /** Type one line of plain text into the pane and submit it. */
-  typeLine(paneId: string, line: string): Promise<void>;
+  /**
+   * Type one line of plain text into the pane and submit it. `ifIdle`: a host
+   * that can (herdr-core) types only while the pane still reads idle, and
+   * fails `status_mismatch` otherwise; Herdr ignores it.
+   */
+  typeLine(paneId: string, line: string, opts?: { ifIdle?: boolean }): Promise<void>;
   /** Close a workspace; one already gone is not an error. */
   closeWorkspace(workspaceId: string, timeoutMs?: number): Promise<void>;
   snapshotPanes(): Promise<PaneInfo[]>;

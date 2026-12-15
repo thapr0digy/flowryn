@@ -5,6 +5,8 @@ import { getMeta, setMeta } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { loseCarried } from "../attention/presentations.ts";
 import { aliveOrUnknown, type ProcIdentity, type PsRunner } from "../runtime/proc.ts";
+import { sameSocket } from "../runtime/hc/socket.ts";
+import { leaderTerminal } from "../runtime/terminal.ts";
 
 /**
  * The lease manager (design section 10): in each scope exactly one leader
@@ -134,6 +136,33 @@ export function openSession(
   ).run(session, input.harness, input.pane, hashToken(token), input.cwd, input.now, input.account ?? null, scope);
   appendEvent(db, { source: "cli", kind: "leader.session_opened", payload: { session, harness: input.harness, pane: input.pane, cwd: input.cwd, account: input.account ?? null, scope }, ts: input.now });
   return { session, token };
+}
+
+/** An hc terminal address a leader may name: local (`t7`) or a name; never another machine's (`vps/t3`). */
+const HC_ADDRESS = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * The pane `lead.open` records for a leader (docs/notes/2026-12-14-leader-on-hc-sn.md):
+ * a Herdr pane as given; an hc terminal (`hc:<address>`) only when the core it
+ * is in (`paneSocket`, the terminal's HC_TERMINAL_SOCKET) is Flowryn's own
+ * (`hcSocket`), since Flowryn reads and types into it there. A refused pane
+ * is recorded as none, with the reason: the leader still starts, and is typed
+ * to by you.
+ */
+export function acceptPane(pane: string | null, paneSocket: string | null, hcSocket: string): { pane: string | null; refused: string | null } {
+  if (!pane) return { pane: null, refused: null };
+  const terminal = leaderTerminal(pane);
+  if (terminal.host === "herdr") return { pane, refused: null };
+  if (!HC_ADDRESS.test(terminal.address)) return { pane: null, refused: `${JSON.stringify(terminal.address)} is not a local herdr-core terminal address` };
+  if (!paneSocket) return { pane: null, refused: "the herdr-core terminal's socket is not known (HC_TERMINAL_SOCKET)" };
+  if (!sameSocket(paneSocket, hcSocket)) return { pane: null, refused: `the leader's terminal is in the herdr-core core at ${paneSocket}, not Flowryn's (${hcSocket})` };
+  return { pane, refused: null };
+}
+
+/** The hc addresses of open leader sessions: the only terminals of yours Flowryn's hc client may read and type into. */
+export function hcLeaderAddresses(db: Db): ReadonlySet<string> {
+  const rows = db.query("SELECT pane_id FROM leader_sessions WHERE ended_at IS NULL AND pane_id LIKE 'hc:%'").all() as { pane_id: string }[];
+  return new Set(rows.map((r) => leaderTerminal(r.pane_id).address));
 }
 
 /** The harness process of a session: the lease is stale only once it is gone. */

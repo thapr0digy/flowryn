@@ -46,7 +46,7 @@ Start a leader and talk to it:
 flowryn lead                 # Claude Code leader here; --pi for Pi; harness args after --
 ```
 
-The leader runs with its own settings under `~/.flowryn/leader/`; your harness settings are never edited. It gets a briefing at session start, a digest of updates on your next message, and P0s as they happen.
+Start it in a Herdr.app (herdr-core) terminal or a Herdr pane: from either, Flowryn can wake an idle leader by typing to it. The leader runs with its own settings under `~/.flowryn/leader/`; your harness settings are never edited. It gets a briefing at session start, a digest of updates on your next message, and P0s as they happen.
 
 With work and personal accounts in one home, start one leader per scope: `flowryn lead --account claude-work` leads work only, and a leader on your personal login leads personal only (docs/notes/2026-10-24-leader-scoping-and-vj.md).
 

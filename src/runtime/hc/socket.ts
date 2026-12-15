@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { FlowrynConfig } from "../../config/config.ts";
 import { hcConfig } from "../../config/workers.ts";
 import type { SocketResolution } from "../herdr/socket.ts";
@@ -29,7 +29,26 @@ export function defaultHcSocket(env: Record<string, string | undefined> = proces
  * Herdr.app (or the user) to start it.
  */
 export function resolveHcSocket(config: FlowrynConfig, env: Record<string, string | undefined> = process.env): SocketResolution {
-  const socket = hcConfig(config).socket ?? defaultHcSocket(env);
+  const socket = hcSocketPath(config, env);
   if (!existsSync(socket)) return { socket: null, reason: `no herdr-core socket at ${socket} (start Herdr.app; flowryn never starts a core)` };
   return { socket, reason: null };
+}
+
+/** The hc socket path flowrynd uses, whether or not a core listens there: `[hc] socket`, else the default core's. */
+export function hcSocketPath(config: FlowrynConfig, env: Record<string, string | undefined> = process.env): string {
+  return hcConfig(config).socket ?? defaultHcSocket(env);
+}
+
+/** Do two socket paths name one socket? Compared by real path, so a symlinked state folder still matches. */
+export function sameSocket(a: string, b: string): boolean {
+  return realOrResolved(a) === realOrResolved(b);
+}
+
+/** A path's real path, or its absolute form when it does not exist (a core not started yet). */
+function realOrResolved(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
 }
