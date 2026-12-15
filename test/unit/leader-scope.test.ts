@@ -10,7 +10,7 @@ import { composeBriefing } from "../../src/attention/briefing.ts";
 import { openItem } from "../../src/attention/items.ts";
 import { NotifyPump, recordingNotify } from "../../src/attention/notify.ts";
 import { digestCandidates, p0Candidate } from "../../src/attention/router.ts";
-import { leaderEnv, leaderToolkit } from "../../src/cli/commands/lead.ts";
+import { leaderEnv, leaderLaunchArgs, leaderToolkit } from "../../src/cli/commands/lead.ts";
 import { accountById, CLAUDE_CREDENTIAL_ENV } from "../../src/config/accounts.ts";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
@@ -333,6 +333,18 @@ describe("the login decides a leader's account", () => {
     applyLogin(personal, accountById(config, "claude-personal"));
     expect(personal.CLAUDE_CONFIG_DIR).toBeUndefined();
     expect(loginArgs(accountById(config, "chatgpt"))).toEqual(["--provider", "openai-codex", "--model", "openai-codex/gpt-5-codex"]);
+  });
+
+  test("a Claude leader starts on its account's model and effort, and your own --model after -- still wins", () => {
+    const config = parseConfig(`${SCOPES}\n[accounts.mythos]\nharness = "claude"\nscope = "personal"\nconfig_dir = ${JSON.stringify(join(HOME, ".claude-mythos"))}\nmodel = "claude-mythos-5-2"\neffort = "high"\n`, HOME);
+    const mythos = accountById(config, "mythos");
+    expect(loginArgs(mythos)).toEqual(["--model", "claude-mythos-5-2", "--effort", "high"]);
+    expect(loginArgs(accountById(config, "claude-work"))).toEqual([]);
+    // The implicit account keeps Claude's own default, even with a [workers.claude] model.
+    expect(loginArgs(accountById(parseConfig(`[workers.claude]\nmodel = "sonnet"\n`, HOME), "claude"))).toEqual([]);
+    const files = { claudeSettings: "/l/settings.json", claudePlugin: "/l/plugin", appendPrompt: "/l/prompt.md" } as LeaderFiles;
+    const launch = leaderLaunchArgs(files, mythos, ["--model", "haiku"]);
+    expect(launch.slice(launch.indexOf("/l/prompt.md") + 1)).toEqual(["--model", "claude-mythos-5-2", "--effort", "high", "--model", "haiku"]);
   });
 
   test("a home with no [accounts] leads as before: the implicit account keeps your terminal's login and is not checked", () => {
