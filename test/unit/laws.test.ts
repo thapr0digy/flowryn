@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Caller, ReadCtx } from "../../src/api/verbs.ts";
@@ -11,7 +11,7 @@ import { LAWS_STEP, lightVerifyConfig, REVIEW_STEP, verifyConfig } from "../../s
 import { BUILT_IN_LAWS } from "../../src/policy/global-laws.ts";
 import { BUILT_IN, checkLaws, confirmNamed, lawsSummary, parseEnforcers, parseLaws, provenCommits, readGlobalLaws, type CommandRunner } from "../../src/verify/laws.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
-import { initialSteps, lawsStepResult, runVerification } from "../../src/verify/runner.ts";
+import { initialSteps, lawsStepResult, pruneDirs, runVerification } from "../../src/verify/runner.ts";
 import { getVerification, insertVerification, type Verification } from "../../src/verify/store.ts";
 import { VERIFY_VERBS } from "../../src/verify/verbs.ts";
 
@@ -158,8 +158,8 @@ describe("checking the laws", () => {
     r.commit({ "AGENTS.md": table(["| Old rule | t/a.test.ts | - |", "| New rule | t/a.test.ts | - |"]) });
     const out = await lawsOf(r.repo);
     expect(out.laws).toEqual([
-      { rule: "Old rule", state: "passed", detail: "bun test t/a.test.ts passed" },
-      { rule: "New rule", state: "failed", detail: "a new law needs Proven on: the commit its enforcer fails at" },
+      { rule: "Old rule", enforced_by: "t/a.test.ts", state: "passed", detail: "bun test t/a.test.ts passed" },
+      { rule: "New rule", enforced_by: "t/a.test.ts", state: "failed", detail: "a new law needs Proven on: the commit its enforcer fails at" },
     ]);
   });
 
@@ -264,7 +264,7 @@ function verifyFixture(r: Repo) {
     await runVerification({ db, git: gitRunner("git", 30_000), now: Date.now, log: () => {}, root, config: () => config }, v, { prNumber: 1, headRef: "feature", binary: null, timeoutMs: 120_000, path: null, base: "main" }, env);
     return getVerification(db, v.id)!;
   };
-  return { db, cfg, run, home: dir, config };
+  return { db, cfg, run, home: dir, config, root };
 }
 
 const GLOBALS = BUILT_IN_LAWS.length;
@@ -303,15 +303,19 @@ describe("the laws step in verify", () => {
     const step = failed.steps.find((s) => s.name === LAWS_STEP)!;
     expect(step).toMatchObject({ state: "failed", exit: 1, tests: null });
     expect(step.laws!.filter((l) => l.global)).toHaveLength(GLOBALS);
-    expect(step.laws!.at(-1)).toEqual({ rule: "No dismiss of an open question", state: "failed", detail: "test/unit/dismiss.test.ts does not exist" });
-    expect(failed.detail).toContain(`1 of ${GLOBALS + 1} laws failed; first: No dismiss of an open question: test/unit/dismiss.test.ts does not exist`);
+    expect(step.laws!.at(-1)).toEqual({ rule: "No dismiss of an open question", enforced_by: "test/unit/dismiss.test.ts", state: "failed", detail: "test/unit/dismiss.test.ts does not exist" });
+    // The verification's own detail names the failing law and its enforcer, so they outlive a pruned log.
+    for (const named of ["No dismiss of an open question", "test/unit/dismiss.test.ts", "does not exist"]) expect(failed.detail).toContain(named);
+    // A failed verification's directory (its logs) survives pruning past the newest kept ones.
+    pruneDirs({ db: f.db, root: f.root, log: () => {}, now: Date.now }, "web", 0);
+    expect(existsSync(join(failed.dir, step.log))).toBe(true);
 
     const fixed = r.commit({ "test/unit/dismiss.test.ts": PASSING_TEST });
     const passed = await f.run(fixed);
     expect(passed.state).toBe("passed");
     const held = passed.steps.find((s) => s.name === LAWS_STEP)!;
     expect(held).toMatchObject({ state: "passed", detail: `${GLOBALS + 1} laws hold` });
-    expect(held.laws!.at(-1)).toEqual({ rule: "No dismiss of an open question", state: "passed", detail: "bun test test/unit/dismiss.test.ts passed" });
+    expect(held.laws!.at(-1)).toEqual({ rule: "No dismiss of an open question", enforced_by: "test/unit/dismiss.test.ts", state: "passed", detail: "bun test test/unit/dismiss.test.ts passed" });
 
     const spec = VERIFY_VERBS.find((v) => v.name === "laws")!;
     const caller: Caller = { role: "human", runId: null, taskId: null };
@@ -339,8 +343,8 @@ describe("the laws step in verify", () => {
     const v = await f.run(head);
     expect(v.state).toBe("failed");
     const step = v.steps.find((s) => s.name === LAWS_STEP)!;
-    expect(step.laws!.at(-1)).toEqual({ rule: "Never push to main by hand", state: "failed", detail: expect.stringContaining("hook: no-main-push is not a rule of Flowryn's tool-call hook"), global: true });
-    expect(v.detail).toContain(`1 of ${GLOBALS + 1} laws failed; first: global: Never push to main by hand`);
+    expect(step.laws!.at(-1)).toEqual({ rule: "Never push to main by hand", enforced_by: "`hook: no-main-push`", state: "failed", detail: expect.stringContaining("hook: no-main-push is not a rule of Flowryn's tool-call hook"), global: true });
+    for (const named of ["Never push to main by hand", "`hook: no-main-push`"]) expect(v.detail).toContain(named);
 
     // Named by a real rule, the same row holds.
     writeFileSync(join(f.home, "laws.md"), table(["| Never push to main by hand | `hook: force-push` | - |"]));
@@ -381,7 +385,9 @@ describe("global laws", () => {
       ["A file", "failed", expect.stringContaining("a file belongs in one project's AGENTS.md table")],
       ["Prose", "failed", expect.stringContaining("names nothing")],
     ]);
-    expect(lawsSummary(out)).toBe("2 of 4 laws failed; first: global: A file: test/unit/x.test.ts: a global law names `hook: <rule>` or `verify: <step>`; a file belongs in one project's AGENTS.md table; no laws: AGENTS.md has no ## Rules and their checks table");
+    expect(out.laws[2]!.enforced_by).toBe("test/unit/x.test.ts");
+    const summary = lawsSummary(out)!;
+    for (const named of ["2 of 4", "A file", "test/unit/x.test.ts", "a file belongs in one project's AGENTS.md table", "no laws"]) expect(summary).toContain(named);
     const broken = await checkLaws({ git: gitRunner("git", 30_000), run: realRun, worktree: r.repo, base: "main", steps: [], global: { file: "/h/laws.md", error: "/h/laws.md: no table", laws: [] }, env, deadline: Date.now() + 60_000, now: Date.now });
     expect(lawsStepResult(broken).exit).toBe(1);
   });

@@ -16,7 +16,7 @@ import { checkGate, NOT_STARTED_ANNOTATION, notStartedChecks, type ChoiceResult,
 import { verifyConfig, type VerifyItem } from "../../src/verify/config.ts";
 import { normalizeStep, verifyPolicyId } from "../../src/verify/policy.ts";
 import { insertRequest, markStarted, requeuedFrom } from "../../src/verify/queue.ts";
-import { absolutePath, attachableVerification, initialSteps, keepBinary, logName, OUTCOME_RETRY_MS, OUTCOME_UNRECORDED, pruneDirs, reapVerifications, recoverVerifications, runVerification, slotPath, staleVerification, stepEnv, stopVerifications, type VerifyDeps, type VerifyPlan } from "../../src/verify/runner.ts";
+import { absolutePath, attachableVerification, initialSteps, keepBinary, KEEP_FAILED_MS, logName, OUTCOME_RETRY_MS, OUTCOME_UNRECORDED, pruneDirs, reapVerifications, recoverVerifications, runVerification, slotPath, staleVerification, stepEnv, stopVerifications, type VerifyDeps, type VerifyPlan } from "../../src/verify/runner.ts";
 import { freeSlot } from "../../src/verify/start.ts";
 import { finishedAtHead, finishedAtHeadUnderOther, finishVerification, getVerification, insertVerification, recordSlotState, type Verification } from "../../src/verify/store.ts";
 import { countsLine, parseBunSummary } from "../../src/verify/summary.ts";
@@ -381,6 +381,17 @@ describe("a verification job", () => {
     f.db.exec(`UPDATE verifications SET dir = '${f.repo}' WHERE id = '${runs[0]!.id}'`);
     pruneDirs(f.deps, "web", 0);
     expect(existsSync(f.repo)).toBe(true);
+  });
+
+  test("a failed verification's directory outlives the newest kept ones for KEEP_FAILED_MS, then goes", async () => {
+    const f = fixture();
+    const failed = await f.start(["false"]);
+    expect(failed.state).toBe("failed");
+    for (let i = 0; i < 4; i++) await f.start(["true"]);
+    expect(existsSync(failed.dir)).toBe(true);
+    f.db.query("UPDATE verifications SET finished_at = ?2 WHERE id = ?1").run(failed.id, f.deps.now() - KEEP_FAILED_MS - 1);
+    pruneDirs(f.deps, "web");
+    expect(existsSync(failed.dir)).toBe(false);
   });
 
   test("a step read mid-exec (ps names it \"(sh)\") is re-read, so the lease holds the identity recovery can match", async () => {
