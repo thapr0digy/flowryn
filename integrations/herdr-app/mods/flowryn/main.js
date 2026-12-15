@@ -91,7 +91,7 @@ function parseItem(item) {
 function laneOfItem(kind, checks) {
   if (ANSWER_KINDS.has(kind)) return "answer";
   if (!DELIVERY_KINDS.has(kind)) return "look";
-  if (checks === "green" || checks === "local-only") return "merge";
+  if (checks === "green" || checks === "no checks" || checks === "local-only") return "merge";
   if (checks === "red" || checks === "failing") return "look";
   return "waiting";
 }

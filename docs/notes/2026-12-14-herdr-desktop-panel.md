@@ -12,8 +12,8 @@ Count chips head it, then folding lanes by what you do next, each hidden when em
 | Your answer | worker questions, reviews and reports to read; reserved decisions that are not credentials |
 | Only you can set | reserved decisions whose reason starts with `credential` |
 | Needs a look | red or failing deliveries, failures and every other kind (a new kind lands here) |
-| Ready to merge | `pr_ready` / `sensitive_action_waiting` with green checks, or a local-only branch |
-| Waiting on checks | the same kinds pending, with no checks or checks unknown; folded by default, grouped by project |
+| Ready to merge | `pr_ready` / `sensitive_action_waiting` with green checks or no checks (nothing to wait on), or a local-only branch |
+| Waiting on checks | the same kinds pending or with checks unknown; folded by default, grouped by project |
 | In flight | workers by project, a spinner while busy, stage and age |
 
 A lane is picked from the item's kind and the check words of its line (`checksLine`, src/forge/types.ts); a line starting `Branch ready` or `Sensitive local-only branch` (src/lifecycle/delivery.ts) is a local-only branch. Folds persist in Herdr's `localStorage` (`flowryn.panel.folds`). P0 rows keep a P0 pill.
