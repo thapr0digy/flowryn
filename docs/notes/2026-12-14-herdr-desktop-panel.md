@@ -42,4 +42,4 @@ Then, in `~/.config/herdr-app`:
 - `layouts/flowryn.json`: point the `tabs` block at `flowryn-tabs` and add a `flowryn` block (`"mod": "flowryn", "props": {"bare": true}`) to the `panel-body` stack.
 - `herdr-app check` both mods, then `herdr-app do layout.switch '{"name":"flowryn"}'`. `ctrl-shift-l` switches back to Herdr's own layout.
 
-After an update to the mod, copy `main.js` again and `herdr-app check ~/.config/herdr-app/mods/flowryn`; hot reload picks it up. Links need a daemon with the `url` field: until it runs, every row opens `flowryn show`.
+After an update to the mod, copy `main.js` again and `herdr-app check ~/.config/herdr-app/mods/flowryn`. Hot reload did not pick the copy up on 2026-12-15 (no error in `herdr-app status`); switching layouts away and back (`layout.switch` `main`, then `flowryn`) remounted it with the new code. Links need a daemon with the `url` field: until it runs, every row opens `flowryn show`.
