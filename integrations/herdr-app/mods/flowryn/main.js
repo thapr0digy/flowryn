@@ -43,8 +43,9 @@ async function flowryn(args) {
 }
 
 // The delivery's check words, as the daemon writes them: "green (13)", "pending: ci, …",
-// "red: …", "no checks", "checks unknown", or a local-only branch.
-const CHECKS = /,\s*(green|pending|red|failing|no checks|checks unknown|local-only)\b(.*)$/;
+// "red: …", "no checks" or "checks unknown". A local-only branch, sensitive or not, ends with its commit count.
+const CHECKS = /,\s*(green|pending|red|failing|no checks|checks unknown)\b(.*)$/;
+const LOCAL_COMMITS = /,\s*(?:local-only,\s*)?\d+ commit\(s\)$/;
 
 function checkSummary(state, tail) {
   const detail = tail.split(";")[0];
@@ -60,11 +61,16 @@ function checkSummary(state, tail) {
 // "PR ready: <title> (project), green (13)" → its parts; anything else keeps its whole line.
 function parseItem(item) {
   const colon = item.line.indexOf(": ");
-  let rest = colon > 0 && colon < 40 ? item.line.slice(colon + 2) : item.line;
+  let rest = colon > 0 && colon < 60 ? item.line.slice(colon + 2) : item.line;
   let checks = null;
   let summary = null;
-  const tail = rest.match(CHECKS);
-  if (tail) {
+  const local = rest.match(LOCAL_COMMITS);
+  const tail = local ? null : rest.match(CHECKS);
+  if (local) {
+    checks = "local-only";
+    summary = checkSummary(checks, "");
+    rest = rest.slice(0, local.index);
+  } else if (tail) {
     checks = tail[1];
     summary = checkSummary(tail[1], tail[2]);
     rest = rest.slice(0, tail.index);
