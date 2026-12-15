@@ -447,6 +447,46 @@ describe("the folder guard", () => {
     expect(at(root, "Bash", { command: "rg billing ./code" })).toBeNull();
     expect(at(root, "Bash", { command: "ls" })).toBeNull();
     expect(at(root, "Bash", { command: "grep billing notes.txt" })).toBeNull();
+    // A search's pattern is not a path; its files, -f files and recursive roots still are.
+    const notes = join(HOME, "notes", "proving-ground.md");
+    const denied = join(WORK, "api", "README.md");
+    for (const command of [
+      `grep -nE '^#|task 12|^12[.)]|\\b12\\b' "${notes}"`,
+      `grep -ie 'a/b' -e x "${notes}"`,
+      `grep --regexp=x "${notes}"`,
+      `rg -n 'foo|bar' "${notes}"`,
+      `grep -- -x "${notes}"`,
+      `egrep 'a|b' "${notes}"`,
+      `grep --line-number --extended-regexp '^#|task 12' "${notes}"`,
+      `grep --color 'a/b' "${notes}"`,
+      `rg --hidden --no-heading 'a|b' "${notes}"`,
+    ]) {
+      expect(at(join(WORK, "api"), "Bash", { command })).toBeNull();
+    }
+    // A flag's value is not the pattern: the pattern after it is still skipped.
+    expect(at(root, "Bash", { command: `grep -A 3 --max-count=2 work/api "${notes}"` })).toBeNull();
+    for (const command of [
+      `grep foo ${denied}`,
+      `grep -e x -- ${denied}`,
+      `grep -f ${denied} x`,
+      `grep --file=${denied} x`,
+      `grep -rf ${denied} x`,
+      `grep --exclude-from ${denied} x ${notes}`,
+      `rg --ignore-file ${denied} x`,
+      `grep --color secret ${denied}`,
+      `grep --colour secret ${denied}`,
+      `grep --group-separator secret ${denied}`,
+      `grep --context secret ${denied}`,
+      `grep --include-from ${denied} x .`,
+      `grep -p secret ${denied}`,
+      `rg -p secret ${denied}`,
+      `ag secret ${denied}`,
+    ]) {
+      expect(at(CODE, "Bash", { command })).toBe("scope-paths");
+    }
+    // A wildcard is expanded by the shell, and a recursive search with only a pattern reads its cwd.
+    expect(at(join(WORK, "api"), "Bash", { command: "grep x *" })).toBe("scope-paths");
+    expect(at(join(WORK, "api"), "Bash", { command: "rg 'a/b'" })).toBe("scope-paths");
     // Words after a cd are read from where it went; a bare name is a path too.
     expect(at(CODE, "Bash", { command: `cd ${data} && cat backlog.md` })).toBe("scope-paths");
     expect(at(CODE, "Bash", { command: `cd ${root} && cat work/api/README.md` })).toBe("scope-paths");
