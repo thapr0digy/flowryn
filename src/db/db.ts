@@ -1,22 +1,105 @@
-import { Database } from "bun:sqlite";
+import { Database, type Changes, type SQLQueryBindings, type Statement } from "bun:sqlite";
 import { MIGRATIONS, LATEST_SCHEMA_VERSION, type Migration } from "./schema.ts";
 
 export type Db = Database;
 
 export interface OpenOptions {
   readonly?: boolean;
+  /** Receives one line per statement that takes SLOW_STATEMENT_MS or longer (the daemon passes its log). */
+  onSlowStatement?: (line: string) => void;
+  /** Milliseconds clock for the slow-statement timer; tests pass a stub so they never depend on wall-clock time. */
+  clock?: () => number;
+}
+
+/** A statement this slow is logged: the daemon is single-threaded, so it blocked the socket for that long. */
+export const SLOW_STATEMENT_MS = 500;
+const SLOW_SQL_MAX_CHARS = 400;
+
+/**
+ * The slow-statement log line. It carries the SQL text our code wrote and the number of bound
+ * parameters, never their values (they can hold steer bodies, tokens and paths).
+ */
+export function slowStatementLine(sql: string, params: number, ms: number): string {
+  const flat = sql.replace(/\s+/g, " ").trim();
+  const text = flat.length > SLOW_SQL_MAX_CHARS ? `${flat.slice(0, SLOW_SQL_MAX_CHARS)}…` : flat;
+  return `db: slow statement ${Math.round(ms)} ms, ${params} params: ${text}`;
+}
+
+const TIMED_METHODS = ["get", "all", "values", "raw", "run"] as const;
+
+/**
+ * A Database that times every statement it runs and reports the slow ones. Bun's statements carry
+ * their run methods as own properties, so each statement's methods are wrapped once, when
+ * `query` (which caches) or `prepare` first hands it out.
+ */
+class TimedDatabase extends Database {
+  readonly #timed = new WeakSet<object>();
+  readonly #report: (line: string) => void;
+  readonly #clock: () => number;
+
+  constructor(path: string, options: ConstructorParameters<typeof Database>[1], report: (line: string) => void, clock: () => number) {
+    super(path, options);
+    this.#report = report;
+    this.#clock = clock;
+  }
+
+  #time<T>(sql: string, params: number, run: () => T): T {
+    const started = this.#clock();
+    try {
+      return run();
+    } finally {
+      const ms = this.#clock() - started;
+      if (ms >= SLOW_STATEMENT_MS) {
+        try {
+          this.#report(slowStatementLine(sql, params, ms));
+        } catch {
+          // Deliberately ignored: reporting a slow statement must never fail the statement itself.
+        }
+      }
+    }
+  }
+
+  #wrap<S extends Statement>(statement: S, sql: string): S {
+    if (this.#timed.has(statement)) return statement;
+    this.#timed.add(statement);
+    const target = statement as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const name of TIMED_METHODS) {
+      const original = target[name]!;
+      target[name] = (...args: unknown[]) => this.#time(sql, statement.paramsCount, () => original.apply(statement, args));
+    }
+    return statement;
+  }
+
+  // `any[]` mirrors bun:sqlite's own signatures, which an override must match exactly.
+  override query<R, P extends SQLQueryBindings | SQLQueryBindings[]>(sql: string): Statement<R, P extends any[] ? P : [P]> {
+    return this.#wrap(super.query<R, P>(sql), sql);
+  }
+
+  override prepare<R, P extends SQLQueryBindings | SQLQueryBindings[]>(sql: string, params?: P): Statement<R, P extends any[] ? P : [P]> {
+    return this.#wrap(super.prepare<R, P>(sql, params), sql);
+  }
+
+  override run<P extends SQLQueryBindings[]>(sql: string, ...bindings: P[]): Changes {
+    return this.#time(sql, bindings.length, () => super.run(sql, ...bindings));
+  }
+
+  override exec<P extends SQLQueryBindings[]>(sql: string, ...bindings: P[]): Changes {
+    return this.#time(sql, bindings.length, () => super.exec(sql, ...bindings));
+  }
 }
 
 /**
  * Open flowryn.db. Writable opens set WAL, foreign keys, a 5 s busy timeout
  * and synchronous=FULL, so a committed transaction survives a crash of the
  * process or the machine. Read-only opens are for CLI reads while the daemon
- * is down (WAL allows concurrent readers).
+ * is down (WAL allows concurrent readers). With `onSlowStatement`, every
+ * statement is timed and the slow ones are reported (the daemon's open).
  */
 export function openDb(path: string, options: OpenOptions = {}): Db {
-  const db = options.readonly
-    ? new Database(path, { readonly: true, strict: true })
-    : new Database(path, { create: true, readwrite: true, strict: true });
+  const settings = options.readonly ? { readonly: true, strict: true } : { create: true, readwrite: true, strict: true };
+  const db = options.onSlowStatement
+    ? new TimedDatabase(path, settings, options.onSlowStatement, options.clock ?? (() => performance.now()))
+    : new Database(path, settings);
   db.exec("PRAGMA busy_timeout = 5000");
   db.exec("PRAGMA foreign_keys = ON");
   if (!options.readonly) {
