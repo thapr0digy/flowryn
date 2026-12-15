@@ -9,6 +9,8 @@ import type { DecisionRow } from "../lifecycle/decisions.ts";
 import { DEADLINE_VIA, LEADER_AWAY_VIA, VALIDATOR_VIA } from "../lifecycle/decisions.ts";
 import { awayMergeLines, evidenceGateLines, taskLabel, validatorRoundLines } from "./validator-report.ts";
 import { todoViews } from "../lifecycle/todos.ts";
+import { deliveredOf } from "../lifecycle/delivery.ts";
+import { runTicketKeys, ticketUrl } from "../lifecycle/ticket.ts";
 import { queuedSummary, queuedWork, type QueuedTask } from "../lifecycle/queue-view.ts";
 import { isTerminal, taskTitle, type RunState } from "../lifecycle/runs.ts";
 import { heldLine, heldRuns } from "../lifecycle/hold.ts";
@@ -69,6 +71,64 @@ export interface Briefing {
   needs: RankedItem[];
   /** Open decisions only the user may answer. */
   reserved: DecisionRow[];
+}
+
+/** Item kinds whose page to act on is the run's open review gate (the Lavish page), before its PR. */
+const REVIEW_KINDS: ReadonlySet<string> = new Set(["gate_ready", "pass_requested", "review_channel", "review_feedback", "review_summary", "review_worker_gone"]);
+
+/** What a structured reader needs to find a row's page: an item's kind, or null for a decision. */
+export interface LinkRef {
+  kind: string | null;
+  task_id: string | null;
+  run_id: string | null;
+}
+
+/** An absolute http(s) URL with a host: the only kind a reader may hand to a browser. */
+export function isWebUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname !== "";
+  } catch {
+    return false;
+  }
+}
+
+function openReviewUrl(db: Db, runId: string): string | null {
+  const row = db
+    .query("SELECT review_url FROM gates WHERE run_id = ?1 AND kind = 'review' AND state = 'open' AND review_url IS NOT NULL ORDER BY opened_at DESC LIMIT 1")
+    .get(runId) as { review_url: string } | null;
+  return row?.review_url ?? null;
+}
+
+function deliveredPrUrl(db: Db, taskId: string): string | null {
+  const delivered = deliveredOf(db, taskId);
+  return delivered?.kind === "pr" ? delivered.ref : null;
+}
+
+function ticketPage(db: Db, runId: string, jiraSite: string | null): string | null {
+  if (!jiraSite) return null;
+  const keys = runTicketKeys(db, runId);
+  return keys ? ticketUrl(jiraSite, keys.key) : null;
+}
+
+/**
+ * The page a row's user acts on, from what Flowryn already stores (no forge or Jira
+ * read): a review item's (or a decision's) open review page, else the task's delivered
+ * pull request, else the run's Jira ticket when the site is known (`jiraSite`, read once
+ * per brief). Anything but a web URL is skipped; null when nothing is left.
+ */
+export function itemUrl(db: Db, ref: LinkRef, jiraSite: string | null): string | null {
+  const reviewFirst = ref.kind === null || REVIEW_KINDS.has(ref.kind);
+  const candidates = [
+    () => (reviewFirst && ref.run_id ? openReviewUrl(db, ref.run_id) : null),
+    () => (ref.task_id ? deliveredPrUrl(db, ref.task_id) : null),
+    () => (ref.run_id ? ticketPage(db, ref.run_id, jiraSite) : null),
+  ];
+  for (const candidate of candidates) {
+    const url = candidate();
+    if (url && isWebUrl(url)) return url;
+  }
+  return null;
 }
 
 function shortDate(iso: string): string {

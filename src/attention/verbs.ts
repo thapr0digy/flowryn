@@ -16,7 +16,9 @@ import { getRun, isTerminal } from "../lifecycle/runs.ts";
 import { createSteer } from "../lifecycle/steers.ts";
 import { settleAutonomyParked } from "./items.ts";
 import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, endAwayAsBack, followConsent, getAway, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
-import { composeBriefing, composeReturnBrief, readOnlyBanner } from "./briefing.ts";
+import { composeBriefing, composeReturnBrief, itemUrl, readOnlyBanner } from "./briefing.ts";
+import { jiraSite } from "../lifecycle/ticket.ts";
+import { homedir } from "node:os";
 import type { CommandMessage, CommandOutcome } from "./notify.ts";
 import { lensFor, projectRefScope, requireInScope } from "../leader/scope.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
@@ -45,8 +47,10 @@ const brief: VerbSpec = {
       config: ctx.config,
       lens: lensFor(ctx.db, ctx.config, ctx.caller.scope),
     });
-    const needs = briefing.needs.map((i) => ({ id: i.id, lane: i.lane, kind: i.kind, task: i.task_id, line: i.full_line ?? i.line, opened_at: i.opened_at }));
-    const decisions = briefing.reserved.map((d) => ({ id: d.id, task: d.task_id, question: d.question, reason: d.reserved_reason }));
+    // Each row's page for the Herdr panel's click; the acli config is read once per brief.
+    const site = jiraSite(homedir());
+    const needs = briefing.needs.map((i) => ({ id: i.id, lane: i.lane, kind: i.kind, task: i.task_id, line: i.full_line ?? i.line, opened_at: i.opened_at, url: itemUrl(ctx.db, i, site) }));
+    const decisions = briefing.reserved.map((d) => ({ id: d.id, task: d.task_id, question: d.question, reason: d.reserved_reason, url: itemUrl(ctx.db, { kind: null, task_id: d.task_id, run_id: d.run_id }, site) }));
     return { data: { briefing: briefing.text.split("\n"), needs, decisions }, hints: ["flowryn fleet", "flowryn show <id>"] };
   },
 };
