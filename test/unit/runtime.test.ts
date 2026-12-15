@@ -13,7 +13,7 @@ import { HcRuntime } from "../../src/runtime/hc/runtime.ts";
 import { defaultHcSocket } from "../../src/runtime/hc/socket.ts";
 import { configuredTerminals, hcConfig, terminalFor, workersConfig } from "../../src/config/workers.ts";
 import { migrate, openDb, type Db } from "../../src/db/db.ts";
-import { hcCheck } from "../../src/doctor/doctor.ts";
+import { hcCheck, herdrNeededBy } from "../../src/doctor/doctor.ts";
 import { descendantCommands, isAlive, parseLstart, parseProcessTable, parsePsLine, PsUnavailable, readIdentity, readProcessTable, sameProcess, terminate, type PsRunner } from "../../src/runtime/proc.ts";
 import { defaultConfig } from "../../src/config/config.ts";
 import { FakeHerdr } from "../helpers/fake-herdr.ts";
@@ -92,11 +92,11 @@ describe("process tree", () => {
   test("finds a command anywhere under the root, never the root's own or another tree's", () => {
     const rows = parseProcessTable(
       [
-        "  100     1 /Applications/Pi Launcher.app/Contents/MacOS/pi-signed",
-        "  101   100 node pi",
-        "  102   101 /bin/bash -c perl -e 'sleep 60'",
-        "  103   102 perl -e sleep 60",
-        "  200     1 perl -e sleep 120",
+        "  100     1   100 /Applications/Pi Launcher.app/Contents/MacOS/pi-signed",
+        "  101   100   100 node pi",
+        "  102   101   100 /bin/bash -c perl -e 'sleep 60'",
+        "  103   102   100 perl -e sleep 60",
+        "  200     1   200 perl -e sleep 120",
         "garbage",
       ].join("\n"),
     );
@@ -106,10 +106,12 @@ describe("process tree", () => {
     expect(descendantCommands(rows, 103)).toEqual([]);
   });
 
-  test("reads the real table: this test's own child shows under its pid", async () => {
+  test("reads the real table: this test's own child shows under its pid, in its process group", async () => {
     const child = Bun.spawn(["sleep", "7"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     try {
-      expect(descendantCommands(await readProcessTable(), process.pid)).toContain("sleep 7");
+      const rows = await readProcessTable();
+      expect(descendantCommands(rows, process.pid)).toContain("sleep 7");
+      expect(rows.find((r) => r.pid === child.pid)?.pgid).toBe(rows.find((r) => r.pid === process.pid)!.pgid);
     } finally {
       child.kill();
     }
@@ -671,6 +673,12 @@ describe("terminal host choice ([workers] terminal)", () => {
     } finally {
       await fake.stop();
     }
+  });
+
+  test("doctor's herdr line: workers need Herdr while any project runs there; once none does, only a leader in a Herdr pane", () => {
+    expect(herdrNeededBy({ ...defaultConfig("/h"), extra: {} })).toBe("workers cannot start");
+    expect(herdrNeededBy({ ...defaultConfig("/h"), extra: { workers: { terminal: "hc" }, projects: { web: { terminal: "herdr" } } } })).toBe("workers cannot start");
+    expect(herdrNeededBy({ ...defaultConfig("/h"), extra: { workers: { terminal: "hc" } } })).toBe("only a leader in a Herdr pane needs it");
   });
 
   test("[hc] socket: a relative path is under the home; an unknown key is refused", () => {

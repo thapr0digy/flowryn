@@ -5,6 +5,7 @@ import { adapterFor } from "../harness/registry.ts";
 import type { HarnessId, Verified } from "../harness/types.ts";
 import type { TerminalRuntime } from "../runtime/terminal.ts";
 import type { HostKey } from "../runtime/terminal-backend.ts";
+import { defaultHcSocket } from "../runtime/hc/socket.ts";
 import { INCOMPLETE, runBounded, SPAWN_FAILED, TIMED_OUT } from "../runtime/bounded.ts";
 import { selfCommand } from "../service/launchd.ts";
 import { pinnedLink, unpinForScript } from "../daemon/caller-binary.ts";
@@ -21,6 +22,8 @@ import type { CancelOutcome } from "./operation-recovery.ts";
 export interface FleetServices {
   /** The host a run lives on, or a project's next terminal opens on (src/runtime/terminal-backend.ts TerminalHosts.lookup). */
   runtime(at: HostKey): TerminalRuntime | null;
+  /** The socket of the herdr-core host the daemon has open (kept until a restart): a leader's hc terminal must be in it. */
+  hcSocket(): string;
   bus: SteerBus;
   timing(): Timing;
   /** Start or resume a run in the background, for the named requested operation (src/lifecycle/operations.ts). */
@@ -46,6 +49,7 @@ export interface FleetServices {
 export function inertFleet(overrides: Partial<FleetServices> = {}): FleetServices {
   return {
     runtime: () => null,
+    hcSocket: () => defaultHcSocket(),
     bus: new SteerBus(),
     timing: () => DEFAULT_TIMING,
     launch: () => {},

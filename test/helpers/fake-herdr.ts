@@ -41,6 +41,10 @@ interface FakePane {
   finish?: HcFinish | null;
   /** hc only: the argv terminal.run was given. */
   argv?: string[];
+  /** hc only: a terminal this fake did not start (a leader in your own terminal): its foreground process. */
+  foregroundPid?: number;
+  /** hc only: every line terminal.send pasted and submitted. */
+  sent?: string[];
 }
 
 interface FakeWorkspace {
@@ -279,7 +283,7 @@ export class FakeHerdr {
   }
 
   private hcView(pane: FakePane): Record<string, unknown> {
-    const pid = this.harnessPid(pane.paneId);
+    const pid = pane.foregroundPid ?? this.harnessPid(pane.paneId);
     const state = this.hcState(pane);
     const override = this.statusOverride.get(pane.paneId);
     const status = state === "finished" ? null : override ? { state: override, app: pane.kind ?? "" } : pid !== null && pane.kind ? { state: "working", app: pane.kind } : null;
@@ -314,10 +318,29 @@ export class FakeHerdr {
     for (const sub of this.subscribers) sub.write(line);
   }
 
+  /** A terminal by its name or its address (`t7`), as hc takes either. */
   private hcTerminal(name: unknown): FakePane {
-    const pane = this.panes.get(String(name));
+    const pane = this.panes.get(String(name)) ?? [...this.panes.values()].find((p) => p.address === String(name));
     if (!pane) throw hcFailure("not_found", `no terminal ${JSON.stringify(name)}`);
     return pane;
+  }
+
+  /**
+   * hc: a terminal of the user's own that this fake did not start, with no name and no Flowryn label (a
+   * leader started in Herdr.app): `pid` in front, reporting `status`, showing `screen`. Returns its address.
+   */
+  addLeaderTerminal(pid: number, status: string, screen: string): string {
+    const address = `t${this.nextAddress++}`;
+    const pane: FakePane = { paneId: address, workspaceId: address, cwd: "/", env: {}, tokens: {}, title: null, revision: 0, child: null, kind: "flowryn", args: ["lead"], starts: 0, typed: "", handoff: 0, exitedAt: null, address, finish: null, argv: ["flowryn", "lead"], foregroundPid: pid, sent: [] };
+    this.panes.set(address, pane);
+    this.statusOverride.set(address, status);
+    this.screens.set(address, screen);
+    return address;
+  }
+
+  /** hc: the lines terminal.send pasted into a terminal, by name or address. */
+  sentTo(terminal: string): string[] {
+    return this.hcTerminal(terminal).sent ?? [];
   }
 
   private labelsMatch(pane: FakePane, labels: unknown): boolean {
@@ -396,9 +419,13 @@ export class FakeHerdr {
       }
       case "terminal.send": {
         const pane = this.hcTerminal(params.terminal);
-        if (this.statusOverride.get(pane.paneId) === "blocked" && params.force !== true) throw hcFailure("blocked", `${pane.address} is blocked`);
+        const status = this.hcView(pane).status as { state?: string } | null;
+        if (status?.state === "blocked" && params.force !== true) throw hcFailure("blocked", `${pane.address} is blocked`);
+        // hc's `if`: checked as it types, so a turn that started since the caller's read wins.
+        if (params.if !== undefined && status?.state !== params.if) throw hcFailure("status_mismatch", `${pane.address} is ${status?.state ?? "unreported"}, not ${String(params.if)}`);
+        pane.sent?.push(String(params.text ?? ""));
         // A pasted, submitted line: the fake harness (FAKE: no-waiter) reads it as the line typed into its composer.
-        appendFileSync(join(pane.env.FLOWRYN_REPORT_DIR ?? "", "fake-typed.txt"), String(params.text ?? "") + "\n");
+        if (pane.env.FLOWRYN_REPORT_DIR) appendFileSync(join(pane.env.FLOWRYN_REPORT_DIR, "fake-typed.txt"), String(params.text ?? "") + "\n");
         return { turn: pane.revision, started: true, status: "working" };
       }
       case "terminal.interrupt": {

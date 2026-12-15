@@ -22,7 +22,7 @@ import { HolderTick, paneKeysBlocker, typeWhenSafe, type RewakeDeps } from "./re
  *
  * Every step is plain code; the state lives in meta (`leader_fresh:<session>`)
  * and each change appends an event. Only a Claude leader in Flowryn's Herdr
- * can be cleared, so only it is asked.
+ * or herdr-core can be cleared, so only it is asked.
  */
 
 /** Context, in tokens, past which the leader is asked to start fresh. */
@@ -230,13 +230,18 @@ export class LeaderFresh extends HolderTick {
       return;
     }
     if (state.ready === null || !this.quiet(s)) return;
-    const runtime = this.deps.runtime();
+    const runtime = this.deps.runtime(s);
     if (!runtime) return;
     // Re-checked right before the keys: a turn or a push since wins.
-    const outcome = await typeWhenSafe(runtime, s, () => {
-      const late = getSession(db, holder);
-      return late && this.quiet(late) ? "/clear" : null;
-    });
+    const outcome = await typeWhenSafe(
+      runtime,
+      s,
+      () => {
+        const late = getSession(db, holder);
+        return late && this.quiet(late) ? "/clear" : null;
+      },
+      this.deps.processTable,
+    );
     if (!("typed" in outcome)) return;
     const loop = runningLoop(s.transcript_path);
     const t = now();
@@ -250,12 +255,17 @@ export class LeaderFresh extends HolderTick {
     if (!state.loop) return drop("no loop");
     if (now() - state.restarted! >= FRESH_LOOP_TIMEOUT_MS) return drop("the pane was not quiet in time");
     // Busy (a push woke it, or you typed) means the conversation goes on without it until it settles.
-    const runtime = this.deps.runtime();
+    const runtime = this.deps.runtime(s);
     if (!runtime || busyNow(s, now())) return;
-    const outcome = await typeWhenSafe(runtime, s, () => {
-      const late = getSession(db, s.session_id);
-      return late && !busyNow(late, now()) ? state.loop : null;
-    });
+    const outcome = await typeWhenSafe(
+      runtime,
+      s,
+      () => {
+        const late = getSession(db, s.session_id);
+        return late && !busyNow(late, now()) ? state.loop : null;
+      },
+      this.deps.processTable,
+    );
     if (!("typed" in outcome)) return;
     tx(db, () => saveFresh(db, { ...state, restarted: null, loop: null }, "leader.fresh_looped", { loop: state.loop }, now()));
     this.deps.log(`fresh: typed ${state.loop} into leader ${s.session_id}'s pane ${s.pane_id}`);

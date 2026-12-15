@@ -232,12 +232,13 @@ export class HcRuntime implements TerminalRuntime {
   /**
    * Paste one line and submit it. hc waits for a person's draft to clear and
    * refuses a blocked program (no `force`), so a steer pointer is never typed
-   * into a dialog.
+   * into a dialog. `ifIdle` makes the core check the status as it types
+   * (`if: "idle"`), so a turn started since the caller's read wins.
    */
-  async typeLine(paneId: string, line: string): Promise<void> {
+  async typeLine(paneId: string, line: string, opts: { ifIdle?: boolean } = {}): Promise<void> {
     // oxlint-disable-next-line no-control-regex -- one line of plain text, nothing the terminal would interpret
     if (/[\u0000-\u001f\u007f]/.test(line)) throw new HcError("invalid_params", "typeLine takes one line of plain text");
-    await this.transport.call("terminal.send", { terminal: paneId, text: line }, SEND_TIMEOUT_MS);
+    await this.transport.call("terminal.send", { terminal: paneId, text: line, ...(opts.ifIdle ? { if: "idle" } : {}) }, SEND_TIMEOUT_MS);
   }
 
   /** End the terminal's program, then remove the terminal; one already gone is not an error. */

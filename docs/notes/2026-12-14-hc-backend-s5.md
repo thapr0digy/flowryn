@@ -4,7 +4,7 @@
 - Open: the ask→blocked status proof (spike x02) is not a contract step
 - Config: `[workers] terminal`, `[hc] socket`
 
-Plan p365, phase 3. A second terminal host behind the `TerminalRuntime` seam (docs/notes/2026-12-14-terminalruntime-seam-sb.md): herdr-core, `hc` 0.1.23, protocol generation 1. Workers run there when `[workers] terminal = "hc"`. The default stays `"herdr"`, and the leader stays on Herdr until phase 5. The feasibility work is in docs/notes/2026-12-14-herdr-core-go-j2.md. It is all plain code: a JSON-RPC client, a state mapping and a few rules, with no model call.
+Plan p365, phase 3. A second terminal host behind the `TerminalRuntime` seam (docs/notes/2026-12-14-terminalruntime-seam-sb.md): herdr-core, `hc` 0.1.23, protocol generation 1. Workers run there when `[workers] terminal = "hc"`. The default stays `"herdr"`. Since phase 5 a leader can run in an hc terminal too (docs/notes/2026-12-14-leader-on-hc-sn.md). The feasibility work is in docs/notes/2026-12-14-herdr-core-go-j2.md. It is all plain code: a JSON-RPC client, a state mapping and a few rules, with no model call.
 
 ## Config
 
@@ -17,7 +17,7 @@ socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
 ```
 
 - `[hc] socket` is unset by default. Flowryn then uses the user's default core, where hc puts it: `$XDG_RUNTIME_DIR/herdr-core/default.sock` when `XDG_RUNTIME_DIR` is set, else `$XDG_STATE_HOME/herdr-core/default/default.sock`, or `~/.local/state/herdr-core/default/default.sock` when `XDG_STATE_HOME` is unset too (launchd sets neither).
-- The leader stays on Herdr (the notifier, rewake and leader keys use it). Since phase 4 the daemon keeps one runtime per host in use (`TerminalHosts`), and a project can choose its own host (docs/notes/2026-12-14-opt-in-live-db.md).
+- The notifier stays on Herdr. Since phase 5 the rewake and leader keys reach a leader on either host (docs/notes/2026-12-14-leader-on-hc-sn.md). Since phase 4 the daemon keeps one runtime per host in use (`TerminalHosts`), and a project can choose its own host (docs/notes/2026-12-14-opt-in-live-db.md).
 
 ## Behaviour
 
@@ -34,7 +34,7 @@ socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
 - **Events** (finding 4). Each subscription starts with the snapshot. Its `seq` must rise, and `seq` is never compared across subscriptions. The watcher resubscribes and reconciles every run on any close: stream end, `missed`, 45 s of heartbeat silence or a seq fault.
 - **Other host.** On hc a run's `herdr_session` is `hc:<socket>`. Since phase 4 every read, steer and close of a run goes through the host it was recorded on (`TerminalHosts.lookup`, `src/runtime/terminal-backend.ts`), so flipping `[workers] terminal` moves only new launches and live runs finish where they are. See docs/notes/2026-12-14-opt-in-live-db.md.
 - **Toolkit rule `hc`** (finding 3). A worker's `hc` (any subcommand, any path, behind `env`, `cd &&` or `bash -c`) is refused in the hook, with the guidance to ask the leader. The static Claude layer denies `Bash(hc *)` for workers. A leader keeps `hc`.
-- **Doctor.** With `terminal = "hc"`, doctor's `hc` check sends `hello` on the socket and reports the version and generation. The `herdr` check stays, for the leader.
+- **Doctor.** With `terminal = "hc"`, doctor's `hc` check sends `hello` on the socket and reports the version and generation. The `herdr` check stays; once no project runs on Herdr it says only a leader in a Herdr pane needs it.
 
 ## Contract checks
 

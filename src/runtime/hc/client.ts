@@ -11,7 +11,9 @@ import { TerminalError, type Subscription } from "../terminal.ts";
  * in server.*, machine.*, file.*, doc.* or templates.*, so Flowryn can never
  * stop, restart or reconfigure the core. A method that names a terminal must
  * name one of Flowryn's (FLOWRYN_TERMINAL), and a list or subscription must
- * filter on Flowryn's worker label. Every refusal happens before a byte is
+ * filter on Flowryn's worker label. The one exception is the terminal of an
+ * open leader session in this core (LEADER_METHODS: status, screen, a pasted
+ * line), so the leader can be woken there. Every refusal happens before a byte is
  * sent. The client never runs the `hc` CLI: any CLI call starts a stopped
  * core from the caller's environment (spike finding 2); a socket that does
  * not answer is `unreachable`, nothing more.
@@ -82,12 +84,26 @@ export const DEFAULT_SILENCE_MS = 45_000;
 const MAX_LINE = 8 * 1024 * 1024;
 let nextId = 0;
 
-/** Why `method` with `params` may not be sent; null when it may. */
-export function refusal(method: string, params: Record<string, unknown>): HcError | null {
+/**
+ * What Flowryn may do in a leader's terminal, which is the user's own, not Flowryn's
+ * (docs/notes/2026-12-14-leader-on-hc-sn.md): read its status and screen, and paste a
+ * line. Never start, label, interrupt, kill or remove it.
+ */
+export const LEADER_METHODS = new Set(["terminal.get", "terminal.read", "terminal.send"]);
+
+const NO_LEADERS: ReadonlySet<string> = new Set();
+
+/**
+ * Why `method` with `params` may not be sent; null when it may. `leaders` are the
+ * addresses of open leader sessions in this core, reachable only for LEADER_METHODS.
+ */
+export function refusal(method: string, params: Record<string, unknown>, leaders: ReadonlySet<string> = NO_LEADERS): HcError | null {
   if (!ALLOWED_METHODS.has(method)) return new HcError("method_refused", `flowryn never calls hc ${method}`);
   const named = method === "terminal.run" ? params.name : params.terminal;
   if ((method.startsWith("terminal.") && method !== "terminal.list") || named !== undefined) {
-    if (typeof named !== "string" || !FLOWRYN_TERMINAL.test(named)) return new HcError("method_refused", `flowryn calls hc ${method} only on its own terminals, not ${JSON.stringify(named ?? null)}`);
+    const own = typeof named === "string" && FLOWRYN_TERMINAL.test(named);
+    const leader = typeof named === "string" && LEADER_METHODS.has(method) && leaders.has(named);
+    if (!own && !leader) return new HcError("method_refused", `flowryn calls hc ${method} only on its own terminals, not ${JSON.stringify(named ?? null)}`);
   }
   if (method === "terminal.list" || method === "events.subscribe") {
     const labels = params.labels as Record<string, unknown> | undefined;
@@ -122,15 +138,18 @@ export class HcClient implements HcTransport {
   readonly socketPath: string;
   private readonly silenceMs: number;
   private readonly log: (line: string) => void;
+  private readonly leaders: () => ReadonlySet<string>;
 
-  constructor(socketPath: string, options: { silenceMs?: number; log?: (line: string) => void } = {}) {
+  /** `leaders`: the addresses of open leader sessions in this core, read on every call (refusal). */
+  constructor(socketPath: string, options: { silenceMs?: number; log?: (line: string) => void; leaders?: () => ReadonlySet<string> } = {}) {
     this.socketPath = socketPath;
     this.silenceMs = options.silenceMs ?? DEFAULT_SILENCE_MS;
     this.log = options.log ?? (() => {});
+    this.leaders = options.leaders ?? (() => NO_LEADERS);
   }
 
   call(method: string, params: Record<string, unknown>, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Record<string, unknown>> {
-    const refused = refusal(method, params);
+    const refused = refusal(method, params, LEADER_METHODS.has(method) ? this.leaders() : NO_LEADERS);
     if (refused) return Promise.reject(refused);
     const id = ++nextId;
     return new Promise((resolve, reject) => {

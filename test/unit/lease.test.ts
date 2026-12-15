@@ -6,7 +6,11 @@ import { carry } from "../../src/attention/presentations.ts";
 import { openItem } from "../../src/attention/items.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
-import { attachProcess, claim, closeSession, deadPaneSessions, getLease, getSession, heartbeat, leaseState, openSession, release } from "../../src/lease/lease.ts";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { leaderPane } from "../../src/cli/commands/lead.ts";
+import { acceptPane, attachProcess, claim, closeSession, deadPaneSessions, getLease, getSession, hcLeaderAddresses, heartbeat, leaseState, openSession, release } from "../../src/lease/lease.ts";
 import { PsUnavailable, type PsRunner } from "../../src/runtime/proc.ts";
 import { makeHome, seedRun, type TestHome } from "../helpers/harness.ts";
 
@@ -171,5 +175,43 @@ describe("the lease (design section 10)", () => {
       expect(await deadPaneSessions(db, me, ps(true))).toEqual([]);
       expect(await deadPaneSessions(db, me, () => Promise.reject(new PsUnavailable("ps timed out")))).toEqual([]);
     });
+  });
+});
+
+describe("a leader's terminal (docs/notes/2026-12-14-leader-on-hc-sn.md)", () => {
+  test("acceptPane: a Herdr pane as given; an hc terminal only in Flowryn's own core, by real path; else none, with why", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fw-pane-"));
+    try {
+      const socket = join(dir, "default.sock");
+      writeFileSync(socket, "");
+      symlinkSync(dir, join(dir, "link"));
+      expect(acceptPane(null, null, socket)).toEqual({ pane: null, refused: null });
+      expect(acceptPane("w1:p2", null, socket)).toEqual({ pane: "w1:p2", refused: null });
+      expect(acceptPane("hc:t7", socket, socket)).toEqual({ pane: "hc:t7", refused: null });
+      expect(acceptPane("hc:t7", join(dir, "link", "default.sock"), socket)).toEqual({ pane: "hc:t7", refused: null });
+      expect(acceptPane("hc:t7", join(dir, "lab.sock"), socket).refused).toContain("not Flowryn's");
+      expect(acceptPane("hc:t7", null, socket).refused).toContain("HC_TERMINAL_SOCKET");
+      expect(acceptPane("hc:vps/t3", socket, socket).refused).toContain("not a local herdr-core terminal address");
+      expect(acceptPane("hc:", socket, socket).pane).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("hcLeaderAddresses: the hc terminals of open sessions only", () => {
+    const open = (pane: string | null) => tx(db, () => openSession(db, { harness: "claude", pane, cwd: "/x", now: 1 }).session);
+    open("hc:t7");
+    open("w1:p2");
+    open(null);
+    const ended = open("hc:t9");
+    tx(db, () => closeSession(db, ended, "quit", 2));
+    expect([...hcLeaderAddresses(db)]).toEqual(["t7"]);
+  });
+
+  test("leaderPane: an hc terminal (with its socket) before a Herdr pane; none outside both", () => {
+    expect(leaderPane({ HC_TERMINAL_ID: "t7", HC_TERMINAL_SOCKET: "/s.sock", HERDR_PANE_ID: "w1:p2" })).toEqual({ pane: "hc:t7", "pane-socket": "/s.sock" });
+    expect(leaderPane({ HC_TERMINAL_ID: "t7" })).toEqual({ pane: "hc:t7" });
+    expect(leaderPane({ HERDR_PANE_ID: "w1:p2" })).toEqual({ pane: "w1:p2" });
+    expect(leaderPane({})).toEqual({});
   });
 });
