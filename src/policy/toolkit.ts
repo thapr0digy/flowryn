@@ -457,6 +457,50 @@ function recursiveCommand(c: Command): boolean {
   return false;
 }
 
+const SEARCHES = new Set([...GREPS, "rg", "ag", "ack"]);
+/** Flags that supply the pattern (or, for ack and ag, drop it), so no operand is one. */
+const PATTERN_SOURCE_FLAGS = new Set(["-e", "--regexp", "-f", "--file"]);
+/** `-e` alone or after grep and rg flags that take no value (`-ie` is `-i -e`): the next word is a pattern. */
+const SHORT_PATTERN_FLAG = /^-[iInwxlLcHhsoqFvaz]*e$/;
+/** Flags of grep, rg, ag and ack whose next word is a file or program they read: never the pattern. */
+const FILE_VALUE_FLAGS = new Set(["--exclude-from", "--ignore-file", "--pre", "--hostname-bin", "-p", "--path-to-ignore", "--pager", "--ackrc", "--files-from"]);
+
+/** The long flag a word names, without its `=value`. */
+function longFlag(word: string): string {
+  return word.startsWith("--") && word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
+}
+
+/**
+ * The argv indexes of a search command's patterns: each `-e`/`--regexp` value, and the first operand
+ * when no flag supplies one (`-e`, `-f`, and any other short-flag group holding an `e` or `f`).
+ * A shell wildcard word is never a pattern: the shell expands it into names first.
+ */
+function searchPatterns(c: Command): Set<number> {
+  const patterns = new Set<number>();
+  if (!SEARCHES.has(c.name)) return patterns;
+  let supplied = false;
+  let firstOperand = -1;
+  let afterOptions = false;
+  for (let i = 1; i < c.argv.length; i++) {
+    const word = c.argv[i]!;
+    if (!afterOptions && word === "--") {
+      afterOptions = true;
+    } else if (!afterOptions && word.startsWith("-")) {
+      const flag = longFlag(word);
+      const shortGroup = /^-[^-]/.test(word);
+      if (PATTERN_SOURCE_FLAGS.has(flag) || (shortGroup && /[ef]/.test(word))) supplied = true;
+      if (flag === "--regexp" && word.includes("=")) patterns.add(i);
+      else if ((word === "--regexp" || SHORT_PATTERN_FLAG.test(word)) && i + 1 < c.argv.length) patterns.add(++i);
+      else if (FILE_VALUE_FLAGS.has(word)) i++;
+    } else if (firstOperand < 0) {
+      firstOperand = i;
+    }
+  }
+  if (!supplied && firstOperand > 0) patterns.add(firstOperand);
+  for (const i of patterns) if (c.globs.includes(c.argv[i]!)) patterns.delete(i);
+  return patterns;
+}
+
 /** A word that plainly names a folder rather than a pattern. */
 function looksLikePath(word: string): boolean {
   return word === "." || word === ".." || word.includes("/") || word.startsWith("~");
@@ -471,7 +515,8 @@ function scopeShellVerdict(commands: Command[], call: ToolCall, paths: ToolkitPa
   let cwd = call.cwd;
   const at = (path: string) => resolvePath(path, cwd, paths.home);
   for (const c of commands) {
-    const words = [...c.argv.filter((w, i) => i > 0 || w.includes("/")), ...c.redirects.map((r) => r.target), ...Object.values(c.assignments)];
+    const patterns = searchPatterns(c);
+    const words = [...c.argv.filter((w, i) => (i > 0 || w.includes("/")) && !patterns.has(i)), ...c.redirects.map((r) => r.target), ...Object.values(c.assignments)];
     for (const word of words) {
       const path = pathWord(word);
       if (path && (touchesDenied(at(path), paths.scopeDenied, false) || (c.globs.includes(word) && wildcardTouchesDenied(path, at("."), paths)))) {
@@ -479,7 +524,7 @@ function scopeShellVerdict(commands: Command[], call: ToolCall, paths: ToolkitPa
       }
     }
     if (recursiveCommand(c)) {
-      const operands = c.argv.slice(1).filter((a) => !a.startsWith("-"));
+      const operands = c.argv.filter((a, i) => i > 0 && !a.startsWith("-") && !patterns.has(i));
       const roots = operands.some(looksLikePath) ? operands : [...operands, "."];
       const root = roots.find((r) => touchesDenied(at(r), paths.scopeDenied, true));
       if (root !== undefined) return deny("scope-paths", call, `\`${c.argv[0]}\` under ${at(root)}`);
