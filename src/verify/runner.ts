@@ -23,7 +23,7 @@ import { checkLaws, lawsSummary, readGlobalLaws, type LawResult, type LawsOutcom
 import { deadlineLine, duration, stepDeadlines, type StepDeadline } from "./deadline.ts";
 import { reviewLog, runReview, type ReviewInput } from "./review.ts";
 import { autoVerifyPath, insertRequest, RECOVERED_RANK, requestOf, requeuedFrom } from "./queue.ts";
-import { finishVerification, getVerification, passedAtTree, recordSlotState, recordSteps, runningVerifications, slotState, STOPPED_MID_RUN, type ReuseKey, type Verification, type VerificationOutcome, type VerifyStep } from "./store.ts";
+import { finishVerification, getVerification, passedAtTree, recordSlotState, recordSteps, runningVerifications, slotState, STOPPED_MID_RUN, type ReuseKey, type Verification, type VerificationOutcome, type VerificationState, type VerifyStep } from "./store.ts";
 import { parseBunSummary, type TestCounts } from "./summary.ts";
 
 /**
@@ -86,6 +86,8 @@ export interface VerifyPlan {
 
 /** Finished verification directories kept per project (binary and logs); older ones are removed. */
 export const KEEP_PER_PROJECT = 3;
+/** A failed or errored verification's directory is also kept this long after it ended, so its logs can still be read. */
+export const KEEP_FAILED_MS = 7 * 24 * 60 * 60 * 1000;
 /** How much of a step's output the summary parser and the failure tail read. */
 const TAIL_BYTES = 256 * 1024;
 const KILL_GRACE_MS = 5_000;
@@ -800,10 +802,14 @@ async function removeWorktreeLocked(deps: RemoveDeps, v: Removed): Promise<void>
   await deps.git(["worktree", "prune"], v.project_path);
 }
 
-/** Keep the newest finished verification directories of a project; remove the rest (their rows stay). */
-export function pruneDirs(deps: Pick<VerifyDeps, "db" | "root" | "log">, projectId: string, keep = KEEP_PER_PROJECT): void {
-  const rows = deps.db.query("SELECT id, dir FROM verifications WHERE project_id = ?1 AND state <> 'running' ORDER BY started_at DESC, rowid DESC").all(projectId) as { id: string; dir: string }[];
+/** Keep the newest finished verification directories of a project, and failed ones for KEEP_FAILED_MS; remove the rest (their rows stay). */
+export function pruneDirs(deps: Pick<VerifyDeps, "db" | "root" | "log" | "now">, projectId: string, keep = KEEP_PER_PROJECT): void {
+  const rows = deps.db
+    .query("SELECT id, dir, state, COALESCE(finished_at, started_at) AS ended_at FROM verifications WHERE project_id = ?1 AND state <> 'running' ORDER BY started_at DESC, rowid DESC")
+    .all(projectId) as { id: string; dir: string; state: VerificationState; ended_at: number }[];
+  const failedSince = deps.now() - KEEP_FAILED_MS;
   for (const row of rows.slice(keep)) {
+    if (row.state !== "passed" && row.ended_at > failedSince) continue;
     if (!existsSync(row.dir)) continue;
     if (!ownPath(deps.root, row.dir, "dir")) {
       deps.log(`verify ${row.id}: not pruning ${row.dir}: it is not a verification directory`);

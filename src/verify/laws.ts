@@ -42,6 +42,8 @@ export type Enforcer = { kind: "path"; path: string; names: string[] } | { kind:
 
 export interface LawResult {
   rule: string;
+  /** The row's Enforced by cell; absent for an unreadable laws file and on results recorded before it was kept. */
+  enforced_by?: string;
   state: "passed" | "failed";
   /** What was run or confirmed, or why it failed. */
   detail: string;
@@ -258,7 +260,7 @@ export function confirmNamed(e: Exclude<Enforcer, { kind: "path" }>, steps: read
 
 /** Check one row: its enforcers, then its commit. */
 async function checkLaw(deps: LawsDeps, law: Law, known: Set<string> | null, log: string[]): Promise<LawResult> {
-  const fail = (detail: string): LawResult => ({ rule: law.rule, state: "failed", detail });
+  const fail = (detail: string): LawResult => ({ rule: law.rule, enforced_by: law.enforced_by, state: "failed", detail });
   const parsed = parseEnforcers(law.enforced_by);
   if ("error" in parsed) return fail(`Enforced by: ${parsed.error}`);
   if (parsed.enforcers.length === 0) return fail("Enforced by names nothing verify can run or confirm: a test file, a file holding the rule (`path` `name`), or `verify: <step>`");
@@ -299,7 +301,7 @@ async function checkLaw(deps: LawsDeps, law: Law, known: Set<string> | null, log
     if (ranNoTests(`${out.stdout}\n${out.stderr}`)) return fail(`${plan.what} ran no tests: an emptied test proves nothing`);
     done.push(`${plan.what} passed`);
   }
-  return { rule: law.rule, state: "passed", detail: done.join("; ") };
+  return { rule: law.rule, enforced_by: law.enforced_by, state: "passed", detail: done.join("; ") };
 }
 
 /** The rules of the base's table, or null when the base cannot be read. A base with no file or no table has none. */
@@ -345,7 +347,7 @@ export function readGlobalLaws(file: string): GlobalLaws {
  * table. Its "Proven on" is shown, never checked: the proof is in Flowryn's tests or another repository.
  */
 function checkGlobalLaw(law: Law, steps: readonly string[]): LawResult {
-  const fail = (detail: string): LawResult => ({ rule: law.rule, state: "failed", detail, global: true });
+  const fail = (detail: string): LawResult => ({ rule: law.rule, enforced_by: law.enforced_by, state: "failed", detail, global: true });
   const parsed = parseEnforcers(law.enforced_by);
   if ("error" in parsed) return fail(`Enforced by: ${parsed.error}`);
   if (parsed.enforcers.length === 0) return fail("Enforced by names nothing: a global law names `hook: <rule>` or `verify: <step>`");
@@ -356,7 +358,7 @@ function checkGlobalLaw(law: Law, steps: readonly string[]): LawResult {
     if ("error" in named) return fail(named.error);
     done.push(named.done);
   }
-  return { rule: law.rule, state: "passed", detail: done.join("; "), global: true };
+  return { rule: law.rule, enforced_by: law.enforced_by, state: "passed", detail: done.join("; "), global: true };
 }
 
 /** Check the global laws, then every law of the worktree's AGENTS.md. Never throws on a project's content: what is wrong is a failed law. */
@@ -398,7 +400,8 @@ export async function checkLaws(deps: LawsDeps): Promise<LawsOutcome> {
 export function lawsSummary(outcome: LawsOutcome): string | null {
   const failed = outcome.laws.filter((l) => l.state === "failed");
   const first = failed[0];
-  const firstFailed = first ? `${failed.length} of ${outcome.laws.length} laws failed; first: ${first.global ? "global: " : ""}${first.rule.slice(0, 120)}: ${first.detail}` : null;
+  const enforcer = first?.enforced_by ? ` [Enforced by ${first.enforced_by.slice(0, 120)}]` : "";
+  const firstFailed = first ? `${failed.length} of ${outcome.laws.length} laws failed; first: ${first.global ? "global: " : ""}${first.rule.slice(0, 120)}${enforcer}: ${first.detail}` : null;
   if (outcome.note) return [firstFailed ?? (outcome.laws.length > 0 ? `${outcome.laws.length} global law${outcome.laws.length === 1 ? " holds" : "s hold"}` : null), outcome.note].filter((p) => p !== null).join("; ");
   if (outcome.error) return `laws: ${outcome.error}`;
   if (outcome.aborted) return `laws: stopped after ${outcome.laws.length} law${outcome.laws.length === 1 ? "" : "s"} checked`;

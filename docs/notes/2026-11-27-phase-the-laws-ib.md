@@ -15,7 +15,9 @@ The step runs in the daemon, like the review step (`src/verify/laws.ts`, called 
 - A heading whose table has no `Rule | Enforced by | Proven on` header or no `|---|` line: the step fails.
 - Otherwise it checks each row in order. One failing row fails the step. The verification fails, and the worker gets the log as for any failed step.
 
-The step's detail is `N laws hold`, or `K of N laws failed; first: <rule>: <why>`. Its log has one `ok`/`FAIL` line per law, with the file's line number, and the last 30 lines of output from each failing command. The verification row keeps each law's result on the step (`laws: [{ rule, state, detail }]`).
+The step's detail is `N laws hold`, or `K of N laws failed; first: <rule> [Enforced by <cell>]: <why>` (since a-failed-verify-tt; rule and cell cut at 120 characters each). The verification's detail, and so its item and report, carry that line, which is never pruned. Its log has one `ok`/`FAIL` line per law, with the file's line number, and the last 30 lines of output from each failing command. The verification row keeps each law's result on the step (`laws: [{ rule, enforced_by, state, detail }]`; rows from before a-failed-verify-tt have no `enforced_by`).
+
+A failed (or errored) verification's directory, logs included, is kept for 7 days after it ended (`KEEP_FAILED_MS`, `pruneDirs` in `src/verify/runner.ts`), beyond the newest three a project keeps. Before, it went once three newer verifications of the project finished: within the hour on appsec-signal, so v2585's laws log was gone before anyone read it. Age rather than the task's state, because one bounded rule covers verifications with no task and keeps nothing for ever when a task is abandoned. Failed verifications keep no binary, so the extra disk is their logs (72 failed in a week, about 1 MB at most each).
 
 ### Enforced by
 
@@ -71,5 +73,6 @@ On 2026-11-27, `checkLaws` ran on this branch's own checkout: all 10 of Flowryn'
 - the table: no heading, cells split outside code spans and on escaped pipes, a malformed header;
 - the enforcers: bare and code-span paths, names, `verify:`, prose skipped, a stray code span refused;
 - `Proven on` commits;
+- `test/unit/verify.test.ts`: a failed verification's directory outlives the newest three until `KEEP_FAILED_MS`, then goes;
 - each check: no table passes with the note; an old `-` row holds and a new one is refused; a commit that does not resolve; a failing test with its output in the log; confirmed files and their names; a wrong verify step; a prose-only row; a path outside the repository; a Go package run as `go test -run` with the exact argument list, and a misspelt test name refused before anything runs;
-- through the real runner, on a fixture repository: a row pointing at a missing test fails verify (`test/unit/dismiss.test.ts does not exist`). Once the test is added, the same row passes, and `flowryn laws` shows it passed in that verification. A project with no table passes verify with the note. The light check ends with the laws step too (docs/notes/2026-12-02-fewer-send-backs-uv.md).
+- through the real runner, on a fixture repository: a row pointing at a missing test fails verify (`test/unit/dismiss.test.ts does not exist`); the verification's detail names the rule and its enforcer, and its log survives `pruneDirs`. Once the test is added, the same row passes, and `flowryn laws` shows it passed in that verification. A project with no table passes verify with the note. The light check ends with the laws step too (docs/notes/2026-12-02-fewer-send-backs-uv.md).
