@@ -460,13 +460,14 @@ function recursiveCommand(c: Command): boolean {
 /**
  * The argv indexes of a grep or rg pattern, read by the same parser as its known-safe check
  * (SEARCH_FILTERS): each `-e`/`--regexp` value, or else the first operand. With a flag that reads
- * a file or runs a program (`-f`, `--ignore-file`, `--pre`) none is skipped, so every word is checked.
+ * a file or runs a program (`-f`, `--ignore-file`, `--pre`), or a long flag it does not know that may
+ * take the next word (`--include-from`), none is skipped, so every word is checked.
  * A shell wildcard word is never a pattern: the shell expands it into names first.
  */
 function searchPatterns(c: Command): Set<number> {
   const spec = SEARCH_FILTERS[c.name];
   const parsed = spec ? parseFilterArgs(spec, c.argv.slice(1)) : null;
-  if (!parsed) return new Set();
+  if (!parsed || parsed.unsure) return new Set();
   const at = [...parsed.patternValueAt, ...parsed.operandAt.slice(0, parsed.patternCount)].map((i) => i + 1);
   return new Set(at.filter((i) => !c.globs.includes(c.argv[i]!)));
 }
@@ -657,8 +658,8 @@ const RG_FILTER: FilterSpec = {
 };
 
 const GREP_FILTER: FilterSpec = {
-  valued: ["-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--context", "--group-separator", "--include", "--exclude", "--exclude-dir", "--color", "--colour", "-d", "--directories", "-D", "--devices", "--label", "--binary-files"],
-  // -f and --exclude-from read a file of patterns.
+  valued: ["-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--group-separator", "--include", "--exclude", "--exclude-dir", "-d", "--directories", "-D", "--devices", "--label", "--binary-files"],
+  // -f and --exclude-from read a file of patterns. --color, --colour and BSD's --context take a value only after `=`.
   never: ["-f", "--file", "--exclude-from"],
   abbreviates: true,
   patternFlags: ["-e", "--regexp"],
@@ -747,6 +748,8 @@ interface FilterArgs {
   operandAt: number[];
   /** Values of `--flag=value` flags the spec does not know: read as files. */
   flagFiles: string[];
+  /** A long flag the spec does not know came without `=`, so whether it took the next word is unknown. */
+  unsure: boolean;
   /** How many leading operands are the pattern, filter or script. */
   patternCount: number;
 }
@@ -762,7 +765,7 @@ function parseFilterArgs(spec: FilterSpec, args: readonly string[]): FilterArgs 
   const pairs = new Set(spec.pairs ?? []);
   const never = new Set(spec.never ?? []);
   const patternFlags = new Set(spec.patternFlags ?? []);
-  const parsed: FilterArgs = { flags: [], patternValues: [], patternValueAt: [], operandAt: [], flagFiles: [], patternCount: 0 };
+  const parsed: FilterArgs = { flags: [], patternValues: [], patternValueAt: [], operandAt: [], flagFiles: [], unsure: false, patternCount: 0 };
   const patternValue = (value: string | undefined, at: number) => {
     if (value === undefined) return;
     parsed.patternValues.push(value);
@@ -788,6 +791,7 @@ function parseFilterArgs(spec: FilterSpec, args: readonly string[]): FilterArgs 
       if (pairs.has(name)) i += 2;
       if (patternFlags.has(name)) patternValue(value, i);
       else if (attached && !known) parsed.flagFiles.push(a.slice(name.length + 1));
+      else if (!known) parsed.unsure = true;
       continue;
     }
     // A short cluster: letters until one that takes a value, which takes the rest or the next word.
