@@ -104,9 +104,17 @@ export function applyLogin(env: Record<string, string>, account: Account): void 
   if (account.agent_dir) env.PI_CODING_AGENT_DIR = account.agent_dir;
 }
 
-/** Pi's provider and model for a declared Pi account, ahead of your own harness arguments. */
+/**
+ * A declared account's model choice as harness arguments, ahead of your own (so yours win): Claude's
+ * model and effort, as a worker on the account gets them; Pi's provider and model. The implicit
+ * account adds nothing: its leader keeps the harness's own default.
+ */
 export function loginArgs(account: Account): string[] {
-  if (account.harness !== "pi" || !account.declared || !account.provider || !account.model) return [];
+  if (!account.declared) return [];
+  if (account.harness === "claude") {
+    return [...(account.model ? ["--model", account.model] : []), ...(account.effort ? ["--effort", account.effort] : [])];
+  }
+  if (!account.provider || !account.model) return [];
   return ["--provider", account.provider, "--model", account.model];
 }
 

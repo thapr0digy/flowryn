@@ -53,6 +53,12 @@ export function piLeaderArgs(files: LeaderFiles, passthrough: string[]): string[
   return [...args, "--append-system-prompt", files.appendPrompt, ...passthrough];
 }
 
+/** The harness's arguments for a leader on `account`: the account's model choice, then yours, so yours win. */
+export function leaderLaunchArgs(files: LeaderFiles, account: Account, passthrough: string[]): string[] {
+  const harnessArgs = [...loginArgs(account), ...passthrough];
+  return account.harness === "claude" ? claudeLeaderArgs(files, harnessArgs) : piLeaderArgs(files, harnessArgs);
+}
+
 /**
  * The leader settings' static layers. The file is shared by every leader of the home, so it denies
  * writing the transcripts of every Claude account a leader may run on, and with more than one scope
@@ -167,7 +173,7 @@ const lead: VerbSpec = {
     const command = self.length === 1 ? [pinnedLink(config.state_dir) ?? self[0]!] : self;
     const timing = leaderTiming(config);
     const files = await writeLeaderFiles({ home, socket: socketPath(home, io.env), command, style: styleBlock(config), toolkit: leaderToolkit(config, io.env), disabledPlugins, wakeSeconds: timing.wake_seconds });
-    const launchArgs = harness === "claude" ? claudeLeaderArgs(files, passthrough) : piLeaderArgs(files, [...loginArgs(account), ...passthrough]);
+    const launchArgs = leaderLaunchArgs(files, account, passthrough);
     const env = leaderEnv(io.env, { token, session, files, inactiveMs: timing.inactive_ms, account });
     io.stderr(`flowryn: leader session ${session} (${harness}, account ${account.id}, scope ${account.scope}); ${basename(binary)} starting\n`);
 
