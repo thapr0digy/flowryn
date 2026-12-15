@@ -43,8 +43,10 @@ async function flowryn(args) {
 }
 
 // The delivery's check words, as the daemon writes them: "green (13)", "pending: ci, …",
-// "red: …", "no checks" or "checks unknown". A local-only branch, sensitive or not, ends with its commit count.
+// "red: …", "no checks" or "checks unknown". A local-only branch, sensitive or not, carried or not,
+// is named by its prefix and may end with its commit count.
 const CHECKS = /,\s*(green|pending|red|failing|no checks|checks unknown)\b(.*)$/;
+const LOCAL_PREFIX = /^(Branch ready|Sensitive local-only branch)\b/;
 const LOCAL_COMMITS = /,\s*(?:local-only,\s*)?\d+ commit\(s\)$/;
 
 function checkSummary(state, tail) {
@@ -64,19 +66,19 @@ function parseItem(item) {
   let rest = colon > 0 && colon < 60 ? item.line.slice(colon + 2) : item.line;
   let checks = null;
   let summary = null;
-  const local = rest.match(LOCAL_COMMITS);
+  const local = LOCAL_PREFIX.test(item.line);
   const tail = local ? null : rest.match(CHECKS);
   if (local) {
     checks = "local-only";
     summary = checkSummary(checks, "");
-    rest = rest.slice(0, local.index);
+    rest = rest.replace(LOCAL_COMMITS, "");
   } else if (tail) {
     checks = tail[1];
     summary = checkSummary(tail[1], tail[2]);
     rest = rest.slice(0, tail.index);
   }
   let project = null;
-  const owner = rest.match(/\s*\(([\w.-]{2,})\)\s*$/);
+  const owner = rest.match(/\s*\(([\w.-]{2,})\)\s*(?:;.*)?$/);
   if (owner) {
     project = owner[1];
     rest = rest.slice(0, owner.index);
