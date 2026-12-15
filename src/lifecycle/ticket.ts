@@ -116,7 +116,12 @@ export function runTicket(db: Db, runId: string, home: string = homedir()): Tick
   const keys = runTicketKeys(db, runId);
   if (!keys) return null;
   const site = jiraSite(home);
-  return { ...keys, url: site ? `https://${site}/browse/${keys.key}` : null };
+  return { ...keys, url: site ? ticketUrl(site, keys.key) : null };
+}
+
+/** A ticket's Jira page on a site `jiraSite` returned. */
+export function ticketUrl(site: string, key: string): string {
+  return `https://${site}/browse/${key}`;
 }
 
 /** The key standing alone in a title (keys are letters, digits and one hyphen: no regex escaping needed). */

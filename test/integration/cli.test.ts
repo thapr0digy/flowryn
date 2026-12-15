@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { askCosts, cli, cliJson, makeHome, readText, REPO_ROOT, seedLeader, seedRun, startDaemon, waitUntil, type DaemonProc, type TestHome } from "../helpers/harness.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
+import { openItem } from "../../src/attention/items.ts";
+import { tx } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
 
 useIntegrationTimeout();
 
@@ -156,6 +159,17 @@ describe("roles", () => {
     const brief = await cliJson(h, ["brief"]);
     expect(brief.reply.data).toMatchObject({ needs: [], decisions: [] });
     const run = seedRun(h);
+    // The Herdr panel's row click: each brief row carries the page to open, here the delivered PR.
+    const prUrl = "https://github.com/acme/web/pull/42";
+    const db = h.db();
+    tx(db, () => {
+      db.query("INSERT INTO artifacts (id, task_id, kind, ref, head_sha, created_at) VALUES ('a1', ?1, 'pr', ?2, 'abc123', 1)").run(run.taskId, prUrl);
+      const event = appendEvent(db, { source: "cli", kind: "test.item", runId: run.runId, taskId: run.taskId, payload: {} });
+      openItem(db, { kind: "pr_ready", eventSeq: event.seq, line: "PR ready: web fix (web), green (3)", taskId: run.taskId, runId: run.runId });
+    });
+    db.close();
+    const linked = await cliJson(h, ["brief"]);
+    expect((linked.reply.data as { needs: { kind: string; url: string | null }[] }).needs).toEqual([expect.objectContaining({ kind: "pr_ready", url: prUrl })]);
     const worker = await cliJson(h, ["todo", "add", "x"], { env: { FLOWRYN_TOKEN: run.token, FLOWRYN_RUN: run.runId } });
     expect(worker.code).toBe(77);
     expect(worker.reply.error).toMatchObject({ code: "worker_token" });
