@@ -3,9 +3,24 @@
 - Status: done
 - Open: the copied layout and tab bar (`flowryn`, `flowryn-tabs`) live only in `~/.config/herdr-app` and miss Herdr's later changes to `main` and `sheet-tabs`
 
-`integrations/herdr-app/mods/flowryn/` is a Herdr Desktop mod: a native panel beside Files and Changes. Top to bottom: count chips, "Decisions for you" (reserved decisions), "Needs you" (each item's kind, title, project and check state, P0 marked) and "In flight" (workers by project, a spinner while busy, stage and age). It reads `flowryn brief --json` and `flowryn fleet --json` every 30 s while the window is visible (Refresh reads at once). Clicking a row opens a tab running `flowryn show <id>`.
+`integrations/herdr-app/mods/flowryn/` is a Herdr Desktop mod: a native panel beside Files and Changes. It reads `flowryn brief --json` and `flowryn fleet --json` every 30 s while the window is visible (Refresh reads at once).
 
-`brief --json` now carries `needs` (every actionable item, uncut: `id`, `lane`, `kind`, `task`, `line`, `opened_at`) and `decisions` (reserved: `id`, `task`, `question`, `reason`) beside the text `briefing`.
+Count chips head it, then folding lanes by what you do next, each hidden when empty (`LANES` in `main.js`):
+
+| Lane | Rows |
+|---|---|
+| Your answer | worker questions, reviews and reports to read; reserved decisions that are not credentials |
+| Only you can set | reserved decisions whose reason starts with `credential` |
+| Needs a look | red or failing deliveries, failures and every other kind (a new kind lands here) |
+| Ready to merge | `pr_ready` / `sensitive_action_waiting` with green checks, or a local-only branch |
+| Waiting on checks | the same kinds pending, with no checks or checks unknown; folded by default, grouped by project |
+| In flight | workers by project, a spinner while busy, stage and age |
+
+A lane is picked from the item's kind and the check words of its line (`checksLine`, src/forge/types.ts). Folds persist in Herdr's `localStorage` (`flowryn.panel.folds`). P0 rows keep a P0 pill.
+
+Clicking a row opens its `url` in the browser through Herdr's `cx.open_url` (absolute http(s) only; no process starts); a row without one opens a tab running `flowryn show <id>`, as does the `›_` button on every row. The second line names the link (`#2920`, `SEC-174`, `review page`) and the check summary.
+
+`brief --json` carries `needs` (every actionable item, uncut: `id`, `lane`, `kind`, `task`, `line`, `opened_at`, `url`) and `decisions` (reserved: `id`, `task`, `question`, `reason`, `url`) beside the text `briefing`. `url` (`itemUrl`, src/attention/briefing.ts) is the page to act on, from Flowryn's own records, no forge or Jira read: a review item's (or a decision's) open review page, else the task's delivered PR, else the run's Jira ticket when the acli config names the site, else null. Anything but an absolute http(s) URL is dropped.
 
 Herdr Desktop runs its own core (`herdr-core`, `hc`), separate from the `herdr` terminal client, and its panels are mods (GPUI JavaScript, documented in `~/.config/herdr-app/AGENTS.md`). The terminal client's plugins never reach it, so the first attempt (a `herdr` plugin wrapping `flowryn board`) was removed.
 
@@ -26,3 +41,5 @@ Then, in `~/.config/herdr-app`:
 - `mods/flowryn-tabs/main.js`: add `"flowryn"` to `enabled`, count it in `panelWidths` and `iconWidths`, and add `panelButton("flowryn", "Flowryn", "mods/flowryn/flowryn.svg")` after the Changes button.
 - `layouts/flowryn.json`: point the `tabs` block at `flowryn-tabs` and add a `flowryn` block (`"mod": "flowryn", "props": {"bare": true}`) to the `panel-body` stack.
 - `herdr-app check` both mods, then `herdr-app do layout.switch '{"name":"flowryn"}'`. `ctrl-shift-l` switches back to Herdr's own layout.
+
+After an update to the mod, copy `main.js` again and `herdr-app check ~/.config/herdr-app/mods/flowryn`; hot reload picks it up. Links need a daemon with the `url` field: until it runs, every row opens `flowryn show`.
