@@ -8,8 +8,11 @@
 export interface CodeownersRule {
   /** Matches a path or one of its directories, with no leading slash. */
   pattern: RegExp;
-  /** A trailing-slash pattern names directories only. */
-  dirOnly: boolean;
+  /**
+   * Which of a path's candidates the pattern is tested against: a trailing slash names directories only, a trailing
+   * `/*` the path itself only (GitHub's `docs/*` owns `docs/a.md`, not `docs/sub/a.md`), anything else both.
+   */
+  scope: "dirs" | "path" | "both";
   /** Logins and `org/team` names, without the `@`. */
   owners: string[];
 }
@@ -44,9 +47,10 @@ function ruleOf(rawPattern: string, owners: string[]): CodeownersRule | null {
   const trimmed = rawPattern.replace(/\/+$/, "");
   const anchored = trimmed.startsWith("/") || trimmed.slice(0, -1).includes("/");
   const body = trimmed.replace(/^\/+/, "");
-  if (body.length === 0) return rawPattern.startsWith("/") ? { pattern: /^.*$/, dirOnly: false, owners } : null;
+  if (body.length === 0) return rawPattern.startsWith("/") ? { pattern: /^.*$/, scope: "both", owners } : null;
   const source = globSource(body);
-  return { pattern: new RegExp(anchored ? `^${source}$` : `^(?:.*/)?${source}$`), dirOnly, owners };
+  const scope = dirOnly ? "dirs" : /(?:^|\/)\*$/.test(body) ? "path" : "both";
+  return { pattern: new RegExp(anchored ? `^${source}$` : `^(?:.*/)?${source}$`), scope, owners };
 }
 
 /** The file's rules, in file order; malformed owner tokens are skipped, never trusted. */
@@ -77,7 +81,7 @@ export function ruleFor(rules: readonly CodeownersRule[], path: string): Codeown
   const paths = candidates(path);
   for (let i = rules.length - 1; i >= 0; i--) {
     const rule = rules[i]!;
-    if (paths.some((p) => (!rule.dirOnly || p.dir) && rule.pattern.test(p.text))) return rule;
+    if (paths.some((p) => (rule.scope === "both" || (rule.scope === "dirs") === p.dir) && rule.pattern.test(p.text))) return rule;
   }
   return null;
 }

@@ -410,6 +410,18 @@ describe("groupReviewPosts", () => {
       ["d", 3],
     ]);
   });
+  test("a dependency written in another owner/repo case still joins and orders the PRs: GitHub names ignore case", () => {
+    const [lib, app] = [pr("common", 2160), pr("app", 5)];
+    const before = prDependencies("Depends on: ACME/Common#2160", { owner: "acme", repo: "app", number: 5 }, WEB)[0]!;
+    expect(before).not.toBe(lib!.url);
+    const [group, ...rest] = groupReviewPosts([app!, lib!], [{ before, after: app!.url, why: "description" }]);
+    expect(rest).toEqual([]);
+    expect(group!.prs.map((p) => [p.repo, group!.steps.get(p.url)])).toEqual([
+      ["common", 1],
+      ["app", 2],
+    ]);
+    expect(group!.after.get(app!.url)!.map((e) => e.before)).toEqual([lib!.url]);
+  });
 });
 
 describe("findPost", () => {

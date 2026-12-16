@@ -38,7 +38,7 @@ A run in state `ready` with an open `pr_ready` or `sensitive_action_waiting` ite
 Plain rules, no model (src/attention/review-posts.ts):
 
 - **Tickets join.** A PR's tickets are the keys in its title (`[SEC-224] [SEC-231]`, or a leading `SEC-224:`; `titleKeys`, src/lifecycle/ticket.ts), else its task's ticket. Two PRs sharing any key are one post.
-- **Waiting joins and orders.** An edge "A merges before B" comes from: the backlog's task deps; a `dispatch --after <PR>` watch; a stacked run (its `base_branch` is the other PR's head branch in the same repository); the PR description (a `Depends on:` / `Dependencies:` line, or the lines under a Dependencies heading, naming a full PR URL on the forge's own host, `owner/repo#n`, `repo#n` or `#n`; code blocks skipped); a go.mod pin (below). Edges to PRs that are not waiting for review are ignored.
+- **Waiting joins and orders.** An edge "A merges before B" comes from: the backlog's task deps; a `dispatch --after <PR>` watch; a stacked run (its `base_branch` is the other PR's head branch in the same repository); the PR description (a `Depends on:` / `Dependencies:` line, or the lines under a Dependencies heading, naming a full PR URL on the forge's own host, `owner/repo#n`, `repo#n` or `#n`; code blocks skipped); a go.mod pin (below). Edges match PRs with owner and repository case ignored, as GitHub does; edges to PRs that are not waiting for review are ignored.
 - **Order** is the longest-path step from the PRs with nothing before them (step 1). Ties sort by repository, then number. A post with no edges says `any order`; a cycle says `unclear (cycle)` and lists every PR after the rest.
 
 A PR with no partner is a one-PR post.
@@ -51,7 +51,7 @@ A PR with no partner is a one-PR post.
 
 The terminal view and the panel list suggested reviewers (`tag`):
 
-1. **CODEOWNERS**, read from the PR's **base** branch (a PR cannot name its own reviewers), from `.github/CODEOWNERS`, `CODEOWNERS`, then `docs/CODEOWNERS`, the first that exists (cached an hour per repository and branch). The last matching rule owns a file, as GitHub decides (src/forge/codeowners.ts). Owners are ranked by how many of the PR's files they own; the author and email owners are dropped; teams are kept whole.
+1. **CODEOWNERS**, read from the PR's **base** branch (a PR cannot name its own reviewers), from `.github/CODEOWNERS`, `CODEOWNERS`, then `docs/CODEOWNERS`, the first that exists (cached an hour per repository and branch). The last matching rule owns a file, as GitHub decides (src/forge/codeowners.ts); a trailing `/*`, as in `docs/*`, owns only that directory's own files. Owners are ranked by how many of the PR's files they own; the author and email owners are dropped; teams are kept whole.
 2. Else **recent reviewers**: who left a review on this repository's delivered PRs in the last 30 days (`pr_feedback`, written while `[upkeep] steer_reviews` is on), most reviews first, bots and the author dropped.
 3. Else `none found`.
 

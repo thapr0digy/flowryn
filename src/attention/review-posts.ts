@@ -159,7 +159,7 @@ function steps(members: readonly ReviewPr[], edges: readonly Edge[]): { steps: M
  * edges between two PRs of the set count. Within a post, PRs sort by step, then repository, then number.
  */
 export function groupReviewPosts(prs: readonly ReviewPr[], edges: readonly Edge[]): Group[] {
-  const index = new Map(prs.map((p, i) => [p.url, i]));
+  const index = new Map(prs.map((p, i) => [p.url.toLowerCase(), i]));
   const parent = prs.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i]!)));
   const join = (a: number, b: number) => {
@@ -175,10 +175,10 @@ export function groupReviewPosts(prs: readonly ReviewPr[], edges: readonly Edge[
   });
   const kept = new Map<string, Edge>();
   for (const e of edges) {
-    const a = index.get(e.before);
-    const b = index.get(e.after);
-    if (a === undefined || b === undefined || a === b || kept.has(`${e.before} ${e.after}`)) continue;
-    kept.set(`${e.before} ${e.after}`, e);
+    const a = index.get(e.before.toLowerCase());
+    const b = index.get(e.after.toLowerCase());
+    if (a === undefined || b === undefined || a === b || kept.has(`${a} ${b}`)) continue;
+    kept.set(`${a} ${b}`, { ...e, before: prs[a]!.url, after: prs[b]!.url });
     join(a, b);
   }
   const groups = new Map<number, ReviewPr[]>();

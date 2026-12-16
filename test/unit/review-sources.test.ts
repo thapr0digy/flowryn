@@ -46,6 +46,12 @@ describe("CODEOWNERS", () => {
     expect(owners(FILE, "#odd")).toEqual(["hash"]);
   });
 
+  test("a trailing /* owns the directory's own files, not its subdirectories (GitHub's docs/* example)", () => {
+    const text = "* @acme/core\ndocs/* @writers";
+    expect(owners(text, "docs/getting-started.md")).toEqual(["writers"]);
+    expect(owners(text, "docs/build-app/troubleshooting.md")).toEqual(["acme/core"]);
+  });
+
   test("a directory-only pattern does not match a file of that name", () => {
     expect(owners("docs/ @writer", "docs")).toBeNull();
   });
