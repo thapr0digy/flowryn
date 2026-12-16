@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { reviewPosts } from "../../src/attention/review-posts.ts";
+import { reviewPosts, reviewQueue } from "../../src/attention/review-posts.ts";
 import { DEFAULT_REVIEWS } from "../../src/config/leader.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { GitHubForge } from "../../src/forge/github.ts";
@@ -11,6 +11,7 @@ import { recordDelivery } from "../../src/lifecycle/delivery.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { DeliveryWatcher } from "../../src/watch/delivery.ts";
 import { FACTS_STALE_MS } from "../../src/watch/review-facts.ts";
+import { REVIEW_SEARCH_MS } from "../../src/watch/review-search.ts";
 import { FakeGitHub } from "../helpers/fake-github.ts";
 
 /**
@@ -154,6 +155,45 @@ describe("review facts", () => {
     now += MIN;
     await w.pass();
     expect(facts(url)).toBeNull();
+  });
+
+  test("the user's open PRs in the projects' orgs join the queue: one no task delivered, read and owned like a run's; drafts only counted; a closed one goes", async () => {
+    fake.viewer = "jg";
+    await deliver("t1", "cloud", 1, { headSha: "h1", title: "[SEC-1] By a task" });
+    fake.addRepo("acme", "web");
+    fake.setFile("acme/web", "main", ".github/CODEOWNERS", "* @alice\n");
+    const byHand = fake.addPr("acme/web", { headRef: "fix/rce", headSha: "w1", author: "jg", title: "Bump Next.js", body: "https://slide-team.atlassian.net/browse/SEC-286", files: ["package.json"] });
+    fake.addPr("acme/web", { headRef: "wip", headSha: "w2", author: "jg", title: "[SEC-2] WIP", draft: true });
+    const asked = fake.addPr("acme/web", { headRef: "asked", headSha: "w3", author: "jg", title: "[SEC-3] Changes asked" });
+    fake.addReview("acme/web", asked.number, { login: "alice", state: "CHANGES_REQUESTED" });
+    fake.addPr("acme/web", { headRef: "theirs", headSha: "w4", author: "bob", title: "[SEC-4] Not mine" });
+    const w = watcher();
+    await w.pass();
+    const searches = () => fake.count("GET", "/search/issues");
+    expect(searches()).toBe(2);
+    const { posts, drafts } = reviewQueue(db, { lens: SEES_ALL, webUrl: fake.webUrl, now, reviews: DEFAULT_REVIEWS });
+    expect(drafts).toBe(1);
+    expect(posts.map((p) => [p.id, p.source, p.prs.map((x) => x.ref)]).toSorted()).toEqual([
+      ["SEC-1", "task", ["cloud#1"]],
+      ["SEC-286", "GitHub only", [`web#${byHand.number}`]],
+      ["SEC-3", "GitHub only", [`web#${asked.number}`]],
+    ]);
+    expect(posts.find((p) => p.id === "SEC-286")).toMatchObject({ tag: ["@alice"], tag_from: "code owners" });
+    expect(posts.find((p) => p.id === "SEC-3")!.why).toContain("has changes requested");
+    // The task's own PR is left to its run, never stored twice.
+    expect(db.query("SELECT pr_url FROM review_github_prs WHERE pr_url = ?1").get(fake.prUrl("acme/cloud", 1))).toBeNull();
+
+    now += MIN;
+    await w.pass();
+    expect(searches()).toBe(2);
+
+    fake.pr("acme/web", byHand.number).state = "closed";
+    now += REVIEW_SEARCH_MS;
+    await w.pass();
+    expect(searches()).toBe(4);
+    expect(db.query("SELECT pr_url FROM review_github_prs WHERE pr_url = ?1").get(fake.prUrl("acme/web", byHand.number))).toBeNull();
+    expect(facts(fake.prUrl("acme/web", byHand.number))).toBeNull();
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'review.github_read'").get()).toEqual({ n: 2 });
   });
 
   test("GitHub away backs the step off with the rest of the watcher, and costs no row", async () => {

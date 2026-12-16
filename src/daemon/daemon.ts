@@ -61,7 +61,7 @@ import { decisionsConfig } from "../attention/decisions-policy.ts";
 import { deadlineDefaults } from "../attention/deadline-defaults.ts";
 import { autonomyPass } from "../attention/autonomy-pass.ts";
 import { expireAutonomy } from "../policy/autonomy.ts";
-import { awayConfig, leaderTiming, notificationsOff, notifyConfig, openerMode, recordingNotifierPath, reviewConfig } from "../config/leader.ts";
+import { awayConfig, leaderTiming, notificationsOff, notifyConfig, openerMode, recordingNotifierPath, reviewConfig, reviewsConfig } from "../config/leader.ts";
 import { autoAway, expireAway, followConsent, scheduleAway } from "../attention/away.ts";
 import type { AttentionServices } from "../attention/services.ts";
 import { lsofPath } from "../policy/locks.ts";
@@ -594,6 +594,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       headFetchGit,
       noMistakes: () => resolveTool(config, "no_mistakes"),
       jiraPriorities: (keys) => jiraAxiPriorities(resolveTool(config, "jira_axi"))(keys),
+      reviewOrgs: () => reviewsConfig(config).orgs,
       nmTimeoutMs: () => cleanupConfig(config).nomistakes_timeout_ms,
       validationStuckMs: () => schedTiming(config).validation_stuck_ms,
       pollMs: () => github().poll_ms,

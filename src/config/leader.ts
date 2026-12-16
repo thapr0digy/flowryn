@@ -297,9 +297,11 @@ export interface ReviewsConfig {
   tag_repos: string[];
   /** Checks that stay red until a pinned PR merges: a PR red only on these is ready while that PR is in its post. */
   pin_checks: string[];
+  /** The GitHub orgs searched for the user's open PRs; empty: the owners of the projects' GitHub repositories. */
+  orgs: string[];
 }
 
-export const DEFAULT_REVIEWS: ReviewsConfig = { slack_ids: {}, tag_repos: ["signal", "devops"], pin_checks: ["check-common-pin"] };
+export const DEFAULT_REVIEWS: ReviewsConfig = { slack_ids: {}, tag_repos: ["signal", "devops"], pin_checks: ["check-common-pin"], orgs: [] };
 
 const CHECK_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:/()-]{0,99}$/;
 
@@ -313,7 +315,7 @@ export function reviewsConfig(config: FlowrynConfig): ReviewsConfig {
   for (const key of Object.keys(raw)) {
     if (!(key in DEFAULT_REVIEWS)) throw new FlowrynError("config_invalid", `[reviews] ${key} is not a known setting`);
   }
-  const out: ReviewsConfig = { slack_ids: {}, tag_repos: [...DEFAULT_REVIEWS.tag_repos], pin_checks: [...DEFAULT_REVIEWS.pin_checks] };
+  const out: ReviewsConfig = { slack_ids: {}, tag_repos: [...DEFAULT_REVIEWS.tag_repos], pin_checks: [...DEFAULT_REVIEWS.pin_checks], orgs: [] };
   for (const [login, id] of Object.entries(table(raw.slack_ids, "[reviews] slack_ids"))) {
     if (!GITHUB_LOGIN.test(login)) throw new FlowrynError("config_invalid", `[reviews] slack_ids: "${login.slice(0, 80)}" is not a GitHub login (teams are never tagged)`);
     if (typeof id !== "string" || !SLACK_MEMBER_ID.test(id)) throw new FlowrynError("config_invalid", `[reviews] slack_ids.${login} must be a Slack member ID, like "U012AB3CD"`);
@@ -332,6 +334,13 @@ export function reviewsConfig(config: FlowrynConfig): ReviewsConfig {
       throw new FlowrynError("config_invalid", `[reviews] pin_checks must be a list of check names, like ["check-common-pin"]`);
     }
     out.pin_checks = checks as string[];
+  }
+  if (raw.orgs !== undefined) {
+    const orgs = raw.orgs;
+    if (!Array.isArray(orgs) || !orgs.every((o) => typeof o === "string" && GITHUB_LOGIN.test(o))) {
+      throw new FlowrynError("config_invalid", `[reviews] orgs must be a list of GitHub org names, like ["acme"]`);
+    }
+    out.orgs = orgs as string[];
   }
   return out;
 }

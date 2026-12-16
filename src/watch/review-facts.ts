@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { prDependencies, reviewPrRuns, type ReviewPrRun } from "../attention/review-posts.ts";
+import { prDependencies, reviewSources, type ReviewSource } from "../attention/review-posts.ts";
 import { tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { CODEOWNERS_PATHS, ownersOf, parseCodeowners, type CodeownersRule } from "../forge/codeowners.ts";
@@ -35,8 +35,8 @@ export interface ReviewFactsDeps {
 
 interface StoredFacts {
   pr_url: string;
-  task_id: string;
-  run_id: string;
+  task_id: string | null;
+  run_id: string | null;
   head_sha: string;
   body_hash: string;
   pins: string;
@@ -56,9 +56,9 @@ function sameRepo(a: RepoRef, b: RepoRef): boolean {
 export class ReviewFactsReader {
   private readonly codeowners = new Map<string, { at: number; rules: CodeownersRule[] | null }>();
 
-  /** One pass: drop the rows of runs no longer waiting, read what changed, then match go.mod pins. Throws only an outage. */
+  /** One pass: drop the rows of PRs no longer waiting, read what changed, then match go.mod pins. Throws only an outage. */
   async refresh(deps: ReviewFactsDeps): Promise<void> {
-    const runs = reviewPrRuns(deps.db);
+    const runs = reviewSources(deps.db, deps.webUrl).sources;
     this.dropGone(deps, runs);
     const stored = this.stored(deps.db);
     for (const run of runs) {
@@ -86,7 +86,7 @@ export class ReviewFactsReader {
     return new Map(rows.map((r) => [r.pr_url, r]));
   }
 
-  private dropGone(deps: ReviewFactsDeps, runs: readonly ReviewPrRun[]): void {
+  private dropGone(deps: ReviewFactsDeps, runs: readonly ReviewSource[]): void {
     const live = new Set(runs.map((r) => r.url));
     const gone = [...this.stored(deps.db).keys()].filter((url) => !live.has(url));
     if (gone.length === 0) return;
@@ -96,7 +96,7 @@ export class ReviewFactsReader {
     });
   }
 
-  private async read(deps: ReviewFactsDeps, run: ReviewPrRun, ref: PrRef, pr: PullRequest, bodyHash: string): Promise<void> {
+  private async read(deps: ReviewFactsDeps, run: ReviewSource, ref: PrRef, pr: PullRequest, bodyHash: string): Promise<void> {
     const author = pr.author && LOGIN.test(pr.author) ? pr.author : null;
     const files = await this.filesOf(deps, ref);
     const rules = await this.codeownersOf(deps, ref, pr.baseRef);
@@ -165,7 +165,7 @@ export class ReviewFactsReader {
   }
 
   /** The pins of every go.mod the PR changes, read at its head. */
-  private async pinsOf(deps: ReviewFactsDeps, run: ReviewPrRun, ref: PrRef, pr: PullRequest, files: readonly string[]): Promise<GoPin[]> {
+  private async pinsOf(deps: ReviewFactsDeps, run: ReviewSource, ref: PrRef, pr: PullRequest, files: readonly string[]): Promise<GoPin[]> {
     const pins: GoPin[] = [];
     for (const path of files.filter((f) => f === "go.mod" || f.endsWith("/go.mod")).slice(0, MAX_GO_MODS)) {
       const text = await this.textOf(deps, ref, path, pr.headSha);
@@ -180,7 +180,7 @@ export class ReviewFactsReader {
    * Each row's pins matched against the other waiting PRs in the pinned module's repository, by their commits (one
    * conditional read of a candidate's commit list per pass); a row is written only when what it resolves to changed.
    */
-  private async matchPins(deps: ReviewFactsDeps, runs: readonly ReviewPrRun[]): Promise<void> {
+  private async matchPins(deps: ReviewFactsDeps, runs: readonly ReviewSource[]): Promise<void> {
     const commits = new Map<string, Promise<string[]>>();
     for (const row of this.stored(deps.db).values()) {
       const pins = JSON.parse(row.pins) as GoPin[];

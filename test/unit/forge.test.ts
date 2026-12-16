@@ -143,6 +143,24 @@ describe("GitHub forge client", () => {
     await expect(forge.pullFiles({ owner: "acme", repo: "files", number: big.number })).rejects.toMatchObject({ kind: "refused" });
   });
 
+  test("a PR search reads past its first page until every result is read; only the query's PRs come back (docs/notes/2026-12-16-flowryn-groups-ready-54.md)", async () => {
+    fake.addRepo("acme", "many");
+    fake.addRepo("other", "lib");
+    for (let i = 0; i < 105; i++) fake.addPr("acme/many", { headRef: `b${i}`, headSha: "3".repeat(40), author: "me", title: `[SEC-${i + 1}] Change ${i}`, createdAt: "2026-12-10T09:00:00Z" });
+    fake.addPr("acme/many", { headRef: "theirs", headSha: "4".repeat(40), author: "someone" });
+    fake.addPr("other/lib", { headRef: "elsewhere", headSha: "5".repeat(40), author: "me" });
+    fake.addPr("acme/many", { headRef: "draft", headSha: "6".repeat(40), author: "me", draft: true, body: "WIP" });
+    const before = fake.requests.length;
+    const { pulls, complete } = await forge.searchPulls("is:pr is:open author:@me org:acme");
+    expect(complete).toBe(true);
+    expect(pulls.length).toBe(106);
+    expect(fake.requests.slice(before).map((r) => new URL(`http://x${r.path}`).searchParams.get("page"))).toEqual(["1", "2"]);
+    const draft = pulls.find((p) => p.draft)!;
+    expect(draft).toMatchObject({ owner: "acme", repo: "many", body: "WIP", author: "me" });
+    expect(draft.url).toBe(`${fake.webUrl}/acme/many/pull/${draft.number}`);
+    expect(pulls.find((p) => p.title === "[SEC-1] Change 0")!.createdAt).toBe(Date.parse("2026-12-10T09:00:00Z"));
+  });
+
   test("a file's text reads back at a ref; a missing one is null; one over 256 KiB refuses (docs/notes/2026-12-16-flowryn-groups-ready-54.md)", async () => {
     fake.setFile("acme/web", "main", ".github/CODEOWNERS", "* @alice\n");
     fake.setFile("acme/web", "abc123", "svc/go.mod", "module x\n");

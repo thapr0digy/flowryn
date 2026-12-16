@@ -22,6 +22,7 @@ import { applyFeedback, openInlineThreads } from "../reconcile/reviews.ts";
 import { feedbackItems } from "../forge/feedback.ts";
 import { asForgeCaller } from "../forge/spend.ts";
 import { ReviewFactsReader } from "./review-facts.ts";
+import { ReviewSearch } from "./review-search.ts";
 import { refreshPriorities, type ReadPriorities } from "./ticket-priority.ts";
 import { reviewTickets } from "../attention/review-posts.ts";
 import type { AutoMergeDelivery } from "../verify/auto-merge.ts";
@@ -62,6 +63,8 @@ export interface DeliveryWatcherDeps {
   noMistakes(): string | null;
   /** The Jira priorities of the review posts' tickets (jira-axi); absent, none are read and posts say so. */
   jiraPriorities?: ReadPriorities;
+  /** `[reviews] orgs`, where the user's own open PRs are searched; absent or empty: the projects' owners. */
+  reviewOrgs?: () => string[];
   /** The status read itself (readNmStatus); tests pause it on a barrier. */
   readNmStatus?: typeof readNmStatus;
   nmTimeoutMs(): number;
@@ -152,6 +155,7 @@ export class DeliveryWatcher {
   /** The pass's PR reads, by PR URL: one `pull` per PR per pass, shared by every watcher. */
   private passPulls = new Map<string, Promise<PullRequest>>();
   private readonly reviewFacts = new ReviewFactsReader();
+  private readonly reviewSearch = new ReviewSearch();
 
   constructor(deps: DeliveryWatcherDeps) {
     this.deps = deps;
@@ -539,6 +543,16 @@ export class DeliveryWatcher {
     if (this.stopped || this.deps.now() < this.forgeQuietUntil) return;
     const forge = this.deps.forge();
     try {
+      // The user's other open PRs first, so their facts are read in the same pass.
+      await this.reviewSearch.refresh({
+        db: this.deps.db,
+        forge,
+        webUrl: this.deps.webUrl(),
+        orgs: this.deps.reviewOrgs?.() ?? [],
+        pullOf: (ref, url) => this.pullOf(forge, ref, url),
+        log: this.deps.log,
+        now: this.deps.now,
+      });
       await this.reviewFacts.refresh({
         db: this.deps.db,
         forge,

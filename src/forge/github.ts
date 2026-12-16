@@ -23,6 +23,7 @@ import {
   type ReviewComment,
   type ReviewThread,
   type RunBase,
+  type SearchedPull,
 } from "./types.ts";
 
 /** A full commit SHA (SHA-1 or SHA-256), the only base a run's answer may hand to git. */
@@ -62,6 +63,8 @@ const MAX_PAGES = 5;
 const PER_PAGE = 100;
 /** The most items list() reads. */
 const MAX_LISTED = MAX_PAGES * PER_PAGE;
+/** GitHub's search gives at most 1,000 results: ten pages of 100. */
+const MAX_SEARCH_PAGES = 10;
 const GH_TOKEN_TIMEOUT_MS = 5_000;
 /** A failed `gh auth token` is asked again after this long, never sooner. */
 export const GH_TOKEN_RETRY_MS = 5 * 60_000;
@@ -434,6 +437,46 @@ export class GitHubForge implements Forge {
     // A list as long as list() reads at most may have been cut off: never pass a partial list.
     if (items.length >= MAX_LISTED) throw new ForgeError("refused", `${ref.owner}/${ref.repo}#${ref.number} changes ${MAX_LISTED} or more files, more than are read`);
     return items.map((item) => str(item.filename)).filter((f) => f.length > 0);
+  }
+
+  async searchPulls(query: string): Promise<{ pulls: SearchedPull[]; complete: boolean }> {
+    const pulls = new Map<string, SearchedPull>();
+    let total = 0;
+    let incomplete = false;
+    for (let page = 1; page <= MAX_SEARCH_PAGES; page++) {
+      const { body } = await this.request("GET", `/search/issues?q=${encodeURIComponent(query)}&per_page=${PER_PAGE}&page=${page}`);
+      const answer = body as { total_count?: unknown; incomplete_results?: unknown; items?: unknown } | null;
+      if (!answer || typeof answer.total_count !== "number" || !Array.isArray(answer.items)) throw new ForgeError("protocol", "a search answer has no total_count or items");
+      total = answer.total_count;
+      incomplete ||= answer.incomplete_results === true;
+      for (const item of answer.items as Record<string, any>[]) {
+        const pull = this.toSearchedPull(item);
+        if (pull) pulls.set(pull.url.toLowerCase(), pull);
+      }
+      if (answer.items.length < PER_PAGE || pulls.size >= total) break;
+    }
+    return { pulls: [...pulls.values()], complete: !incomplete && pulls.size >= total };
+  }
+
+  /** A search item that is a PR, or null (an issue, or one with no repository). */
+  private toSearchedPull(item: Record<string, any>): SearchedPull | null {
+    if (typeof item.number !== "number" || !item.pull_request) return null;
+    const repo = /\/repos\/([^/]+)\/([^/]+)$/.exec(str(item.repository_url));
+    if (!repo) return null;
+    const owner = decodeURIComponent(repo[1]!);
+    const name = decodeURIComponent(repo[2]!);
+    const created = Date.parse(str(item.created_at));
+    return {
+      url: `${this.opts.webUrl}/${owner}/${name}/pull/${item.number}`,
+      owner,
+      repo: name,
+      number: item.number,
+      title: str(item.title),
+      body: typeof item.body === "string" ? item.body : null,
+      draft: item.draft === true,
+      author: typeof item.user?.login === "string" ? item.user.login : null,
+      createdAt: Number.isFinite(created) ? created : 0,
+    };
   }
 
   /**

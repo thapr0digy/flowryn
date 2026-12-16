@@ -1552,11 +1552,14 @@ CREATE INDEX events_run_kind ON events(run_id, kind, seq);
  *
  * ticket_priority: each waiting post's Jira tickets' priority (jira-axi, read again after an hour), or why it
  * could not be read. review_posted: a post the user put in #reviews (`flowryn reviews posted`), with the PR set it
- * had then; the post is out of the queue while its PR set is the same.
+ * had then; the post is out of the queue while its PR set is the same. review_github_prs: the user's open PRs in
+ * their orgs that GitHub's search found and no live Flowryn run holds (task_id: the task that delivered it, if
+ * one did), with the PR evidence a run would have (null for a draft, which is only counted). review_facts rows
+ * of such PRs have no task or run.
  */
 const REVIEW_FACTS_SQL = /* sql */ `
 CREATE TABLE review_facts (
-  pr_url TEXT PRIMARY KEY, task_id TEXT NOT NULL, run_id TEXT NOT NULL,
+  pr_url TEXT PRIMARY KEY, task_id TEXT, run_id TEXT,
   head_sha TEXT NOT NULL, body_hash TEXT NOT NULL, author TEXT,
   depends_on TEXT NOT NULL, pins TEXT NOT NULL, pinned_prs TEXT NOT NULL,
   owners TEXT NOT NULL, owners_note TEXT,
@@ -1567,6 +1570,10 @@ CREATE TABLE ticket_priority (
 CREATE TABLE review_posted (
   post_id TEXT PRIMARY KEY, pr_set TEXT NOT NULL, link TEXT NOT NULL,
   posted_by TEXT NOT NULL, posted_at INTEGER NOT NULL);
+CREATE TABLE review_github_prs (
+  pr_url TEXT PRIMARY KEY, task_id TEXT, title TEXT NOT NULL, tickets TEXT NOT NULL,
+  draft INTEGER NOT NULL, changes_requested INTEGER NOT NULL, base_ref TEXT, evidence TEXT,
+  created_at INTEGER NOT NULL, read_at INTEGER NOT NULL);
 `;
 
 export const MIGRATIONS: readonly Migration[] = [

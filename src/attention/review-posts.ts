@@ -1,10 +1,10 @@
 import type { ReviewsConfig } from "../config/leader.ts";
 import type { Db } from "../db/db.ts";
-import { canonicalPrUrl, parsePrUrl } from "../forge/github.ts";
+import { canonicalPrUrl, parsePrUrl, repoOf } from "../forge/github.ts";
 import type { RepoRef } from "../forge/types.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import type { ScopeLens } from "../leader/scope.ts";
-import { deliveredOf, prEvidence } from "../lifecycle/delivery.ts";
+import { deliveredOf, prEvidence, type PrEvidence } from "../lifecycle/delivery.ts";
 import { taskTitle } from "../lifecycle/runs.ts";
 import { runTicketKeys, titleKeys } from "../lifecycle/ticket.ts";
 import { ageLabel } from "../util/age.ts";
@@ -63,6 +63,88 @@ export function reviewPrRuns(db: Db): ReviewPrRun[] {
   return out;
 }
 
+/** Where a review PR came from: a Flowryn run waiting for review, or only GitHub's search (src/watch/review-search.ts). */
+export type PrSource = "task" | "github";
+
+/** One PR waiting for the user's review, from either source. */
+export interface ReviewSource {
+  url: string;
+  source: PrSource;
+  item: string | null;
+  runId: string | null;
+  taskId: string | null;
+  projectId: string | null;
+  baseBranch: string | null;
+  openedAt: number;
+}
+
+interface GithubPrRow {
+  pr_url: string;
+  task_id: string | null;
+  title: string;
+  tickets: string;
+  draft: number;
+  changes_requested: number;
+  base_ref: string | null;
+  evidence: string | null;
+  created_at: number;
+}
+
+function githubPrRows(db: Db): GithubPrRow[] {
+  return db.query("SELECT pr_url, task_id, title, tickets, draft, changes_requested, base_ref, evidence, created_at FROM review_github_prs ORDER BY created_at").all() as GithubPrRow[];
+}
+
+/** The project whose GitHub repository a PR is in, if one is: a GitHub-only PR is scoped by it. */
+function projectOfRepo(db: Db, repo: RepoRef, webUrl: string): string | null {
+  const projects = db.query("SELECT id, repo_url FROM projects WHERE removed_at IS NULL").all() as { id: string; repo_url: string }[];
+  const owner = repo.owner.toLowerCase();
+  const name = repo.repo.toLowerCase();
+  return projects.find((p) => {
+    const r = repoOf(p.repo_url, webUrl);
+    return r !== null && r.owner.toLowerCase() === owner && r.repo.toLowerCase() === name;
+  })?.id ?? null;
+}
+
+/**
+ * Every PR waiting for review: the Flowryn runs' (reviewPrRuns), then the user's other open PRs GitHub's search
+ * found (review_github_prs). A PR both name is the run's. Drafts are not; they are only counted.
+ */
+export function reviewSources(db: Db, webUrl: string): { sources: ReviewSource[]; drafts: ReviewSource[] } {
+  const sources: ReviewSource[] = [];
+  const drafts: ReviewSource[] = [];
+  const seen = new Set<string>();
+  for (const run of reviewPrRuns(db)) {
+    seen.add(run.url.toLowerCase());
+    const source: ReviewSource = { url: run.url, source: "task", item: run.item, runId: run.runId, taskId: run.taskId, projectId: run.projectId, baseBranch: run.baseBranch, openedAt: run.openedAt };
+    (prEvidence(db, run.runId)?.draft ? drafts : sources).push(source);
+  }
+  for (const row of githubPrRows(db)) {
+    if (seen.has(row.pr_url.toLowerCase())) continue;
+    const ref = parsePrUrl(row.pr_url, webUrl);
+    if (!ref) continue;
+    const source: ReviewSource = { url: row.pr_url, source: "github", item: null, runId: null, taskId: row.task_id, projectId: projectOfRepo(db, ref, webUrl), baseBranch: row.base_ref, openedAt: row.created_at };
+    (row.draft ? drafts : sources).push(source);
+  }
+  return { sources, drafts };
+}
+
+/** What a caller's lens lets it see: a run's PR by its task, a GitHub-only PR by its repository's project (else only an unscoped caller). */
+function seenBy(lens: ScopeLens, source: ReviewSource): boolean {
+  if (source.source === "task") return lens.task(source.taskId);
+  return source.projectId ? lens.project(source.projectId) : !lens.restricted;
+}
+
+/** A Jira link's key (`https://acme.atlassian.net/browse/SEC-286`): a PR with no key in its title names its ticket so. */
+const JIRA_BROWSE_LINK = /https?:\/\/[A-Za-z0-9.-]+\/browse\/([A-Z][A-Z0-9]+-\d+)\b/;
+
+/** A PR's tickets: the keys in its title, else the first Jira link in its description. */
+export function prTickets(title: string, body: string | null): string[] {
+  const fromTitle = [...new Set(titleKeys(title))];
+  if (fromTitle.length > 0) return fromTitle;
+  const link = JIRA_BROWSE_LINK.exec((body ?? "").slice(0, MAX_BODY_CHARS));
+  return link ? [link[1]!] : [];
+}
+
 export type CheckWord = "green" | "red" | "pending" | "none" | "unknown";
 
 /** One PR, as the grouping reads it. */
@@ -71,14 +153,16 @@ export interface ReviewPr {
   owner: string;
   repo: string;
   number: number;
-  item: string;
-  task: string;
-  project: string;
+  source: PrSource;
+  /** Its Flowryn ready item; null for a GitHub-only PR. */
+  item: string | null;
+  /** The task that delivered it, if one did. */
+  task: string | null;
+  project: string | null;
   title: string;
   tickets: string[];
   checks: { state: CheckWord; line: string; red: string[] };
-  draft: boolean;
-  /** A reviewer's changes request that is not yet answered (pr_feedback). */
+  /** A reviewer's changes request that is not yet answered (pr_feedback, or GitHub's search for a GitHub-only PR). */
   changesRequested: boolean;
   openedAt: number;
   headRef: string | null;
@@ -102,15 +186,19 @@ export interface PostPr {
   ref: string;
   repo: string;
   url: string;
-  project: string;
+  source: PrSource;
+  project: string | null;
   title: string;
   step: number;
   checks: string;
   state: CheckWord;
   after: string[];
-  item: string;
-  task: string;
+  item: string | null;
+  task: string | null;
 }
+
+/** Where a post's PRs came from, so a PR Flowryn did not deliver is visible as such. */
+export type PostSource = "task" | "GitHub only" | "task + GitHub";
 
 /** Where a post stands in the #reviews queue: put in the channel, the one to post now, or waiting (and why). */
 export type PostState = "posted" | "next" | "waiting";
@@ -120,6 +208,7 @@ export interface ReviewPost {
   tickets: string[];
   title: string;
   order: "in order" | "any order" | "unclear (cycle)";
+  source: PostSource;
   prs: PostPr[];
   tag: string[];
   tag_from: string;
@@ -324,36 +413,43 @@ function bareTitle(title: string): string {
 }
 
 /** The PRs of the review set as the grouping reads them, and the edges between them. */
-function reviewInputs(db: Db, runs: readonly ReviewPrRun[], webUrl: string): { prs: ReviewPr[]; edges: Edge[] } {
+function reviewInputs(db: Db, sources: readonly ReviewSource[], webUrl: string): { prs: ReviewPr[]; edges: Edge[] } {
   const facts = new Map(
     (db.query("SELECT pr_url, author, depends_on, pinned_prs, owners, owners_note, read_at FROM review_facts").all() as FactsRow[]).map((r) => [r.pr_url, r]),
   );
+  const github = new Map(githubPrRows(db).map((r) => [r.pr_url, r]));
   const prs: ReviewPr[] = [];
   const dependsOn = new Map<string, { ref: string; why: string }[]>();
-  for (const run of runs) {
-    const ref = parsePrUrl(run.url, webUrl);
+  for (const source of sources) {
+    const ref = parsePrUrl(source.url, webUrl);
     if (!ref) continue;
-    const evidence = prEvidence(db, run.runId);
-    const title = sanitizeLine(evidence?.title || taskTitle(db, run.taskId), 200);
-    const ticket = runTicketKeys(db, run.runId);
-    const fromTitle = [...new Set(titleKeys(title))];
-    const row = facts.get(run.url);
+    const found = source.source === "github" ? github.get(source.url) : undefined;
+    const evidence = source.runId ? prEvidence(db, source.runId) : found?.evidence ? (JSON.parse(found.evidence) as PrEvidence) : null;
+    const title = sanitizeLine(evidence?.title || found?.title || (source.taskId ? taskTitle(db, source.taskId) : ""), 200);
+    let tickets: string[];
+    if (found) tickets = JSON.parse(found.tickets) as string[];
+    else {
+      const ticket = source.runId ? runTicketKeys(db, source.runId) : null;
+      const fromTitle = [...new Set(titleKeys(title))];
+      tickets = fromTitle.length > 0 ? fromTitle : ticket ? [ticket.key] : [];
+    }
+    const row = facts.get(source.url);
     prs.push({
-      url: run.url,
+      url: source.url,
       owner: ref.owner,
       repo: ref.repo,
       number: ref.number,
-      item: run.item,
-      task: run.taskId,
-      project: run.projectId,
+      source: source.source,
+      item: source.item,
+      task: source.taskId,
+      project: source.projectId,
       title,
-      tickets: fromTitle.length > 0 ? fromTitle : ticket ? [ticket.key] : [],
+      tickets,
       checks: checksOf(evidence),
-      draft: evidence?.draft ?? false,
-      changesRequested: changesRequested(db, run.url),
-      openedAt: run.openedAt,
+      changesRequested: found ? found.changes_requested === 1 : changesRequested(db, source.url),
+      openedAt: source.openedAt,
       headRef: evidence?.head_ref ?? null,
-      baseBranch: run.baseBranch,
+      baseBranch: source.baseBranch,
       author: row?.author ?? null,
       owners: row ? (JSON.parse(row.owners) as { login: string }[]).map((o) => o.login) : null,
       ownersNote: row?.owners_note ?? null,
@@ -361,7 +457,7 @@ function reviewInputs(db: Db, runs: readonly ReviewPrRun[], webUrl: string): { p
     });
     if (row) {
       const pinned = (JSON.parse(row.pinned_prs) as string[]).map((url) => ({ ref: url, why: "go.mod pin" }));
-      dependsOn.set(run.url, [...(JSON.parse(row.depends_on) as { ref: string; why: string }[]), ...pinned]);
+      dependsOn.set(source.url, [...(JSON.parse(row.depends_on) as { ref: string; why: string }[]), ...pinned]);
     }
   }
   return { prs, edges: edgesOf(db, prs, dependsOn, webUrl) };
@@ -369,7 +465,7 @@ function reviewInputs(db: Db, runs: readonly ReviewPrRun[], webUrl: string): { p
 
 /** Every way Flowryn knows one review PR waits on another: task order, a `--after` watch, a stacked base, the PR's own words. */
 function edgesOf(db: Db, prs: readonly ReviewPr[], dependsOn: ReadonlyMap<string, { ref: string; why: string }[]>, webUrl: string): Edge[] {
-  const byTask = new Map(prs.map((p) => [p.task, p]));
+  const byTask = new Map(prs.filter((p) => p.task !== null).map((p) => [p.task!, p]));
   const edges: Edge[] = [];
   for (const task of readSnapshot(db, "backlog")?.tasks ?? []) {
     const after = byTask.get(task.id);
@@ -434,7 +530,7 @@ function priorityOf(rows: ReadonlyMap<string, PriorityRow>, tickets: readonly st
 }
 
 /**
- * What keeps a post from being posted: a draft, an unanswered changes request, checks not green. A PR whose only
+ * What keeps a post from being posted: an unanswered changes request, checks not green (drafts are never in a post). A PR whose only
  * red checks are pin checks (`[reviews] pin_checks`) is ready while the PR it waits on is in the same post: that
  * check stays red until the pinned PR merges.
  */
@@ -443,7 +539,6 @@ function blockersOf(group: Group, pinChecks: readonly string[]): string[] {
   const out: string[] = [];
   for (const p of group.prs) {
     const ref = refLabel(p);
-    if (p.draft) out.push(`${ref} is a draft`);
     if (p.changesRequested) out.push(`${ref} has changes requested`);
     if (p.checks.state === "pending") out.push(`${ref} checks pending`);
     else if (p.checks.state === "unknown") out.push(`${ref} checks not read`);
@@ -462,6 +557,12 @@ export function prSetOf(post: Pick<ReviewPost, "prs">): string {
 }
 
 type PostDraft = Omit<ReviewPost, "state" | "why" | "posted">;
+
+function postSource(prs: readonly ReviewPr[]): PostSource {
+  const task = prs.some((p) => p.source === "task");
+  const github = prs.some((p) => p.source === "github");
+  return task && github ? "task + GitHub" : task ? "task" : "GitHub only";
+}
 
 function postOf(db: Db, group: Group, webUrl: string, now: number, reviews: ReviewsConfig, priorities: ReadonlyMap<string, PriorityRow>): { post: PostDraft; rank: number; since: number; blockers: string[] } {
   const tickets = [...new Set(group.prs.flatMap((p) => p.tickets))].toSorted((a, b) => a.localeCompare(b, "en", { numeric: true }));
@@ -488,6 +589,7 @@ function postOf(db: Db, group: Group, webUrl: string, now: number, reviews: Revi
     ref: refLabel(p),
     repo: p.repo,
     url: p.url,
+    source: p.source,
     project: p.project,
     title: p.title,
     step: group.steps.get(p.url)!,
@@ -507,6 +609,7 @@ function postOf(db: Db, group: Group, webUrl: string, now: number, reviews: Revi
     tickets,
     title: sanitizeLine(bareTitle(first.title), MAX_TITLE_CHARS),
     order: group.cycle ? ("unclear (cycle)" as const) : group.ordered ? ("in order" as const) : ("any order" as const),
+    source: postSource(group.prs),
     prs,
     tag,
     tag_from: tagFrom,
@@ -524,18 +627,34 @@ function postOf(db: Db, group: Group, webUrl: string, now: number, reviews: Revi
  * unposted post with nothing blocking it is `next`; every other is `waiting`, with why. Each PR is filtered
  * through the caller's lens before grouping, so a scoped leader never sees, or is grouped by, another scope's PR.
  */
-export function reviewPosts(db: Db, opts: { lens: ScopeLens; webUrl: string; now: number; reviews: ReviewsConfig }): ReviewPost[] {
-  const runs = reviewPrRuns(db).filter((r) => opts.lens.task(r.taskId));
-  const { prs, edges } = reviewInputs(db, runs, opts.webUrl);
+export function reviewPosts(db: Db, opts: ReviewQueueOptions): ReviewPost[] {
+  return reviewQueue(db, opts).posts;
+}
+
+interface ReviewQueueOptions {
+  lens: ScopeLens;
+  webUrl: string;
+  now: number;
+  reviews: ReviewsConfig;
+}
+
+/** The posts, and how many of the caller's waiting PRs are drafts (left out of every post). */
+export function reviewQueue(db: Db, opts: ReviewQueueOptions): { posts: ReviewPost[]; drafts: number } {
+  const { sources, drafts } = reviewSources(db, opts.webUrl);
+  const { prs, edges } = reviewInputs(db, sources.filter((s) => seenBy(opts.lens, s)), opts.webUrl);
+  return { posts: postsOf(db, prs, edges, opts), drafts: drafts.filter((s) => seenBy(opts.lens, s)).length };
+}
+
+function postsOf(db: Db, prs: readonly ReviewPr[], edges: readonly Edge[], opts: ReviewQueueOptions): ReviewPost[] {
   const priorities = new Map((db.query("SELECT key, priority, error FROM ticket_priority").all() as (PriorityRow & { key: string })[]).map((r) => [r.key, r]));
   const posted = new Map(
     (db.query("SELECT post_id, pr_set, link, posted_at FROM review_posted").all() as { post_id: string; pr_set: string; link: string; posted_at: number }[]).map((r) => [r.post_id, r]),
   );
-  const drafts = groupReviewPosts(prs, edges)
+  const ranked = groupReviewPosts(prs, edges)
     .map((g) => postOf(db, g, opts.webUrl, opts.now, opts.reviews, priorities))
     .toSorted((a, b) => a.rank - b.rank || a.since - b.since || a.post.id.localeCompare(b.post.id, "en", { numeric: true }));
   let next: string | null = null;
-  return drafts.map(({ post, blockers }) => {
+  return ranked.map(({ post, blockers }) => {
     const record = posted.get(post.id);
     if (record && record.pr_set === prSetOf(post)) return { ...post, state: "posted", why: null, posted: { link: record.link, at: record.posted_at } };
     const changed = record ? "its PRs changed since it was posted" : null;
@@ -550,7 +669,7 @@ export function reviewPosts(db: Db, opts: { lens: ScopeLens; webUrl: string; now
 
 /** The Jira tickets of every post waiting for review: the watcher reads their priorities. */
 export function reviewTickets(db: Db, webUrl: string): string[] {
-  const { prs } = reviewInputs(db, reviewPrRuns(db), webUrl);
+  const { prs } = reviewInputs(db, reviewSources(db, webUrl).sources, webUrl);
   return [...new Set(prs.flatMap((p) => p.tickets))];
 }
 

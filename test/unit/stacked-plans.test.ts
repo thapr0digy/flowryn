@@ -141,6 +141,7 @@ function forge(prs: PullRequest[], fail = false): Forge & { patched: { number: n
     jobLogTail: async () => null,
     pullFiles: async () => [],
     fileText: async () => null,
+    searchPulls: async () => ({ pulls: [], complete: true }),
     merge: async () => ({ merged: false, sha: null, message: "" }),
     feedback: async () => ({ reviews: [], reviewComments: [], issueComments: [] }),
     reviewThreads: async () => [],

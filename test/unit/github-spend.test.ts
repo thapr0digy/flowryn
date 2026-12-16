@@ -264,7 +264,7 @@ describe("a quiet delivered PR", () => {
     expect(reviewReads()).toBe(2);
   });
 
-  test("a simulated hour costs 124 requests, down from about 420, and all but the first reads are 304s", async () => {
+  test("a simulated hour costs 148 requests, down from about 420, and all but the first reads are 304s", async () => {
     const w = watcher();
     for (let i = 0; i < 60; i++) {
       await w.pass();
@@ -272,11 +272,12 @@ describe("a quiet delivered PR", () => {
     }
     const total = fake.requests.length;
     // 60 pulls, 12 green check reads (2 requests each), 12 review reads (3 lists each); no GraphQL with no inline thread waiting;
-    // the review posts' one read of the waiting PR (its files, then the three places CODEOWNERS may be, none here).
-    expect(total).toBe(60 + 12 * 2 + 12 * 3 + 4);
+    // the review posts' one read of the waiting PR (its files, then the three places CODEOWNERS may be, none here);
+    // the search for the user's own open PRs every 5 minutes (open, and changes requested).
+    expect(total).toBe(60 + 12 * 2 + 12 * 3 + 4 + 12 * 2);
     const charged = fake.requests.filter((r) => r.status !== 304).length;
-    // The first check read, review read and review-posts read; the pull was read at delivery, and every later answer is unchanged.
-    expect(charged).toBe(2 + 3 + 4);
+    // The first check read, review read, review-posts read and the two searches; the pull was read at delivery, and every later answer is unchanged.
+    expect(charged).toBe(2 + 3 + 4 + 2);
   });
 });
 

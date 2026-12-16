@@ -2,7 +2,7 @@
 
 - Status: done
 - Open: not yet seen live: Copy post in Herdr Desktop (`cx.write_to_clipboard`), how Slack renders the pasted `<url|text>` links and `<@ID>` tag, and GitHub's contents API answer on the user's own repositories
-- Config: `[reviews] slack_ids`, `[reviews] tag_repos`, `[reviews] pin_checks`
+- Config: `[reviews] slack_ids`, `[reviews] tag_repos`, `[reviews] pin_checks`, `[reviews] orgs`
 
 The user posts ready PRs in #reviews by hand, a few to a post: the PRs of one ticket across repositories, in the order they must merge, tagging who should review. Flowryn now does the grouping, finds who to tag and keeps the queue of posts: most critical first, one at a time, each recorded once posted. Flowryn never talks to Slack.
 
@@ -28,9 +28,9 @@ Each post has a `state`:
 
 - `posted`: recorded by `reviews posted` and its PR set unchanged since. `posted` carries the Slack link and time.
 - `next`: the first post, in that order, that is not posted and is ready. At most one.
-- `waiting`: the rest; `why` gives the reason: what is not ready (`cloud#12 is a draft`, `has changes requested`, `checks pending`, `checks not read`, `checks red: <names>`), `its PRs changed since it was posted`, or `after <the next post's id>`.
+- `waiting`: the rest; `why` gives the reason: what is not ready (`cloud#12 has changes requested`, `checks pending`, `checks not read`, `checks red: <names>`), `its PRs changed since it was posted`, or `after <the next post's id>`.
 
-**Ready** means every PR is not a draft, has no open changes request (a `pr_feedback` row of kind `changes` not ignored or answered), and its checks are green, have none, or are red only on a `[reviews] pin_checks` check (default `check-common-pin`, matched as a substring of the check name) while the PR waits on another PR in the same post. A red pin check with the common PR elsewhere still waits: merging the post's PRs would not turn it green.
+**Ready** means every PR (drafts are in no post) has no open changes request (a `pr_feedback` row of kind `changes` not ignored or answered; for a GitHub-only PR, GitHub's `review:changes_requested`), and its checks are green, have none, or are red only on a `[reviews] pin_checks` check (default `check-common-pin`, matched as a substring of the check name) while the PR waits on another PR in the same post. A red pin check with the common PR elsewhere still waits: merging the post's PRs would not turn it green.
 
 **Posted** is keyed by post id and PR set (the sorted PR URLs). Add a PR to the post, or close or merge one, and the set differs: the post queues again with `why: its PRs changed since it was posted`. `reviews posted` checks the link looks like a Slack message link (`https://<workspace>.slack.com/archives/<channel>/p<ts>`), finds the post through the caller's lens, writes `review_posted` and appends `review.posted`; posting again replaces the row.
 
@@ -61,7 +61,27 @@ Each delivery watcher pass, after `watch.review-posts`, reads the priorities of 
 
 ## Which PRs
 
-A run in state `ready` with an open `pr_ready` or `sensitive_action_waiting` item, delivered as a PR (not a local-only branch), and no live auto-merge or landing-queue entry (the daemon merging it is not waiting for you; `DAEMON_MERGING_SQL`, src/attention/items.ts). One rule, `reviewPrRuns` (src/attention/review-posts.ts), for the verb and the watcher.
+Every open PR you authored in your orgs, from two sources (`reviewSources`, src/attention/review-posts.ts, one rule for the verb and the watcher):
+
+- **task**: a run in state `ready` with an open `pr_ready` or `sensitive_action_waiting` item, delivered as a PR (not a local-only branch), and no live auto-merge or landing-queue entry (the daemon merging it is not waiting for you; `DAEMON_MERGING_SQL`, src/attention/items.ts).
+- **github**: the user's other open PRs, from GitHub's search (below). A PR whose delivering task still has a live run (launching, running, validating, ready or merging) is left to that run: Flowryn is still working on it, it waits in Ready to merge, or the daemon is merging it. A PR a task delivered whose runs all ended (failed, cancelled, landed) comes in as `github`, its task kept.
+
+A PR both sources name is the task's. Each PR says its `source`; each post says `source: task`, `GitHub only` or `task + GitHub`, so a PR Flowryn did not deliver is visible as such.
+
+**Drafts are left out** of every post. `flowryn reviews` only counts them (`drafts`, in the list without a post argument).
+
+**Tickets** of a GitHub-only PR: the `[SEC-123]` keys in its title, else the first Jira link in its description (`…/browse/SEC-123`; `prTickets`). A PR with neither is its own post, `priority: none`, ranked last.
+
+**Scope**: a GitHub-only PR in a project's repository is seen through that project's lens; one in no project only by an unscoped caller (your terminal, or a home with one scope).
+
+### GitHub's search
+
+The delivery watcher's review-posts step first searches (src/watch/review-search.ts, `GitHubForge.searchPulls` through src/forge at `[github] api_url`) for `is:pr is:open author:@me org:<org>`, each org in turn, every page to GitHub's 1,000-result cap, and again with `review:changes_requested` (a GitHub-only PR's changes request). At most every 5 minutes (`REVIEW_SEARCH_MS`): two requests an org (more past 100 results), 304s once unchanged.
+
+- Orgs: `[reviews] orgs = ["slidehq"]`, else the owners of the projects' GitHub repositories.
+- Each non-draft PR's head, base and checks are read (the pass's shared PR read and a conditional checks read) and kept as PR evidence in `review_github_prs` (migration 84), so the posts read GitHub-only PRs exactly as they read a run's: checks, pin-check rule, ready state. Their facts (CODEOWNERS, dependencies, go.mod pins) are read by the same step as a run's.
+- A row is written only when its content changed; `review.github_read` names what changed and what went. A PR the search no longer finds (closed, merged, taken by a run) goes, but only after a search that read every result: an incomplete answer drops nothing.
+- The Herdr panel draws only Flowryn's own items, so a GitHub-only post shows in `flowryn reviews` and `brief`, not in Ready to merge.
 
 ## Grouping and order
 
@@ -116,11 +136,14 @@ PR titles, descriptions and CODEOWNERS come from anyone who can open a PR. Title
 - Posting to Slack from Flowryn or assigning reviewers on GitHub: a Slack token is a new credential, and a post in a shared channel should pass a person first. The leader's own connector posts after the user's OK (above).
 - Reading Jira when the verb runs: a slow or logged-out Jira would stall every `reviews` and panel poll; the watcher caches it instead.
 - A new migration for the queue tables: they extend migration 84, which is new in this same change.
+- Listing each repository's open PRs instead of one search: a call per repository in the org (dozens) every pass, and a new repository would need adding first.
+- Reading each GitHub-only PR's reviews for a changes request: one more paged read per PR; the search's `review:changes_requested` answers it for all of them in one request.
 
 ## Tests
 
-- `test/unit/review-posts.test.ts`: the user's #reviews on 2026-12-16 (SEC-276 cloud#2879 + box#1498; SEC-342 publicapi#342 + cloud#2919; SEC-226 devops#1807 + ansible-runner#31; SEC-224 common#2160 first, then gateway and box by go.mod pins; SEC-343 alone), each edge source, a cycle, the lens, tag caps and fallback, the Slack text format, the Slack tag rule, `[reviews]` config, Slack markup; the queue: priority then age order with the no-ticket and Jira-error notes, a posted post leaving the queue, a PR added or merged queuing it again, each not-ready reason, and the pin-check rule.
+- `test/unit/review-posts.test.ts`: the user's #reviews on 2026-12-16 (SEC-276 cloud#2879 + box#1498; SEC-342 publicapi#342 + cloud#2919; SEC-226 devops#1807 + ansible-runner#31; SEC-224 common#2160 first, then gateway and box by go.mod pins; SEC-343 alone), each edge source, a cycle, the lens, tag caps and fallback, the Slack text format, the Slack tag rule, `[reviews]` config, Slack markup; the queue: priority then age order with the no-ticket and Jira-error notes, a posted post leaving the queue, a PR added or merged queuing it again, each not-ready reason, and the pin-check rule; a PR with no Flowryn task (its ticket from a Jira link), no key ranked last, a task's PR winning over the search's row, drafts left out and counted, a GitHub-only PR's scope.
 - `test/unit/review-sources.test.ts`: CODEOWNERS matching, go.mod pins, jira-axi's priority table, the read cadence and a failed read keeping the old priority.
-- `test/unit/review-facts.test.ts`: the watcher step against the fake GitHub: base-branch CODEOWNERS, rereads, pins, dropped rows, backoff.
-- `test/unit/forge.test.ts`: `fileText` (found, missing, oversize).
+- `test/unit/review-facts.test.ts`: the watcher step against the fake GitHub: base-branch CODEOWNERS, rereads, pins, dropped rows, backoff; the search: a PR no task delivered read and owned like a run's, a live run's PR left to it, a draft counted, changes requested, the 5-minute cadence, a closed PR dropped.
+- `test/unit/forge.test.ts`: `fileText` (found, missing, oversize); `searchPulls` reading past its first page.
+- `test/unit/github-spend.test.ts`: the search's share of an hour's requests.
 - `test/integration/review-posts.test.ts`: a daemon reads CODEOWNERS from the fake GitHub; `flowryn reviews`, `--slack` and `brief` print the post; with jira-axi stubbed out the post says `Jira not read`; `reviews next` prints it, `reviews posted` refuses a non-Slack link, records a Slack one, and `next` then has none.

@@ -209,6 +209,26 @@ export interface Forge {
    * MAX_FILE_TEXT_BYTES throws a `refused` error, never a cut-off text.
    */
   fileText(repo: RepoRef, path: string, ref: string): Promise<string | null>;
+  /**
+   * The PRs a search names (`is:pr is:open author:@me org:acme`), every page GitHub gives up to its 1,000-result
+   * cap. `complete` is false when GitHub said its answer is incomplete or more exist than were read.
+   */
+  searchPulls(query: string): Promise<{ pulls: SearchedPull[]; complete: boolean }>;
+}
+
+/** A PR as the issue search lists it: no head, base or checks (a `pull` read gives those). */
+export interface SearchedPull {
+  /** The canonical web URL, <web_url>/<owner>/<repo>/pull/<n>. */
+  url: string;
+  owner: string;
+  repo: string;
+  number: number;
+  title: string;
+  body: string | null;
+  draft: boolean;
+  author: string | null;
+  /** When it was opened, ms since the epoch. */
+  createdAt: number;
 }
 
 /** The largest file `fileText` reads: CODEOWNERS and go.mod files are far smaller. */
