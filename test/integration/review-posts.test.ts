@@ -94,6 +94,20 @@ describe("flowryn reviews", () => {
     const missing = await cliJson(h, ["reviews", "SEC-9"], { env });
     expect(missing.reply.error).toMatchObject({ code: "not_found" });
 
+    // The queue: one post at a time, recorded when posted. Jira is not reachable here, so the post says why it has no priority.
+    const next = await cli(h, ["reviews", "next"], { env });
+    expect(next.stdout).toBe(slack.stdout);
+    const listed = await cliJson(h, ["reviews"], { env });
+    expect((listed.reply.data as { posts: Record<string, unknown>[] }).posts[0]).toMatchObject({ state: "next", priority: "none", priority_note: "Jira not read: jira-axi is not available in tests" });
+    const badLink = await cliJson(h, ["reviews", "posted", "SEC-276", "--link", "https://evil.example/archives/C1/p1765900000000001"], { env });
+    expect(badLink.reply.error).toMatchObject({ code: "bad_args" });
+    const link = "https://acme.slack.com/archives/C0123ABC/p1765900000123456";
+    const posted = await cliJson(h, ["reviews", "posted", "SEC-276", "--link", link], { env });
+    expect(posted.reply.data).toMatchObject({ post: "SEC-276", link });
+    expect((await cli(h, ["reviews", "next"], { env })).stdout).toBe("No review post is ready.\n");
+    const after = await cliJson(h, ["reviews"], { env });
+    expect((after.reply.data as { posts: Record<string, unknown>[] }).posts[0]).toMatchObject({ state: "posted", posted: { link } });
+
     // Only GitHub's own API host is asked, and only for what the step reads.
     expect(github.requests.some((r) => r.path.startsWith("/repos/acme/cloud/contents/.github/CODEOWNERS?ref=main"))).toBe(true);
     expect(github.requests.some((r) => r.path.includes("/contents/") && !r.path.includes("ref=main"))).toBe(false);

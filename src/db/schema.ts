@@ -1549,6 +1549,10 @@ CREATE INDEX events_run_kind ON events(run_id, kind, seq);
  * description depends on, its go.mod pins and the open PRs they resolve to (pinned_prs, matched every pass, so a
  * PR that becomes ready later is still found), and who owns its changed files by CODEOWNERS. Read again when the
  * head or the description changes; a row goes when its run is no longer ready.
+ *
+ * ticket_priority: each waiting post's Jira tickets' priority (jira-axi, read again after an hour), or why it
+ * could not be read. review_posted: a post the user put in #reviews (`flowryn reviews posted`), with the PR set it
+ * had then; the post is out of the queue while its PR set is the same.
  */
 const REVIEW_FACTS_SQL = /* sql */ `
 CREATE TABLE review_facts (
@@ -1558,6 +1562,11 @@ CREATE TABLE review_facts (
   owners TEXT NOT NULL, owners_note TEXT,
   read_at INTEGER NOT NULL);
 CREATE INDEX review_facts_run ON review_facts(run_id);
+CREATE TABLE ticket_priority (
+  key TEXT PRIMARY KEY, priority TEXT, error TEXT, read_at INTEGER NOT NULL);
+CREATE TABLE review_posted (
+  post_id TEXT PRIMARY KEY, pr_set TEXT NOT NULL, link TEXT NOT NULL,
+  posted_by TEXT NOT NULL, posted_at INTEGER NOT NULL);
 `;
 
 export const MIGRATIONS: readonly Migration[] = [

@@ -37,26 +37,28 @@ export interface ReviewPrRun {
   projectId: string;
   url: string;
   baseBranch: string | null;
+  /** When its ready item opened: a post's age, for the queue. */
+  openedAt: number;
 }
 
 /** The runs whose PRs wait for the user's review; local-only branches are not PRs and are left out. */
 export function reviewPrRuns(db: Db): ReviewPrRun[] {
   const rows = db
     .query(
-      `SELECT i.id AS item, i.run_id, i.task_id, p.project_id, r.base_branch FROM items i
+      `SELECT i.id AS item, i.run_id, i.task_id, i.opened_at, p.project_id, r.base_branch FROM items i
        JOIN runs r ON r.id = i.run_id JOIN task_policy p ON p.task_id = i.task_id
        WHERE i.kind IN ('pr_ready','sensitive_action_waiting') AND i.state IN ('open','presented') AND r.state = 'ready'
          AND NOT ${DAEMON_MERGING_SQL}
        ORDER BY i.opened_at`,
     )
-    .all() as { item: string; run_id: string; task_id: string; project_id: string; base_branch: string | null }[];
+    .all() as { item: string; run_id: string; task_id: string; opened_at: number; project_id: string; base_branch: string | null }[];
   const seen = new Set<string>();
   const out: ReviewPrRun[] = [];
   for (const row of rows) {
     const delivered = deliveredOf(db, row.task_id);
     if (!delivered || delivered.kind !== "pr" || seen.has(delivered.ref)) continue;
     seen.add(delivered.ref);
-    out.push({ item: row.item, runId: row.run_id, taskId: row.task_id, projectId: row.project_id, url: delivered.ref, baseBranch: row.base_branch });
+    out.push({ item: row.item, runId: row.run_id, taskId: row.task_id, projectId: row.project_id, url: delivered.ref, baseBranch: row.base_branch, openedAt: row.opened_at });
   }
   return out;
 }
@@ -74,7 +76,11 @@ export interface ReviewPr {
   project: string;
   title: string;
   tickets: string[];
-  checks: { state: CheckWord; line: string };
+  checks: { state: CheckWord; line: string; red: string[] };
+  draft: boolean;
+  /** A reviewer's changes request that is not yet answered (pr_feedback). */
+  changesRequested: boolean;
+  openedAt: number;
   headRef: string | null;
   baseBranch: string | null;
   author: string | null;
@@ -106,6 +112,9 @@ export interface PostPr {
   task: string;
 }
 
+/** Where a post stands in the #reviews queue: put in the channel, the one to post now, or waiting (and why). */
+export type PostState = "posted" | "next" | "waiting";
+
 export interface ReviewPost {
   id: string;
   tickets: string[];
@@ -115,6 +124,16 @@ export interface ReviewPost {
   tag: string[];
   tag_from: string;
   read: string;
+  /** The highest Jira priority among its tickets, or "none" (then `priority_note` says why). */
+  priority: string;
+  priority_note: string | null;
+  /** How long its oldest PR has waited for review. */
+  age: string;
+  state: PostState;
+  /** Why a waiting post is not next: what blocks it, or the post ahead of it. */
+  why: string | null;
+  /** When it was put in #reviews, while its PR set is unchanged. */
+  posted: { link: string; at: number } | null;
   slack: string;
 }
 
@@ -252,7 +271,7 @@ function slackLink(url: string): string {
  * when a PR waits on another), one bullet a PR in merge order (`repo: ` when the post spans repositories), and a
  * last `<@ID>` line only when `mention` names someone. No checks, counts or GitHub logins.
  */
-export function slackText(post: Omit<ReviewPost, "slack">, mention: string | null): string {
+export function slackText(post: Pick<ReviewPost, "tickets" | "title" | "order" | "prs">, mention: string | null): string {
   const keys = post.tickets.length > 0 ? post.tickets.map((t) => `[${t}]`).join(" ") : "[No ticket]";
   const order = post.order === "in order" ? " (merge in this order)" : post.order === "unclear (cycle)" ? " (merge order unclear)" : "";
   const summary = slackSafe(post.title).replace(/[\s:.]+$/, "");
@@ -280,8 +299,13 @@ function mentionOf(prs: readonly { repo: string; names: readonly string[] }[], r
 }
 
 function checksOf(evidence: ReturnType<typeof prEvidence>): ReviewPr["checks"] {
-  if (!evidence?.checks) return { state: "unknown", line: "checks unknown" };
-  return { state: evidence.checks.state, line: sanitizeLine(evidence.checks.line, 80) };
+  if (!evidence?.checks) return { state: "unknown", line: "checks unknown", red: [] };
+  return { state: evidence.checks.state, line: sanitizeLine(evidence.checks.line, 80), red: evidence.checks.red.map((name) => sanitizeLine(name, 80)) };
+}
+
+/** A changes request no reply, approval or dismissal has answered yet. */
+function changesRequested(db: Db, prUrl: string): boolean {
+  return db.query("SELECT 1 FROM pr_feedback WHERE pr_url = ?1 AND kind = 'changes' AND state IN ('baseline','held','sent','escalated') LIMIT 1").get(prUrl) !== null;
 }
 
 interface FactsRow {
@@ -325,6 +349,9 @@ function reviewInputs(db: Db, runs: readonly ReviewPrRun[], webUrl: string): { p
       title,
       tickets: fromTitle.length > 0 ? fromTitle : ticket ? [ticket.key] : [],
       checks: checksOf(evidence),
+      draft: evidence?.draft ?? false,
+      changesRequested: changesRequested(db, run.url),
+      openedAt: run.openedAt,
       headRef: evidence?.head_ref ?? null,
       baseBranch: run.baseBranch,
       author: row?.author ?? null,
@@ -380,7 +407,63 @@ function recentReviewers(db: Db, webUrl: string, pr: Pick<ReviewPr, "owner" | "r
   return rows.map((r) => r.author).filter((a) => /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(a) && a.toLowerCase() !== self);
 }
 
-function postOf(db: Db, group: Group, webUrl: string, now: number, reviews: ReviewsConfig): ReviewPost {
+/** Jira's priorities, most critical first; any other name ranks after these, and a post with none goes last. */
+const PRIORITY_RANK: Readonly<Record<string, number>> = { highest: 0, high: 1, medium: 2, low: 3, lowest: 4 };
+const OTHER_PRIORITY = 5;
+const NO_PRIORITY = 6;
+
+interface PriorityRow {
+  priority: string | null;
+  error: string | null;
+}
+
+/** A post's priority: the highest among its tickets; with none, why (no ticket, Jira not read, not read yet). */
+function priorityOf(rows: ReadonlyMap<string, PriorityRow>, tickets: readonly string[]): { priority: string; note: string | null; rank: number } {
+  if (tickets.length === 0) return { priority: "none", note: "no ticket", rank: NO_PRIORITY };
+  let best: { priority: string; rank: number } | null = null;
+  for (const t of tickets) {
+    const priority = rows.get(t)?.priority;
+    if (!priority) continue;
+    const rank = PRIORITY_RANK[priority.toLowerCase()] ?? OTHER_PRIORITY;
+    if (!best || rank < best.rank) best = { priority, rank };
+  }
+  if (best) return { ...best, note: null };
+  const read = tickets.map((t) => rows.get(t)).filter((r): r is PriorityRow => r !== undefined);
+  const note = read.find((r) => r.error)?.error ?? (read.length > 0 ? "no priority set in Jira" : "priority not read yet");
+  return { priority: "none", note, rank: NO_PRIORITY };
+}
+
+/**
+ * What keeps a post from being posted: a draft, an unanswered changes request, checks not green. A PR whose only
+ * red checks are pin checks (`[reviews] pin_checks`) is ready while the PR it waits on is in the same post: that
+ * check stays red until the pinned PR merges.
+ */
+function blockersOf(group: Group, pinChecks: readonly string[]): string[] {
+  const pins = pinChecks.map((p) => p.toLowerCase());
+  const out: string[] = [];
+  for (const p of group.prs) {
+    const ref = refLabel(p);
+    if (p.draft) out.push(`${ref} is a draft`);
+    if (p.changesRequested) out.push(`${ref} has changes requested`);
+    if (p.checks.state === "pending") out.push(`${ref} checks pending`);
+    else if (p.checks.state === "unknown") out.push(`${ref} checks not read`);
+    else if (p.checks.state === "red") {
+      const waitsInPost = (group.after.get(p.url) ?? []).length > 0;
+      const red = p.checks.red.filter((name) => !(waitsInPost && pins.some((pin) => name.toLowerCase().includes(pin))));
+      if (red.length > 0 || p.checks.red.length === 0) out.push(`${ref} checks red${red.length > 0 ? `: ${red.join(", ")}` : ""}`);
+    }
+  }
+  return out;
+}
+
+/** The PRs a post was posted with: when they change (one added, closed or merged), the post is queued again. */
+export function prSetOf(post: Pick<ReviewPost, "prs">): string {
+  return JSON.stringify(post.prs.map((p) => p.url.toLowerCase()).toSorted());
+}
+
+type PostDraft = Omit<ReviewPost, "state" | "why" | "posted">;
+
+function postOf(db: Db, group: Group, webUrl: string, now: number, reviews: ReviewsConfig, priorities: ReadonlyMap<string, PriorityRow>): { post: PostDraft; rank: number; since: number; blockers: string[] } {
   const tickets = [...new Set(group.prs.flatMap((p) => p.tickets))].toSorted((a, b) => a.localeCompare(b, "en", { numeric: true }));
   const tag: string[] = [];
   const sources = new Set<string>();
@@ -417,6 +500,8 @@ function postOf(db: Db, group: Group, webUrl: string, now: number, reviews: Revi
     item: p.item,
     task: p.task,
   }));
+  const since = Math.min(...group.prs.map((p) => p.openedAt));
+  const priority = priorityOf(priorities, tickets);
   const post = {
     id: tickets[0] ?? refLabel(first),
     tickets,
@@ -426,20 +511,47 @@ function postOf(db: Db, group: Group, webUrl: string, now: number, reviews: Revi
     tag,
     tag_from: tagFrom,
     read,
+    priority: priority.priority,
+    priority_note: priority.note,
+    age: ageLabel(now, since),
   };
-  return { ...post, slack: slackText(post, mentionOf(suggested, reviews)) };
+  return { post: { ...post, slack: slackText(post, mentionOf(suggested, reviews)) }, rank: priority.rank, since, blockers: blockersOf(group, reviews.pin_checks) };
 }
 
 /**
- * The review posts a caller may see: each PR is filtered through the caller's lens before grouping, so a scoped
- * leader never sees, or is grouped by, another scope's PR.
+ * The review posts a caller may see, as the #reviews queue: most critical Jira priority first, then the longest
+ * waiting. A posted post keeps its place as `posted` while its PR set is the one it was posted with; the first
+ * unposted post with nothing blocking it is `next`; every other is `waiting`, with why. Each PR is filtered
+ * through the caller's lens before grouping, so a scoped leader never sees, or is grouped by, another scope's PR.
  */
 export function reviewPosts(db: Db, opts: { lens: ScopeLens; webUrl: string; now: number; reviews: ReviewsConfig }): ReviewPost[] {
   const runs = reviewPrRuns(db).filter((r) => opts.lens.task(r.taskId));
   const { prs, edges } = reviewInputs(db, runs, opts.webUrl);
-  return groupReviewPosts(prs, edges)
-    .map((g) => postOf(db, g, opts.webUrl, opts.now, opts.reviews))
-    .toSorted((a, b) => a.id.localeCompare(b.id, "en", { numeric: true }));
+  const priorities = new Map((db.query("SELECT key, priority, error FROM ticket_priority").all() as (PriorityRow & { key: string })[]).map((r) => [r.key, r]));
+  const posted = new Map(
+    (db.query("SELECT post_id, pr_set, link, posted_at FROM review_posted").all() as { post_id: string; pr_set: string; link: string; posted_at: number }[]).map((r) => [r.post_id, r]),
+  );
+  const drafts = groupReviewPosts(prs, edges)
+    .map((g) => postOf(db, g, opts.webUrl, opts.now, opts.reviews, priorities))
+    .toSorted((a, b) => a.rank - b.rank || a.since - b.since || a.post.id.localeCompare(b.post.id, "en", { numeric: true }));
+  let next: string | null = null;
+  return drafts.map(({ post, blockers }) => {
+    const record = posted.get(post.id);
+    if (record && record.pr_set === prSetOf(post)) return { ...post, state: "posted", why: null, posted: { link: record.link, at: record.posted_at } };
+    const changed = record ? "its PRs changed since it was posted" : null;
+    if (blockers.length > 0) return { ...post, state: "waiting", why: [...blockers, ...(changed ? [changed] : [])].join("; "), posted: null };
+    if (next === null) {
+      next = post.id;
+      return { ...post, state: "next", why: changed, posted: null };
+    }
+    return { ...post, state: "waiting", why: [`after ${next}`, ...(changed ? [changed] : [])].join("; "), posted: null };
+  });
+}
+
+/** The Jira tickets of every post waiting for review: the watcher reads their priorities. */
+export function reviewTickets(db: Db, webUrl: string): string[] {
+  const { prs } = reviewInputs(db, reviewPrRuns(db), webUrl);
+  return [...new Set(prs.flatMap((p) => p.tickets))];
 }
 
 /** The post a reference names: a ticket key, a PR URL, `repo#n` or `owner/repo#n`. */

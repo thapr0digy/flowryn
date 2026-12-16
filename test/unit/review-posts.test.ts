@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openItem } from "../../src/attention/items.ts";
-import { findPost, groupReviewPosts, prDependencies, reviewPosts, reviewPrRuns, slackSafe, type Edge, type ReviewPost, type ReviewPr } from "../../src/attention/review-posts.ts";
+import { findPost, groupReviewPosts, prDependencies, prSetOf, reviewPosts, reviewPrRuns, slackSafe, type Edge, type ReviewPost, type ReviewPr } from "../../src/attention/review-posts.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import type { PullRequest } from "../../src/forge/types.ts";
@@ -48,6 +48,11 @@ interface Seed {
   facts?: { author?: string; owners?: string[]; dependsOn?: string[]; pinned?: string[]; note?: string };
   itemKind?: "pr_ready" | "sensitive_action_waiting";
   state?: string;
+  /** How long its ready item has been open (default a day). */
+  waited?: number;
+  draft?: boolean;
+  /** Red check names (checks red); default one green `ci`. */
+  red?: string[];
 }
 
 const url = (repo: string, n: number) => `${WEB}/acme/${repo}/pull/${n}`;
@@ -69,7 +74,7 @@ function seed(s: Seed): void {
       url: prUrl,
       title: s.title,
       state: "open",
-      draft: false,
+      draft: s.draft ?? false,
       headSha: `${s.task}-head`,
       headRef: s.head ?? `flowryn/${s.task}`,
       headRepo: `acme/${s.repo}`,
@@ -78,10 +83,15 @@ function seed(s: Seed): void {
       mergedAt: null,
       mergeable: true,
     };
-    const checks = s.checks === null ? null : { state: s.checks ?? "green", checks: [{ name: "ci", state: s.checks ?? "green", detail: "" }] };
+    const checks =
+      s.checks === null
+        ? null
+        : s.red
+          ? { state: "red" as const, checks: s.red.map((name) => ({ name, state: "red" as const, detail: "" })) }
+          : { state: s.checks ?? "green", checks: [{ name: "ci", state: s.checks ?? "green", detail: "" }] };
     recordPrEvidence(db, run, prEvidenceFrom(pr, checks, NOW), NOW);
     const { seq } = appendEvent(db, { source: "daemon", kind: "run.ready", runId: run, taskId: s.task, ts: NOW - DAY });
-    openItem(db, { kind: s.itemKind ?? "pr_ready", eventSeq: seq, taskId: s.task, runId: run, line: `${s.task} ready`, now: NOW - DAY });
+    openItem(db, { kind: s.itemKind ?? "pr_ready", eventSeq: seq, taskId: s.task, runId: run, line: `${s.task} ready`, now: NOW - (s.waited ?? DAY) });
     if (s.facts) {
       const f = s.facts;
       db.query(
@@ -208,10 +218,11 @@ describe("the Slack tag", () => {
     expect(post!.slack.split("\n")).toEqual(["[SEC-7] Cloud:", `• cloud: ${link("cloud", 1)}`, `• devops: ${link("devops", 9)}`, "<@U0FRANK1>"]);
   });
 
-  test("[reviews] config: Slack member IDs only, logins only, repo names only; tag_repos defaults to signal and devops", () => {
+  test("[reviews] config: Slack member IDs only, logins only, repo and check names only; defaults: signal and devops, check-common-pin", () => {
     const config = (toml: string) => parseConfig(toml, "/tmp/fl-home");
-    expect(reviewsConfig(config(""))).toEqual({ slack_ids: {}, tag_repos: ["signal", "devops"] });
-    expect(reviewsConfig(config('[reviews]\nslack_ids = { frank = "U0FRANK1" }\ntag_repos = ["infra"]\n'))).toEqual({ slack_ids: { frank: "U0FRANK1" }, tag_repos: ["infra"] });
+    expect(reviewsConfig(config(""))).toEqual({ slack_ids: {}, tag_repos: ["signal", "devops"], pin_checks: ["check-common-pin"] });
+    expect(reviewsConfig(config('[reviews]\nslack_ids = { frank = "U0FRANK1" }\ntag_repos = ["infra"]\npin_checks = ["ci / pin"]\n'))).toEqual({ slack_ids: { frank: "U0FRANK1" }, tag_repos: ["infra"], pin_checks: ["ci / pin"] });
+    expect(() => reviewsConfig(config('[reviews]\npin_checks = ["<!here>"]\n'))).toThrow(/pin_checks must be a list of check names/);
     expect(() => reviewsConfig(config('[reviews]\nslack_ids = { frank = "<!here>" }\n'))).toThrow(/slack_ids\.frank must be a Slack member ID/);
     expect(() => reviewsConfig(config('[reviews]\nslack_ids = { "acme/devops" = "S0TEAM" }\n'))).toThrow(/teams are never tagged/);
     expect(() => reviewsConfig(config('[reviews]\ntag_repos = "signal"\n'))).toThrow(/tag_repos must be a list/);
@@ -336,6 +347,92 @@ describe("tags and their fallback", () => {
   });
 });
 
+describe("the #reviews queue", () => {
+  const priority = (key: string, value: string | null, error: string | null = null) =>
+    db.query("INSERT INTO ticket_priority (key, priority, error, read_at) VALUES (?1, ?2, ?3, ?4)").run(key, value, error, NOW);
+  const markPosted = (post: ReviewPost) =>
+    db.query("INSERT INTO review_posted (post_id, pr_set, link, posted_by, posted_at) VALUES (?1, ?2, 'https://acme.slack.com/archives/C1/p1765900000000001', 'leader', ?3)").run(post.id, prSetOf(post), NOW);
+
+  test("most critical Jira priority first, then the longest waiting; no ticket or no Jira read goes last, saying why", () => {
+    seed({ task: "t-1", repo: "cloud", number: 1, title: "[SEC-1] Low and old", waited: 5 * DAY });
+    seed({ task: "t-2", repo: "cloud", number: 2, title: "[SEC-2] Highest and new", waited: 3_600_000 });
+    seed({ task: "t-3", repo: "cloud", number: 3, title: "[SEC-3] High", waited: DAY });
+    seed({ task: "t-4", repo: "cloud", number: 4, title: "[SEC-4] Also high, older", waited: 2 * DAY });
+    seed({ task: "t-5", repo: "box", number: 5, title: "No ticket at all", waited: 9 * DAY });
+    seed({ task: "t-6", repo: "box", number: 6, title: "[SEC-6] Jira was down", waited: 8 * DAY });
+    priority("SEC-1", "Low");
+    priority("SEC-2", "Highest");
+    priority("SEC-3", "High");
+    priority("SEC-4", "High");
+    priority("SEC-6", null, "Jira not read: acli: not logged in");
+    const all = posts();
+    expect(all.map((p) => [p.id, p.priority])).toEqual([
+      ["SEC-2", "Highest"],
+      ["SEC-4", "High"],
+      ["SEC-3", "High"],
+      ["SEC-1", "Low"],
+      ["box#5", "none"],
+      ["SEC-6", "none"],
+    ]);
+    expect(all.find((p) => p.id === "box#5")!.priority_note).toBe("no ticket");
+    expect(all.find((p) => p.id === "SEC-6")!.priority_note).toBe("Jira not read: acli: not logged in");
+    expect(all.map((p) => p.state)).toEqual(["next", "waiting", "waiting", "waiting", "waiting", "waiting"]);
+    expect(all[1]!.why).toBe("after SEC-2");
+  });
+
+  test("a posted post stays out of the queue: the next one moves up", () => {
+    seed({ task: "t-1", repo: "cloud", number: 1, title: "[SEC-1] First" });
+    seed({ task: "t-2", repo: "cloud", number: 2, title: "[SEC-2] Second", waited: 3_600_000 });
+    markPosted(posts()[0]!);
+    const [first, second] = posts();
+    expect(first).toMatchObject({ id: "SEC-1", state: "posted", posted: { link: "https://acme.slack.com/archives/C1/p1765900000000001", at: NOW } });
+    expect(second).toMatchObject({ id: "SEC-2", state: "next", why: null });
+  });
+
+  test("a PR added to a posted post, or one of its PRs closed or merged, queues it again", () => {
+    seed({ task: "t-1", repo: "cloud", number: 1, title: "[SEC-1] Cloud" });
+    seed({ task: "t-2", repo: "box", number: 2, title: "[SEC-1] Box" });
+    markPosted(posts()[0]!);
+    expect(posts()[0]!.state).toBe("posted");
+    seed({ task: "t-3", repo: "web", number: 3, title: "[SEC-1] Web too" });
+    expect(posts()[0]).toMatchObject({ state: "next", why: "its PRs changed since it was posted" });
+    db.query("DELETE FROM review_posted").run();
+    markPosted(posts()[0]!);
+    expect(posts()[0]!.state).toBe("posted");
+    // box#2 merges: its run is no longer ready, so the post's PR set shrinks.
+    db.query("UPDATE runs SET state = 'done' WHERE id = 'r-t-2'").run();
+    expect(posts()[0]).toMatchObject({ state: "next", why: "its PRs changed since it was posted" });
+    expect(posts()[0]!.prs.map((p) => p.ref)).toEqual(["cloud#1", "web#3"]);
+  });
+
+  test("not ready: a draft, an open changes request, pending or red checks; next is the first ready post", () => {
+    seed({ task: "t-1", repo: "cloud", number: 1, title: "[SEC-1] Draft", draft: true, waited: 9 * DAY });
+    seed({ task: "t-2", repo: "cloud", number: 2, title: "[SEC-2] Changes asked", waited: 8 * DAY });
+    db.query(
+      "INSERT INTO pr_feedback (task_id, run_id, pr_url, key, kind, author, url, written_at, tracked, state, seen_at) VALUES ('t-2', 'r-t-2', ?1, 'review:1', 'changes', 'bob', 'u', 0, 1, 'sent', 0)",
+    ).run(url("cloud", 2));
+    seed({ task: "t-3", repo: "cloud", number: 3, title: "[SEC-3] Pending", checks: "pending", waited: 7 * DAY });
+    seed({ task: "t-4", repo: "cloud", number: 4, title: "[SEC-4] Red", red: ["lint"], waited: 6 * DAY });
+    seed({ task: "t-5", repo: "cloud", number: 5, title: "[SEC-5] Fine", waited: DAY });
+    const byId = Object.fromEntries(posts().map((p) => [p.id, [p.state, p.why]]));
+    expect(byId).toEqual({
+      "SEC-1": ["waiting", "cloud#1 is a draft"],
+      "SEC-2": ["waiting", "cloud#2 has changes requested"],
+      "SEC-3": ["waiting", "cloud#3 checks pending"],
+      "SEC-4": ["waiting", "cloud#4 checks red: lint"],
+      "SEC-5": ["next", null],
+    });
+  });
+
+  test("red only on check-common-pin is ready while the common PR it waits on is in the same post", () => {
+    seed({ task: "t-c", repo: "common", number: 1, title: "[SEC-9] Shared" });
+    seed({ task: "t-g", repo: "gateway", number: 2, title: "[SEC-9] Use it", red: ["ci / check-common-pin"], facts: { pinned: [url("common", 1)] } });
+    expect(posts()[0]).toMatchObject({ id: "SEC-9", state: "next" });
+    seed({ task: "t-b", repo: "box", number: 3, title: "[SEC-10] Pinned to a common PR not waiting here", red: ["ci / check-common-pin"] });
+    expect(posts().find((p) => p.id === "SEC-10")).toMatchObject({ state: "waiting", why: "box#3 checks red: ci / check-common-pin" });
+  });
+});
+
 describe("text from a PR is untrusted", () => {
   test("titles lose control characters and Slack broadcast markup", () => {
     seed({ task: "t-a", repo: "api", number: 1, title: "[SEC-5] Fix \u001b[31m@here <!channel> <@U123> now @everyone <https://evil.example|see>" });
@@ -384,7 +481,10 @@ describe("groupReviewPosts", () => {
     project: repo,
     title: "",
     tickets,
-    checks: { state: "green", line: "" },
+    checks: { state: "green", line: "", red: [] },
+    draft: false,
+    changesRequested: false,
+    openedAt: 0,
     headRef: null,
     baseBranch: null,
     author: null,

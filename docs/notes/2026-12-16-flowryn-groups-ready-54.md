@@ -2,17 +2,47 @@
 
 - Status: done
 - Open: not yet seen live: Copy post in Herdr Desktop (`cx.write_to_clipboard`), how Slack renders the pasted `<url|text>` links and `<@ID>` tag, and GitHub's contents API answer on the user's own repositories
-- Config: `[reviews] slack_ids`, `[reviews] tag_repos`
+- Config: `[reviews] slack_ids`, `[reviews] tag_repos`, `[reviews] pin_checks`
 
-The user posts ready PRs in #reviews by hand, a few to a post: the PRs of one ticket across repositories, in the order they must merge, tagging who should review. Flowryn now does the grouping and finds who to tag; the user still posts. Flowryn never talks to Slack.
+The user posts ready PRs in #reviews by hand, a few to a post: the PRs of one ticket across repositories, in the order they must merge, tagging who should review. Flowryn now does the grouping, finds who to tag and keeps the queue of posts: most critical first, one at a time, each recorded once posted. Flowryn never talks to Slack.
 
 ## What you run
 
 ```sh
-flowryn reviews                    # every post: PRs, merge order, checks, who to tag
+flowryn reviews                    # every post in queue order: state, priority, PRs, merge order, checks, who to tag
+flowryn reviews next               # the one post to send now, as the Slack text
+flowryn reviews posted SEC-224 --link https://acme.slack.com/archives/C0123/p1765900000123456
 flowryn reviews SEC-224 --slack    # one post as text to paste into #reviews
 flowryn reviews gateway#812        # the post holding that PR (ticket, repo#n, owner/repo#n or the PR URL)
 ```
+
+## The queue
+
+Posts are listed most critical first (src/attention/review-posts.ts, `reviewPosts`):
+
+1. **Jira priority**: the highest priority among the post's tickets, Highest > High > Medium > Low > Lowest > any other name > none. A post with no ticket, or whose tickets Jira never answered, has `priority: none`, sorts last, and its `priority_note` says why (`no ticket`, `Jira not read: <error>`, `not found in Jira`, `no priority set in Jira`, `priority not read yet`).
+2. **Age**: then the post whose oldest PR has waited longest (its ready item's open time).
+3. Then the post id.
+
+Each post has a `state`:
+
+- `posted`: recorded by `reviews posted` and its PR set unchanged since. `posted` carries the Slack link and time.
+- `next`: the first post, in that order, that is not posted and is ready. At most one.
+- `waiting`: the rest; `why` gives the reason: what is not ready (`cloud#12 is a draft`, `has changes requested`, `checks pending`, `checks not read`, `checks red: <names>`), `its PRs changed since it was posted`, or `after <the next post's id>`.
+
+**Ready** means every PR is not a draft, has no open changes request (a `pr_feedback` row of kind `changes` not ignored or answered), and its checks are green, have none, or are red only on a `[reviews] pin_checks` check (default `check-common-pin`, matched as a substring of the check name) while the PR waits on another PR in the same post. A red pin check with the common PR elsewhere still waits: merging the post's PRs would not turn it green.
+
+**Posted** is keyed by post id and PR set (the sorted PR URLs). Add a PR to the post, or close or merge one, and the set differs: the post queues again with `why: its PRs changed since it was posted`. `reviews posted` checks the link looks like a Slack message link (`https://<workspace>.slack.com/archives/<channel>/p<ts>`), finds the post through the caller's lens, writes `review_posted` and appends `review.posted`; posting again replaces the row.
+
+`reviews next` prints only the `next` post's Slack text (below), or `No review post is ready` with how many wait. Its `--json` envelope carries the post and a hint naming the `reviews posted` call.
+
+### Who posts
+
+Flowryn never posts. The leader runs `reviews next`, shows the text to the user, posts it with its own Slack connector after their OK, then runs `reviews posted <id> --link <url>` (the leader skill's "Review posts" line, src/bridges/skill.ts). This split needs no Slack token or new credential in Flowryn, keeps a person's OK in front of every post in a shared channel, and keeps Flowryn's part deterministic and testable; the posting step that needs judgement (is this the right moment, does the text read right) stays with the leader and the user.
+
+### Jira priorities
+
+Each delivery watcher pass, after `watch.review-posts`, reads the priorities of every ticket in a waiting post through jira-axi, the existing Jira path with its own acli login (`jira-axi workitem search "key in (…)" --fields priority`, `[tools] jira_axi`, src/watch/ticket-priority.ts), via `runCommand` with a 30 s deadline, 50 keys a call. A key is read again after an hour; a failed read keeps the priority read before (the post keeps its rank: an hour-old priority beats none), records the error, and is tried again after ten minutes. Rows live in `ticket_priority` (migration 84); each read appends `review.priorities_read`. The step runs outside the GitHub backoff, so Jira being down never slows the forge. Reads (`reviews`, `brief`) stay pure SQLite.
 
 `--slack` prints plain text, not TOON (a verb's `text` hook, src/api/verbs.ts; `--json` still prints the envelope), in the user's own #reviews format (their decision, 2026-12-16):
 
@@ -83,12 +113,14 @@ PR titles, descriptions and CODEOWNERS come from anyone who can open a PR. Title
 
 - Reading GitHub when the verb runs: every panel poll would hit GitHub, the read-only fallback would break, and the token would leave the daemon's forge path.
 - A new panel lane or screen for posts: a second place for the same PRs. Grouping inside Ready to merge keeps one row per PR.
-- Posting to Slack or assigning reviewers on GitHub: out of scope; a Slack token is a new credential for something the user does in a second.
+- Posting to Slack from Flowryn or assigning reviewers on GitHub: a Slack token is a new credential, and a post in a shared channel should pass a person first. The leader's own connector posts after the user's OK (above).
+- Reading Jira when the verb runs: a slow or logged-out Jira would stall every `reviews` and panel poll; the watcher caches it instead.
+- A new migration for the queue tables: they extend migration 84, which is new in this same change.
 
 ## Tests
 
-- `test/unit/review-posts.test.ts`: the user's #reviews on 2026-12-16 (SEC-276 cloud#2879 + box#1498; SEC-342 publicapi#342 + cloud#2919; SEC-226 devops#1807 + ansible-runner#31; SEC-224 common#2160 first, then gateway and box by go.mod pins; SEC-343 alone), each edge source, a cycle, the lens, tag caps and fallback, the Slack text format, the Slack tag rule, `[reviews]` config, Slack markup.
-- `test/unit/review-sources.test.ts`: CODEOWNERS matching and go.mod pins.
+- `test/unit/review-posts.test.ts`: the user's #reviews on 2026-12-16 (SEC-276 cloud#2879 + box#1498; SEC-342 publicapi#342 + cloud#2919; SEC-226 devops#1807 + ansible-runner#31; SEC-224 common#2160 first, then gateway and box by go.mod pins; SEC-343 alone), each edge source, a cycle, the lens, tag caps and fallback, the Slack text format, the Slack tag rule, `[reviews]` config, Slack markup; the queue: priority then age order with the no-ticket and Jira-error notes, a posted post leaving the queue, a PR added or merged queuing it again, each not-ready reason, and the pin-check rule.
+- `test/unit/review-sources.test.ts`: CODEOWNERS matching, go.mod pins, jira-axi's priority table, the read cadence and a failed read keeping the old priority.
 - `test/unit/review-facts.test.ts`: the watcher step against the fake GitHub: base-branch CODEOWNERS, rereads, pins, dropped rows, backoff.
 - `test/unit/forge.test.ts`: `fileText` (found, missing, oversize).
-- `test/integration/review-posts.test.ts`: a daemon reads CODEOWNERS from the fake GitHub; `flowryn reviews`, `--slack` and `brief` print the post.
+- `test/integration/review-posts.test.ts`: a daemon reads CODEOWNERS from the fake GitHub; `flowryn reviews`, `--slack` and `brief` print the post; with jira-axi stubbed out the post says `Jira not read`; `reviews next` prints it, `reviews posted` refuses a non-Slack link, records a Slack one, and `next` then has none.

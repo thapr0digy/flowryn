@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { migrate, openDb } from "../../src/db/db.ts";
 import { ownersOf, parseCodeowners, ruleFor } from "../../src/forge/codeowners.ts";
 import { moduleRepo, pinnedShas } from "../../src/forge/gomod.ts";
+import { jiraAxiPriorities, parsePriorities, PRIORITY_FRESH_MS, PRIORITY_RETRY_MS, refreshPriorities, type PriorityAnswer } from "../../src/watch/ticket-priority.ts";
 
-/** What review posts read from a repository: CODEOWNERS and go.mod (docs/notes/2026-12-16-flowryn-groups-ready-54.md). */
+/** What review posts read: CODEOWNERS and go.mod from a repository, priorities from Jira (docs/notes/2026-12-16-flowryn-groups-ready-54.md). */
 
 const owners = (text: string, path: string) => ruleFor(parseCodeowners(text), path)?.owners ?? null;
 
@@ -102,5 +107,63 @@ describe("go.mod pins", () => {
     expect(moduleRepo("gitlab.com/acme/common", "https://github.com")).toBeNull();
     expect(moduleRepo("github.com/acme", "https://github.com")).toBeNull();
     expect(moduleRepo("ghe.acme.io/team/svc", "https://ghe.acme.io")).toEqual({ owner: "team", repo: "svc" });
+  });
+});
+
+describe("Jira priorities", () => {
+  const SEARCH = ["count: 3", "workitems[3]{key,priority}:", "  SEC-343,Medium", "  SEC-224,Highest", '  SEC-9,"Low, eventually"', "help[1]:", "  Run `jira-axi workitem view <KEY>`"].join("\n");
+
+  test("jira-axi's search table: one priority a key; nothing outside the table", () => {
+    expect(parsePriorities(SEARCH)).toEqual(
+      new Map([
+        ["SEC-343", "Medium"],
+        ["SEC-224", "Highest"],
+        ["SEC-9", "Low, eventually"],
+      ]),
+    );
+    expect(parsePriorities("count: 0\nworkitems[0]{key,priority}:\n")).toEqual(new Map());
+  });
+
+  test("reads only what is due; a failure keeps the priority read before and is tried again after ten minutes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fw-priorities-"));
+    const db = openDb(join(dir, "flowryn.db"));
+    migrate(db);
+    try {
+      let now = 1_000_000;
+      const asked: string[][] = [];
+      let answer: PriorityAnswer = { ok: true, priorities: new Map([["SEC-1", "High"]]) };
+      const refresh = (keys: string[]) =>
+        refreshPriorities({ db, keys, read: async (k) => (asked.push([...k]), answer), now: () => now, log: () => undefined });
+      const row = (key: string) => db.query("SELECT priority, error FROM ticket_priority WHERE key = ?1").get(key);
+
+      await refresh(["SEC-1", "SEC-2", "not-a-key"]);
+      expect(asked).toEqual([["SEC-1", "SEC-2"]]);
+      expect(row("SEC-1")).toEqual({ priority: "High", error: null });
+      expect(row("SEC-2")).toEqual({ priority: null, error: "not found in Jira" });
+
+      now += PRIORITY_RETRY_MS;
+      await refresh(["SEC-1"]);
+      expect(asked.length).toBe(1);
+
+      now += PRIORITY_FRESH_MS;
+      answer = { ok: false, error: "acli: not logged in" };
+      await refresh(["SEC-1"]);
+      expect(row("SEC-1")).toEqual({ priority: "High", error: "Jira not read: acli: not logged in" });
+      expect(asked.length).toBe(2);
+      now += PRIORITY_RETRY_MS - 1;
+      await refresh(["SEC-1"]);
+      expect(asked.length).toBe(2);
+      now += 1;
+      await refresh(["SEC-1"]);
+      expect(asked.length).toBe(3);
+      expect((db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'review.priorities_read'").get() as { n: number }).n).toBe(3);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("with no jira-axi the read fails with why, and runs nothing", async () => {
+    expect(await jiraAxiPriorities(null)(["SEC-1"])).toEqual({ ok: false, error: "jira-axi is not installed" });
   });
 });
