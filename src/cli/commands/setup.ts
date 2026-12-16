@@ -26,6 +26,8 @@ import { MANIFEST_ENV, type CleanupOutcome } from "../../contracts/owned.ts";
 import { HARNESS_IDS, type HarnessId } from "../../harness/types.ts";
 import { resolveTool } from "../../config/config.ts";
 import { resolveHerdrSocket } from "../../runtime/herdr/socket.ts";
+import { resolveHcSocket } from "../../runtime/hc/socket.ts";
+import { workersConfig } from "../../config/workers.ts";
 import { evidencePathFor } from "../../contracts/evidence.ts";
 import { dataDirReport } from "../../contracts/report.ts";
 import { contractEstimateSeconds, contractSteps } from "../../contracts/suite.ts";
@@ -105,8 +107,12 @@ async function contractRun(args: Parameters<NonNullable<VerbSpec["local"]>>[0], 
     return run;
   }
   const harnesses = (wanted ? [wanted] : HARNESS_IDS.filter((h) => resolveTool(config, h))) as HarnessId[];
+  const workersCore = await workersHcCore(config, args);
+  if (workersCore.problem) return fail(workersCore.problem);
+  // Named by neither flag, the harness suite runs where workers run: their herdr-core when [workers] terminal = "hc".
+  const suiteHc = hcSocket ?? workersCore.socket;
   // Workers on hc need no Herdr session; the scratch config still names one if there is one.
-  const socket = stringArg(args, "herdr-socket") ?? (await resolveHerdrSocket(config)).socket ?? (hcSocket ? "" : null);
+  const socket = stringArg(args, "herdr-socket") ?? (await resolveHerdrSocket(config)).socket ?? (suiteHc ? "" : null);
   if (socket === null) return fail("no Herdr session to run in; pass --herdr-socket or set [herdr]");
   const by = mode === "for-daemon" ? "daemon" : contractCaller(io.env);
   const build = buildIdOf(selfCommand());
@@ -114,18 +120,18 @@ async function contractRun(args: Parameters<NonNullable<VerbSpec["local"]>>[0], 
   io.stderr(`${contractPlan(harnesses)}${verifyOnly ? "; verify-only: nothing is recorded" : mode === "for-daemon" ? "; for the daemon to record" : ""}\n`);
   const checks = run.checks;
   const model = stringArg(args, "model") ?? null;
-  // The terminal suite restarts its core: a lab core only, never the daemon's check on the workers' own core.
+  // The terminal suite restarts its core: a lab core named by --hc-socket only, never the workers' own core.
   if (hcSocket && mode !== "for-daemon" && !(await terminalContract(hcSocket, io, checks))) return run;
   for (const [index, harness] of harnesses.entries()) {
     const scriptedNote = harness === "pi" ? ", offline scripted model" : "";
-    io.stderr(`contract ${harness} (${index + 1}/${harnesses.length}): ${contractSteps(harness, hcSocket ? "hc" : "herdr").length} steps, about ${minutes(contractEstimateSeconds(harness))}${scriptedNote}\n`);
+    io.stderr(`contract ${harness} (${index + 1}/${harnesses.length}): ${contractSteps(harness, suiteHc ? "hc" : "herdr").length} steps, about ${minutes(contractEstimateSeconds(harness))}${scriptedNote}\n`);
     let gatePassed = false;
     try {
       const result = await runContract({
         harness,
         config,
         herdrSocket: socket,
-        hcSocket,
+        hcSocket: suiteHc,
         project: stringArg(args, "project") ?? null,
         // The Pi gate always plays the scripted model; a real Pi model is the informational pass below.
         model: harness === "pi" ? null : model,
@@ -166,6 +172,18 @@ async function contractRun(args: Parameters<NonNullable<VerbSpec["local"]>>[0], 
     if (real) checks.push(...(await realModelPass({ args, io, config, socket, model: real, gatePassed, stamp })));
   }
   return run;
+}
+
+/**
+ * The workers' own herdr-core, for a run that names neither `--herdr-socket` nor `--hc-socket` while
+ * `[workers] terminal = "hc"`: the harness suite then proves the terminal workers use (as the daemon's
+ * automatic check does), and the lab-only terminal suite does not run. A core that is not running is a
+ * problem, never a start (Flowryn never starts a core). Otherwise no socket.
+ */
+async function workersHcCore(config: FlowrynConfig, args: Parameters<NonNullable<VerbSpec["local"]>>[0]): Promise<{ socket: string | null; problem: string | null }> {
+  if (stringArg(args, "herdr-socket") || stringArg(args, "hc-socket") || workersConfig(config).terminal !== "hc") return { socket: null, problem: null };
+  const found = resolveHcSocket(config);
+  return found.socket ? { socket: found.socket, problem: null } : { socket: null, problem: `workers run on herdr-core, and ${found.reason}` };
 }
 
 /** The terminal suite on a lab hc core (src/contracts/terminal-suite.ts), as `contract terminal <step>` checks; true when every step passed. */
