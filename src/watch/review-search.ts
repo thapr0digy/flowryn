@@ -95,12 +95,12 @@ export class ReviewSearch {
     const orgs = reviewOrgs(deps.db, deps.orgs, deps.webUrl);
     const found = new Map<string, SearchedPull>();
     const changes = new Set<string>();
-    let complete = true;
+    const completeOrgs = new Set<string>();
     for (const org of orgs) {
       const open = await searchOrNull(deps, `is:pr is:open author:@me org:${org}`);
       const asked = open && (await searchOrNull(deps, `is:pr is:open author:@me org:${org} review:changes_requested`));
-      complete &&= open !== null && asked !== null && open.complete;
       if (!open || !asked) continue;
+      if (open.complete) completeOrgs.add(org.toLowerCase());
       for (const pull of open.pulls) found.set(pull.url.toLowerCase(), pull);
       for (const pull of asked.pulls) changes.add(pull.url.toLowerCase());
     }
@@ -109,7 +109,7 @@ export class ReviewSearch {
       const row = await this.rowOf(deps, pull, changes.has(pull.url.toLowerCase()));
       if (row) rows.push(row);
     }
-    this.store(deps, orgs, rows, complete);
+    this.store(deps, orgs, rows, completeOrgs);
   }
 
   /** The row for one searched PR, or null when a live run owns it or it is no longer open. */
@@ -140,8 +140,8 @@ export class ReviewSearch {
     return { ...base, draft: pr.draft ? 1 : 0, base_ref: pr.baseRef || null, evidence: JSON.stringify(prEvidenceFrom(pr, checks, deps.now())) };
   }
 
-  /** Write what changed: new and changed rows, and (after a complete search) the PRs no longer found. */
-  private store(deps: ReviewSearchDeps, orgs: readonly string[], rows: readonly StoredRow[], complete: boolean): void {
+  /** Write what changed: new and changed rows, and the PRs no longer found in an org whose search read every result, or in an org no longer searched. */
+  private store(deps: ReviewSearchDeps, orgs: readonly string[], rows: readonly StoredRow[], completeOrgs: ReadonlySet<string>): void {
     const { db } = deps;
     const stored = new Map(
       (db.query("SELECT pr_url, task_id, title, tickets, draft, changes_requested, base_ref, evidence, created_at FROM review_github_prs").all() as StoredRow[]).map((r) => [r.pr_url, r]),
@@ -151,8 +151,14 @@ export class ReviewSearch {
       return !old || contentOf(old) !== contentOf(r);
     });
     const kept = new Set(rows.map((r) => r.pr_url));
-    // An incomplete answer cannot prove a PR closed: nothing is dropped until a search reads every result.
-    const gone = complete ? [...stored.keys()].filter((url) => !kept.has(url)) : [];
+    // An incomplete or refused search cannot prove its org's PRs closed: they stay until that org's search reads every result.
+    const searched = new Set(orgs.map((org) => org.toLowerCase()));
+    const provenGone = (url: string) => {
+      const owner = parsePrUrl(url, deps.webUrl)?.owner.toLowerCase();
+      return owner === undefined || !searched.has(owner) || completeOrgs.has(owner);
+    };
+    const gone = [...stored.keys()].filter((url) => !kept.has(url) && provenGone(url));
+    const complete = completeOrgs.size === searched.size;
     if (changed.length === 0 && gone.length === 0) return;
     const now = deps.now();
     tx(db, () => {

@@ -6,7 +6,7 @@ import { sanitizeLine } from "../util/sanitize.ts";
 /**
  * The Jira priority of each waiting review post's tickets (docs/notes/2026-12-16-flowryn-groups-ready-54.md), so
  * `flowryn reviews` can put the most critical post first. Read through jira-axi, the toolkit's own Jira path (acli's
- * login; no new credential), one search for every key that is due (each key alone when that search fails), at most once an hour a key.
+ * login; no new credential), one search for every key that is due (again without the keys Jira rejects by name), at most once an hour a key.
  */
 
 /** A priority is read again after this long. */
@@ -99,11 +99,26 @@ export async function refreshPriorities(deps: { db: Db; keys: readonly string[];
   });
 }
 
-/** One search for every due key; when it fails, each key alone, so a key Jira rejects (a typo, `[SHA-256]`, another site's key) fails only itself. */
+/**
+ * One search for every due key. When Jira rejects keys by name (a typo, `[SHA-256]`, another site's key), those keys
+ * take the error and the rest are searched again; any other failure (Jira down, acli logged out) is one read's error for all.
+ */
 async function readDue(read: ReadPriorities, keys: readonly string[]): Promise<[readonly string[], PriorityAnswer][]> {
-  const batch = await read(keys);
-  if (batch.ok || keys.length === 1) return [[keys, batch]];
-  const each: [readonly string[], PriorityAnswer][] = [];
-  for (const key of keys) each.push([[key], await read([key])]);
-  return each;
+  const answers: [readonly string[], PriorityAnswer][] = [];
+  let rest = keys;
+  while (rest.length > 0) {
+    const answer = await read(rest);
+    const rejected = answer.ok ? [] : rest.filter((key) => namesKey(answer.error, key));
+    if (rejected.length === 0 || rejected.length === rest.length) {
+      answers.push([rest, answer]);
+      break;
+    }
+    answers.push([rejected, answer]);
+    rest = rest.filter((key) => !rejected.includes(key));
+  }
+  return answers;
+}
+
+function namesKey(error: string, key: string): boolean {
+  return new RegExp(`(^|[^A-Za-z0-9-])${key}(?![0-9])`).test(error);
 }

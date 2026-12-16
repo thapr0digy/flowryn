@@ -163,7 +163,7 @@ describe("Jira priorities", () => {
     }
   });
 
-  test("a key Jira rejects fails only itself: a failed search is read again key by key", async () => {
+  test("a key Jira rejects fails only itself: the search is read again without it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fw-priorities-"));
     const db = openDb(join(dir, "flowryn.db"));
     migrate(db);
@@ -177,12 +177,30 @@ describe("Jira priorities", () => {
         return { ok: true, priorities: new Map(keys.map((k) => [k, known.get(k)!])) };
       };
       await refreshPriorities({ db, keys: ["SEC-1", "SHA-256", "SEC-2"], read, now: () => 1_000_000, log: () => undefined });
-      expect(asked).toEqual([["SEC-1", "SEC-2", "SHA-256"], ["SEC-1"], ["SEC-2"], ["SHA-256"]]);
+      expect(asked).toEqual([["SEC-1", "SEC-2", "SHA-256"], ["SEC-1", "SEC-2"]]);
       const row = (key: string) => db.query("SELECT priority, error FROM ticket_priority WHERE key = ?1").get(key);
       expect(row("SEC-1")).toEqual({ priority: "Blocker", error: null });
       expect(row("SEC-2")).toEqual({ priority: "Medium", error: null });
       expect(row("SHA-256")).toEqual({ priority: null, error: "Jira not read: An issue with key 'SHA-256' does not exist for field 'key'." });
       expect((db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'review.priorities_read'").get() as { n: number }).n).toBe(1);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Jira down costs one read, its error on every key", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fw-priorities-"));
+    const db = openDb(join(dir, "flowryn.db"));
+    migrate(db);
+    try {
+      const asked: string[][] = [];
+      const read = async (keys: readonly string[]): Promise<PriorityAnswer> => (asked.push([...keys]), { ok: false, error: "command timed out after 30000 ms" });
+      await refreshPriorities({ db, keys: ["SEC-1", "SEC-2", "SEC-3"], read, now: () => 1_000_000, log: () => undefined });
+      expect(asked).toEqual([["SEC-1", "SEC-2", "SEC-3"]]);
+      expect(db.query("SELECT key, error FROM ticket_priority ORDER BY key").all()).toEqual(
+        ["SEC-1", "SEC-2", "SEC-3"].map((key) => ({ key, error: "Jira not read: command timed out after 30000 ms" })),
+      );
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

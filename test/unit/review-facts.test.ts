@@ -197,12 +197,15 @@ describe("review facts", () => {
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'review.github_read'").get()).toEqual({ n: 2 });
   });
 
-  test("an org GitHub refuses to search costs only that org: the others are stored, nothing is dropped, and the watcher does not back off", async () => {
+  test("an org GitHub refuses to search costs only that org: its rows stay, the other orgs are stored and drop what closed, and the watcher does not back off", async () => {
     fake.viewer = "jg";
     fake.addRepo("acme", "web");
     const mine = fake.addPr("acme/web", { headRef: "fix", headSha: "w1", author: "jg", title: "[SEC-7] Mine" });
     const kept = "https://github.com/typo-org/svc/pull/9";
-    db.query("INSERT INTO review_github_prs (pr_url, task_id, title, tickets, draft, changes_requested, base_ref, evidence, created_at, read_at) VALUES (?1, NULL, 'Kept', '[]', 0, 0, NULL, NULL, ?2, ?2)").run(kept, now);
+    const merged = fake.prUrl("acme/web", 99);
+    const seedRow = db.query("INSERT INTO review_github_prs (pr_url, task_id, title, tickets, draft, changes_requested, base_ref, evidence, created_at, read_at) VALUES (?1, NULL, 'Seeded', '[]', 0, 0, NULL, NULL, ?2, ?2)");
+    seedRow.run(kept, now);
+    seedRow.run(merged, now);
     await deliver("t1", "box", 1, { headSha: "h1", title: "One" });
     const w = watcher(["typo-org", "acme"]);
     await w.pass();
