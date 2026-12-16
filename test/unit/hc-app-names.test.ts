@@ -53,7 +53,7 @@ describe("workerDisplayName", () => {
   });
 
   test("a task without a ticket key keeps its whole id", () => {
-    expect(workerDisplayName("herdr-desktop-shows-7p", "Herdr desktop shows each worker by its task")).toBe("herdr-desktop-shows-7p · Herdr desktop shows each worker by its task".slice(0, MAX_TAB_NAME - 1).trimEnd() + "…");
+    expect(workerDisplayName("herdr-desktop-shows-7p", "Herdr desktop shows each worker by its task")).toBe("herdr-desktop-shows-7p · Herdr desktop shows each worker by…");
     expect(workerDisplayName("fix-login-ab", "Fix login")).toBe("fix-login-ab · Fix login");
   });
 

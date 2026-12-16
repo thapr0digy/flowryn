@@ -169,7 +169,7 @@ async function contractRun(args: Parameters<NonNullable<VerbSpec["local"]>>[0], 
       checks.push({ check: `contract ${harness}`, status: "fail", detail: (error as Error).message });
     }
     const real = realPiModel(harness, model, wanted === "pi");
-    if (real) checks.push(...(await realModelPass({ args, io, config, socket, model: real, gatePassed, stamp })));
+    if (real) checks.push(...(await realModelPass({ args, io, config, socket, hcSocket: suiteHc, model: real, gatePassed, stamp })));
   }
   return run;
 }
@@ -249,22 +249,25 @@ async function realModelPass(input: {
   io: CliIo;
   config: FlowrynConfig;
   socket: string;
+  hcSocket: string | null;
   model: string;
   gatePassed: boolean;
   stamp: ReportStamp;
 }): Promise<Check[]> {
-  const { args, io, config, socket, model } = input;
+  const { args, io, config, socket, hcSocket, model } = input;
   const name = `contract pi model ${model}`;
   const informational = "informational, not gating";
   if (!input.gatePassed) return [{ check: name, status: "info", detail: `${informational}: skipped, the gate failed` }];
   const source = piAgentSource(config, io.env);
   if (!existsSync(join(source, "auth.json"))) return [{ check: name, status: "info", detail: `${informational}: skipped, no auth.json in ${source}` }];
-  io.stderr(`contract pi on ${model} (${informational}): ${contractSteps("pi").length} steps\n`);
+  const terminal = hcSocket ? "hc" : "herdr";
+  io.stderr(`contract pi on ${model} (${informational}): ${contractSteps("pi", terminal).length} steps\n`);
   try {
     const result = await runContract({
       harness: "pi",
       config,
       herdrSocket: socket,
+      hcSocket,
       project: stringArg(args, "project") ?? null,
       model,
       piProfile: "real",
@@ -275,7 +278,7 @@ async function realModelPass(input: {
     const checks: Check[] = result.steps.map((step) => ({ check: `${name} ${step.step}`, status: step.ok ? "info" : "warn", detail: `${step.detail} (${step.seconds}s)` }));
     checks.push(cleanupCheck(`${name} cleanup`, result.cleanup));
     const stopped = result.steps.find((step) => !step.ok);
-    const outcome = result.passed ? `passed ${result.steps.length}/${contractSteps("pi").length}` : `stopped at ${stopped?.step ?? "setup"}: ${stopped?.detail ?? "no step ran"}`;
+    const outcome = result.passed ? `passed ${result.steps.length}/${contractSteps("pi", terminal).length}` : `stopped at ${stopped?.step ?? "setup"}: ${stopped?.detail ?? "no step ran"}`;
     checks.push({ check: name, status: "info", detail: `${informational}: ${outcome}; report ${report}` });
     return checks;
   } catch (error) {

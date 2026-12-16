@@ -7,7 +7,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workerDisplayName } from "../../src/runtime/hc/app-names.ts";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { waitUntil } from "../helpers/harness.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
@@ -78,7 +77,7 @@ describe("a worker on hc", () => {
         const calls = join(app, "calls.log");
         await waitUntil(() => existsSync(calls) && readFileSync(calls, "utf8").split("\n").length > 2, 10_000, "the tab and space named");
         const [tab, space] = readFileSync(calls, "utf8").trim().split("\n");
-        expect(tab).toBe(`do tab.rename ${JSON.stringify({ id: task, name: workerDisplayName(task, "Scout the login page") })}`);
+        expect(tab).toBe(`do tab.rename ${JSON.stringify({ id: task, name: `${task} · Scout the login page` })}`);
         expect(space).toBe(`do space.rename ${JSON.stringify({ id: "flowryn", name: "Flowryn" })}`);
         expect(env.run(run).pane_id).toMatch(FLOWRYN_TERMINAL);
       } finally {
