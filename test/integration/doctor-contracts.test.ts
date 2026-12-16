@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { stateFiles } from "../../src/config/paths.ts";
+import { contractSteps } from "../../src/contracts/suite.ts";
 import { cli } from "../helpers/harness.ts";
 import { endLeaderEnvs, makeLeaderEnv, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
@@ -64,6 +65,27 @@ describe("doctor --contracts from an agent pane", () => {
     }
     expect(contractRows(e)).toBe(0);
     expect(reports(e)).toEqual([]);
+  });
+
+  test("with workers on herdr-core and neither socket flag, --verify-only runs the harness suite on their core, never the terminal suite", async () => {
+    env = await makeLeaderEnv({ hc: true, extraConfig: '[workers]\nterminal = "hc"' });
+    const e = env;
+    const result = await doctor(e, ["--contracts", "--verify-only", "--harness", "claude"], {});
+    expect(suiteStarted(result.stderr)).toBe(true);
+    expect(result.stderr).toContain(`contract claude (1/1): ${contractSteps("claude", "hc").length} steps`);
+    const checks = result.reply.data!.checks;
+    expect(checks.some((c) => c.check.startsWith("contract terminal"))).toBe(false);
+    expect(checks.find((c) => c.check === "contracts")).toBeUndefined();
+    expect(contractRows(e)).toBe(0);
+  });
+
+  test("with workers on herdr-core whose core is not running, the suite does not start and says so", async () => {
+    env = await makeLeaderEnv({ extraConfig: '[workers]\nterminal = "hc"\n[hc]\nsocket = "/nonexistent/flowryn-test/hc.sock"' });
+    const result = await doctor(env, ["--contracts", "--verify-only", "--harness", "claude"], {});
+    expect(suiteStarted(result.stderr)).toBe(false);
+    expect(result.reply.data!.checks).toEqual([
+      { check: "contracts", status: "fail", detail: "workers run on herdr-core, and no herdr-core socket at /nonexistent/flowryn-test/hc.sock (start Herdr.app; flowryn never starts a core)" },
+    ]);
   });
 
   test("a worker asking to record is refused before the suite starts", async () => {

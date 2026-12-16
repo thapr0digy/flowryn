@@ -95,9 +95,10 @@ export class HerdrRuntime implements TerminalRuntime {
   /**
    * A new workspace rooted at `cwd`; its root pane is a plain shell. `env`
    * reaches that shell and whatever it launches, the harness and its hooks
-   * included (M0 h04, h06), so a worker workspace holds one pane.
+   * included (M0 h04, h06), so a worker workspace holds one pane. The task
+   * title is not used: Herdr's sidebar shows the label.
    */
-  async openWorkspace(cwd: string, label: string, env: Record<string, string> = {}): Promise<{ workspaceId: string; rootPaneId: string }> {
+  async openWorkspace(cwd: string, label: string, env: Record<string, string> = {}, _title?: string): Promise<{ workspaceId: string; rootPaneId: string }> {
     // focus:false keeps the user's focus where it is (M0 h07), so a launch needs no restore.
     const result = await this.serially(() => this.transport.call("workspace.create", { cwd, label, env, focus: false }));
     const workspace = result.workspace as Record<string, unknown> | undefined;

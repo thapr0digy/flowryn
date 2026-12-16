@@ -1,4 +1,5 @@
-import type { FlowrynConfig } from "../config/config.ts";
+import { resolveTool, type FlowrynConfig } from "../config/config.ts";
+import { herdrAppNamer } from "./hc/app-names.ts";
 import type { Db } from "../db/db.ts";
 import { TERMINAL_STATES } from "../lifecycle/runs.ts";
 import { configuredTerminals, terminalFor, workersConfig, type TerminalBackend } from "../config/workers.ts";
@@ -47,7 +48,8 @@ export async function openHost(config: FlowrynConfig, backend: TerminalBackend, 
  * So a null host is always Herdr's (no socket found), and hostOf can name it.
  */
 function openHcRuntime(config: FlowrynConfig, log: (line: string) => void, leaders?: () => ReadonlySet<string>): OpenedTerminalRuntime {
-  return { backend: "hc", runtime: new HcRuntime(new HcClient(hcSocketPath(config), { log, leaders })), reason: null };
+  const appNamer = herdrAppNamer({ bin: resolveTool(config, "herdr_app"), log });
+  return { backend: "hc", runtime: new HcRuntime(new HcClient(hcSocketPath(config), { log, leaders }), { appNamer }), reason: null };
 }
 
 /** The backend a looked-up host belongs to: from its endpoint; a missing host is Herdr's (hc's always exists). */

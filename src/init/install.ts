@@ -8,6 +8,7 @@ export const INSTALL_HINTS: Record<ToolName, string> = {
   git: "xcode-select --install",
   gh: "brew install gh, then gh auth login",
   herdr: "install Herdr 0.7.5 or newer (protocol 17); needed from M2",
+  herdr_app: "comes with Herdr.app (optional; names each worker's tab there after its task)",
   claude: "npm install -g @anthropic-ai/claude-code",
   pi: "npm install -g @earendil-works/pi-coding-agent (or the signed Pi Launcher, found as pi-signed)",
   no_mistakes: "install no-mistakes (optional; the no-mistakes delivery mode needs it)",

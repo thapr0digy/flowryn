@@ -1,8 +1,8 @@
 # Workers on herdr-core (hc backend)
 
 - Status: done
-- Open: the ask→blocked status proof (spike x02) is not a contract step
-- Config: `[workers] terminal`, `[hc] socket`
+- Open: the ask→blocked status proof (spike x02) is not a contract step; Herdr.app tab names not yet seen live
+- Config: `[workers] terminal`, `[hc] socket`, `[tools] herdr_app`
 
 Plan p365, phase 3. A second terminal host behind the `TerminalRuntime` seam (docs/notes/2026-12-14-terminalruntime-seam-sb.md): herdr-core, `hc` 0.1.23, protocol generation 1. Workers run there when `[workers] terminal = "hc"`. The default stays `"herdr"`. Since phase 5 a leader can run in an hc terminal too (docs/notes/2026-12-14-leader-on-hc-sn.md). The feasibility work is in docs/notes/2026-12-14-herdr-core-go-j2.md. It is all plain code: a JSON-RPC client, a state mapping and a few rules, with no model call.
 
@@ -28,6 +28,14 @@ socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
   - The launcher's env goes only in `terminal.run`'s env (findings 1, 10), and no leader token is ever in it.
   - The pane shell's new exec mode (`pane-shell --exec <kind> <args>`; without `--exec` first it ignores its arguments, so a Herdr pane started with `-l` is still an interactive `/bin/sh`) applies `FLOWRYN_UNSET`, restores `SHELL`, drops `ENV`/`BASH_ENV`, then `exec`s. The harness keeps the pid, so the terminal's foreground is the harness.
 - **Names.** Terminal names are `flowryn-<task slug, ≤12>-<8 base36 ms><2 counter>`. hc refuses names over 32 characters, which the live terminal suite found.
+- **Names in Herdr.app (2026-12-16, task herdr-desktop-shows-7p).** hc has no display name. Herdr.app reads `herdr.space`/`herdr.tab` as ids. A space nobody named takes its first terminal's repo or folder (a pool slot such as `workflows-3`), and a tab nobody named takes its place number (`~/.config/herdr-app/AGENTS.md`, "space", "tab" and the labels paragraph). Names are app commands, so after `terminal.run` the daemon's worker host names them (`src/runtime/hc/app-names.ts`) without the launch waiting:
+  - It runs `herdr-app do tab.rename {"id":"<task>","name":"<display>"}`, then `space.rename {"id":"flowryn","name":"Flowryn"}`. Each is one JSON object in argv, run through `runCommand` with a 10 s deadline and no shell.
+  - The display name is `<short id> · <title>`, at most 60 characters. The short id is the task id's ticket key (`sec-241` of `sec-241-release-2m`), else the whole id, and a title that repeats the key drops it. The title is the dispatch's own (the backlog snapshot may lag a new task), else the backlog's. ANSI escapes, C0/C1 controls and Unicode format characters (bidi overrides, zero-width) are removed. Example: `sec-241-release-2m` with "SEC-241: Release secrets via a release environment" becomes tab `sec-241 · Release secrets via a release environment` in space `Flowryn`, and the Agents list reads `Flowryn · sec-241 · Release secrets via…`.
+  - The app shows a new terminal a moment later, so tries run 1, 3, 10 and 30 s after the start and stop at the first success. After the last failed try the daemon logs `herdr.app: could not name tab <task>: <the app's error>` once. A failed space rename after a named tab is logged at once.
+  - Nothing runs while `herdr-app.sock` is missing from Herdr.app's home (`$HERDR_APP_HOME`, else `~/.config/herdr-app`). The app is closed then, and `herdr-app` with no arguments would open its window.
+  - `[tools] herdr_app` overrides the PATH lookup of `herdr-app`. Without it there is no namer, and doctor lists the tool as info.
+  - Every launch and resume renames again, so a name you give a worker's tab by hand lasts until its next start. Terminal names, labels and everything the reconciler addresses are unchanged. The terminal Herdr, the leader's space and your own spaces are never named. Only the terminal suite's probes and recorded-endpoint (`runtimeAt`) runtimes have no namer. The harness suite on hc launches through the launcher like a worker, so its contract worker's tab is named too.
+  - Tests set `HERDR_APP_HOME` to a folder that does not exist (`test/helpers/no-notifications.ts`), so no test reaches this machine's Herdr.app.
 - **Reads.**
   - A finished or missing terminal reads as no processes, so the existing harness-gone rule applies unchanged. `PaneProcesses.shellPid` is `null` on hc, where no shell sits in front.
   - Status `error`/`null` reads as null and holds, like Herdr's `unknown`.
@@ -47,6 +55,7 @@ socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
 - **Harness suite on hc.** With `--harness`, the scratch daemon runs on `[workers] terminal = "hc"`. On hc the suite gains a `host status` step after `busy`: hc's own status reads `working` for the worker's terminal. With Pi's offline scripted model this is the proof of Pi's status reports. Owned cleanup and evidence reads go through the run's host (`runtimeAt`).
 - `--hc-socket` is verify-only for you: a lab pass never records the gate. Requiring a pass on the active terminal is phase 4.
 - **The automatic check runs where workers run (2026-12-16).** With `[workers] terminal = "hc"`, the daemon's automatic check waits on herdr-core, not Herdr (it used to wait for a Herdr socket hc setups never have), and passes `--hc-socket <its core>` to `doctor --contracts --for-daemon`, so the harness suite runs on that core and its pass records the gate. The terminal suite (it restarts its core) never runs on that path. Herdr's socket is optional there.
+- **So does a run with neither socket flag (2026-12-16).** With `[workers] terminal = "hc"` and neither `--herdr-socket` nor `--hc-socket`, `doctor --contracts` runs the harness suite on the workers' own core (`[hc] socket`, else the default core). Verify's `doctor --contracts --verify-only --harness <h>` step does this. It used to fail with "no Herdr session to run in" on a Mac whose workers had moved to hc. The terminal suite still runs only on a lab core named by `--hc-socket`. A core that is not running fails the run with "workers run on herdr-core, and no herdr-core socket at …"; nothing starts one.
 - `CONTRACT_REVISIONS` is now claude 16, pi 10, because both harnesses' launch path and suite change on hc.
 
 ## Live results (hc 0.1.23, scratch cores)
@@ -64,6 +73,7 @@ socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
 ## Tests
 
 - `test/unit/hc.test.ts`: client refusals, error mapping, generation pin, snapshot-first seq protocol, `missed`, silence, core-restart resubscribe, the runtime's launch params, names, reads and `typeLine`.
+- `test/unit/hc-app-names.test.ts`: the display name (ticket key, cap, cleaned title) and the namer (no socket, no call; tab then space as JSON argv; retries; one log line). `test/unit/hc.test.ts` checks the name a launch sends and the unchanged terminal labels; `test/integration/hc-worker.test.ts` checks a launch through the daemon names the tab with a recording `herdr-app`.
 - `test/unit/terminal-suite.test.ts`: where the suite may run, and the suite against the fake.
 - `test/integration/hc-worker.test.ts`: a scout on hc delivers and is cleaned; a lost holder resumes in a new terminal; a core restart resubscribes and the worker carries on.
 - `test/unit/toolkit.test.ts` `rule: hc`, one deny through the real hook in `test/integration/toolkit.test.ts`, `test/unit/static-layers.test.ts`, the other-host case in `test/unit/reconciler.test.ts`, and host choice and endpoints in `test/unit/runtime.test.ts`.
@@ -74,3 +84,4 @@ socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
 - The terminal name uses the task-id slug rather than the run id: Herdr.app groups by task, and `flowryn_run` carries the run.
 - The design's `claude-status` and `pi-status` terminal steps became the `host status` step inside the harness suites. Spike x02 (ask→blocked within 1.5 s, interrupt→idle) is not a contract step: it needs a paid model and a permission dialog the suite does not stage. Its live result stands in docs/notes/2026-12-14-herdr-core-go-j2.md.
 - `hc` is not a `[tools]` key. Only lab runs use the CLI, and they take it from `PATH`.
+- Herdr.app names come from its CLI, not the hc client: the client's allow list keeps it to terminals and events, and hc has no name field. One space for every worker, named `Flowryn`, with a named tab per task, rather than a space per task: a space per task would still need a rename and would add one space per worker. Timed retries, rather than waiting for the app's adoption (`keep` turning on in the event stream), keep the namer apart from the watcher.
