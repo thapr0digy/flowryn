@@ -191,7 +191,7 @@ export function scratchConfig(options: ContractOptions, pin: HarnessPin, home: s
     tasks: { backlog: join(home, "data", "backlog.md"), todos: join(home, "data", "todos.md") },
     // Launch and resume run the pinned file, so an update mid-run cannot change the version under test.
     tools: { ...real.tools, [pin.harness]: pin.binary },
-    herdr: { socket: options.herdrSocket },
+    ...(options.herdrSocket ? { herdr: { socket: options.herdrSocket } } : {}),
     ...(options.hcSocket ? { hc: { socket: options.hcSocket } } : {}),
     workers,
     reconcile: CONTRACT_TIMING,

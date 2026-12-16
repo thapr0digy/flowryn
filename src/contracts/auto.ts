@@ -48,7 +48,9 @@ import { openContractRecorded, recordPass } from "./verbs.ts";
  *   version, whether to run a check, wait, or show the P1.
  * - One at a time; never while a restart is pending or under way (and while
  *   one runs, the restart waits on its `contract_check` guard); not while
- *   Herdr is unreachable or Claude is usage-paused, since a failure is final.
+ *   the workers' terminal (`[workers] terminal`: Herdr or herdr-core) is
+ *   unreachable or Claude is usage-paused, since a failure is final. The
+ *   check's worker runs on that same terminal, so it proves what workers use.
  * - Once per version, with one retry: a first failure is recorded as its own
  *   attempt (contract.auto_failed, final false) and the check runs again; a
  *   second failure opens one P1 with its report path and is never retried for
@@ -108,6 +110,8 @@ export interface AutoJob {
   /** Where the child keeps its ownership manifest (src/contracts/owned.ts). */
   manifest: string;
   env: NodeJS.ProcessEnv;
+  /** The herdr-core socket when workers run on hc (`--hc-socket`); null on Herdr. */
+  hcSocket: string | null;
 }
 
 export interface AutoOutcome {
@@ -125,6 +129,15 @@ export interface AutoProcess {
 }
 
 export type AutoRunner = (job: AutoJob) => AutoProcess;
+
+/** The terminal workers run on, as the checker sees it: `Herdr` or `herdr-core`. */
+export interface WorkerTerminal {
+  name: string;
+  /** Why it cannot run a check now, or null. */
+  down: string | null;
+  /** Its socket when it is herdr-core; null on Herdr. */
+  hcSocket: string | null;
+}
 
 /** Signal a pid (or, negative, a process group) that may be gone already. */
 function signal(target: number | undefined, sig: NodeJS.Signals): void {
@@ -145,7 +158,8 @@ export function spawnAutoCheck(job: AutoJob): AutoProcess {
   const fd = openSync(job.logPath, "a", 0o600);
   let child;
   try {
-    child = spawn(job.binary, ["doctor", "--contracts", "--for-daemon", "--harness", job.harness, "--json"], {
+    const hc = job.hcSocket ? ["--hc-socket", job.hcSocket] : [];
+    child = spawn(job.binary, ["doctor", "--contracts", "--for-daemon", "--harness", job.harness, ...hc, "--json"], {
       env: { ...job.env, [MANIFEST_ENV]: job.manifest },
       stdio: ["ignore", "pipe", fd],
       detached: true,
@@ -178,8 +192,8 @@ export interface AutoCheckDeps {
   harnessVersion: VersionOf;
   /** A restart is pending or under way: a check now would be killed by it, or vouch for a build about to go. */
   restartBusy(): boolean;
-  /** Why Herdr cannot run a check now, or null. */
-  herdrDown(): string | null;
+  /** The workers' terminal: why it cannot run a check now (null when it can), and the herdr-core socket when it is hc. */
+  terminal(): WorkerTerminal;
   /** After a record: launches and resumes that waited for this version can go. */
   afterPass(): void;
   run?: AutoRunner;
@@ -409,8 +423,8 @@ export class AutoContractChecker {
 
   private waitReason(harness: HarnessId): string | null {
     if (this.deps.restartBusy()) return "a daemon restart";
-    const herdr = this.deps.herdrDown();
-    if (herdr) return `Herdr (${herdr})`;
+    const { name, down } = this.deps.terminal();
+    if (down) return `${name} (${down})`;
     // A contract run uses [workers.<harness>]'s login, which a declared account may share, so it waits on any account of the harness.
     const mine = new Set([harness, ...harnessAccounts(this.deps.config(), harness).map((a) => a.id)]);
     const paused = pausedAccounts(this.deps.db, this.deps.now()).filter((a) => mine.has(a));
@@ -465,7 +479,7 @@ export class AutoContractChecker {
         appendEvent(db, { source: "daemon", kind: "contract.auto_started", payload: { harness, version, revision, build, log: logPath, manifest, try: attemptNo }, ts: startedAt });
       });
       log(`contracts: automatic check of ${harness} ${version} from build ${build}; log ${logPath}`);
-      const job: AutoJob = { harness, version, binary, logPath, manifest, env: smokeEnv(this.deps.env) };
+      const job: AutoJob = { harness, version, binary, logPath, manifest, env: smokeEnv(this.deps.env), hcSocket: this.deps.terminal().hcSocket };
       let outcome: AutoOutcome;
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {

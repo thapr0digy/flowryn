@@ -37,6 +37,8 @@ let build: string | null;
 let versions: Record<HarnessId, string>;
 let busy: boolean;
 let herdr: string | null;
+/** Set: workers run on herdr-core at this socket ([workers] terminal = "hc"). */
+let hcSocket: string | null;
 let passes: number;
 let jobs: AutoJob[];
 let script: (job: AutoJob) => {
@@ -146,7 +148,7 @@ function checker(options: { maxRunMs?: number; stopGraceMs?: number; daemonStopW
       return versions[harness];
     },
     restartBusy: () => busy,
-    herdrDown: () => herdr,
+    terminal: () => ({ name: hcSocket ? "herdr-core (hc)" : "Herdr", down: herdr, hcSocket: herdr ? null : hcSocket }),
     afterPass: () => {
       passes++;
     },
@@ -186,6 +188,7 @@ beforeEach(() => {
   versions = { claude: "2.1.300", pi: "0.90.0" };
   busy = false;
   herdr = null;
+  hcSocket = null;
   passes = 0;
   jobs = [];
   held = [];
@@ -385,6 +388,10 @@ describe("relaxed: the daemon runs the recording check itself", () => {
     herdr = "connect ENOENT";
     await auto.tick();
     expect(autoAttempt(db, "claude")).toMatchObject({ state: "waiting", wait: "Herdr (connect ENOENT)" });
+    // Workers on herdr-core: the check waits on that core, not on Herdr.
+    hcSocket = "/x/hc.sock";
+    await auto.tick();
+    expect(autoAttempt(db, "claude")).toMatchObject({ state: "waiting", wait: "herdr-core (hc) (connect ENOENT)" });
 
     herdr = null;
     tx(db, () => noteUsageLimit(db, "claude", "r1", "rate_limit", Date.now(), { usage_backoff_ms: 3_600_000, usage_backoff_max_ms: 7_200_000 }));
@@ -397,6 +404,8 @@ describe("relaxed: the daemon runs the recording check itself", () => {
     await gate("pi");
     await auto.tick();
     expect(jobs.map((j) => j.harness)).toEqual(["pi"]);
+    // Its worker runs on the workers' core.
+    expect(jobs[0]!.hcSocket).toBe("/x/hc.sock");
   });
 
   test("with declared Claude accounts, waits while any of them is usage-paused or under the quota floor", async () => {

@@ -105,15 +105,17 @@ async function contractRun(args: Parameters<NonNullable<VerbSpec["local"]>>[0], 
     return run;
   }
   const harnesses = (wanted ? [wanted] : HARNESS_IDS.filter((h) => resolveTool(config, h))) as HarnessId[];
-  const socket = stringArg(args, "herdr-socket") ?? (await resolveHerdrSocket(config)).socket;
-  if (!socket) return fail("no Herdr session to run in; pass --herdr-socket or set [herdr]");
+  // Workers on hc need no Herdr session; the scratch config still names one if there is one.
+  const socket = stringArg(args, "herdr-socket") ?? (await resolveHerdrSocket(config)).socket ?? (hcSocket ? "" : null);
+  if (socket === null) return fail("no Herdr session to run in; pass --herdr-socket or set [herdr]");
   const by = mode === "for-daemon" ? "daemon" : contractCaller(io.env);
   const build = buildIdOf(selfCommand());
   const stamp: ReportStamp = { mode: verifyOnly ? "verify-only" : "record", build, by };
   io.stderr(`${contractPlan(harnesses)}${verifyOnly ? "; verify-only: nothing is recorded" : mode === "for-daemon" ? "; for the daemon to record" : ""}\n`);
   const checks = run.checks;
   const model = stringArg(args, "model") ?? null;
-  if (hcSocket && !(await terminalContract(hcSocket, io, checks))) return run;
+  // The terminal suite restarts its core: a lab core only, never the daemon's check on the workers' own core.
+  if (hcSocket && mode !== "for-daemon" && !(await terminalContract(hcSocket, io, checks))) return run;
   for (const [index, harness] of harnesses.entries()) {
     const scriptedNote = harness === "pi" ? ", offline scripted model" : "";
     io.stderr(`contract ${harness} (${index + 1}/${harnesses.length}): ${contractSteps(harness, hcSocket ? "hc" : "herdr").length} steps, about ${minutes(contractEstimateSeconds(harness))}${scriptedNote}\n`);
@@ -358,7 +360,7 @@ const doctor: VerbSpec = {
     "herdr-socket": { type: "string", help: "with --contracts: the Herdr session socket to run in (default: [herdr])", placeholder: "path" },
     "hc-socket": {
       type: "string",
-      help: "with --contracts --verify-only: a lab herdr-core socket (spikes/hc/contracts.sh); runs the terminal suite, then with --harness that harness's suite with workers on hc",
+      help: "with --contracts --verify-only: a lab herdr-core socket (spikes/hc/contracts.sh); runs the terminal suite, then with --harness that harness's suite with workers on hc (the daemon's --for-daemon check passes its workers' core)",
       placeholder: "path",
     },
     model: {
@@ -380,8 +382,10 @@ const doctor: VerbSpec = {
     if (verifyOnly && !contracts) return print(io, errorReply({ code: "bad_args", message: "--verify-only goes with --contracts" }));
     if (forDaemon && !contracts) return print(io, errorReply({ code: "bad_args", message: "--for-daemon goes with --contracts" }));
     if (forDaemon && verifyOnly) return print(io, errorReply({ code: "bad_args", message: "--for-daemon does not go with --verify-only" }));
-    // A pass on a lab core proves hc, not the gate's Herdr: it is never recorded.
-    if (stringArg(args, "hc-socket") && !(contracts && verifyOnly)) return print(io, errorReply({ code: "bad_args", message: "--hc-socket goes with --contracts --verify-only" }));
+    // A pass on a lab core proves that core, not the workers' terminal: never recorded. The daemon's own check passes
+    // --hc-socket only for the herdr-core its workers run on ([workers] terminal = "hc"), so that pass is the gate's.
+    if (stringArg(args, "hc-socket") && !(contracts && (verifyOnly || forDaemon)))
+      return print(io, errorReply({ code: "bad_args", message: "--hc-socket goes with --contracts --verify-only (or the daemon's --for-daemon)" }));
     if (forDaemon && stringArg(args, "model")) return print(io, errorReply({ code: "bad_args", message: "--for-daemon does not go with --model: the daemon's check runs the gate only" }));
     const restore = boolArg(args, "restore");
     const identity = agentIdentity(io.env);

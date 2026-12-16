@@ -45,7 +45,8 @@ socket = "/tmp/flhc.x/run/herdr-core/fl-lab-hc-x.sock"   # optional; absolute
   - Its lab-only actions (killing a holder, `hc server restart`) go through `runBounded`. The `hc` binary comes from `PATH`.
   - `--hc-socket` without `--harness` runs this suite only.
 - **Harness suite on hc.** With `--harness`, the scratch daemon runs on `[workers] terminal = "hc"`. On hc the suite gains a `host status` step after `busy`: hc's own status reads `working` for the worker's terminal. With Pi's offline scripted model this is the proof of Pi's status reports. Owned cleanup and evidence reads go through the run's host (`runtimeAt`).
-- `--hc-socket` is verify-only: a lab pass never records the gate. Requiring a pass on the active terminal is phase 4.
+- `--hc-socket` is verify-only for you: a lab pass never records the gate. Requiring a pass on the active terminal is phase 4.
+- **The automatic check runs where workers run (2026-12-16).** With `[workers] terminal = "hc"`, the daemon's automatic check waits on herdr-core, not Herdr (it used to wait for a Herdr socket hc setups never have), and passes `--hc-socket <its core>` to `doctor --contracts --for-daemon`, so the harness suite runs on that core and its pass records the gate. The terminal suite (it restarts its core) never runs on that path. Herdr's socket is optional there.
 - `CONTRACT_REVISIONS` is now claude 16, pi 10, because both harnesses' launch path and suite change on hc.
 
 ## Live results (hc 0.1.23, scratch cores)

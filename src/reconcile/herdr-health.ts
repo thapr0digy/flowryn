@@ -35,7 +35,7 @@ function keys(host: TerminalBackend): { since: string; detail: string; alerted: 
   };
 }
 
-const HOST_NAMES: Record<TerminalBackend, { name: string; check: string }> = {
+export const HOST_NAMES: Record<TerminalBackend, { name: string; check: string }> = {
   herdr: { name: "Herdr", check: "herdr session list" },
   hc: { name: "herdr-core (hc)", check: "open Herdr.app (flowryn never starts a core), then flowryn doctor" },
 };
