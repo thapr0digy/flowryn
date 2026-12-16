@@ -55,6 +55,7 @@ const OPTIONAL_TOOLS: Partial<Record<ToolName, string>> = {
   no_mistakes: "not found (optional: the no-mistakes delivery mode needs it)",
   docker: "not found (optional: visual QA runs Docker environments, and the capacity check counts them)",
   lavish_axi: "not found (optional: a review's questions are then answered only through the leader)",
+  herdr_app: "not found (optional: workers' tabs in Herdr.app then keep the app's own names)",
   gh_axi: "not found (every GitHub job uses it; the github rule names it)",
   chrome_devtools_axi: "not found (the browser for visual QA; the browser rule names it)",
   acli: "not found (jira-axi runs it for every call)",

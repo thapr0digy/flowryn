@@ -29,7 +29,7 @@ import { SNAPSHOT_ROOT } from "../lavish/snapshot.ts";
 import { PROTO } from "../version.ts";
 import { writeStageSkills } from "../skills/stages.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
-import { failRun, getRun, getRunWithPolicy, isolationUnverifiedSince, isTerminal, startedSince, type RunWithPolicy } from "./runs.ts";
+import { failRun, getRun, getRunWithPolicy, isolationUnverifiedSince, isTerminal, startedSince, taskTitle, type RunWithPolicy } from "./runs.ts";
 import { panelText, positionOf, runDelivery, stageInstructions, verifierText, type StagePos } from "./stages.ts";
 import { stampClaimHead, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { carriedClaims, carriedSection, claimsCheckedBy } from "../claims/carried.ts";
@@ -678,7 +678,9 @@ export class Launcher {
    */
   private async ensurePane(runtime: TerminalRuntime, run: RunWithPolicy, worktree: string, env: Record<string, string>): Promise<string> {
     const { db, now } = this.deps;
-    const workspace = await runtime.openWorkspace(worktree, run.task_id, env);
+    // The dispatch's own title: the backlog snapshot may not hold a task dispatched a moment ago.
+    const title = dispatchedTask(db, run.id)?.title || taskTitle(db, run.task_id);
+    const workspace = await runtime.openWorkspace(worktree, run.task_id, env, title);
     const paneId = workspace.rootPaneId;
     await runtime.tagPane(paneId, run.id, `flowryn ${run.task_id}`);
     tx(db, () => {

@@ -12,6 +12,8 @@ export const TOOL_NAMES = [
   "git",
   "gh",
   "herdr",
+  // Herdr.app's CLI: names each worker's tab there (src/runtime/hc/app-names.ts).
+  "herdr_app",
   "claude",
   "pi",
   "no_mistakes",
@@ -41,6 +43,7 @@ export const TOOL_BINARIES: Record<ToolName, readonly string[]> = {
   git: ["git"],
   gh: ["gh"],
   herdr: ["herdr"],
+  herdr_app: ["herdr-app"],
   claude: ["claude"],
   pi: ["pi", "pi-signed"],
   no_mistakes: ["no-mistakes"],

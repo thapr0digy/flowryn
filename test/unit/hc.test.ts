@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HcClient, HcError, refusal, type HcEvent } from "../../src/runtime/hc/client.ts";
 import { HcRuntime, statusWord, terminalProcesses } from "../../src/runtime/hc/runtime.ts";
+import type { AppNameTarget } from "../../src/runtime/hc/app-names.ts";
 import { TerminalError } from "../../src/runtime/terminal.ts";
 import { FakeHerdr } from "../helpers/fake-herdr.ts";
 
@@ -249,6 +250,41 @@ describe("hc runtime", () => {
     });
     // A second start of the same launch has nothing pending.
     await expect(runtime.run(rootPaneId, ["/bin/true"])).rejects.toMatchObject({ code: "invalid_params" });
+    await runtime.closeWorkspace(rootPaneId);
+  });
+
+  test("startAgent names the Herdr.app tab after the task; the terminal's name and labels stay as before", async () => {
+    const { fake, client } = await core();
+    const named: AppNameTarget[] = [];
+    const runtime = new HcRuntime(client, { now: () => 1_700_000_000_000, appNamer: { show: async (t) => void named.push(t) } });
+    const { rootPaneId } = await runtime.openWorkspace("/tmp", "sec-241-release-2m", { FLOWRYN_RUN: "r1" }, "SEC-241: Release secrets via a release environment");
+    expect(named).toEqual([]);
+    await runtime.startAgent(rootPaneId, { kind: "claude", name: "claude", args: [], shell: "/bin/sh" });
+    expect(named).toEqual([{ space: "flowryn", tab: "sec-241-release-2m", spaceName: "Flowryn", tabName: "sec-241 · Release secrets via a release environment" }]);
+    const run = fake.calls.find((c) => c.method === "terminal.run")!;
+    expect(run.params.name).toBe(rootPaneId);
+    expect(rootPaneId).toMatch(/^flowryn-sec-241-rele-[a-z0-9]{10}$/);
+    expect(run.params.labels).toEqual({ flowryn: "worker", "herdr.space": "flowryn", "herdr.tab": "sec-241-release-2m" });
+    await runtime.closeWorkspace(rootPaneId);
+  });
+
+  test("a task title with escape, control and bidi characters reaches the Herdr.app tab cleaned", async () => {
+    const { client } = await core();
+    const named: AppNameTarget[] = [];
+    const runtime = new HcRuntime(client, { appNamer: { show: async (t) => void named.push(t) } });
+    const { rootPaneId } = await runtime.openWorkspace("/tmp", "fix-login-ab", {}, "Fix\u001b[31m login\u0007\u202e evil\u200b\nnow");
+    await runtime.startAgent(rootPaneId, { kind: "claude", name: "claude", args: [], shell: "/bin/sh" });
+    expect(named[0]!.tabName).toBe("fix-login-ab · Fix login evil now");
+    await runtime.closeWorkspace(rootPaneId);
+  });
+
+  test("a launch without a title (the contract suite's probes) names nothing", async () => {
+    const { client } = await core();
+    const named: AppNameTarget[] = [];
+    const runtime = new HcRuntime(client, { appNamer: { show: async (t) => void named.push(t) } });
+    const { rootPaneId } = await runtime.openWorkspace("/tmp", "t", {});
+    await runtime.run(rootPaneId, ["/bin/sh", "-c", "sleep 30"]);
+    expect(named).toEqual([]);
     await runtime.closeWorkspace(rootPaneId);
   });
 
