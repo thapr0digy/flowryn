@@ -66,6 +66,17 @@ function outage(error: unknown): boolean {
   return error instanceof ForgeError && (error.kind === "unreachable" || error.kind === "rate_limited" || error.kind === "auth");
 }
 
+/** One search's answer, or null with a log line when GitHub refused it (an org the token cannot search): that org's stored rows stay as they were. An outage is thrown. */
+async function searchOrNull(deps: ReviewSearchDeps, query: string): Promise<Awaited<ReturnType<Forge["searchPulls"]>> | null> {
+  try {
+    return await deps.forge.searchPulls(query);
+  } catch (error) {
+    if (outage(error)) throw error;
+    deps.log(`review search: cannot search ${sanitizeLine(query, 200)} (${(error as Error).message})`);
+    return null;
+  }
+}
+
 /** A row's content, for telling a changed row from a reread one. */
 function contentOf(row: StoredRow): string {
   const evidence = row.evidence ? (JSON.parse(row.evidence) as { observed_at?: number }) : null;
@@ -86,10 +97,11 @@ export class ReviewSearch {
     const changes = new Set<string>();
     let complete = true;
     for (const org of orgs) {
-      const open = await deps.forge.searchPulls(`is:pr is:open author:@me org:${org}`);
-      complete &&= open.complete;
+      const open = await searchOrNull(deps, `is:pr is:open author:@me org:${org}`);
+      const asked = open && (await searchOrNull(deps, `is:pr is:open author:@me org:${org} review:changes_requested`));
+      complete &&= open !== null && asked !== null && open.complete;
+      if (!open || !asked) continue;
       for (const pull of open.pulls) found.set(pull.url.toLowerCase(), pull);
-      const asked = await deps.forge.searchPulls(`is:pr is:open author:@me org:${org} review:changes_requested`);
       for (const pull of asked.pulls) changes.add(pull.url.toLowerCase());
     }
     const rows: StoredRow[] = [];

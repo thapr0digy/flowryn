@@ -416,6 +416,18 @@ describe("the #reviews queue", () => {
     expect(all[1]!.why).toBe("after SEC-2");
   });
 
+  test("Jira's classic scheme ranks like its default one: Blocker with Highest, Trivial with Lowest, both ahead of an unknown name", () => {
+    seed({ task: "t-1", repo: "cloud", number: 1, title: "[SEC-1] Trivial and old", waited: 5 * DAY });
+    seed({ task: "t-2", repo: "cloud", number: 2, title: "[SEC-2] Blocker and new", waited: 3_600_000 });
+    seed({ task: "t-3", repo: "cloud", number: 3, title: "[SEC-3] Major", waited: DAY });
+    seed({ task: "t-4", repo: "cloud", number: 4, title: "[SEC-4] Custom", waited: 9 * DAY });
+    priority("SEC-1", "Trivial");
+    priority("SEC-2", "Blocker");
+    priority("SEC-3", "Major");
+    priority("SEC-4", "Someday");
+    expect(posts().map((p) => p.id)).toEqual(["SEC-2", "SEC-3", "SEC-1", "SEC-4"]);
+  });
+
   test("a posted post stays out of the queue: the next one moves up", () => {
     seed({ task: "t-1", repo: "cloud", number: 1, title: "[SEC-1] First" });
     seed({ task: "t-2", repo: "cloud", number: 2, title: "[SEC-2] Second", waited: 3_600_000 });

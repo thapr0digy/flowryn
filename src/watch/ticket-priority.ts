@@ -6,7 +6,7 @@ import { sanitizeLine } from "../util/sanitize.ts";
 /**
  * The Jira priority of each waiting review post's tickets (docs/notes/2026-12-16-flowryn-groups-ready-54.md), so
  * `flowryn reviews` can put the most critical post first. Read through jira-axi, the toolkit's own Jira path (acli's
- * login; no new credential), one search for every key that is due, at most once an hour a key.
+ * login; no new credential), one search for every key that is due (each key alone when that search fails), at most once an hour a key.
  */
 
 /** A priority is read again after this long. */
@@ -78,18 +78,32 @@ export async function refreshPriorities(deps: { db: Db; keys: readonly string[];
     .toSorted()
     .slice(0, MAX_KEYS_PER_READ);
   if (due.length === 0) return;
-  const answer = await deps.read(due);
-  if (!answer.ok) deps.log(`delivery watcher: Jira priorities: ${answer.error}`);
+  const answers = await readDue(deps.read, due);
+  const failed = new Map<string, string>();
+  for (const [keys, answer] of answers) if (!answer.ok) for (const key of keys) failed.set(key, answer.error);
+  for (const error of new Set(failed.values())) deps.log(`delivery watcher: Jira priorities: ${error}`);
   tx(db, () => {
     const upsert = db.query(
       `INSERT INTO ticket_priority (key, priority, error, read_at) VALUES (?1, ?2, ?3, ?4)
        ON CONFLICT(key) DO UPDATE SET priority = excluded.priority, error = excluded.error, read_at = excluded.read_at`,
     );
-    for (const key of due) {
-      // A failed read keeps the priority read before: an hour-old priority still ranks better than none.
-      if (answer.ok) upsert.run(key, answer.priorities.get(key) ?? null, answer.priorities.has(key) ? null : "not found in Jira", deps.now());
-      else upsert.run(key, rows.get(key)?.priority ?? null, `Jira not read: ${answer.error}`, deps.now());
+    for (const [keys, answer] of answers) {
+      for (const key of keys) {
+        // A failed read keeps the priority read before: an hour-old priority still ranks better than none.
+        if (answer.ok) upsert.run(key, answer.priorities.get(key) ?? null, answer.priorities.has(key) ? null : "not found in Jira", deps.now());
+        else upsert.run(key, rows.get(key)?.priority ?? null, `Jira not read: ${answer.error}`, deps.now());
+      }
     }
-    appendEvent(db, { source: "daemon", kind: "review.priorities_read", payload: { keys: due, ok: answer.ok, ...(answer.ok ? {} : { error: answer.error }) }, ts: deps.now() });
+    const errors = Object.fromEntries(failed);
+    appendEvent(db, { source: "daemon", kind: "review.priorities_read", payload: { keys: due, ok: failed.size === 0, ...(failed.size > 0 ? { errors } : {}) }, ts: deps.now() });
   });
+}
+
+/** One search for every due key; when it fails, each key alone, so a key Jira rejects (a typo, `[SHA-256]`, another site's key) fails only itself. */
+async function readDue(read: ReadPriorities, keys: readonly string[]): Promise<[readonly string[], PriorityAnswer][]> {
+  const batch = await read(keys);
+  if (batch.ok || keys.length === 1) return [[keys, batch]];
+  const each: [readonly string[], PriorityAnswer][] = [];
+  for (const key of keys) each.push([[key], await read([key])]);
+  return each;
 }

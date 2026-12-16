@@ -69,8 +69,9 @@ async function deliver(task: string, repo: string, number: number, pr: { headSha
   tx(db, () => recordDelivery(db, getRunWithPolicy(db, `r-${task}`)!, { kind: "pr", pr: read, checks: null, url: fake.prUrl(`acme/${repo}`, number) }, "socket", now));
 }
 
-function watcher(): DeliveryWatcher {
+function watcher(orgs?: string[]): DeliveryWatcher {
   return new DeliveryWatcher({
+    ...(orgs ? { reviewOrgs: () => orgs } : {}),
     db,
     forge: () => forge,
     webUrl: () => fake.webUrl,
@@ -194,6 +195,21 @@ describe("review facts", () => {
     expect(db.query("SELECT pr_url FROM review_github_prs WHERE pr_url = ?1").get(fake.prUrl("acme/web", byHand.number))).toBeNull();
     expect(facts(fake.prUrl("acme/web", byHand.number))).toBeNull();
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'review.github_read'").get()).toEqual({ n: 2 });
+  });
+
+  test("an org GitHub refuses to search costs only that org: the others are stored, nothing is dropped, and the watcher does not back off", async () => {
+    fake.viewer = "jg";
+    fake.addRepo("acme", "web");
+    const mine = fake.addPr("acme/web", { headRef: "fix", headSha: "w1", author: "jg", title: "[SEC-7] Mine" });
+    const kept = "https://github.com/typo-org/svc/pull/9";
+    db.query("INSERT INTO review_github_prs (pr_url, task_id, title, tickets, draft, changes_requested, base_ref, evidence, created_at, read_at) VALUES (?1, NULL, 'Kept', '[]', 0, 0, NULL, NULL, ?2, ?2)").run(kept, now);
+    await deliver("t1", "box", 1, { headSha: "h1", title: "One" });
+    const w = watcher(["typo-org", "acme"]);
+    await w.pass();
+    expect(db.query("SELECT pr_url FROM review_github_prs ORDER BY pr_url").all()).toEqual([{ pr_url: fake.prUrl("acme/web", mine.number) }, { pr_url: kept }]);
+    expect(logs.some((l) => l.includes("cannot search") && l.includes("org:typo-org"))).toBe(true);
+    expect(logs.some((l) => l.includes("GitHub failed"))).toBe(false);
+    expect(facts(fake.prUrl("acme/box", 1))).not.toBeNull();
   });
 
   test("GitHub away backs the step off with the rest of the watcher, and costs no row", async () => {

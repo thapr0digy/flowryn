@@ -503,8 +503,19 @@ function recentReviewers(db: Db, webUrl: string, pr: Pick<ReviewPr, "owner" | "r
   return rows.map((r) => r.author).filter((a) => /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(a) && a.toLowerCase() !== self);
 }
 
-/** Jira's priorities, most critical first; any other name ranks after these, and a post with none goes last. */
-const PRIORITY_RANK: Readonly<Record<string, number>> = { highest: 0, high: 1, medium: 2, low: 3, lowest: 4 };
+/** Jira's default priorities and its classic scheme's, most critical first; any other name ranks after these, and a post with none goes last. */
+const PRIORITY_RANK: Readonly<Record<string, number>> = {
+  highest: 0,
+  blocker: 0,
+  high: 1,
+  critical: 1,
+  medium: 2,
+  major: 2,
+  low: 3,
+  minor: 3,
+  lowest: 4,
+  trivial: 4,
+};
 const OTHER_PRIORITY = 5;
 const NO_PRIORITY = 6;
 

@@ -446,12 +446,17 @@ export class FakeGitHub {
 
   /**
    * GET /search/issues for PRs, newest first, paged: the qualifiers Flowryn sends (is:pr, is:open, author:@me or a
-   * login, org:/user: (any of them), draft:, review:changes_requested); any other word is ignored.
+   * login, org:/user: (any of them), draft:, review:changes_requested); any other word is ignored. An org:/user: that
+   * owns no repository is refused with GitHub's 422.
    */
   private search(req: Request, path: string, params: URLSearchParams): Response {
     const words = (params.get("q") ?? "").split(/\s+/).filter(Boolean);
     const value = (key: string) => words.filter((w) => w.startsWith(`${key}:`)).map((w) => w.slice(key.length + 1).toLowerCase());
     const owners = [...value("org"), ...value("user")];
+    const known = new Set([...this.repos.values()].map((r) => r.owner.toLowerCase()));
+    if (owners.some((o) => !known.has(o))) {
+      return this.json(req, path, 422, { message: "Validation Failed", errors: [{ message: "The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them." }] });
+    }
     const author = value("author")[0];
     const draft = value("draft")[0];
     const changes = value("review")[0] === "changes_requested";

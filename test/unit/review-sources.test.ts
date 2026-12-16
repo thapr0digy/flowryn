@@ -163,6 +163,32 @@ describe("Jira priorities", () => {
     }
   });
 
+  test("a key Jira rejects fails only itself: a failed search is read again key by key", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fw-priorities-"));
+    const db = openDb(join(dir, "flowryn.db"));
+    migrate(db);
+    try {
+      const asked: string[][] = [];
+      const known = new Map([["SEC-1", "Blocker"], ["SEC-2", "Medium"]]);
+      const read = async (keys: readonly string[]): Promise<PriorityAnswer> => {
+        asked.push([...keys]);
+        const missing = keys.find((k) => !known.has(k));
+        if (missing) return { ok: false, error: `An issue with key '${missing}' does not exist for field 'key'.` };
+        return { ok: true, priorities: new Map(keys.map((k) => [k, known.get(k)!])) };
+      };
+      await refreshPriorities({ db, keys: ["SEC-1", "SHA-256", "SEC-2"], read, now: () => 1_000_000, log: () => undefined });
+      expect(asked).toEqual([["SEC-1", "SEC-2", "SHA-256"], ["SEC-1"], ["SEC-2"], ["SHA-256"]]);
+      const row = (key: string) => db.query("SELECT priority, error FROM ticket_priority WHERE key = ?1").get(key);
+      expect(row("SEC-1")).toEqual({ priority: "Blocker", error: null });
+      expect(row("SEC-2")).toEqual({ priority: "Medium", error: null });
+      expect(row("SHA-256")).toEqual({ priority: null, error: "Jira not read: An issue with key 'SHA-256' does not exist for field 'key'." });
+      expect((db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'review.priorities_read'").get() as { n: number }).n).toBe(1);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("with no jira-axi the read fails with why, and runs nothing", async () => {
     expect(await jiraAxiPriorities(null)(["SEC-1"])).toEqual({ ok: false, error: "jira-axi is not installed" });
   });
