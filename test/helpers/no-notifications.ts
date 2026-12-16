@@ -11,13 +11,17 @@
  * internal UTC default, so a helper that spawns with `process.env` directly
  * (several tests build git envs this way) still agrees with the daemons and
  * CLIs spawned through the harness's own env (test/helpers/harness.ts). See
- * test/unit/tz.test.ts.
+ * test/unit/tz.test.ts. And it points HERDR_APP_HOME at a folder that does
+ * not exist, so no test names a tab in this machine's Herdr.app.
  */
 import { afterAll } from "bun:test";
 import { realpathSync } from "node:fs";
 
 process.env.FLOWRYN_NOTIFY = "off";
 process.env.TZ = "UTC";
+// Nor this machine's Herdr.app: its tab namer (src/runtime/hc/app-names.ts) runs only while the app's
+// socket exists, and this home has none, in this process and every daemon the harness starts.
+process.env.HERDR_APP_HOME = "/nonexistent/flowryn-test-herdr-app";
 
 export const OSASCRIPT = "/usr/bin/osascript";
 /** Review pages open through it (src/lavish/opener.ts); refused like osascript. */

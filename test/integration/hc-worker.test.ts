@@ -4,7 +4,8 @@
  * pane shell, journal and process table are real; no real hc is reached.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { waitUntil } from "../helpers/harness.ts";
@@ -56,6 +57,32 @@ describe("a worker on hc", () => {
       // Cleanup commits `cleaned` before it closes the workspace (src/lifecycle/landing.ts), so wait for the close.
       await waitUntil(() => !env.herdr.panes.has(cleaned.pane_id!), 5_000, "the terminal removed");
       expect(env.herdr.calls.map((c) => c.method)).toContain("terminal.rm");
+    },
+    { timeout: 30_000 },
+  );
+
+  test(
+    "with Herdr.app open, the launch names the worker's tab after its task and the space Flowryn; the terminal keeps its name",
+    async () => {
+      // A Herdr.app home with its socket (the app is open) and a herdr-app that records its argv: never the real app.
+      const app = mkdtempSync(join(tmpdir(), "fw-herdr-app-"));
+      writeFileSync(join(app, "herdr-app.sock"), "");
+      const recorder = join(app, "herdr-app");
+      writeFileSync(recorder, `#!/bin/sh\nprintf '%s\\n' "$1 $2 $3" >> ${JSON.stringify(join(app, "calls.log"))}\necho '{}'\n`);
+      chmodSync(recorder, 0o755);
+      try {
+        const env = await fleet({ tools: [`herdr_app = ${JSON.stringify(recorder)}`], daemonEnv: { HERDR_APP_HOME: app } });
+        const { task, run } = await env.dispatch("Scout the login page\nFAKE: sleep 30000");
+        await env.waitRun(run, (r) => r.pane_id !== null, "the worker's terminal");
+        const calls = join(app, "calls.log");
+        await waitUntil(() => existsSync(calls) && readFileSync(calls, "utf8").split("\n").length > 2, 10_000, "the tab and space named");
+        const [tab, space] = readFileSync(calls, "utf8").trim().split("\n");
+        expect(tab).toBe(`do tab.rename ${JSON.stringify({ id: task, name: `${task} · Scout the login page` })}`);
+        expect(space).toBe(`do space.rename ${JSON.stringify({ id: "flowryn", name: "Flowryn" })}`);
+        expect(env.run(run).pane_id).toMatch(FLOWRYN_TERMINAL);
+      } finally {
+        rmSync(app, { recursive: true, force: true });
+      }
     },
     { timeout: 30_000 },
   );

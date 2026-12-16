@@ -1,4 +1,5 @@
 import { generationProblem, HcError, WORKER_LABEL, type HcEvent, type HcTransport } from "./client.ts";
+import { WORKER_SPACE_NAME, workerDisplayName, type AppNamer } from "./app-names.ts";
 import { psRunner, type PsRunner } from "../proc.ts";
 import { PANE_SHELL_EXEC } from "../../lifecycle/pane-shell.ts";
 import {
@@ -40,15 +41,21 @@ export interface HcRuntimeOptions {
   size?: { cols: number; rows: number };
   /** Milliseconds since the epoch, for terminal names (tests pin it). */
   now?: () => number;
+  /** Names a started worker's tab and space in Herdr.app; only the daemon's worker host has one. */
+  appNamer?: AppNamer | null;
 }
 
 interface PendingLaunch {
   cwd: string;
   env: Record<string, string>;
   labels: Record<string, string>;
+  /** The task's title, for its tab in Herdr.app. */
+  title?: string;
 }
 
 const DEFAULT_SIZE = { cols: 200, rows: 50 };
+/** Herdr.app's id for the one space every worker's tab lives in. */
+const WORKER_SPACE = "flowryn";
 /** The task id's share of a terminal name (see openWorkspace). */
 const HC_SLUG_MAX = 12;
 /** How long `terminal.send` may take: hc waits up to 60 s for a person's unsent draft, then ~3 s of quiet. */
@@ -108,6 +115,7 @@ export class HcRuntime implements TerminalRuntime {
   private readonly pollMs: number;
   private readonly size: { cols: number; rows: number };
   private readonly now: () => number;
+  private readonly appNamer: AppNamer | null;
   private readonly pending = new Map<string, PendingLaunch>();
   private opened = 0;
 
@@ -117,6 +125,7 @@ export class HcRuntime implements TerminalRuntime {
     this.pollMs = options.pollMs ?? 200;
     this.size = options.size ?? DEFAULT_SIZE;
     this.now = options.now ?? Date.now;
+    this.appNamer = options.appNamer ?? null;
   }
 
   /** `hc:<socket>`: the prefix names the host in runs.herdr_session, so a run's host is known without a migration. */
@@ -141,9 +150,10 @@ export class HcRuntime implements TerminalRuntime {
    * Pick the worker terminal's name, `flowryn-<label>-<base36 ms><nn>`, and keep
    * the launch's cwd, env and labels for startAgent. Nothing is called: hc
    * starts the program when it opens the terminal. The label is the task id;
-   * it also names the worker's tab in Herdr.app.
+   * it is also the worker's tab id in Herdr.app (`herdr.tab`), and `title`,
+   * when given, names that tab once the terminal runs (app-names.ts).
    */
-  async openWorkspace(cwd: string, label: string, env: Record<string, string> = {}): Promise<{ workspaceId: string; rootPaneId: string }> {
+  async openWorkspace(cwd: string, label: string, env: Record<string, string> = {}, title?: string): Promise<{ workspaceId: string; rootPaneId: string }> {
     // hc names are at most 32 characters (seen live): `flowryn-` (8), the slug (at most 12), `-`, 8 of base36 time, 2 of counter.
     const slug =
       label
@@ -153,7 +163,7 @@ export class HcRuntime implements TerminalRuntime {
         .replace(/^-+|-+$/g, "") || "worker";
     // The counter keeps two launches in one millisecond apart; hc refuses a live duplicate (name_taken) anyway.
     const name = `flowryn-${slug}-${this.now().toString(36).slice(-8)}${(++this.opened % 1296).toString(36).padStart(2, "0")}`;
-    this.pending.set(name, { cwd, env: { ...env }, labels: { ...WORKER_LABEL, "herdr.space": "flowryn", "herdr.tab": label } });
+    this.pending.set(name, { cwd, env: { ...env }, labels: { ...WORKER_LABEL, "herdr.space": WORKER_SPACE, "herdr.tab": label }, title });
     return { workspaceId: name, rootPaneId: name };
   }
 
@@ -176,7 +186,10 @@ export class HcRuntime implements TerminalRuntime {
     await this.run(paneId, [launch.shell, PANE_SHELL_EXEC, launch.kind, ...launch.args]);
   }
 
-  /** `terminal.run` of `argv` in a terminal openWorkspace named; the terminal contract suite's probes use it too. */
+  /**
+   * `terminal.run` of `argv` in a terminal openWorkspace named; the terminal contract suite's probes use it too.
+   * A launch with a title then has its Herdr.app tab named, without waiting: a name never holds up or fails a start.
+   */
   async run(paneId: string, argv: string[]): Promise<void> {
     const pending = this.pending.get(paneId);
     if (!pending) throw new HcError("invalid_params", `no launch is open for ${paneId}: openWorkspace first`);
@@ -186,6 +199,10 @@ export class HcRuntime implements TerminalRuntime {
       { argv, name: paneId, cwd: pending.cwd, env: pending.env, labels: pending.labels, no_parent: true, no_notify: true, keep: false, size: this.size },
       30_000,
     );
+    const tab = pending.labels["herdr.tab"];
+    if (this.appNamer && pending.title !== undefined && tab) {
+      void this.appNamer.show({ space: WORKER_SPACE, tab, spaceName: WORKER_SPACE_NAME, tabName: workerDisplayName(tab, pending.title) });
+    }
   }
 
   private async get(paneId: string): Promise<Record<string, unknown> | null> {
