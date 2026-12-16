@@ -407,9 +407,9 @@ function globVerdict(base: string, call: ToolCall, paths: ToolkitPaths): Toolkit
   return root === null ? null : searchDeny(call, `${call.toolName} on ${pattern}`, root, paths);
 }
 
-/** A scope-paths refusal; for a search from `root` (null: not a search), with the folders it may search instead. */
+/** A scope-paths refusal; for a search from `root` (null: not a search), with the paths it may search instead. */
 function searchDeny(call: ToolCall, what: string, root: string | null, paths: ScopedPaths): ToolkitVerdict {
-  return deny("scope-paths", call, what, root === null ? undefined : scopeSearchHint(root, paths));
+  return deny("scope-paths", call, what, root === null ? undefined : scopeSearchHint(root, call.cwd, paths));
 }
 
 const HINT_NAMES = 8;
@@ -417,10 +417,11 @@ const HINT_NAMES = 8;
 /**
  * For a search refused because `root` holds a denied path: `root`'s entries that neither are, sit
  * under nor hold one, by their spelled and their real path (a link into or above a denied folder is
- * left out), sorted, at most HINT_NAMES. Nothing when `root` is itself denied (no name inside a denied
+ * left out), sorted, at most HINT_NAMES, each as a path the rule accepts as written: `./name` when
+ * `root` is the call's cwd, else absolute. Nothing when `root` is itself denied (no name inside a denied
  * folder is ever read), none is left, or a read fails: the refusal then keeps its plain sentence.
  */
-function scopeSearchHint(root: string, paths: ScopedPaths): string | undefined {
+function scopeSearchHint(root: string, cwd: string | null, paths: ScopedPaths): string | undefined {
   const reader = paths.folderReader;
   if (!reader) return undefined;
   try {
@@ -435,8 +436,9 @@ function scopeSearchHint(root: string, paths: ScopedPaths): string | undefined {
       })
       .toSorted();
     if (safe.length === 0) return undefined;
+    const spell = cwd !== null && samePath(root, cwd) ? (name: string) => `./${name}` : (name: string) => join(root, name);
     const more = safe.length > HINT_NAMES ? `, …and ${safe.length - HINT_NAMES} more` : "";
-    return `Search a folder that holds none of it instead: ${safe.slice(0, HINT_NAMES).join(", ")}${more}.`;
+    return `Search an entry that holds none of it instead: ${safe.slice(0, HINT_NAMES).map(spell).join(", ")}${more}.`;
   } catch {
     return undefined;
   }

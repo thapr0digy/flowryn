@@ -516,18 +516,32 @@ describe("the folder guard", () => {
     };
     const DENIED_NAMES = ["data", "state", "link", "up", "parent", "offsec-x", "flowryn.db"];
 
+    const listedIn = (text: string) => text.split("instead: ")[1]!.replace(/\.$/, "").split(", ");
+
     test("a search from a folder holding a denied path lists its other entries, hidden ones too, and never a denied one", () => {
       for (const text of [
         reason("Bash", { command: `fd -H x ${fl}` }),
         reason("Grep", { pattern: "x", path: fl }),
         reason("Glob", { pattern: "**/*.md", path: fl }),
-        reason("Bash", { command: "cat *" }, HINTED, fl),
       ]) {
-        const listed = text.split("instead: ")[1]!.replace(/\.$/, "").split(", ");
-        expect(listed).toEqual([".hidden", "config.toml", "leader"]);
-        for (const name of DENIED_NAMES) expect(listed).not.toContain(name);
+        const listed = listedIn(text);
+        expect(listed).toEqual([".hidden", "config.toml", "leader"].map((name) => join(fl, name)));
+        for (const name of DENIED_NAMES) expect(listed).not.toContain(join(fl, name));
       }
-      expect(reason("Bash", { command: `fd x ${join(fl, "data")}` })).toContain("instead: public.");
+      expect(reason("Bash", { command: `fd x ${join(fl, "data")}` })).toContain(`instead: ${join(fl, "data", "public")}.`);
+    });
+
+    test("from the searched folder itself the entries are spelled ./name, and each passes the rule as written", () => {
+      for (const text of [reason("Bash", { command: "rg foo ." }, HINTED, fl), reason("Bash", { command: "cat *" }, HINTED, fl)]) {
+        expect(listedIn(text)).toEqual(["./.hidden", "./config.toml", "./leader"]);
+      }
+      expect(reason("Bash", { command: "rg foo leader" }, HINTED, fl)).toContain("instead: ./.hidden");
+      for (const entry of ["./.hidden", "./config.toml", "./leader"]) {
+        expect(toolkitVerdict({ harness: "claude", role: "leader", toolName: "Bash", toolInput: { command: `rg foo ${entry}` }, cwd: fl }, HINTED)).toBeNull();
+      }
+      for (const entry of listedIn(reason("Bash", { command: `rg foo ${fl}` }))) {
+        expect(toolkitVerdict({ harness: "claude", role: "leader", toolName: "Bash", toolInput: { command: `rg foo ${entry}` }, cwd: CODE }, HINTED)).toBeNull();
+      }
     });
 
     test("a denied path itself, an unreadable folder or one with nothing safe keeps the plain refusal", () => {
@@ -543,7 +557,7 @@ describe("the folder guard", () => {
       const many = join(base, "many");
       mkdirSync(join(many, "denied"), { recursive: true });
       for (let i = 0; i < 10; i++) writeFileSync(join(many, `f${i}`), "");
-      expect(reason("Bash", { command: `rg x ${many}` }, { ...HINTED, scopeDenied: [join(many, "denied")] })).toContain("instead: f0, f1, f2, f3, f4, f5, f6, f7, …and 2 more.");
+      expect(reason("Bash", { command: `rg x ${many}` }, { ...HINTED, scopeDenied: [join(many, "denied")] })).toContain(`instead: ${[0, 1, 2, 3, 4, 5, 6, 7].map((i) => join(many, `f${i}`)).join(", ")}, …and 2 more.`);
     });
   });
 

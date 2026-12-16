@@ -296,9 +296,9 @@ describe("rule: scope-paths (docs/notes/2026-10-24-leader-scoping-and-vj.md)", (
     expect(denied?.permissionDecision).toBe("deny");
     expect(denied!.permissionDecisionReason).toContain("(scope-paths)");
     const listed = denied!.permissionDecisionReason.split("instead: ")[1]!.split(/, |\.$/);
-    expect(listed).toContain("config.toml");
-    expect(listed).not.toContain("data");
-    expect(listed).not.toContain("state");
+    expect(listed).toContain(join(env.h.home, "config.toml"));
+    expect(listed).not.toContain(join(env.h.home, "data"));
+    expect(listed).not.toContain(join(env.h.home, "state"));
   });
 });
 
