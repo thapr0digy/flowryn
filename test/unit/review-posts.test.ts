@@ -203,6 +203,14 @@ describe("dependency edges", () => {
     expect(post!.slack.split("\n")[0]).toContain("(merge order unclear)");
   });
 
+  test("a PR naming two tickets joins a PR of either; the post names both", () => {
+    seed({ task: "t-a", repo: "gateway", number: 812, title: "[SEC-224] [SEC-231] Gateway skips a bad peer" });
+    seed({ task: "t-b", repo: "box", number: 1502, title: "[SEC-231] Box keeps its config" });
+    const [post] = posts();
+    expect(post!.tickets).toEqual(["SEC-224", "SEC-231"]);
+    expect(post!.prs.map((p) => p.ref)).toEqual(["box#1502", "gateway#812"]);
+  });
+
   test("an edge to a PR not waiting for review is ignored", () => {
     seed({ task: "t-a", repo: "api", number: 1, title: "One", facts: { dependsOn: [url("web", 99)] } });
     expect(posts()[0]!.order).toBe("any order");
