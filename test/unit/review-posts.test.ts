@@ -257,7 +257,7 @@ describe("tags and their fallback", () => {
     feedback("old4", url("web", 93), "ivy", NOW - DAY, "k7");
     const [post] = posts();
     expect(post!.tag).toEqual(["@frank", "@gina"]);
-    expect(post!.tag_from).toBe("recent reviewers");
+    expect(post!.tag_from).toBe("recent reviewers (no CODEOWNERS)");
   });
 
   test("nothing read yet says so; nothing found says none found", () => {

@@ -542,6 +542,8 @@ export class DeliveryWatcher {
         now: this.deps.now,
       });
     } catch (error) {
+      // refresh throws only GitHub being away; anything else is a fault for the pass's log, not a backoff.
+      if (!(error instanceof ForgeError)) throw error;
       this.forgeFailed(error);
     }
   }

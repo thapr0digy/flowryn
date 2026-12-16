@@ -314,7 +314,7 @@ export default class FlowrynPanel extends View {
           .child(done ? "✓ Copied" : "Copy post")))
       .child(h_flex().gap(4).px(2).pt(1).pb(3).text_size(11).text_color(t.muted)
         .child(div().flex_none().child("tag"))
-        .child(div().min_w(0).truncate().text_color(post.tag.length ? t.accent : t.dim).child(post.tag.length ? post.tag.join(" ") : "none found"))
+        .child(div().min_w(0).truncate().text_color(post.tag.length ? t.accent : t.dim).child(post.tag.length ? post.tag.join(" ") : post.tag_from))
         .when(post.tag.length > 0 && post.tag_from !== "code owners", el => el.child(div().flex_none().text_color(t.dim).child(`· ${post.tag_from}`))))
       .children(block.shown.map(({ pr, row }) => this.row(row, row.lane === "waiting" ? t.dim : dot, t, ordered ? { step: pr.step, after: pr.after } : {})));
   }

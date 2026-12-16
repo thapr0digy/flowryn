@@ -359,14 +359,18 @@ function postOf(db: Db, group: Group, webUrl: string, now: number, slackNames: R
   const tickets = [...new Set(group.prs.flatMap((p) => p.tickets))].toSorted((a, b) => a.localeCompare(b, "en", { numeric: true }));
   const tag: string[] = [];
   const sources = new Set<string>();
-  for (const pr of group.prs) {
-    const owners = (pr.owners ?? []).slice(0, MAX_PR_TAGS);
+  const notes = new Set<string>();
+  // A PR the watcher has not read yet names nobody: its code owners are not known, so a fallback could be wrong.
+  for (const pr of group.prs.filter((p) => p.owners !== null)) {
+    const owners = pr.owners!.slice(0, MAX_PR_TAGS);
     const names = owners.length > 0 ? owners : recentReviewers(db, webUrl, pr, now).slice(0, MAX_PR_TAGS);
     if (names.length > 0) sources.add(owners.length > 0 ? "code owners" : "recent reviewers");
+    if (owners.length === 0 && pr.ownersNote) notes.add(pr.ownersNote);
     for (const name of names) if (!tag.includes(`@${name}`) && tag.length < MAX_POST_TAGS) tag.push(`@${name}`);
   }
   const unread = group.prs.some((p) => p.readAt === null);
-  const tagFrom = sources.size > 0 ? [...sources].join(", ") : unread ? "not read yet" : "none found";
+  const found = sources.size > 0 ? [...sources].join(", ") : unread ? "not read yet" : "none found";
+  const tagFrom = notes.size > 0 ? `${found} (${[...notes].join(", ")})` : found;
   const reads = group.prs.map((p) => p.readAt);
   const read = reads.some((r) => r === null) ? "not read yet" : `${ageLabel(now, Math.min(...(reads as number[])))} ago`;
   const first = group.prs[0]!;

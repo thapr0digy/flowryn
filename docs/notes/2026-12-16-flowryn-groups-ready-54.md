@@ -50,7 +50,7 @@ A PR with no partner is a one-PR post.
 2. Else **recent reviewers**: who left a review on this repository's delivered PRs in the last 30 days (`pr_feedback`, written while `[upkeep] steer_reviews` is on), most reviews first, bots and the author dropped.
 3. Else `none found`.
 
-At most 3 names a PR and 4 a post. `tag_from` says which source named them; `read` says how long ago the watcher read the PR (`not read yet` before its first pass).
+At most 3 names a PR and 4 a post. A PR the watcher has not read yet names nobody (its owners are not known, so a fallback could be wrong). `tag_from` says which source named them, with why owners were not found (`no CODEOWNERS`, `files not read`), or `not read yet`; `read` says how long ago the watcher read the PR.
 
 ## Slack names
 
