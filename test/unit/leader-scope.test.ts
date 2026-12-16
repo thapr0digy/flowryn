@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCaller } from "../../src/api/auth.ts";
@@ -20,7 +20,7 @@ import { scopeDenyLists, writeScopeDenyLists } from "../../src/leader/scope-guar
 import { adoptLegacyScope, enforceScope, lensFor, neutralLine, recordTaskScope, refScope, SEES_ALL, taskScope, unrestricted } from "../../src/leader/scope.ts";
 import { allLeases, claim, getLease, getSession, isHolder, LEGACY_SCOPE, openSession, UNCONFIRMED_SCOPE } from "../../src/lease/lease.ts";
 import type { LeaderFiles } from "../../src/bridges/files.ts";
-import { readScopeDeny, scopeDenyFile, sharedStores } from "../../src/policy/scope-paths.ts";
+import { folderReader, readScopeDeny, scopeDenyFile, sharedStores } from "../../src/policy/scope-paths.ts";
 import { leaderStaticLayers } from "../../src/policy/static.ts";
 import { toolkitVerdict, type ToolkitPaths } from "../../src/policy/toolkit.ts";
 
@@ -494,6 +494,57 @@ describe("the folder guard", () => {
     expect(at(data, "Bash", { command: "cat backlog.md" })).toBe("scope-paths");
     expect(at(CODE, "Bash", { command: "cat backlog.md" })).toBeNull();
     expect(at(data, "Bash", { command: `cd ${CODE} && cat backlog.md` })).toBeNull();
+  });
+
+  describe("a refused search names the folders it may search instead", () => {
+    // Not real-pathed: on macOS the temp folder is reached through a link (/var -> /private/var), so a
+    // link's real path differs from the denied list's spelling and must still be caught.
+    const base = mkdtempSync(join(tmpdir(), "fl-scope-hint-"));
+    afterAll(() => rmSync(base, { recursive: true, force: true }));
+    const fl = join(base, "flowryn");
+    const offsec = join(fl, "data", "offsec-x");
+    for (const dir of [join(fl, "leader"), offsec, join(fl, "data", "public"), join(fl, "state")]) mkdirSync(dir, { recursive: true });
+    for (const file of [join(fl, "config.toml"), join(fl, ".hidden"), join(fl, "state", "flowryn.db")]) writeFileSync(file, "");
+    symlinkSync(offsec, join(fl, "link"));
+    symlinkSync(join(fl, "data"), join(fl, "up"));
+    symlinkSync(base, join(fl, "parent"));
+    const HINTED: ToolkitPaths = { ...PATHS, scopeDenied: [offsec, join(fl, "state", "flowryn.db")], folderReader };
+    const reason = (toolName: string, toolInput: Record<string, unknown>, paths = HINTED, cwd = CODE) => {
+      const verdict = toolkitVerdict({ harness: "claude", role: "leader", toolName, toolInput, cwd }, paths);
+      expect(verdict?.rule).toBe("scope-paths");
+      return verdict!.reason;
+    };
+    const DENIED_NAMES = ["data", "state", "link", "up", "parent", "offsec-x", "flowryn.db"];
+
+    test("a search from a folder holding a denied path lists its other entries, hidden ones too, and never a denied one", () => {
+      for (const text of [
+        reason("Bash", { command: `fd -H x ${fl}` }),
+        reason("Grep", { pattern: "x", path: fl }),
+        reason("Glob", { pattern: "**/*.md", path: fl }),
+        reason("Bash", { command: "cat *" }, HINTED, fl),
+      ]) {
+        const listed = text.split("instead: ")[1]!.replace(/\.$/, "").split(", ");
+        expect(listed).toEqual([".hidden", "config.toml", "leader"]);
+        for (const name of DENIED_NAMES) expect(listed).not.toContain(name);
+      }
+      expect(reason("Bash", { command: `fd x ${join(fl, "data")}` })).toContain("instead: public.");
+    });
+
+    test("a denied path itself, an unreadable folder or one with nothing safe keeps the plain refusal", () => {
+      expect(reason("Bash", { command: `fd x ${offsec}` })).not.toContain("instead");
+      expect(reason("Read", { file_path: join(fl, "state", "flowryn.db") })).not.toContain("instead");
+      expect(reason("Bash", { command: `fd x ${join(fl, "state")}` })).not.toContain("instead");
+      const unreadable = { ...folderReader, names: () => null };
+      const throwing = { ...folderReader, names: (): string[] => { throw new Error("EACCES"); } };
+      for (const reader of [unreadable, throwing, undefined]) expect(reason("Bash", { command: `fd x ${fl}` }, { ...HINTED, folderReader: reader })).not.toContain("instead");
+    });
+
+    test("more than eight safe entries: eight names, then how many more", () => {
+      const many = join(base, "many");
+      mkdirSync(join(many, "denied"), { recursive: true });
+      for (let i = 0; i < 10; i++) writeFileSync(join(many, `f${i}`), "");
+      expect(reason("Bash", { command: `rg x ${many}` }, { ...HINTED, scopeDenied: [join(many, "denied")] })).toContain("instead: f0, f1, f2, f3, f4, f5, f6, f7, …and 2 more.");
+    });
   });
 
   test("its own folders, a worker, and a leader with no list are untouched", () => {

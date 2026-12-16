@@ -16,7 +16,7 @@ import { leaderDir } from "../../bridges/files.ts";
 import { readAwayFlag } from "../../attention/at-mac.ts";
 import { CONFIG_VERB, PING_VERB } from "../../daemon/system-verbs.ts";
 import { accountsConfig } from "../../config/accounts.ts";
-import { readScopeDeny, sharedStores } from "../../policy/scope-paths.ts";
+import { folderReader, readScopeDeny, sharedStores } from "../../policy/scope-paths.ts";
 import { request, TransportError } from "../../transport/unix.ts";
 import { ulid } from "../../util/ulid.ts";
 import { PROTO } from "../../version.ts";
@@ -100,6 +100,7 @@ function toolkitPaths(io: CliIo): ToolkitPaths {
     globalLaws: globalLawsPath(home),
     tasksAxiFile: io.env.TASKS_AXI_FILE ?? null,
     scopeDenied: leaderScopeDenied(io, config),
+    folderReader,
   };
 }
 

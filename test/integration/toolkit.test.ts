@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { globalLawsPath } from "../../src/config/paths.ts";
-import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
+import { makeFleetEnv, type FleetEnv, type FleetOptions } from "../helpers/fleet-env.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
@@ -24,8 +24,8 @@ afterEach(async () => {
   ship = null;
 });
 
-async function fleet(): Promise<FleetEnv> {
-  const env = await makeFleetEnv();
+async function fleet(options: FleetOptions = {}): Promise<FleetEnv> {
+  const env = await makeFleetEnv(options);
   envs.push(env);
   return env;
 }
@@ -286,6 +286,19 @@ describe("leader-prompt (docs/notes/2026-12-09-a-leader-s-cp.md)", () => {
       rmSync(claudeDir, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+});
+
+describe("rule: scope-paths (docs/notes/2026-10-24-leader-scoping-and-vj.md)", () => {
+  test("a leader's search of the whole home is refused and names the entries it may search instead, never the shared stores' folders", async () => {
+    const env = await fleet({ extraConfig: '[scopes]\ndefault = "personal"\n[scopes.work]\npaths = ["/nowhere/"]' });
+    const denied = await preTool(env, env.leader, "Bash", { command: `fd x ${env.h.home}` }, { FLOWRYN_LEADER_SCOPE: "personal" });
+    expect(denied?.permissionDecision).toBe("deny");
+    expect(denied!.permissionDecisionReason).toContain("(scope-paths)");
+    const listed = denied!.permissionDecisionReason.split("instead: ")[1]!.split(/, |\.$/);
+    expect(listed).toContain("config.toml");
+    expect(listed).not.toContain("data");
+    expect(listed).not.toContain("state");
   });
 });
 

@@ -1,5 +1,6 @@
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { isAtOrUnder, isUnder } from "../runtime/paths.ts";
+import type { FolderReader } from "./scope-paths.ts";
 import { PIPELINE_DRIVE, PIPELINE_TIMEOUT } from "../harness/claude/wait.ts";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
 import { basename, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
@@ -7,8 +8,8 @@ import { basename, rawCommands, shellCommands, type Command, type RawCommand } f
 /**
  * The toolkit rules (toolkit-enforcement scout, section 3): Flowryn's agents
  * do each of these jobs with one fixed tool, and a tool call that does the job
- * another way is denied with a reason naming the right tool. Pure: no I/O, no
- * clock, never throws. `flowryn hook pre-tool` (Claude) and `flowryn hook
+ * another way is denied with a reason naming the right tool. Pure: no I/O of its
+ * own (a scope-paths hint reads through the hook's `folderReader`), no clock, never throws. `flowryn hook pre-tool` (Claude) and `flowryn hook
  * tool-check` (both Pi extensions) evaluate it in the hook process itself,
  * before any daemon call, so a denial holds with the daemon down.
  *
@@ -58,6 +59,8 @@ export interface ToolkitPaths {
    * scopes' work and the stores that hold every scope's tasks (src/leader/scope-guard.ts). Absolute.
    */
   scopeDenied?: readonly string[];
+  /** The hook's disk reads for a refused search's hint (scopeSearchHint); without it, no hint. */
+  folderReader?: FolderReader;
 }
 
 /** The fixed instruction block for workers and leaders, after [style] (scout section 2, L1). Fixed text, so the prompt cache holds. */
@@ -387,17 +390,56 @@ function scopeActive(call: ToolCall, paths: ToolkitPaths): paths is ToolkitPaths
   return call.role === "leader" && !!paths.scopeDenied && paths.scopeDenied.length > 0;
 }
 
+type ScopedPaths = ToolkitPaths & { scopeDenied: readonly string[] };
+
 /** A leader's tool call on a path of another scope, or on a store of every scope's tasks; a recursive one also above them. */
 function scopeVerdict(target: string, call: ToolCall, paths: ToolkitPaths, what: string, recursive = false): ToolkitVerdict | null {
   if (!scopeActive(call, paths)) return null;
-  return touchesDenied(resolvePath(target, call.cwd, paths.home), paths.scopeDenied, recursive) ? deny("scope-paths", call, what) : null;
+  const path = resolvePath(target, call.cwd, paths.home);
+  return touchesDenied(path, paths.scopeDenied, recursive) ? searchDeny(call, what, recursive ? path : null, paths) : null;
 }
 
 /** A Glob's pattern: an absolute, `../` or brace pattern searches outside its path. */
 function globVerdict(base: string, call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
   if (!scopeActive(call, paths)) return null;
   const pattern = typeof call.toolInput.pattern === "string" ? call.toolInput.pattern : "";
-  return wildcardTouchesDenied(pattern, resolvePath(base, call.cwd, paths.home), paths) ? deny("scope-paths", call, `${call.toolName} on ${pattern}`) : null;
+  const root = wildcardDeniedRoot(pattern, resolvePath(base, call.cwd, paths.home), paths);
+  return root === null ? null : searchDeny(call, `${call.toolName} on ${pattern}`, root, paths);
+}
+
+/** A scope-paths refusal; for a search from `root` (null: not a search), with the folders it may search instead. */
+function searchDeny(call: ToolCall, what: string, root: string | null, paths: ScopedPaths): ToolkitVerdict {
+  return deny("scope-paths", call, what, root === null ? undefined : scopeSearchHint(root, paths));
+}
+
+const HINT_NAMES = 8;
+
+/**
+ * For a search refused because `root` holds a denied path: `root`'s entries that neither are, sit
+ * under nor hold one, by their spelled and their real path (a link into or above a denied folder is
+ * left out), sorted, at most HINT_NAMES. Nothing when `root` is itself denied (no name inside a denied
+ * folder is ever read), none is left, or a read fails: the refusal then keeps its plain sentence.
+ */
+function scopeSearchHint(root: string, paths: ScopedPaths): string | undefined {
+  const reader = paths.folderReader;
+  if (!reader) return undefined;
+  try {
+    const denied = [...paths.scopeDenied, ...paths.scopeDenied.flatMap((d) => reader.realPath(d) ?? [])];
+    const realRoot = reader.realPath(root);
+    if (realRoot === null || [root, realRoot].some((p) => touchesDenied(p, denied, false))) return undefined;
+    const safe = (reader.names(root) ?? [])
+      .filter((name) => {
+        const path = join(root, name);
+        const real = reader.realPath(path);
+        return real !== null && !touchesDenied(path, denied, true) && !touchesDenied(real, denied, true);
+      })
+      .toSorted();
+    if (safe.length === 0) return undefined;
+    const more = safe.length > HINT_NAMES ? `, …and ${safe.length - HINT_NAMES} more` : "";
+    return `Search a folder that holds none of it instead: ${safe.slice(0, HINT_NAMES).join(", ")}${more}.`;
+  } catch {
+    return undefined;
+  }
 }
 
 const WILDCARD = /[*?[{]/;
@@ -428,15 +470,18 @@ function expandBraces(pattern: string): string[] {
 }
 
 /**
- * Does a wildcard pattern reach a denied path: each alternative's folder before its first wildcard,
- * resolved against `base` (the base itself when the pattern names none), checked as a recursive root.
+ * The folder through which a wildcard pattern reaches a denied path, or null: each alternative's folder
+ * before its first wildcard, resolved against `base` (the base itself when the pattern names none),
+ * checked as a recursive root.
  */
-function wildcardTouchesDenied(pattern: string, base: string, paths: ToolkitPaths & { scopeDenied: readonly string[] }): boolean {
-  return expandBraces(pattern).some((alternative) => {
+function wildcardDeniedRoot(pattern: string, base: string, paths: ScopedPaths): string | null {
+  for (const alternative of expandBraces(pattern)) {
     const literal = alternative.split(WILDCARD)[0]!;
     const folder = literal.slice(0, literal.lastIndexOf("/") + 1);
-    return touchesDenied(folder ? resolvePath(folder, base, paths.home) : base, paths.scopeDenied, true);
-  });
+    const root = folder ? resolvePath(folder, base, paths.home) : base;
+    if (touchesDenied(root, paths.scopeDenied, true)) return root;
+  }
+  return null;
 }
 
 /** A shell word as a path: anything but a flag, with a `--flag=` or `VAR=` prefix dropped. */
@@ -490,15 +535,17 @@ function scopeShellVerdict(commands: Command[], call: ToolCall, paths: ToolkitPa
     const words = [...c.argv.filter((w, i) => (i > 0 || w.includes("/")) && !patterns.has(i)), ...c.redirects.map((r) => r.target), ...Object.values(c.assignments)];
     for (const word of words) {
       const path = pathWord(word);
-      if (path && (touchesDenied(at(path), paths.scopeDenied, false) || (c.globs.includes(word) && wildcardTouchesDenied(path, at("."), paths)))) {
-        return deny("scope-paths", call, `\`${c.argv[0]}\` on ${path}`);
-      }
+      if (!path) continue;
+      const what = `\`${c.argv[0]}\` on ${path}`;
+      if (touchesDenied(at(path), paths.scopeDenied, false)) return searchDeny(call, what, null, paths);
+      const root = c.globs.includes(word) ? wildcardDeniedRoot(path, at("."), paths) : null;
+      if (root !== null) return searchDeny(call, what, root, paths);
     }
     if (recursiveCommand(c)) {
       const operands = c.argv.filter((a, i) => i > 0 && !a.startsWith("-") && !patterns.has(i));
       const roots = operands.some(looksLikePath) ? operands : [...operands, "."];
-      const root = roots.find((r) => touchesDenied(at(r), paths.scopeDenied, true));
-      if (root !== undefined) return deny("scope-paths", call, `\`${c.argv[0]}\` under ${at(root)}`);
+      const root = roots.map(at).find((r) => touchesDenied(r, paths.scopeDenied, true));
+      if (root !== undefined) return searchDeny(call, `\`${c.argv[0]}\` under ${root}`, root, paths);
     }
     // tasks-axi reads backlog.md in its cwd (or TASKS_AXI_FILE) without naming it.
     if (c.name === "tasks-axi") {
