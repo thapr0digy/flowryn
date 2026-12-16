@@ -104,6 +104,7 @@ export const CONFIG_SECTIONS = [
   "learnings",
   "grants",
   "review",
+  "reviews",
   "github",
   "cleanup",
   "policy",

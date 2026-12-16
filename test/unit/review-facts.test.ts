@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reviewPosts } from "../../src/attention/review-posts.ts";
+import { DEFAULT_REVIEWS } from "../../src/config/leader.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { GitHubForge } from "../../src/forge/github.ts";
 import { SEES_ALL } from "../../src/leader/scope.ts";
@@ -135,7 +136,7 @@ describe("review facts", () => {
     await deliver("t-gateway", "gateway", 77, { headSha: "g1", title: "[SEC-224] Use it", files: ["go.mod", "main.go"] });
     await deliver("t-web", "web", 5, { headSha: "w1", title: "Show it", body: "## Dependencies\n- acme/gateway#77\n" });
     await watcher().pass();
-    const [post] = reviewPosts(db, { lens: SEES_ALL, webUrl: fake.webUrl, now, slackNames: {} });
+    const [post] = reviewPosts(db, { lens: SEES_ALL, webUrl: fake.webUrl, now, reviews: DEFAULT_REVIEWS });
     expect(post!.prs.map((p) => [p.ref, p.step, p.after])).toEqual([
       ["common#2160", 1, []],
       ["gateway#77", 2, ["common#2160 (go.mod pin)"]],

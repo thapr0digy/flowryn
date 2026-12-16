@@ -1,3 +1,4 @@
+import type { ReviewsConfig } from "../config/leader.ts";
 import type { Db } from "../db/db.ts";
 import { canonicalPrUrl, parsePrUrl } from "../forge/github.ts";
 import type { RepoRef } from "../forge/types.ts";
@@ -93,6 +94,7 @@ export interface Edge {
 
 export interface PostPr {
   ref: string;
+  repo: string;
   url: string;
   project: string;
   title: string;
@@ -229,29 +231,52 @@ export function prDependencies(body: string, self: RepoRef & { number: number },
   return [...found];
 }
 
-/** A title made safe to paste into Slack: no `<!channel>`-style tokens, no `@here`, `@channel` or `@everyone`. */
+/** A title made safe to paste into Slack: no `<!channel>`-style tokens or `<url|text>` links, no `@here`, `@channel` or `@everyone`. */
 export function slackSafe(text: string): string {
   return text
     .replace(/<[!@#][^>]*>/g, "")
+    .replace(/[<>]/g, "")
     .replace(/@(here|channel|everyone)\b/gi, "$1")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-/** The text one post is pasted as: its title, each PR's link and state, and who to tag (by Slack name where one is set). */
-export function slackText(post: Omit<ReviewPost, "slack">, slackNames: Readonly<Record<string, string>>): string {
-  const heading = `*${slackSafe(post.tickets.map((t) => `[${t}]`).join(" "))}${post.tickets.length > 0 ? " " : ""}${slackSafe(post.title)}*`;
-  const lines = [post.order === "any order" ? heading : `${heading} (merge ${post.order === "in order" ? "in order" : "order unclear"})`];
-  for (const pr of post.prs) {
-    const lead = post.order === "any order" || post.prs.length === 1 ? "•" : `${pr.step}.`;
-    const after = pr.after.length > 0 ? `, after ${pr.after.map((a) => a.replace(/ \(.*\)$/, "")).join(", ")}` : "";
-    lines.push(`${lead} ${pr.project} ${pr.url} (${pr.state === "none" ? "no checks" : pr.state === "unknown" ? "checks unknown" : pr.state})${after}`);
-  }
-  // GitHub logins and teams ignore case; so does the lookup.
-  const byLogin = new Map(Object.entries(slackNames).map(([login, name]) => [login.toLowerCase(), name]));
-  const names = post.tag.map((t) => `@${byLogin.get(t.slice(1).toLowerCase()) ?? t.slice(1)}`);
-  lines.push(`Reviewers: ${names.length > 0 ? names.join(" ") : "none found"}`);
+/** A PR link in Slack's own syntax, shown without its scheme; a character that would end the link is dropped. */
+function slackLink(url: string): string {
+  const safe = url.replace(/[<>|\s]/g, "");
+  return `<${safe}|${safe.replace(/^https?:\/\//, "")}>`;
+}
+
+/**
+ * The text one post is pasted as, the way the user posts in #reviews: `[KEYS] summary:` (with `(merge in this order)`
+ * when a PR waits on another), one bullet a PR in merge order (`repo: ` when the post spans repositories), and a
+ * last `<@ID>` line only when `mention` names someone. No checks, counts or GitHub logins.
+ */
+export function slackText(post: Omit<ReviewPost, "slack">, mention: string | null): string {
+  const keys = post.tickets.length > 0 ? post.tickets.map((t) => `[${t}]`).join(" ") : "[No ticket]";
+  const order = post.order === "in order" ? " (merge in this order)" : post.order === "unclear (cycle)" ? " (merge order unclear)" : "";
+  const summary = slackSafe(post.title).replace(/[\s:.]+$/, "");
+  const lines = [`${slackSafe(keys)} ${summary}${order}:`];
+  const manyRepos = new Set(post.prs.map((p) => p.repo)).size > 1;
+  for (const pr of post.prs) lines.push(`• ${manyRepos ? `${pr.repo}: ` : ""}${slackLink(pr.url)}`);
+  if (mention) lines.push(`<@${mention}>`);
   return lines.join("\n");
+}
+
+/**
+ * Who the pasted post tags, by the user's rule: the first PR in merge order that is in a `tag_repos` repository and
+ * whose suggested reviewer is one person (not a team, not several), when that login has a Slack member ID.
+ */
+function mentionOf(prs: readonly { repo: string; names: readonly string[] }[], reviews: ReviewsConfig): string | null {
+  const repos = new Set(reviews.tag_repos.map((r) => r.toLowerCase()));
+  // GitHub logins ignore case; so does the lookup.
+  const ids = new Map(Object.entries(reviews.slack_ids).map(([login, id]) => [login.toLowerCase(), id]));
+  for (const pr of prs) {
+    if (!repos.has(pr.repo.toLowerCase()) || pr.names.length !== 1 || pr.names[0]!.includes("/")) continue;
+    const id = ids.get(pr.names[0]!.toLowerCase());
+    if (id) return id;
+  }
+  return null;
 }
 
 function checksOf(evidence: ReturnType<typeof prEvidence>): ReviewPr["checks"] {
@@ -355,15 +380,17 @@ function recentReviewers(db: Db, webUrl: string, pr: Pick<ReviewPr, "owner" | "r
   return rows.map((r) => r.author).filter((a) => /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(a) && a.toLowerCase() !== self);
 }
 
-function postOf(db: Db, group: Group, webUrl: string, now: number, slackNames: Readonly<Record<string, string>>): ReviewPost {
+function postOf(db: Db, group: Group, webUrl: string, now: number, reviews: ReviewsConfig): ReviewPost {
   const tickets = [...new Set(group.prs.flatMap((p) => p.tickets))].toSorted((a, b) => a.localeCompare(b, "en", { numeric: true }));
   const tag: string[] = [];
   const sources = new Set<string>();
   const notes = new Set<string>();
+  const suggested: { repo: string; names: string[] }[] = [];
   // A PR the watcher has not read yet names nobody: its code owners are not known, so a fallback could be wrong.
   for (const pr of group.prs.filter((p) => p.owners !== null)) {
     const owners = pr.owners!.slice(0, MAX_PR_TAGS);
     const names = owners.length > 0 ? owners : recentReviewers(db, webUrl, pr, now).slice(0, MAX_PR_TAGS);
+    suggested.push({ repo: pr.repo, names });
     if (names.length > 0) sources.add(owners.length > 0 ? "code owners" : "recent reviewers");
     if (owners.length === 0 && pr.ownersNote) notes.add(pr.ownersNote);
     for (const name of names) if (!tag.includes(`@${name}`) && tag.length < MAX_POST_TAGS) tag.push(`@${name}`);
@@ -376,6 +403,7 @@ function postOf(db: Db, group: Group, webUrl: string, now: number, slackNames: R
   const first = group.prs[0]!;
   const prs: PostPr[] = group.prs.map((p) => ({
     ref: refLabel(p),
+    repo: p.repo,
     url: p.url,
     project: p.project,
     title: p.title,
@@ -399,18 +427,18 @@ function postOf(db: Db, group: Group, webUrl: string, now: number, slackNames: R
     tag_from: tagFrom,
     read,
   };
-  return { ...post, slack: slackText(post, slackNames) };
+  return { ...post, slack: slackText(post, mentionOf(suggested, reviews)) };
 }
 
 /**
  * The review posts a caller may see: each PR is filtered through the caller's lens before grouping, so a scoped
  * leader never sees, or is grouped by, another scope's PR.
  */
-export function reviewPosts(db: Db, opts: { lens: ScopeLens; webUrl: string; now: number; slackNames: Readonly<Record<string, string>> }): ReviewPost[] {
+export function reviewPosts(db: Db, opts: { lens: ScopeLens; webUrl: string; now: number; reviews: ReviewsConfig }): ReviewPost[] {
   const runs = reviewPrRuns(db).filter((r) => opts.lens.task(r.taskId));
   const { prs, edges } = reviewInputs(db, runs, opts.webUrl);
   return groupReviewPosts(prs, edges)
-    .map((g) => postOf(db, g, opts.webUrl, opts.now, opts.slackNames))
+    .map((g) => postOf(db, g, opts.webUrl, opts.now, opts.reviews))
     .toSorted((a, b) => a.id.localeCompare(b.id, "en", { numeric: true }));
 }
 

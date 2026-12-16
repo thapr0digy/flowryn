@@ -280,27 +280,47 @@ export interface ReviewConfig {
   browser: string;
   /** How long a review page's Lavish poll fails before a review_channel item opens (src/lavish/channel.ts). */
   channel_alert_ms: number;
-  /** A GitHub login or org/team to the Slack name a review post tags instead (docs/notes/2026-12-16-flowryn-groups-ready-54.md). */
-  slack_names: Record<string, string>;
 }
 
 /** The default `[review] channel_alert_ms`: two minutes of failed polls. */
 export const DEFAULT_CHANNEL_ALERT_MS = 120_000;
 
-export const DEFAULT_REVIEW: ReviewConfig = { open_browser: true, browser: "Google Chrome", channel_alert_ms: DEFAULT_CHANNEL_ALERT_MS, slack_names: {} };
+export const DEFAULT_REVIEW: ReviewConfig = { open_browser: true, browser: "Google Chrome", channel_alert_ms: DEFAULT_CHANNEL_ALERT_MS };
 
 const MAX_BROWSER_NAME = 100;
-const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9._-]{1,100})?$/;
-const SLACK_NAME = /^[a-z0-9._-]{1,80}$/;
 
-/** `[review] slack_names`: each key a GitHub login or org/team, each value a Slack name, so a pasted name cannot carry markup. */
-function slackNames(raw: unknown): Record<string, string> {
-  const names = table(raw, "[review] slack_names");
-  const out: Record<string, string> = {};
-  for (const [login, name] of Object.entries(names)) {
-    if (!GITHUB_OWNER.test(login)) throw new FlowrynError("config_invalid", `[review] slack_names: "${login.slice(0, 80)}" is not a GitHub login or org/team`);
-    if (typeof name !== "string" || !SLACK_NAME.test(name)) throw new FlowrynError("config_invalid", `[review] slack_names.${login} must be a Slack name: lowercase letters, digits, ".", "_" or "-"`);
-    out[login] = name;
+/** [reviews]: who a pasted review post tags (docs/notes/2026-12-16-flowryn-groups-ready-54.md). */
+export interface ReviewsConfig {
+  /** A GitHub login to the Slack member ID the post tags; a login without one is never tagged. */
+  slack_ids: Record<string, string>;
+  /** The repositories (by name) whose PRs tag their one suggested reviewer; elsewhere a post tags nobody. */
+  tag_repos: string[];
+}
+
+export const DEFAULT_REVIEWS: ReviewsConfig = { slack_ids: {}, tag_repos: ["signal", "devops"] };
+
+const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const GITHUB_REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+/** A Slack member ID: it becomes `<@ID>` in the post, so nothing else may pass. */
+const SLACK_MEMBER_ID = /^[UW][A-Z0-9]{2,20}$/;
+
+export function reviewsConfig(config: FlowrynConfig): ReviewsConfig {
+  const raw = table(config.extra.reviews, "[reviews]");
+  for (const key of Object.keys(raw)) {
+    if (!(key in DEFAULT_REVIEWS)) throw new FlowrynError("config_invalid", `[reviews] ${key} is not a known setting`);
+  }
+  const out: ReviewsConfig = { slack_ids: {}, tag_repos: [...DEFAULT_REVIEWS.tag_repos] };
+  for (const [login, id] of Object.entries(table(raw.slack_ids, "[reviews] slack_ids"))) {
+    if (!GITHUB_LOGIN.test(login)) throw new FlowrynError("config_invalid", `[reviews] slack_ids: "${login.slice(0, 80)}" is not a GitHub login (teams are never tagged)`);
+    if (typeof id !== "string" || !SLACK_MEMBER_ID.test(id)) throw new FlowrynError("config_invalid", `[reviews] slack_ids.${login} must be a Slack member ID, like "U012AB3CD"`);
+    out.slack_ids[login] = id;
+  }
+  if (raw.tag_repos !== undefined) {
+    const repos = raw.tag_repos;
+    if (!Array.isArray(repos) || !repos.every((r) => typeof r === "string" && GITHUB_REPO_NAME.test(r))) {
+      throw new FlowrynError("config_invalid", `[reviews] tag_repos must be a list of repository names, like ["signal", "devops"]`);
+    }
+    out.tag_repos = repos as string[];
   }
   return out;
 }
@@ -332,7 +352,6 @@ export function reviewConfig(config: FlowrynConfig): ReviewConfig {
     if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0) throw new FlowrynError("config_invalid", "[review] channel_alert_ms must be a whole number of milliseconds, 0 or more");
     out.channel_alert_ms = ms;
   }
-  if (raw.slack_names !== undefined) out.slack_names = slackNames(raw.slack_names);
   return out;
 }
 

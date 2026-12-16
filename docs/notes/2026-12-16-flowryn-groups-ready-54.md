@@ -1,8 +1,8 @@
 # Review posts: ready PRs grouped, with who to tag
 
 - Status: done
-- Open: not yet seen live: Copy post in Herdr Desktop (`cx.write_to_clipboard`), Slack turning a pasted `@name` into a mention, and GitHub's contents API answer on the user's own repositories
-- Config: `[review] slack_names`
+- Open: not yet seen live: Copy post in Herdr Desktop (`cx.write_to_clipboard`), how Slack renders the pasted `<url|text>` links and `<@ID>` tag, and GitHub's contents API answer on the user's own repositories
+- Config: `[reviews] slack_ids`, `[reviews] tag_repos`
 
 The user posts ready PRs in #reviews by hand, a few to a post: the PRs of one ticket across repositories, in the order they must merge, tagging who should review. Flowryn now does the grouping and finds who to tag; the user still posts. Flowryn never talks to Slack.
 
@@ -14,15 +14,18 @@ flowryn reviews SEC-224 --slack    # one post as text to paste into #reviews
 flowryn reviews gateway#812        # the post holding that PR (ticket, repo#n, owner/repo#n or the PR URL)
 ```
 
-`--slack` prints plain text, not TOON (a verb's `text` hook, src/api/verbs.ts; `--json` still prints the envelope):
+`--slack` prints plain text, not TOON (a verb's `text` hook, src/api/verbs.ts; `--json` still prints the envelope), in the user's own #reviews format (their decision, 2026-12-16):
 
 ```
-*[SEC-224] [SEC-231] WireGuard peer names checked before use* (merge in order)
-1. common https://github.com/acme/common/pull/2160 (green)
-2. gateway https://github.com/acme/gateway/pull/812 (green), after common#2160
-2. box https://github.com/acme/box/pull/1502 (pending), after common#2160
-Reviewers: @chris.oult @edge-team
+[SEC-224] [SEC-231] Gateway and box parse WireGuard keys (merge in this order):
+• common: <https://github.com/slidehq/common/pull/2160|github.com/slidehq/common/pull/2160>
+• gateway: <https://github.com/slidehq/gateway/pull/138|github.com/slidehq/gateway/pull/138>
+• box: <https://github.com/slidehq/box/pull/1556|github.com/slidehq/box/pull/1556>
 ```
+
+- First line: the post's ticket keys (`[No ticket]` when it has none), the first PR's title without its keys, then `(merge in this order)` when a PR waits on another (`(merge order unclear)` for a cycle), then a colon.
+- One bullet a PR in merge order, as a Slack link shown without its scheme; `repo: ` before it only when the post spans repositories.
+- A last `<@ID>` line only by the tag rule below. Nothing else: no checks, counts or GitHub logins. The terminal view (`flowryn reviews`, the panel) keeps check state and the suggested logins.
 
 `flowryn brief --json` carries the same objects as `posts`, so the Herdr panel draws them with no third read (docs/notes/2026-12-14-herdr-desktop-panel.md). `reviews` is a read for a leader, a reader or your terminal; a scoped leader's lens filters PRs before grouping, so another scope's PR neither shows nor joins a post.
 
@@ -44,7 +47,9 @@ A PR with no partner is a one-PR post.
 
 `go get module@branch` records a pseudo-version (`v0.0.0-20261215103000-abcdef123456`), never the branch. For a PR that changes a `go.mod`, the watcher reads that file at the PR's head and keeps every pinned commit whose module lives on the forge's host (src/forge/gomod.ts). Each pass it matches the pins against the commits of the other waiting PRs in the pinned repository (one conditional `pulls/{n}/commits` read each), so a PR that becomes ready later is still found.
 
-## Who to tag
+## Who to suggest
+
+The terminal view and the panel list suggested reviewers (`tag`):
 
 1. **CODEOWNERS**, read from the PR's **base** branch (a PR cannot name its own reviewers), from `.github/CODEOWNERS`, `CODEOWNERS`, then `docs/CODEOWNERS`, the first that exists (cached an hour per repository and branch). The last matching rule owns a file, as GitHub decides (src/forge/codeowners.ts). Owners are ranked by how many of the PR's files they own; the author and email owners are dropped; teams are kept whole.
 2. Else **recent reviewers**: who left a review on this repository's delivered PRs in the last 30 days (`pr_feedback`, written while `[upkeep] steer_reviews` is on), most reviews first, bots and the author dropped.
@@ -52,14 +57,17 @@ A PR with no partner is a one-PR post.
 
 At most 3 names a PR and 4 a post. A PR the watcher has not read yet names nobody (its owners are not known, so a fallback could be wrong). `tag_from` says which source named them, with why owners were not found (`no CODEOWNERS`, `files not read`), or `not read yet`; `read` says how long ago the watcher read the PR.
 
-## Slack names
+## The Slack tag
+
+The pasted post tags nobody by default. It tags one person, as a last `<@ID>` line, when a PR is in a `tag_repos` repository and its suggestion is exactly one person (not a team, not several), and that login has a Slack member ID. When several PRs qualify, the first in merge order does.
 
 ```toml
-[review]
-slack_names = { alice = "alice.w", "acme/edge" = "edge-team" }
+[reviews]
+slack_ids = { frank = "U012AB3CD" }   # GitHub login -> Slack member ID; no entry, no tag
+tag_repos = ["signal", "devops"]      # the default: Signal and devops PRs tag their reviewer
 ```
 
-A GitHub login or `org/team` to the Slack name the pasted text tags instead (case ignored). Without an entry the GitHub name is used. A value must be lowercase letters, digits, `.`, `_` or `-` (at most 80), so it cannot carry Slack markup. A bad entry fails `flowryn reviews` with the error; `brief` then shows the posts with GitHub names rather than failing the panel.
+A key must be a GitHub login (a team is refused: teams are never tagged) and a value a Slack member ID (`U` or `W`, then capitals and digits), so nothing else can reach the post as markup. Case is ignored in the lookup. A bad entry fails `flowryn reviews` with the error; `brief` then shows the posts with no tag rather than failing the panel.
 
 ## What the watcher reads
 
@@ -69,7 +77,7 @@ The delivery watcher's `watch.review-posts` step (src/watch/review-facts.ts), af
 
 ## Untrusted text
 
-PR titles, descriptions and CODEOWNERS come from anyone who can open a PR. Titles are sanitized (`sanitizeLine`) for the terminal and panel; the Slack text also drops `<!…>`, `<@…>` and `<#…>` tokens and defangs `@here`, `@channel` and `@everyone`. Owner tokens and logins must look like GitHub names. Descriptions are hashed, never stored or printed, and no link in one is ever fetched: a reference only names a PR already in the set.
+PR titles, descriptions and CODEOWNERS come from anyone who can open a PR. Titles are sanitized (`sanitizeLine`) for the terminal and panel; the Slack text also drops `<!…>`, `<@…>` and `<#…>` tokens and every other `<` or `>` (so a title's `<url|text>` is never a link), and defangs `@here`, `@channel` and `@everyone`. The only links are Flowryn's own PR URLs. Owner tokens and logins must look like GitHub names. Descriptions are hashed, never stored or printed, and no link in one is ever fetched: a reference only names a PR already in the set.
 
 ## Rejected
 
@@ -79,7 +87,7 @@ PR titles, descriptions and CODEOWNERS come from anyone who can open a PR. Title
 
 ## Tests
 
-- `test/unit/review-posts.test.ts`: the user's #reviews on 2026-12-16 (SEC-276 cloud#2879 + box#1498; SEC-342 publicapi#342 + cloud#2919; SEC-226 devops#1807 + ansible-runner#31; SEC-224 common#2160 first, then gateway and box by go.mod pins; SEC-343 alone), each edge source, a cycle, the lens, tag caps and fallback, Slack markup.
+- `test/unit/review-posts.test.ts`: the user's #reviews on 2026-12-16 (SEC-276 cloud#2879 + box#1498; SEC-342 publicapi#342 + cloud#2919; SEC-226 devops#1807 + ansible-runner#31; SEC-224 common#2160 first, then gateway and box by go.mod pins; SEC-343 alone), each edge source, a cycle, the lens, tag caps and fallback, the Slack text format, the Slack tag rule, `[reviews]` config, Slack markup.
 - `test/unit/review-sources.test.ts`: CODEOWNERS matching and go.mod pins.
 - `test/unit/review-facts.test.ts`: the watcher step against the fake GitHub: base-branch CODEOWNERS, rereads, pins, dropped rows, backoff.
 - `test/unit/forge.test.ts`: `fileText` (found, missing, oversize).

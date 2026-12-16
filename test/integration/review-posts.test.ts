@@ -53,7 +53,7 @@ describe("flowryn reviews", () => {
     github.addRepo("acme", "box");
     github.setFile("acme/cloud", "main", ".github/CODEOWNERS", "* @alice\n");
     github.setFile("acme/box", "main", "CODEOWNERS", "/api/ @bob\n");
-    const h = makeHome({ extraConfig: `[github]\napi_url = ${JSON.stringify(github.apiUrl)}\npoll_ms = 300\n[review]\nslack_names = { alice = "alice.w" }\n` });
+    const h = makeHome({ extraConfig: `[github]\napi_url = ${JSON.stringify(github.apiUrl)}\npoll_ms = 300\n[reviews]\nslack_ids = { bob = "U0BOB1" }\ntag_repos = ["box"]\n` });
     homes.push(h);
     const env = { FLOWRYN_TOKEN: seedLeader(h) };
     seedReady(h, github, "t-cloud", "cloud", 2879, "[SEC-276] Lock the tenant export");
@@ -75,7 +75,14 @@ describe("flowryn reviews", () => {
     const slack = await cli(h, ["reviews", "SEC-276", "--slack"], { env });
     expect(slack.code).toBe(0);
     expect(slack.stdout).toBe(
-      ["*[SEC-276] Lock the box export here*", "• box https://github.com/acme/box/pull/1498 (green)", "• cloud https://github.com/acme/cloud/pull/2879 (green)", "Reviewers: @bob @alice.w", ""].join("\n"),
+      [
+        "[SEC-276] Lock the box export here:",
+        "• box: <https://github.com/acme/box/pull/1498|github.com/acme/box/pull/1498>",
+        "• cloud: <https://github.com/acme/cloud/pull/2879|github.com/acme/cloud/pull/2879>",
+        // box is a tag repo here and bob, its one code owner, has a Slack ID; alice has none.
+        "<@U0BOB1>",
+        "",
+      ].join("\n"),
     );
 
     const toon = await cli(h, ["reviews"], { env });

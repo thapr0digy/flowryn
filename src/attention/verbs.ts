@@ -8,7 +8,7 @@ import { AUTONOMY_SUMMARY, chatAsk, chatForm } from "../policy/chat-questions.ts
 import { claudeLeaderSession, GRANT_ARG, grantActor, prepareCaptainGrant, recordPending, takeGrant } from "../policy/grants.ts";
 import { mergeConfig } from "../config/merge.ts";
 import { PARKING_CLASSES } from "./autonomy-pass.ts";
-import { awayConfig, leaderTiming, reviewConfig } from "../config/leader.ts";
+import { awayConfig, DEFAULT_REVIEWS, leaderTiming, reviewsConfig, type ReviewsConfig } from "../config/leader.ts";
 import { githubConfig } from "../config/delivery.ts";
 import { findPost, reviewPosts, type ReviewPost } from "./review-posts.ts";
 import { appendEvent } from "../db/events.ts";
@@ -54,21 +54,21 @@ const brief: VerbSpec = {
     const site = jiraSite(homedir());
     const needs = briefing.needs.map((i) => ({ id: i.id, lane: i.lane, kind: i.kind, task: i.task_id, line: i.full_line ?? i.line, opened_at: i.opened_at, url: itemUrl(ctx.db, i, site) }));
     const decisions = briefing.reserved.map((d) => ({ id: d.id, task: d.task_id, question: d.question, reason: d.reserved_reason, url: itemUrl(ctx.db, { kind: null, task_id: d.task_id, run_id: d.run_id }, site) }));
-    // A [review] setting the file gets wrong costs the posts their Slack names, never the briefing: `flowryn reviews` names the error.
-    const posts = reviewPostsFor(ctx, briefSlackNames(ctx.config));
+    // A [reviews] setting the file gets wrong costs the posts their Slack tag, never the briefing: `flowryn reviews` names the error.
+    const posts = reviewPostsFor(ctx, briefReviewsConfig(ctx.config));
     return { data: { briefing: briefing.text.split("\n"), needs, decisions, posts }, hints: ["flowryn fleet", "flowryn show <id>"] };
   },
 };
 
-function reviewPostsFor(ctx: ReadCtx, slackNames: Readonly<Record<string, string>>): ReviewPost[] {
-  return reviewPosts(ctx.db, { lens: lensFor(ctx.db, ctx.config, ctx.caller.scope), webUrl: githubConfig(ctx.config).web_url, now: ctx.now, slackNames });
+function reviewPostsFor(ctx: ReadCtx, reviews: ReviewsConfig): ReviewPost[] {
+  return reviewPosts(ctx.db, { lens: lensFor(ctx.db, ctx.config, ctx.caller.scope), webUrl: githubConfig(ctx.config).web_url, now: ctx.now, reviews });
 }
 
-function briefSlackNames(config: FlowrynConfig): Readonly<Record<string, string>> {
+function briefReviewsConfig(config: FlowrynConfig): ReviewsConfig {
   try {
-    return reviewConfig(config).slack_names;
+    return reviewsConfig(config);
   } catch (error) {
-    if (error instanceof FlowrynError && error.code === "config_invalid") return {};
+    if (error instanceof FlowrynError && error.code === "config_invalid") return { ...DEFAULT_REVIEWS, slack_ids: {} };
     throw error;
   }
 }
@@ -87,7 +87,7 @@ const reviews: VerbSpec = {
   roles: ["leader", "reader", "human"],
   scope: { kind: "list" },
   read(ctx, args) {
-    const all = reviewPostsFor(ctx, reviewConfig(ctx.config).slack_names);
+    const all = reviewPostsFor(ctx, reviewsConfig(ctx.config));
     const wanted = stringArg(args, "post");
     const posts = wanted ? [findPost(all, wanted)].filter((p): p is ReviewPost => p !== null) : all;
     if (wanted && posts.length === 0) throw new FlowrynError("not_found", `no review post names ${sanitizeLine(wanted, 80)}`, "flowryn reviews");

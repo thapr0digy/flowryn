@@ -9,6 +9,8 @@ import { appendEvent } from "../../src/db/events.ts";
 import type { PullRequest } from "../../src/forge/types.ts";
 import { writeSnapshot } from "../../src/journal/snapshot.ts";
 import { SEES_ALL, type ScopeLens } from "../../src/leader/scope.ts";
+import { parseConfig } from "../../src/config/config.ts";
+import { DEFAULT_REVIEWS, reviewsConfig } from "../../src/config/leader.ts";
 import { prEvidenceFrom, recordPrEvidence } from "../../src/lifecycle/delivery.ts";
 
 /**
@@ -101,9 +103,11 @@ function seed(s: Seed): void {
   });
 }
 
-function posts(lens: ScopeLens = SEES_ALL, slackNames: Record<string, string> = {}): ReviewPost[] {
-  return reviewPosts(db, { lens, webUrl: WEB, now: NOW, slackNames });
+function posts(lens: ScopeLens = SEES_ALL, slackIds: Record<string, string> = {}): ReviewPost[] {
+  return reviewPosts(db, { lens, webUrl: WEB, now: NOW, reviews: { ...DEFAULT_REVIEWS, slack_ids: slackIds } });
 }
+
+const link = (repo: string, n: number) => `<${url(repo, n)}|github.com/acme/${repo}/pull/${n}>`;
 
 /** The user's #reviews channel on 2026-12-16. */
 function seedToday(): void {
@@ -141,28 +145,77 @@ describe("grouping today's ready PRs", () => {
       ["box#1501", 2, ["common#2160 (go.mod pin)"]],
       ["gateway#77", 2, ["common#2160 (go.mod pin)"]],
     ]);
-    expect(post.slack).toContain("(merge in order)");
-    expect(post.slack).toContain("2. box https://github.com/acme/box/pull/1501 (green), after common#2160");
-  });
-
-  test("a post with no order says any order and lists PRs with bullets", () => {
-    seedToday();
-    const post = posts().find((p) => p.id === "SEC-276")!;
-    expect(post.order).toBe("any order");
+    // The user's #reviews format (2026-12-16): keys, summary, order, colon; one Slack link a PR in merge order.
     expect(post.slack.split("\n")).toEqual([
-      "*[SEC-276] Lock the box export*",
-      "• box https://github.com/acme/box/pull/1498 (green)",
-      "• cloud https://github.com/acme/cloud/pull/2879 (green)",
-      "Reviewers: @bob @alice",
+      "[SEC-224] Shared TLS settings (merge in this order):",
+      `• common: ${link("common", 2160)}`,
+      `• box: ${link("box", 1501)}`,
+      `• gateway: ${link("gateway", 77)}`,
     ]);
   });
 
-  test("tags: CODEOWNERS per PR, deduplicated, a team kept whole; a Slack name replaces a login", () => {
+  test("a post with no order has no order note; no checks, counts or GitHub logins in the Slack text", () => {
     seedToday();
-    const all = posts(SEES_ALL, { alice: "alice.w", "acme/devops": "devops-oncall" });
+    const post = posts().find((p) => p.id === "SEC-276")!;
+    expect(post.order).toBe("any order");
+    expect(post.tag).toEqual(["@bob", "@alice"]);
+    expect(post.slack.split("\n")).toEqual(["[SEC-276] Lock the box export:", `• box: ${link("box", 1498)}`, `• cloud: ${link("cloud", 2879)}`]);
+  });
+
+  test("a post in one repository has no repo prefix; a PR with no ticket says [No ticket]", () => {
+    seed({ task: "t-a", repo: "cloud", number: 1, title: "[SEC-9] Part one", facts: { owners: [] } });
+    seed({ task: "t-b", repo: "cloud", number: 2, title: "[SEC-9] Part two", facts: { owners: [] } });
+    seed({ task: "t-c", repo: "box", number: 3, title: "Tidy the logs.", facts: { owners: [] } });
+    const all = posts();
+    expect(all.find((p) => p.id === "SEC-9")!.slack.split("\n")).toEqual(["[SEC-9] Part one:", `• ${link("cloud", 1)}`, `• ${link("cloud", 2)}`]);
+    expect(all.find((p) => p.id === "box#3")!.slack).toBe(`[No ticket] Tidy the logs:\n• ${link("box", 3)}`);
+  });
+
+  test("terminal tags: CODEOWNERS per PR, deduplicated, a team kept whole", () => {
+    seedToday();
+    const all = posts();
     expect(all.find((p) => p.id === "SEC-342")!.tag).toEqual(["@alice", "@carol"]);
-    expect(all.find((p) => p.id === "SEC-342")!.slack).toContain("Reviewers: @alice.w @carol");
-    expect(all.find((p) => p.id === "SEC-226")!.slack).toContain("Reviewers: @devops-oncall");
+    expect(all.find((p) => p.id === "SEC-226")!.tag).toEqual(["@acme/devops"]);
+  });
+});
+
+describe("the Slack tag", () => {
+  const IDS = { frank: "U0FRANK1", alice: "U0ALICE1", "acme-bot": "U0BOT" };
+
+  test("a devops or signal PR whose one suggested reviewer is a person with a Slack ID tags them, last line <@ID>", () => {
+    seed({ task: "t-d", repo: "devops", number: 1807, title: "[SEC-226] Rotate the runner keys", facts: { owners: ["frank"] } });
+    seed({ task: "t-s", repo: "signal", number: 501, title: "[SEC-500] Show the scan", facts: { owners: ["Alice"] } });
+    const all = posts(SEES_ALL, IDS);
+    expect(all.find((p) => p.id === "SEC-226")!.slack.split("\n").at(-1)).toBe("<@U0FRANK1>");
+    expect(all.find((p) => p.id === "SEC-500")!.slack.split("\n").at(-1)).toBe("<@U0ALICE1>");
+  });
+
+  test("no tag: another repo, a team, several suggested people, or a login with no Slack ID", () => {
+    seed({ task: "t-c", repo: "cloud", number: 1, title: "[SEC-1] Cloud", facts: { owners: ["frank"] } });
+    seed({ task: "t-t", repo: "devops", number: 2, title: "[SEC-2] Team", facts: { owners: ["acme/devops"] } });
+    seed({ task: "t-m", repo: "devops", number: 3, title: "[SEC-3] Many", facts: { owners: ["frank", "alice"] } });
+    seed({ task: "t-n", repo: "signal", number: 4, title: "[SEC-4] No ID", facts: { owners: ["gina"] } });
+    for (const post of posts(SEES_ALL, IDS)) {
+      expect(post.slack).not.toMatch(/<@|@frank|@alice|@gina|@acme\/devops/);
+      expect(post.tag.length).toBeGreaterThan(0);
+    }
+  });
+
+  test("a post spanning repos tags the first qualifying PR in merge order", () => {
+    seed({ task: "t-c", repo: "cloud", number: 1, title: "[SEC-7] Cloud", facts: { owners: ["alice"] } });
+    seed({ task: "t-d", repo: "devops", number: 9, title: "[SEC-7] Devops", facts: { owners: ["frank"] } });
+    const [post] = posts(SEES_ALL, IDS);
+    expect(post!.slack.split("\n")).toEqual(["[SEC-7] Cloud:", `• cloud: ${link("cloud", 1)}`, `• devops: ${link("devops", 9)}`, "<@U0FRANK1>"]);
+  });
+
+  test("[reviews] config: Slack member IDs only, logins only, repo names only; tag_repos defaults to signal and devops", () => {
+    const config = (toml: string) => parseConfig(toml, "/tmp/fl-home");
+    expect(reviewsConfig(config(""))).toEqual({ slack_ids: {}, tag_repos: ["signal", "devops"] });
+    expect(reviewsConfig(config('[reviews]\nslack_ids = { frank = "U0FRANK1" }\ntag_repos = ["infra"]\n'))).toEqual({ slack_ids: { frank: "U0FRANK1" }, tag_repos: ["infra"] });
+    expect(() => reviewsConfig(config('[reviews]\nslack_ids = { frank = "<!here>" }\n'))).toThrow(/slack_ids\.frank must be a Slack member ID/);
+    expect(() => reviewsConfig(config('[reviews]\nslack_ids = { "acme/devops" = "S0TEAM" }\n'))).toThrow(/teams are never tagged/);
+    expect(() => reviewsConfig(config('[reviews]\ntag_repos = "signal"\n'))).toThrow(/tag_repos must be a list/);
+    expect(() => reviewsConfig(config('[reviews]\nslack_names = {}\n'))).toThrow(/not a known setting/);
   });
 });
 
@@ -260,10 +313,9 @@ describe("tags and their fallback", () => {
     expect(post!.tag_from).toBe("recent reviewers (no CODEOWNERS)");
   });
 
-  test("nothing read yet says so; nothing found says none found", () => {
+  test("nothing read yet says so", () => {
     seed({ task: "t-a", repo: "api", number: 1, title: "One" });
     expect(posts()[0]!).toMatchObject({ tag: [], tag_from: "not read yet", read: "not read yet" });
-    expect(posts()[0]!.slack).toContain("Reviewers: none found");
   });
 
   test("at most 3 names a PR and 4 a post", () => {
@@ -272,7 +324,7 @@ describe("tags and their fallback", () => {
     expect(posts()[0]!.tag).toEqual(["@a1", "@a2", "@a3", "@b1"]);
   });
 
-  test("a ticket only in the brief still groups; checks show as they are", () => {
+  test("a ticket only in the brief still groups; checks show in the terminal view, never in the Slack text", () => {
     seed({ task: "t-a", repo: "api", number: 1, title: "Fix the thing", brief: "Ticket: SEC-77", checks: "red" });
     seed({ task: "t-b", repo: "web", number: 2, title: "[SEC-77] Fix it too", checks: null });
     const [post] = posts();
@@ -280,17 +332,18 @@ describe("tags and their fallback", () => {
       ["api#1", "red"],
       ["web#2", "unknown"],
     ]);
-    expect(post!.slack).toContain("(red)");
-    expect(post!.slack).toContain("(checks unknown)");
+    expect(post!.slack).not.toMatch(/red|unknown|checks/);
   });
 });
 
 describe("text from a PR is untrusted", () => {
   test("titles lose control characters and Slack broadcast markup", () => {
-    seed({ task: "t-a", repo: "api", number: 1, title: "[SEC-5] Fix \u001b[31m@here <!channel> <@U123> now @everyone" });
+    seed({ task: "t-a", repo: "api", number: 1, title: "[SEC-5] Fix \u001b[31m@here <!channel> <@U123> now @everyone <https://evil.example|see>" });
     const [post] = posts();
     expect(post!.title).not.toContain("\u001b");
     expect(post!.slack).not.toMatch(/@here|@channel|@everyone|<!|<@/);
+    // Only Flowryn's own PR links are Slack links: the title's is plain text.
+    expect(post!.slack.split("\n")[0]).not.toMatch(/[<>]/);
     expect(slackSafe("ping @Channel and <!subteam^S1>")).toBe("ping Channel and");
   });
 });

@@ -4,7 +4,7 @@ import { autoMergeSetting, batchMax, landingMode, landingTrainDepth, pushAfterLa
 import { CONFIG_SECTIONS, table, type FlowrynConfig, type SectionName } from "./config.ts";
 import { daemonConfig } from "./daemon.ts";
 import { cleanupConfig, githubConfig } from "./delivery.ts";
-import { awayConfig, grantsConfig, leaderTiming, learningsConfig, notifyConfig, reviewConfig } from "./leader.ts";
+import { awayConfig, grantsConfig, leaderTiming, learningsConfig, notifyConfig, reviewConfig, reviewsConfig } from "./leader.ts";
 import { mergeConfig } from "./merge.ts";
 import { policyMode } from "./policy.ts";
 import { askConfig } from "./ask.ts";
@@ -80,6 +80,7 @@ const RESOLVERS: Record<SnapshotKey, Resolver> = {
   learnings: learningsConfig,
   grants: grantsConfig,
   review: reviewConfig,
+  reviews: reviewsConfig,
   github: githubConfig,
   cleanup: cleanupConfig,
   policy: (c) => ({ mode: policyMode(c) }),

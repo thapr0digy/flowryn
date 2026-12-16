@@ -539,16 +539,9 @@ describe("[review] config", () => {
     return parseConfig(toml, "/tmp/fl-home");
   }
 
-  test("slack_names maps a login or org/team to a Slack name; a name that could carry markup is refused (docs/notes/2026-12-16-flowryn-groups-ready-54.md)", () => {
-    expect(reviewConfig(config('[review]\nslack_names = { alice = "alice.w", "acme/devops" = "devops-oncall" }\n')).slack_names).toEqual({ alice: "alice.w", "acme/devops": "devops-oncall" });
-    expect(() => reviewConfig(config('[review]\nslack_names = { alice = "<!here>" }\n'))).toThrow(/slack_names\.alice must be a Slack name/);
-    expect(() => reviewConfig(config('[review]\nslack_names = { "bad login!" = "x" }\n'))).toThrow(/is not a GitHub login/);
-    expect(() => reviewConfig(config('[review]\nslack_names = "alice"\n'))).toThrow(/must be a table/);
-  });
-
   test("defaults: open in Google Chrome; a review page's channel alerts after two minutes", () => {
-    expect(reviewConfig(config(""))).toEqual({ open_browser: true, browser: "Google Chrome", channel_alert_ms: 120_000, slack_names: {} });
-    expect(reviewConfig(config('[review]\nopen_browser = false\nbrowser = "Safari"\nchannel_alert_ms = 0\n'))).toEqual({ open_browser: false, browser: "Safari", channel_alert_ms: 0, slack_names: {} });
+    expect(reviewConfig(config(""))).toEqual({ open_browser: true, browser: "Google Chrome", channel_alert_ms: 120_000 });
+    expect(reviewConfig(config('[review]\nopen_browser = false\nbrowser = "Safari"\nchannel_alert_ms = 0\n'))).toEqual({ open_browser: false, browser: "Safari", channel_alert_ms: 0 });
   });
 
   test("channel_alert_ms is a whole number of milliseconds, 0 or more", () => {
