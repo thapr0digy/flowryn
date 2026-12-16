@@ -10,6 +10,7 @@ import {
   type FeedbackAuthor,
   MAX_LOG_BYTES,
   MAX_LOG_TAIL_BYTES,
+  MAX_FILE_TEXT_BYTES,
   MAX_PR_COMMITS,
   type Forge,
   type IssueComment,
@@ -433,6 +434,28 @@ export class GitHubForge implements Forge {
     // A list as long as list() reads at most may have been cut off: never pass a partial list.
     if (items.length >= MAX_LISTED) throw new ForgeError("refused", `${ref.owner}/${ref.repo}#${ref.number} changes ${MAX_LISTED} or more files, more than are read`);
     return items.map((item) => str(item.filename)).filter((f) => f.length > 0);
+  }
+
+  /**
+   * The contents API's JSON answer (base64 text, up to 1 MB, through the same conditional read as every GET);
+   * a directory or a file over MAX_FILE_TEXT_BYTES is not read as text.
+   */
+  async fileText(repo: RepoRef, path: string, ref: string): Promise<string | null> {
+    const filePath = path.split("/").map(encodeURIComponent).join("/");
+    let body: unknown;
+    try {
+      ({ body } = await this.request("GET", `/repos/${enc(repo.owner)}/${enc(repo.repo)}/contents/${filePath}?ref=${encodeURIComponent(ref)}`));
+    } catch (error) {
+      if (error instanceof ForgeError && error.kind === "not_found") return null;
+      throw error;
+    }
+    const file = body as { type?: unknown; size?: unknown; encoding?: unknown; content?: unknown } | null;
+    if (!file || Array.isArray(body) || file.type !== "file") return null;
+    if (typeof file.size === "number" && file.size > MAX_FILE_TEXT_BYTES) throw new ForgeError("refused", `${repo.owner}/${repo.repo}:${path} is ${file.size} bytes, more than ${MAX_FILE_TEXT_BYTES} are read`);
+    if (file.encoding !== "base64" || typeof file.content !== "string") throw new ForgeError("protocol", `${repo.owner}/${repo.repo}:${path} is not base64 text`);
+    const text = Buffer.from(file.content, "base64");
+    if (text.length > MAX_FILE_TEXT_BYTES) throw new ForgeError("refused", `${repo.owner}/${repo.repo}:${path} is more than ${MAX_FILE_TEXT_BYTES} bytes`);
+    return text.toString("utf8");
   }
 
   /**

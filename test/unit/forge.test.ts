@@ -143,6 +143,17 @@ describe("GitHub forge client", () => {
     await expect(forge.pullFiles({ owner: "acme", repo: "files", number: big.number })).rejects.toMatchObject({ kind: "refused" });
   });
 
+  test("a file's text reads back at a ref; a missing one is null; one over 256 KiB refuses (docs/notes/2026-12-16-flowryn-groups-ready-54.md)", async () => {
+    fake.setFile("acme/web", "main", ".github/CODEOWNERS", "* @alice\n");
+    fake.setFile("acme/web", "abc123", "svc/go.mod", "module x\n");
+    expect(await forge.fileText({ owner: "acme", repo: "web" }, ".github/CODEOWNERS", "main")).toBe("* @alice\n");
+    expect(await forge.fileText({ owner: "acme", repo: "web" }, "svc/go.mod", "abc123")).toBe("module x\n");
+    expect(await forge.fileText({ owner: "acme", repo: "web" }, ".github/CODEOWNERS", "abc123")).toBeNull();
+    expect(await forge.fileText({ owner: "acme", repo: "web" }, "CODEOWNERS", "main")).toBeNull();
+    fake.setFile("acme/web", "main", "big", "x".repeat(256 * 1024 + 1));
+    await expect(forge.fileText({ owner: "acme", repo: "web" }, "big", "main")).rejects.toMatchObject({ kind: "refused" });
+  });
+
   test("an unchanged read is a 304 from the ETag cache", async () => {
     const number = await openPr();
     await forge.pull({ owner: "acme", repo: "web", number });

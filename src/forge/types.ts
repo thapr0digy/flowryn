@@ -204,7 +204,15 @@ export interface Forge {
   jobLogTail(repo: RepoRef, jobId: number): Promise<string | null>;
   /** The paths a PR changes; a PR with more files than the forge reads throws a `refused` error, never a partial list. */
   pullFiles(ref: PrRef): Promise<string[]>;
+  /**
+   * A file's text at a branch or commit (CODEOWNERS, go.mod); null when there is no such file. A file over
+   * MAX_FILE_TEXT_BYTES throws a `refused` error, never a cut-off text.
+   */
+  fileText(repo: RepoRef, path: string, ref: string): Promise<string | null>;
 }
+
+/** The largest file `fileText` reads: CODEOWNERS and go.mod files are far smaller. */
+export const MAX_FILE_TEXT_BYTES = 256 * 1024;
 
 /** The most of a job log's tail kept: the failing lines a test runner prints come last. */
 export const MAX_LOG_TAIL_BYTES = 512 * 1024;

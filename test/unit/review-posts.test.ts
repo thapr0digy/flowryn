@@ -1,0 +1,364 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openItem } from "../../src/attention/items.ts";
+import { findPost, groupReviewPosts, prDependencies, reviewPosts, reviewPrRuns, slackSafe, type Edge, type ReviewPost, type ReviewPr } from "../../src/attention/review-posts.ts";
+import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
+import type { PullRequest } from "../../src/forge/types.ts";
+import { writeSnapshot } from "../../src/journal/snapshot.ts";
+import { SEES_ALL, type ScopeLens } from "../../src/leader/scope.ts";
+import { prEvidenceFrom, recordPrEvidence } from "../../src/lifecycle/delivery.ts";
+
+/**
+ * Review posts (docs/notes/2026-12-16-flowryn-groups-ready-54.md): ready PRs grouped by ticket and by what waits
+ * on what, ordered, with who to tag. The fixture is the user's #reviews channel on 2026-12-16.
+ */
+
+const WEB = "https://github.com";
+const NOW = new Date(2026, 11, 16, 12, 0, 0).getTime();
+const DAY = 86_400_000;
+
+let dir: string;
+let db: Db;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "fw-review-posts-"));
+  db = openDb(join(dir, "flowryn.db"));
+  migrate(db);
+});
+
+afterEach(() => {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+interface Seed {
+  task: string;
+  repo: string;
+  number: number;
+  title: string;
+  checks?: "green" | "red" | "pending" | null;
+  brief?: string;
+  base?: string | null;
+  head?: string;
+  facts?: { author?: string; owners?: string[]; dependsOn?: string[]; pinned?: string[]; note?: string };
+  itemKind?: "pr_ready" | "sensitive_action_waiting";
+  state?: string;
+}
+
+const url = (repo: string, n: number) => `${WEB}/acme/${repo}/pull/${n}`;
+
+function seed(s: Seed): void {
+  const run = `r-${s.task}`;
+  const prUrl = url(s.repo, s.number);
+  tx(db, () => {
+    db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES (?1, ?2, ?3, 'main', 'direct-PR') ON CONFLICT(id) DO NOTHING").run(s.repo, `${WEB}/acme/${s.repo}.git`, join(dir, s.repo));
+    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, sensitive, workflow, created_at) VALUES (?1, ?2, 'ship', 'direct-PR', 0, 0, 'feature', 0)").run(s.task, s.repo);
+    db.query(
+      `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at, base_branch)
+       VALUES (?1, ?2, 'claude', '1', ?3, 'idle', 'feature', 'ship', ?4, ?5, 'abc', 'h', ?6, ?6, ?7)`,
+    ).run(run, s.task, s.state ?? "ready", dir, s.head ?? `flowryn/${s.task}`, NOW - DAY, s.base ?? null);
+    appendEvent(db, { source: "daemon", kind: "run.dispatched", runId: run, taskId: s.task, payload: { title: s.title, body: s.brief ?? "" }, ts: NOW - DAY });
+    db.query("INSERT INTO artifacts (id, task_id, kind, ref, head_sha, created_at) VALUES (?1, ?2, 'pr', ?3, ?4, ?5)").run(`a-${s.task}`, s.task, prUrl, `${s.task}-head`, NOW - DAY);
+    const pr: PullRequest = {
+      number: s.number,
+      url: prUrl,
+      title: s.title,
+      state: "open",
+      draft: false,
+      headSha: `${s.task}-head`,
+      headRef: s.head ?? `flowryn/${s.task}`,
+      headRepo: `acme/${s.repo}`,
+      baseRef: s.base ?? "main",
+      mergeSha: null,
+      mergedAt: null,
+      mergeable: true,
+    };
+    const checks = s.checks === null ? null : { state: s.checks ?? "green", checks: [{ name: "ci", state: s.checks ?? "green", detail: "" }] };
+    recordPrEvidence(db, run, prEvidenceFrom(pr, checks, NOW), NOW);
+    const { seq } = appendEvent(db, { source: "daemon", kind: "run.ready", runId: run, taskId: s.task, ts: NOW - DAY });
+    openItem(db, { kind: s.itemKind ?? "pr_ready", eventSeq: seq, taskId: s.task, runId: run, line: `${s.task} ready`, now: NOW - DAY });
+    if (s.facts) {
+      const f = s.facts;
+      db.query(
+        `INSERT INTO review_facts (pr_url, task_id, run_id, head_sha, body_hash, author, depends_on, pins, pinned_prs, owners, owners_note, read_at)
+         VALUES (?1, ?2, ?3, ?4, 'b', ?5, ?6, '[]', ?7, ?8, ?9, ?10)`,
+      ).run(
+        prUrl,
+        s.task,
+        run,
+        `${s.task}-head`,
+        f.author ?? "jg",
+        JSON.stringify((f.dependsOn ?? []).map((ref) => ({ ref, why: "PR description" }))),
+        JSON.stringify(f.pinned ?? []),
+        JSON.stringify((f.owners ?? []).map((login) => ({ login, files: 1 }))),
+        f.note ?? null,
+        NOW - 3_600_000,
+      );
+    }
+  });
+}
+
+function posts(lens: ScopeLens = SEES_ALL, slackNames: Record<string, string> = {}): ReviewPost[] {
+  return reviewPosts(db, { lens, webUrl: WEB, now: NOW, slackNames });
+}
+
+/** The user's #reviews channel on 2026-12-16. */
+function seedToday(): void {
+  seed({ task: "t-cloud-2879", repo: "cloud", number: 2879, title: "[SEC-276] Lock the tenant export", facts: { owners: ["alice"] } });
+  seed({ task: "t-box-1498", repo: "box", number: 1498, title: "[SEC-276] Lock the box export", facts: { owners: ["bob"] } });
+  seed({ task: "t-publicapi-342", repo: "publicapi", number: 342, title: "[SEC-342] Rate limit the token route", facts: { owners: ["carol"] } });
+  seed({ task: "t-cloud-2919", repo: "cloud", number: 2919, title: "[SEC-342] Rate limit the console route", facts: { owners: ["alice"] } });
+  seed({ task: "t-devops-1807", repo: "devops", number: 1807, title: "[SEC-226] Rotate the runner keys", facts: { owners: ["acme/devops"] } });
+  seed({ task: "t-ansible-31", repo: "ansible-runner", number: 31, title: "[SEC-226] Read the new runner keys", facts: { owners: [] , note: "no CODEOWNERS" } });
+  seed({ task: "t-common-2160", repo: "common", number: 2160, title: "[SEC-224] Shared TLS settings", facts: { owners: ["dave"] } });
+  seed({ task: "t-gateway-77", repo: "gateway", number: 77, title: "[SEC-224] Use the shared TLS settings", facts: { owners: ["erin"], pinned: [url("common", 2160)] } });
+  seed({ task: "t-box-1501", repo: "box", number: 1501, title: "[SEC-224] Use the shared TLS settings", facts: { owners: ["bob"], pinned: [url("common", 2160)] } });
+  seed({ task: "t-cloud-2930", repo: "cloud", number: 2930, title: "[SEC-343] Drop the old session table", facts: { owners: ["alice"] } });
+}
+
+describe("grouping today's ready PRs", () => {
+  test("PRs sharing a ticket are one post, each post its own ticket; SEC-343 stands alone", () => {
+    seedToday();
+    const byId = Object.fromEntries(posts().map((p) => [p.id, p.prs.map((x) => x.ref)]));
+    expect(byId).toEqual({
+      "SEC-224": ["common#2160", "box#1501", "gateway#77"],
+      "SEC-226": ["ansible-runner#31", "devops#1807"],
+      "SEC-276": ["box#1498", "cloud#2879"],
+      "SEC-342": ["cloud#2919", "publicapi#342"],
+      "SEC-343": ["cloud#2930"],
+    });
+  });
+
+  test("go.mod pins order SEC-224: common merges first, gateway and box after it", () => {
+    seedToday();
+    const post = posts().find((p) => p.id === "SEC-224")!;
+    expect(post.order).toBe("in order");
+    expect(post.prs.map((p) => [p.ref, p.step, p.after])).toEqual([
+      ["common#2160", 1, []],
+      ["box#1501", 2, ["common#2160 (go.mod pin)"]],
+      ["gateway#77", 2, ["common#2160 (go.mod pin)"]],
+    ]);
+    expect(post.slack).toContain("(merge in order)");
+    expect(post.slack).toContain("2. box https://github.com/acme/box/pull/1501 (green), after common#2160");
+  });
+
+  test("a post with no order says any order and lists PRs with bullets", () => {
+    seedToday();
+    const post = posts().find((p) => p.id === "SEC-276")!;
+    expect(post.order).toBe("any order");
+    expect(post.slack.split("\n")).toEqual([
+      "*[SEC-276] Lock the box export*",
+      "• box https://github.com/acme/box/pull/1498 (green)",
+      "• cloud https://github.com/acme/cloud/pull/2879 (green)",
+      "Reviewers: @bob @alice",
+    ]);
+  });
+
+  test("tags: CODEOWNERS per PR, deduplicated, a team kept whole; a Slack name replaces a login", () => {
+    seedToday();
+    const all = posts(SEES_ALL, { alice: "alice.w", "acme/devops": "devops-oncall" });
+    expect(all.find((p) => p.id === "SEC-342")!.tag).toEqual(["@alice", "@carol"]);
+    expect(all.find((p) => p.id === "SEC-342")!.slack).toContain("Reviewers: @alice.w @carol");
+    expect(all.find((p) => p.id === "SEC-226")!.slack).toContain("Reviewers: @devops-oncall");
+  });
+});
+
+describe("dependency edges", () => {
+  test("a task dep joins and orders PRs with no shared ticket", () => {
+    seed({ task: "t-a", repo: "api", number: 1, title: "Add the field" });
+    seed({ task: "t-b", repo: "web", number: 2, title: "Show the field" });
+    writeSnapshot(db, "backlog", "h", [
+      { id: "t-a", title: "a", state: "in_flight", kind: null, repo: null, priority: null, body: "", created: null, closed: null, deps: [], hold: null, links: [] },
+      { id: "t-b", title: "b", state: "in_flight", kind: null, repo: null, priority: null, body: "", created: null, closed: null, deps: ["t-a"], hold: null, links: [] },
+    ]);
+    const [post] = posts();
+    expect(post!.prs.map((p) => [p.ref, p.step, p.after])).toEqual([
+      ["api#1", 1, []],
+      ["web#2", 2, ["api#1 (task order)"]],
+    ]);
+  });
+
+  test("a dispatch --after watch and a stacked base order PRs", () => {
+    seed({ task: "t-a", repo: "api", number: 1, title: "Base", head: "flowryn/t-a" });
+    seed({ task: "t-b", repo: "api", number: 2, title: "Stacked", base: "flowryn/t-a" });
+    seed({ task: "t-c", repo: "web", number: 3, title: "After" });
+    db.query("INSERT INTO watches (id, task_id, waiter_task, project_id, kind, target, created_at) VALUES ('w1', 'w-task', 't-c', 'web', 'pr', ?1, 0)").run(`${url("api", 2)}/files`);
+    const [post] = posts();
+    expect(post!.prs.map((p) => [p.ref, p.step, p.after])).toEqual([
+      ["api#1", 1, []],
+      ["api#2", 2, ["api#1 (stacked)"]],
+      ["web#3", 3, ["api#2 (dispatch --after)"]],
+    ]);
+  });
+
+  test("a cycle reads unclear and still lists every PR", () => {
+    seed({ task: "t-a", repo: "api", number: 1, title: "One", facts: { dependsOn: [url("web", 2)] } });
+    seed({ task: "t-b", repo: "web", number: 2, title: "Two", facts: { dependsOn: [url("api", 1)] } });
+    const [post] = posts();
+    expect(post!.order).toBe("unclear (cycle)");
+    expect(post!.prs).toHaveLength(2);
+    expect(post!.slack.split("\n")[0]).toContain("(merge order unclear)");
+  });
+
+  test("an edge to a PR not waiting for review is ignored", () => {
+    seed({ task: "t-a", repo: "api", number: 1, title: "One", facts: { dependsOn: [url("web", 99)] } });
+    expect(posts()[0]!.order).toBe("any order");
+  });
+});
+
+describe("which PRs count", () => {
+  test("only ready runs with an open ready item and no daemon merge", () => {
+    seed({ task: "t-ready", repo: "api", number: 1, title: "Ready" });
+    seed({ task: "t-sensitive", repo: "api", number: 2, title: "Sensitive", itemKind: "sensitive_action_waiting" });
+    seed({ task: "t-running", repo: "api", number: 3, title: "Running", state: "running" });
+    seed({ task: "t-merging", repo: "api", number: 4, title: "Merging" });
+    db.query(
+      `INSERT INTO auto_merges (id, run_id, task_id, project_id, ref, head_sha, state, created_at, state_since, updated_at)
+       VALUES ('am1', 'r-t-merging', 't-merging', 'api', ?1, 'x', 'merging', 0, 0, 0)`,
+    ).run(url("api", 4));
+    expect(reviewPrRuns(db).map((r) => r.taskId).toSorted()).toEqual(["t-ready", "t-sensitive"]);
+  });
+
+  test("a scoped lens filters PRs before grouping: another scope's PR is neither shown nor joins a post", () => {
+    seed({ task: "t-mine", repo: "api", number: 1, title: "[SEC-9] Mine" });
+    seed({ task: "t-theirs", repo: "web", number: 2, title: "[SEC-9] Theirs" });
+    const lens: ScopeLens = { ...SEES_ALL, restricted: true, task: (t) => t === "t-mine" };
+    expect(posts(lens).map((p) => p.prs.map((x) => x.ref))).toEqual([["api#1"]]);
+  });
+});
+
+describe("tags and their fallback", () => {
+  test("no CODEOWNERS: recent reviewers of the repository, bots and the author left out", () => {
+    seed({ task: "t-a", repo: "api", number: 1, title: "One", facts: { author: "jg", owners: [], note: "no CODEOWNERS" } });
+    const feedback = (task: string, prUrl: string, author: string, at: number, key: string) =>
+      db
+        .query(
+          `INSERT INTO pr_feedback (task_id, run_id, pr_url, key, kind, author, url, written_at, tracked, state, seen_at)
+           VALUES (?1, 'r-old', ?2, ?3, 'review', ?4, ?2, ?5, 1, 'baseline', ?5)`,
+        )
+        .run(task, prUrl, key, author, at);
+    feedback("old1", url("api", 90), "frank", NOW - DAY, "k1");
+    feedback("old1", url("api", 90), "frank", NOW - DAY, "k2");
+    feedback("old2", url("api", 91), "gina", NOW - DAY, "k3");
+    feedback("old2", url("api", 91), "dependabot[bot]", NOW - DAY, "k4");
+    feedback("old2", url("api", 91), "jg", NOW - DAY, "k5");
+    feedback("old3", url("api", 92), "hal", NOW - 40 * DAY, "k6");
+    feedback("old4", url("web", 93), "ivy", NOW - DAY, "k7");
+    const [post] = posts();
+    expect(post!.tag).toEqual(["@frank", "@gina"]);
+    expect(post!.tag_from).toBe("recent reviewers");
+  });
+
+  test("nothing read yet says so; nothing found says none found", () => {
+    seed({ task: "t-a", repo: "api", number: 1, title: "One" });
+    expect(posts()[0]!).toMatchObject({ tag: [], tag_from: "not read yet", read: "not read yet" });
+    expect(posts()[0]!.slack).toContain("Reviewers: none found");
+  });
+
+  test("at most 3 names a PR and 4 a post", () => {
+    seed({ task: "t-a", repo: "api", number: 1, title: "[SEC-1] A", facts: { owners: ["a1", "a2", "a3", "a4"] } });
+    seed({ task: "t-b", repo: "web", number: 2, title: "[SEC-1] B", facts: { owners: ["b1", "b2"] } });
+    expect(posts()[0]!.tag).toEqual(["@a1", "@a2", "@a3", "@b1"]);
+  });
+
+  test("a ticket only in the brief still groups; checks show as they are", () => {
+    seed({ task: "t-a", repo: "api", number: 1, title: "Fix the thing", brief: "Ticket: SEC-77", checks: "red" });
+    seed({ task: "t-b", repo: "web", number: 2, title: "[SEC-77] Fix it too", checks: null });
+    const [post] = posts();
+    expect(post!.prs.map((p) => [p.ref, p.state])).toEqual([
+      ["api#1", "red"],
+      ["web#2", "unknown"],
+    ]);
+    expect(post!.slack).toContain("(red)");
+    expect(post!.slack).toContain("(checks unknown)");
+  });
+});
+
+describe("text from a PR is untrusted", () => {
+  test("titles lose control characters and Slack broadcast markup", () => {
+    seed({ task: "t-a", repo: "api", number: 1, title: "[SEC-5] Fix \u001b[31m@here <!channel> <@U123> now @everyone" });
+    const [post] = posts();
+    expect(post!.title).not.toContain("\u001b");
+    expect(post!.slack).not.toMatch(/@here|@channel|@everyone|<!|<@/);
+    expect(slackSafe("ping @Channel and <!subteam^S1>")).toBe("ping Channel and");
+  });
+});
+
+describe("prDependencies", () => {
+  const self = { owner: "acme", repo: "box", number: 5 };
+
+  test("reads a Depends on line and a Dependencies section, in every reference form", () => {
+    const body = [
+      "Some text naming #9 that is not a dependency.",
+      "Depends on: #6, common#2160",
+      "## Dependencies",
+      "- https://github.com/acme/gateway/pull/77",
+      "- other-org/lib#3",
+      "- #5 (itself)",
+      "```",
+      "#8 in a code block",
+      "```",
+      "## Testing",
+      "#10",
+    ].join("\n");
+    expect(prDependencies(body, self, WEB)).toEqual([url("box", 6), url("common", 2160), url("gateway", 77), `${WEB}/other-org/lib/pull/3`]);
+  });
+
+  test("a bold Dependencies: line counts; a URL on another host does not", () => {
+    expect(prDependencies("**Dependencies:** https://evil.example/acme/x/pull/1 and #7", self, WEB)).toEqual([url("box", 7)]);
+  });
+});
+
+describe("groupReviewPosts", () => {
+  const pr = (repo: string, number: number, tickets: string[] = []): ReviewPr => ({
+    url: url(repo, number),
+    owner: "acme",
+    repo,
+    number,
+    item: "i",
+    task: `t-${repo}-${number}`,
+    project: repo,
+    title: "",
+    tickets,
+    checks: { state: "green", line: "" },
+    headRef: null,
+    baseBranch: null,
+    author: null,
+    owners: null,
+    ownersNote: null,
+    readAt: null,
+  });
+
+  test("steps are longest paths: a diamond puts the join last", () => {
+    const [a, b, c, d] = [pr("a", 1), pr("b", 2), pr("c", 3), pr("d", 4)];
+    const edges: Edge[] = [
+      { before: a!.url, after: b!.url, why: "x" },
+      { before: b!.url, after: d!.url, why: "x" },
+      { before: a!.url, after: c!.url, why: "x" },
+      { before: c!.url, after: d!.url, why: "x" },
+      { before: a!.url, after: d!.url, why: "x" },
+    ];
+    const [group] = groupReviewPosts([d!, c!, b!, a!], edges);
+    expect(group!.prs.map((p) => [p.repo, group!.steps.get(p.url)])).toEqual([
+      ["a", 1],
+      ["b", 2],
+      ["c", 2],
+      ["d", 3],
+    ]);
+  });
+});
+
+describe("findPost", () => {
+  test("by ticket, repo#n, owner/repo#n or URL", () => {
+    seedToday();
+    const all = posts();
+    expect(findPost(all, "sec-224")!.id).toBe("SEC-224");
+    expect(findPost(all, "gateway#77")!.id).toBe("SEC-224");
+    expect(findPost(all, "acme/box#1498")!.id).toBe("SEC-276");
+    expect(findPost(all, url("cloud", 2930))!.id).toBe("SEC-343");
+    expect(findPost(all, "nope#1")).toBeNull();
+  });
+});

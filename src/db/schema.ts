@@ -1543,6 +1543,23 @@ CREATE INDEX events_kind ON events(kind, seq);
 CREATE INDEX events_run_kind ON events(run_id, kind, seq);
 `;
 
+/**
+ * Migration 84, review posts (docs/notes/2026-12-16-flowryn-groups-ready-54.md): what the delivery watcher read of
+ * each PR waiting for the user's review that the run's PR evidence does not hold: its author, the PRs its
+ * description depends on, its go.mod pins and the open PRs they resolve to (pinned_prs, matched every pass, so a
+ * PR that becomes ready later is still found), and who owns its changed files by CODEOWNERS. Read again when the
+ * head or the description changes; a row goes when its run is no longer ready.
+ */
+const REVIEW_FACTS_SQL = /* sql */ `
+CREATE TABLE review_facts (
+  pr_url TEXT PRIMARY KEY, task_id TEXT NOT NULL, run_id TEXT NOT NULL,
+  head_sha TEXT NOT NULL, body_hash TEXT NOT NULL, author TEXT,
+  depends_on TEXT NOT NULL, pins TEXT NOT NULL, pinned_prs TEXT NOT NULL,
+  owners TEXT NOT NULL, owners_note TEXT,
+  read_at INTEGER NOT NULL);
+CREATE INDEX review_facts_run ON review_facts(run_id);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1627,6 +1644,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 81, name: "unattended-consent", sql: UNATTENDED_CONSENT_SQL },
   { version: 82, name: "merge-check", sql: MERGE_CHECK_SQL },
   { version: 83, name: "events-kind-index", sql: EVENTS_KIND_INDEX_SQL },
+  { version: 84, name: "review-facts", sql: REVIEW_FACTS_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

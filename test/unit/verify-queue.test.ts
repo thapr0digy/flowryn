@@ -105,6 +105,7 @@ function fixture(steps: string[] = ["true"], caps = "validation = 5"): Fixture {
     runBases: async () => [],
     jobLogTail: async () => null,
     pullFiles: async () => [],
+    fileText: async () => null,
     merge: async () => {
       throw new Error("no merges here");
     },

@@ -280,14 +280,30 @@ export interface ReviewConfig {
   browser: string;
   /** How long a review page's Lavish poll fails before a review_channel item opens (src/lavish/channel.ts). */
   channel_alert_ms: number;
+  /** A GitHub login or org/team to the Slack name a review post tags instead (docs/notes/2026-12-16-flowryn-groups-ready-54.md). */
+  slack_names: Record<string, string>;
 }
 
 /** The default `[review] channel_alert_ms`: two minutes of failed polls. */
 export const DEFAULT_CHANNEL_ALERT_MS = 120_000;
 
-export const DEFAULT_REVIEW: ReviewConfig = { open_browser: true, browser: "Google Chrome", channel_alert_ms: DEFAULT_CHANNEL_ALERT_MS };
+export const DEFAULT_REVIEW: ReviewConfig = { open_browser: true, browser: "Google Chrome", channel_alert_ms: DEFAULT_CHANNEL_ALERT_MS, slack_names: {} };
 
 const MAX_BROWSER_NAME = 100;
+const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9._-]{1,100})?$/;
+const SLACK_NAME = /^[a-z0-9._-]{1,80}$/;
+
+/** `[review] slack_names`: each key a GitHub login or org/team, each value a Slack name, so a pasted name cannot carry markup. */
+function slackNames(raw: unknown): Record<string, string> {
+  const names = table(raw, "[review] slack_names");
+  const out: Record<string, string> = {};
+  for (const [login, name] of Object.entries(names)) {
+    if (!GITHUB_OWNER.test(login)) throw new FlowrynError("config_invalid", `[review] slack_names: "${login.slice(0, 80)}" is not a GitHub login or org/team`);
+    if (typeof name !== "string" || !SLACK_NAME.test(name)) throw new FlowrynError("config_invalid", `[review] slack_names.${login} must be a Slack name: lowercase letters, digits, ".", "_" or "-"`);
+    out[login] = name;
+  }
+  return out;
+}
 
 function hasControlChars(text: string): boolean {
   return [...text].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
@@ -316,6 +332,7 @@ export function reviewConfig(config: FlowrynConfig): ReviewConfig {
     if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0) throw new FlowrynError("config_invalid", "[review] channel_alert_ms must be a whole number of milliseconds, 0 or more");
     out.channel_alert_ms = ms;
   }
+  if (raw.slack_names !== undefined) out.slack_names = slackNames(raw.slack_names);
   return out;
 }
 

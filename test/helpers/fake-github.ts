@@ -124,6 +124,8 @@ export interface FakeRepo {
   runs: Map<string, FakeRun[]>;
   mergeMode: MergeMode;
   deleteBranchOnMerge: boolean;
+  /** File texts by `<ref>\u0000<path>` (setFile), served by contents/{path}?ref=; any other is 404. */
+  files: Map<string, string>;
 }
 
 /** A pull_request workflow run at a head: its workflow, and the base it tested (null: GitHub names none, as after a merge). */
@@ -206,6 +208,7 @@ export class FakeGitHub {
       runs: new Map(),
       mergeMode: "real",
       deleteBranchOnMerge: options.deleteBranchOnMerge ?? true,
+      files: new Map(),
     };
     this.repos.set(`${owner}/${repo}`, entry);
     return entry;
@@ -284,6 +287,11 @@ export class FakeGitHub {
   /** Resolve the review thread whose first comment is `rootId`. */
   resolveThread(fullName: string, number: number, rootId: number): void {
     this.pr(fullName, number).resolvedThreads.add(rootId);
+  }
+
+  /** A file's text at `ref` (a branch or a SHA), as contents/{path}?ref= serves it. */
+  setFile(fullName: string, ref: string, path: string, text: string): void {
+    this.repo(fullName).files.set(`${ref}\u0000${path}`, text);
   }
 
   setChecks(fullName: string, sha: string, checks: FakeCheck[]): void {
@@ -538,6 +546,14 @@ export class FakeGitHub {
       const pr = repo.prs.find((p) => p.number === Number(files[1]));
       if (!pr) return this.json(req, path, 404, { message: "Not Found" });
       return this.json(req, path, 200, this.page(url, (pr.files ?? []).map((filename) => ({ filename, status: "modified" }))));
+    }
+    const contents = /^contents\/(.+)$/.exec(rest);
+    if (req.method === "GET" && contents) {
+      const filePath = contents[1]!.split("/").map(decodeURIComponent).join("/");
+      const text = repo.files.get(`${url.searchParams.get("ref") ?? ""}\u0000${filePath}`);
+      if (text === undefined) return this.json(req, path, 404, { message: "Not Found" });
+      const bytes = Buffer.from(text, "utf8");
+      return this.json(req, path, 200, { type: "file", path: filePath, encoding: "base64", size: bytes.length, content: bytes.toString("base64").replace(/(.{60})/g, "$1\n") });
     }
     if (req.method === "GET" && rest === "actions/runs") {
       const head = url.searchParams.get("head_sha") ?? "";

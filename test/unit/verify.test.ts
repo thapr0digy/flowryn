@@ -1005,6 +1005,7 @@ function forge(annotations: Record<number, Annotation[]>): Forge & { asked: numb
     runBases: async () => [],
     jobLogTail: async () => null,
     pullFiles: async () => [],
+    fileText: async () => null,
     merge: async () => ({ merged: false, sha: null, message: "" }),
     feedback: async () => ({ reviews: [], reviewComments: [], issueComments: [] }),
     reviewThreads: async () => [],

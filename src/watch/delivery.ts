@@ -21,6 +21,7 @@ import { isForgeOutage, noteForgeDown, noteForgeUp, settleForgeAlert } from "../
 import { applyFeedback, openInlineThreads } from "../reconcile/reviews.ts";
 import { feedbackItems } from "../forge/feedback.ts";
 import { asForgeCaller } from "../forge/spend.ts";
+import { ReviewFactsReader } from "./review-facts.ts";
 import type { AutoMergeDelivery } from "../verify/auto-merge.ts";
 import { watchMainCi } from "./main-ci.ts";
 import { redCheckSignatures, touchesFailure } from "../forge/failure-signature.ts";
@@ -146,6 +147,7 @@ export class DeliveryWatcher {
   private mainCiReadAt = Number.NEGATIVE_INFINITY;
   /** The pass's PR reads, by PR URL: one `pull` per PR per pass, shared by every watcher. */
   private passPulls = new Map<string, Promise<PullRequest>>();
+  private readonly reviewFacts = new ReviewFactsReader();
 
   constructor(deps: DeliveryWatcherDeps) {
     this.deps = deps;
@@ -203,6 +205,7 @@ export class DeliveryWatcher {
       await asForgeCaller("watch.stacks", () => this.retargetStacks()).catch((error: unknown) => this.deps.log(`delivery watcher: stacks: ${(error as Error).stack ?? String(error)}`));
       // Its own failure never holds up the watchers after it.
       await asForgeCaller("watch.reviews", () => this.watchReviews()).catch((error: unknown) => this.deps.log(`delivery watcher: reviews: ${(error as Error).stack ?? String(error)}`));
+      await asForgeCaller("watch.review-posts", () => this.watchReviewPosts()).catch((error: unknown) => this.deps.log(`delivery watcher: review posts: ${(error as Error).stack ?? String(error)}`));
       await this.watchLocalMerges();
       await asForgeCaller("watch.ci-wait", () => this.watchNoMistakes());
       this.landDeliveredScouts();
@@ -523,6 +526,24 @@ export class DeliveryWatcher {
     this.deps.log(`delivery watcher: shared red check fixed; released ${released.join(", ")}`);
     for (const runId of released) this.deps.notifySteer?.(runId);
     this.deps.kickScheduler();
+  }
+
+  /** What the review posts need of each PR waiting for the user (src/watch/review-facts.ts); GitHub away backs off. */
+  private async watchReviewPosts(): Promise<void> {
+    if (this.stopped || this.deps.now() < this.forgeQuietUntil) return;
+    const forge = this.deps.forge();
+    try {
+      await this.reviewFacts.refresh({
+        db: this.deps.db,
+        forge,
+        webUrl: this.deps.webUrl(),
+        pullOf: (ref, url) => this.pullOf(forge, ref, url),
+        log: this.deps.log,
+        now: this.deps.now,
+      });
+    } catch (error) {
+      this.forgeFailed(error);
+    }
   }
 
   /** GitHub failed: back off (to a rate limit's own end when it names one), never retrying in a tight loop. */
