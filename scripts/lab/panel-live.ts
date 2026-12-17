@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * The review panel's live check (docs/notes/2026-11-28-phase-fan-out-p9.md): the four built-in lenses
- * read a scratch repo with one planted bug in each lens's area, through the same read-only print-mode
+ * The review panel's live check (docs/notes/2026-11-28-phase-fan-out-p9.md): the preset's built-in lenses
+ * read a scratch repo with one planted bug in each original lens's area (none yet for blast-radius), through the same read-only print-mode
  * call and prompt the daemon uses, on a real Claude. It shows whether each lens finds its bug and how the
  * merge combines them. Costs real money (a cap per lens, default $0.50); never part of the test suite.
  *
