@@ -8,7 +8,7 @@ import { runCommand } from "./command.ts";
  * the one thing cleanup may do is abort the task's own run parked at a gate,
  * before the worker that would answer it is removed, and only when the run is
  * proven its own: the worktree's branch, a head that is the worktree's HEAD or
- * a descendant of it (pipeline fix rounds), no outcome, and a parked status.
+ * a descendant of it (pipeline fix rounds), no outcome, and parked at a gate.
  * Another branch's run, or one still executing, is never touched. The abort is
  * confirmed by re-reading that exact run: a terminal outcome, or the CLI's
  * exact "not found", confirms it; anything else refuses the cleanup. Ported
@@ -229,7 +229,8 @@ export function quietSeconds(step: Pick<NmActiveStep, "activeFor" | "lastActivit
   return age ? durationSeconds(age[1]!) : null;
 }
 
-const NOT_PARKED = new Set(["completed", "failed", "cancelled", "passed", "checks-passed", "running", "fixing", "ci"]);
+/** Statuses of a run that has ended: never parked, whatever else it prints. */
+const ENDED_STATUSES = new Set(["completed", "failed", "cancelled", "passed", "checks-passed"]);
 const TERMINAL_OUTCOMES = new Set(["cancelled", "failed", "passed", "checks-passed"]);
 /** Statuses of a run that is still going (executing or parked). */
 export const ACTIVE_STATUSES = new Set(["pending", "running", "fixing", "ci", "awaiting_approval", "fix_review"]);
@@ -249,13 +250,23 @@ async function headMatches(git: GitRunner, worktree: string, runHead: string): P
   return (await git(["merge-base", "--is-ancestor", local.stdout.trim(), run.stdout.trim()], worktree)).code === 0;
 }
 
+/**
+ * The run waits at a gate. no-mistakes v1.106.1 keeps the run's own status
+ * `running` while parked and marks the park with `awaiting_agent` and a
+ * `gate:` block (test/fixtures/nomistakes-v1.106.1-parked-review.txt), so
+ * those markers decide, not the status.
+ */
+function parkedAtGate(run: NmRun): boolean {
+  if (run.outcome !== "" || ENDED_STATUSES.has(run.status)) return false;
+  return run.awaiting || run.gate || run.status === "awaiting_approval" || run.status === "fix_review";
+}
+
 /** Is this status the worktree's own run, parked at a gate? */
 export async function ownParkedRun(git: GitRunner, worktree: string, run: NmRun | null): Promise<boolean> {
-  if (!run || run.outcome !== "" || !run.status || NOT_PARKED.has(run.status)) return false;
+  if (!run || !parkedAtGate(run)) return false;
   const branch = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], worktree);
   if (branch.code !== 0 || branch.stdout.trim() !== run.branch) return false;
-  if (!(await headMatches(git, worktree, run.head))) return false;
-  return run.status === "awaiting_approval" || run.status === "fix_review" || run.awaiting || run.gate;
+  return headMatches(git, worktree, run.head);
 }
 
 export interface NmDeps {
