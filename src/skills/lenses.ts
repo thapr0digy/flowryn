@@ -6,7 +6,7 @@ import { skillsRoot } from "./stages.ts";
 
 /**
  * The review panel's lenses (docs/notes/2026-11-28-phase-fan-out-p9.md): the contract every lens call
- * gets, and the four built-in lens texts. A lens is a print-mode call with reading tools only, so its
+ * gets, and the built-in lens texts. A lens is a print-mode call with reading tools only, so its
  * know-how is appended to the prompt rather than loaded as a skill.
  */
 
@@ -116,6 +116,22 @@ const BUILT_IN: Record<string, BuiltInLens> = {
       "The project's own test rules (its AGENTS.md or CLAUDE.md, given below from the main branch) are followed: helpers reused rather than new fakes, platform-only tests marked as the rules say, no real external services.",
       "Lean testing: a missing test for an important behaviour is a finding; a missing test for a trivial getter is not.",
       "For a missing test, the trigger is the change's code path (file:line) that no test runs, reachable names the tests you searched and why none covers it, and the consequence is what can break unnoticed.",
+    ].join("\n"),
+  },
+  "blast-radius": {
+    proves: true,
+    text: [
+      "Lens: blast-radius. Find what the change breaks outside its diff: code, stored data and processes the diff does not show that depend on what it changed. Listing callers is not the job; the breakage a symbol search misses is.",
+      "First find the one fact the change is safe because of (for example: nothing else reads this field; every caller passes the new argument; rows written before the change are migrated) and prove it as far as you can: cited (a line in the checkout says so) or walked (you followed every dependent you found). You can only read, so never claim you ran anything. Spend your effort on that fact, not on a long list of maybes.",
+      "Then, for each thing the diff changes (a signature or meaning, a stored format, a message, a config key, an event, a file layout, a start or stop order), search the whole checkout for what else reads, writes or depends on it, and walk each one. Look hardest at:",
+      "- wire formats and the protocol versions a peer or an older client checks;",
+      "- stored data: schema changes, migration numbering and order, rows written before the change;",
+      "- other readers and writers of the same table, file, event, environment variable or config key, including another language or process reading the same bytes;",
+      "- version or revision numbers a contract, cache or consumer keys on;",
+      "- config and defaults that other code reads;",
+      "- teardown and timing: start and stop order, timers, retries, cleanup, a process that outlives the change.",
+      "Keep a cleared list as you work: each dependent you walked that still holds. The safety fact and the cleared dependents are not findings; report only a dependent the change breaks.",
+      "A finding's file and line are the broken dependent outside the diff, not the changed line. The trigger runs from the changed line to it; reachable names the safety fact, how far you proved it (cited or walked) and why it does not cover this dependent; the consequence says what breaks and who notices.",
     ].join("\n"),
   },
   maintainability: {

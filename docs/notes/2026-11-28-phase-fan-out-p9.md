@@ -21,7 +21,7 @@ stages = [
 
 That change, Signal's, is the one a worker cannot make (config is outside its sandbox): apply it to `~/.flowryn/config.toml` and send `SIGHUP` (or let the daemon restart onto the merged build). Runs already dispatched keep the workflow they were frozen with.
 
-`fanout = "review-panel"` is four lenses: `security`, `design-rules`, `tests`, `maintainability`. Or list your own:
+`fanout = "review-panel"` is five lenses: `security`, `design-rules`, `tests`, `maintainability` and `blast-radius` (docs/notes/2026-12-17-a-blast-radius-hp.md). Or list your own:
 
 ```toml
 { id = "review", fanout = [
@@ -30,7 +30,7 @@ That change, Signal's, is the one a worker cannot make (config is outside its sa
     { lens = "lead", lead = true } ] }
 ```
 
-- `lens`: a name (lowercase letters, digits, dashes; unique in the stage). The four preset names have built-in instructions (`src/skills/lenses.ts`).
+- `lens`: a name (lowercase letters, digits, dashes; unique in the stage). The preset names have built-in instructions (`src/skills/lenses.ts`).
 - `skill`: the lens's instructions from a SKILL.md, looked up under `<state_dir>/skills/<skill>/` then `~/.claude/skills/<skill>/` (cut at 64 KB). Required for a lens name without built-in text. A missing skill fails that lens at run time with "skill ... not found".
 - `model`: the lens's Claude model. Default: the project's `review_model`, else the run's model.
 - `lead`: at most one, and never alone. It runs after the others, gets their merged findings, and may only reply `{"same": [["f2","f5"]]}`, groups that are one problem. Plain code joins valid groups. A lead can never drop, rewrite or downgrade a finding. If it fails, the deterministic merge stands. The preset has no lead.

@@ -58,11 +58,19 @@ function refused(fn: () => unknown): string {
 describe("the fanout stage key", () => {
   const around = (review: string) => `{ id = "build" },\n${review},\n{ id = "ship", gate = "merge" }`;
 
-  test('"review-panel" expands to the four lenses with the verify review\'s cap and deadline, frozen as a list', () => {
+  test('"review-panel" expands to the built-in lenses, blast-radius among them, with the verify review\'s cap and deadline, frozen as a list', () => {
     const review = workflow(around('{ id = "review", fanout = "review-panel" }')).stages[1]!;
     expect(review.fanout!.map((l) => l.lens)).toEqual([...REVIEW_PANEL_LENSES]);
+    expect(review.fanout!.map((l) => l.lens)).toContain("blast-radius");
     expect(review.fanout!.every((l) => l.skill === null && l.model === null && !l.lead && l.max_usd === LENS_MAX_USD && l.timeout_ms === LENS_TIMEOUT_MIN * 60_000)).toBe(true);
-    expect(JSON.parse(JSON.stringify(review)).fanout).toHaveLength(4);
+    expect(JSON.parse(JSON.stringify(review)).fanout).toHaveLength(REVIEW_PANEL_LENSES.length);
+    for (const lens of REVIEW_PANEL_LENSES) expect(lensText(HOME, lens, null)).toMatchObject({ ok: true });
+  });
+
+  test("a configured list can name blast-radius without a skill: it runs on its built-in text and proves its findings", () => {
+    const review = workflow(around('{ id = "review", fanout = [ { lens = "blast-radius" } ] }')).stages[1]!;
+    expect(review.fanout).toEqual([{ lens: "blast-radius", skill: null, model: null, lead: false, max_usd: LENS_MAX_USD, timeout_ms: LENS_TIMEOUT_MIN * 60_000 }]);
+    expect(lensText(HOME, "blast-radius", null)).toMatchObject({ ok: true, proves: true });
   });
 
   test("a list of lens tables, each with its own skill, model, cap, deadline and an optional lead", () => {
@@ -190,7 +198,7 @@ describe("reading a lens's reply", () => {
     });
 
     test("one copy of the severity rule: the proof lenses' contract carries it and the fields; the structural lenses' does not", () => {
-      for (const lens of ["security", "tests"]) expect(lensText(HOME, lens, null)).toMatchObject({ ok: true, proves: true });
+      for (const lens of ["security", "tests", "blast-radius"]) expect(lensText(HOME, lens, null)).toMatchObject({ ok: true, proves: true });
       for (const lens of ["maintainability", "design-rules"]) expect(lensText(HOME, lens, null)).toMatchObject({ ok: true, proves: false });
       expect(lensText(HOME, "design-rules", null, HOME, "design")).toMatchObject({ ok: true, proves: false });
       expect(lensText(HOME, "toString", null)).toMatchObject({ ok: false });
@@ -355,7 +363,9 @@ let db: Db;
 const RUN = "r1";
 const TASK = "t1";
 
-const PANEL: LensDef[] = REVIEW_PANEL_LENSES.map((lens) => ({ lens, skill: null, model: null, lead: false, max_usd: 2, timeout_ms: 600_000 }));
+/** The runner's fixture panel: four built-in lenses, fixed so a lens added to the preset does not change what these tests count. */
+const FIXTURE_LENSES = ["security", "design-rules", "tests", "maintainability"] as const;
+const PANEL: LensDef[] = FIXTURE_LENSES.map((lens) =>({ lens, skill: null, model: null, lead: false, max_usd: 2, timeout_ms: 600_000 }));
 const WF: WorkflowDef = { id: "panel", stages: [{ id: "build", skill: null, gate: "none", pools: [], fresh: false }, { id: "review", skill: null, gate: "none", pools: [], fresh: false, fanout: PANEL }, { id: "ship", skill: null, gate: "merge", pools: ["validation"], fresh: false }] };
 
 beforeEach(() => {
@@ -418,7 +428,7 @@ describe("the store", () => {
   test("entering the fan-out stage from another stage makes a round with every lens queued; a same-stage request does not", () => {
     const round = enterReview();
     expect(round).toMatchObject({ id: "pr1", stage: "review", round_no: 1, state: "queued", head_sha: null });
-    expect(roundLenses(db, round.id).map((l) => [l.lens, l.state])).toEqual(REVIEW_PANEL_LENSES.map((l) => [l, "queued"]));
+    expect(roundLenses(db, round.id).map((l) => [l.lens, l.state])).toEqual(FIXTURE_LENSES.map((l) => [l, "queued"]));
     tx(db, () => requestStage(db, run(), WF, 1, null, 2_000));
     expect(latestRound(db, RUN, "review")!.id).toBe("pr1");
     expect(kinds()).toEqual(["panel.round_created"]);
@@ -454,7 +464,7 @@ describe("the store", () => {
 
   test("settling with a lens that did not report opens one panel_failed item; answering closes it", () => {
     const round = enterReview();
-    for (const lens of REVIEW_PANEL_LENSES) tx(db, () => startLens(db, round, lens, CAPS, 2_000));
+    for (const lens of FIXTURE_LENSES) tx(db, () => startLens(db, round, lens, CAPS, 2_000));
     tx(db, () => endLens(db, round, "security", { state: "done", findings: [{ lens: "security", file: "a.ts", line: 1, severity: "major", finding: "token logged", evidence: "" }], notes: [], costUsd: 0.5 }, 3_000));
     tx(db, () => endLens(db, round, "tests", { state: "failed", reason: "no reply within 600 s", costUsd: 0.2 }, 3_000));
     tx(db, () => endLens(db, round, "design-rules", { state: "done", findings: [], notes: [], costUsd: 0.1 }, 3_000));
@@ -802,7 +812,7 @@ describe("the runner", () => {
     expect(await drainPanels(d)).toBe(4);
     expect(getRound(db, first.id)).toMatchObject({ state: "cancelled", note: `round ${second.id} replaced it` });
     for (let i = 0; i < 100 && aborted.length < 4; i++) await Bun.sleep(10);
-    expect(aborted.toSorted()).toEqual(REVIEW_PANEL_LENSES.map((lens) => `panel ${first.id} ${lens}`).toSorted());
+    expect(aborted.toSorted()).toEqual(FIXTURE_LENSES.map((lens) => `panel ${first.id} ${lens}`).toSorted());
     expect(liveJobLeases(db, "panel").map((l) => l.job_id.split("/")[0])).toEqual([second.id, second.id, second.id, second.id]);
     await stopPanels();
   });

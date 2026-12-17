@@ -88,9 +88,9 @@ const MAX_LENSES = 8;
 /** A verifier stage's skill when it names none. */
 export const VERIFIER_SKILL = "flowryn-verify-claims";
 
-/** The preset `fanout = "review-panel"`: four narrow reviewers, each with its built-in skill. */
+/** The preset `fanout = "review-panel"`: narrow reviewers, each with its built-in text (src/skills/lenses.ts). */
 export const REVIEW_PANEL_PRESET = "review-panel";
-export const REVIEW_PANEL_LENSES = ["security", "design-rules", "tests", "maintainability"] as const;
+export const REVIEW_PANEL_LENSES = ["security", "design-rules", "tests", "maintainability", "blast-radius"] as const;
 
 /**
  * The preset `fanout = "design-panel"` (docs/notes/2026-11-29-phase-a-design-9b.md): on a gated design stage, four
