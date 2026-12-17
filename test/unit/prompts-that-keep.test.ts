@@ -8,6 +8,7 @@ import { DEFAULT_NM_RULES } from "../../src/attention/decisions-policy.ts";
 import { classifyAsk, classifyFinding, FINDING_CLASS_TABLE, type FindingFacts } from "../../src/policy/nomistakes-classes.ts";
 import { matchRules } from "../../src/policy/nomistakes-rules.ts";
 import { STAGE_SKILLS } from "../../src/skills/stages.ts";
+import { verifySkillLine } from "../../src/skills/project-verify.ts";
 
 /**
  * Prompts that keep workers moving and a leader that acts
@@ -64,6 +65,11 @@ describe("each rule once", () => {
     expect(REVIEW_GATE_TEXT).toContain("status: opened is its session, not a browser tab");
     expect(REVIEW_GATE_TEXT).toContain("widget mount");
     expect(text(feature, 0)).toContain(REVIEW_GATE_TEXT);
+  });
+
+  test("the project verify skill rule lives in the checking stages' header line, not in any skill", () => {
+    expect(count(skills, "verify skill")).toBe(0);
+    expect(count(verifySkillLine([".claude/skills/verify-x/SKILL.md"]), "never 8081")).toBe(1);
   });
 
   test("design's finish step no longer restates the gate paragraph", () => {

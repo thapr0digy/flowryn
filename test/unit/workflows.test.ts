@@ -1,17 +1,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import { resolveRunItems } from "../../src/attention/items.ts";
 import { parseConfig } from "../../src/config/config.ts";
-import { capacityConfig, DEFAULT_WORKFLOWS, defaultAutonomy, freezeWorkflow, phaseKind, schedTiming, styleBlock, workflowConfigProblems, workflowFor, workflowsConfig, type WorkflowDef } from "../../src/config/workflows.ts";
+import { capacityConfig, DEFAULT_WORKFLOWS, defaultAutonomy, freezeWorkflow, phaseKind, schedTiming, styleBlock, workflowConfigProblems, workflowFor, workflowsConfig, type StageDef, type WorkflowDef } from "../../src/config/workflows.ts";
 import { contractRevision } from "../../src/contracts/revision.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { deliveryLines, STYLE_BLOCK } from "../../src/harness/contract-text.ts";
 import { escalateOperation, requestOperation } from "../../src/lifecycle/operations.ts";
 import { parsePlan } from "../../src/lifecycle/plans.ts";
-import { changesTarget, flowLine, positionOf, stageInstructions } from "../../src/lifecycle/stages.ts";
+import { changesTarget, flowLine, positionOf, stageInstructions, verifySkillsFor } from "../../src/lifecycle/stages.ts";
+import { verifySkillLine } from "../../src/skills/project-verify.ts";
 import { environments, parseDockerPs } from "../../src/reconcile/docker.ts";
 import { judgeHost, parseVmStat, type HostVerdict } from "../../src/sched/host.ts";
 import { fullPools, grantJobLease, grantLeases, leaseProcesses, liveCounts, liveJobLeases, OverCapacity, poolHolders, recordJobProcess, releaseJobLeases, releaseLeases, runLeases } from "../../src/sched/pools.ts";
@@ -360,6 +361,40 @@ describe("stage text", () => {
     const ship = stageInstructions({ def: feature, index: 4, stage: feature.stages[4]!, last: true }, { stateDir: dir, delivery });
     expect(ship).toContain("This is the last stage.");
     expect(ship).toContain("deliver --local");
+  });
+
+  test("a verifier or QA stage names the project's verify skill when the worktree has one, by a file check; otherwise its text is unchanged", () => {
+    const worktree = mkdtempSync(join(tmpdir(), "fw-verify-skill-"));
+    const outside = mkdtempSync(join(tmpdir(), "fw-verify-out-"));
+    dirs.push(worktree, outside);
+    const feature = DEFAULT_WORKFLOWS["feature-ui"]!;
+    const verifier: StageDef = { id: "verify", skill: null, gate: "none", pools: [], fresh: true, verifier: true };
+    const delivery = { kind: "ship" as const, mode: "local-only" as const, defaultBranch: "main" };
+    const at = (stage: StageDef, index: number) => {
+      const def = { ...feature, stages: feature.stages.toSpliced(index, 1, stage) };
+      return stageInstructions({ def, index, stage, last: false }, { stateDir: "/none", delivery, verifySkills: verifySkillsFor({ worktree_path: worktree }, stage) });
+    };
+    const qa = feature.stages[3]!;
+    const build = feature.stages[1]!;
+    const before = { qa: at(qa, 3), verifier: at(verifier, 3) };
+    expect(before.qa).not.toContain("verify skill");
+    expect(before.verifier).not.toContain("verify skill");
+
+    mkdirSync(join(worktree, ".claude", "skills", "verify-app", "features"), { recursive: true });
+    writeFileSync(join(worktree, ".claude", "skills", "verify-app", "SKILL.md"), "# Verify\n");
+    // A skill whose folder leads out of the worktree is not the project's.
+    mkdirSync(join(outside, "verify-evil"));
+    writeFileSync(join(outside, "verify-evil", "SKILL.md"), "# Evil\n");
+    symlinkSync(join(outside, "verify-evil"), join(worktree, ".claude", "skills", "verify-evil"));
+    for (const text of [at(qa, 3), at(verifier, 3)]) {
+      expect(text).toContain("This project has its own verify skill: .claude/skills/verify-app/SKILL.md.");
+      expect(text).toContain("from 8082 to 8089, never 8081");
+      expect(text).not.toContain("verify-evil");
+    }
+    // One line added after the pools sentence; nothing else in the stage's text moves.
+    expect(at(qa, 3)).toBe(before.qa.replace("until this stage ends.", `until this stage ends. ${verifySkillLine([".claude/skills/verify-app/SKILL.md"])}`));
+    expect(verifySkillsFor({ worktree_path: worktree }, build)).toEqual([]);
+    expect(at(build, 1)).not.toContain("verify skill");
   });
 
   test("a no-mistakes ship's emitted text starts its own last stage before the pipeline, and not again inside it", () => {

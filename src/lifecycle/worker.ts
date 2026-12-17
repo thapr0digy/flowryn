@@ -19,6 +19,7 @@ import { nmRecordJson } from "../attention/real-actions.ts";
 import { parseOpenDecisions } from "./report-decisions.ts";
 import { correctionsPlanOf, fileChecks, filedNote } from "../leader/corrections.ts";
 import { fileFixes, isMaintainabilityScout } from "../leader/maintainability.ts";
+import { requireVerifySkillOnly } from "../leader/verify-skill.ts";
 import { CORRECT_SKILL_NAME } from "../skills/correct.ts";
 import { skillPath } from "../skills/stages.ts";
 import { reportProblems } from "./brief.ts";
@@ -557,6 +558,8 @@ const deliver: VerbSpec = {
     const seen = deliveryBasis(ctx.db, run.id);
     // A run that passed a draft review lands that file as approved (src/lifecycle/draft.ts).
     await requireApprovedDraft(ctx.db, deps.git, run, project.default_branch);
+    // A weekly verify-skill refresh changes only its skill (src/leader/verify-skill.ts).
+    await requireVerifySkillOnly(ctx.db, deps.git, run, runBase(run, project));
     if (asked.kind === "local") {
       const ship = await verifyLocalDelivery(deps, run, project);
       requireCheckedHead(light, ship.head);

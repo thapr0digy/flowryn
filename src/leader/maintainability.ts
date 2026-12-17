@@ -45,12 +45,12 @@ const LOCATION = /([\w@./+-]+\.[\w]+):(\d+)/g;
 const KEY_LINE = /^Maintainability fix: (.+)$/m;
 const FIELD_LINE = /^(?:kind|where):/i;
 
-function day(ms: number): string {
+export function day(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
 /** Each project's ships that landed in [since, until), oldest first. */
-function landedShips(db: Db, since: number, until: number): Map<string, string[]> {
+export function landedShips(db: Db, since: number, until: number): Map<string, string[]> {
   const rows = db
     .query(
       `SELECT tp.project_id AS project, e.task_id FROM events e JOIN task_policy tp ON tp.task_id = e.task_id
@@ -119,7 +119,7 @@ export interface MaintainabilityPass {
 }
 
 /** When the weekly corrections pass ran before `now`, or null when none did. */
-function previousWeeklyPass(db: Db, now: number): number | null {
+export function previousWeeklyPass(db: Db, now: number): number | null {
   const row = db.query("SELECT MAX(ts) AS ts FROM events WHERE kind = ?1 AND ts < ?2").get(CORRECTIONS_PASS_KIND, now) as { ts: number | null };
   return row.ts;
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_UPKEEP, type UpkeepConfig } from "../../src/config/upkeep.ts";
@@ -159,9 +159,11 @@ describe("the upkeep pass", () => {
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'corrections.pass'").get()).toEqual({ n: 1 });
   });
 
-  test("on the same weekly timer, a maintainability scout is filed per code project that landed a ship, never twice in the week (src/leader/maintainability.ts)", async () => {
+  test("on the same weekly timer, a maintainability scout and a verify-skill refresh are filed per code project that landed a ship, never twice in the week (src/leader/maintainability.ts, src/leader/verify-skill.ts)", async () => {
     const l = loop();
     l.projects = ["p", "web"];
+    mkdirSync(join(dir, "p", ".claude", "skills", "verify-p"), { recursive: true });
+    writeFileSync(join(dir, "p", ".claude", "skills", "verify-p", "SKILL.md"), "# Verify p\n");
     seedRun("landed-ship", "cleaned", 99 * HOUR);
     tx(db, () => {
       // Last week's pass, so this one is due now and has a week behind it.
@@ -170,9 +172,14 @@ describe("the upkeep pass", () => {
     });
     const first = await l.upkeep.pass();
     expect(first.maintainability?.filed.map((f) => [f.project, f.landed])).toEqual([["p", 1]]);
-    expect((await l.upkeep.pass()).maintainability).toBeNull();
+    expect(first.verifySkill?.filed.map((f) => [f.project, f.skills])).toEqual([["p", [".claude/skills/verify-p/SKILL.md"]]]);
+    const second = await l.upkeep.pass();
+    expect(second.maintainability).toBeNull();
+    expect(second.verifySkill).toBeNull();
     expect(db.query("SELECT COUNT(*) AS n FROM plans WHERE filed_by = 'daemon (weekly maintainability scout)'").get()).toEqual({ n: 1 });
+    expect(db.query("SELECT COUNT(*) AS n FROM plans WHERE filed_by = 'daemon (weekly verify-skill refresh)'").get()).toEqual({ n: 1 });
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'maintainability.pass'").get()).toEqual({ n: 1 });
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'verify_skill.pass'").get()).toEqual({ n: 1 });
   });
 
   test("the weekly pass and the class check never run in one pass; the class check then runs at most hourly", async () => {

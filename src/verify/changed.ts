@@ -155,18 +155,32 @@ export async function changedSinceBase(git: GitRunner, cwd: string, base: string
 }
 
 /**
- * Where HEAD left its base: the merge base with origin's copy of the base branch, else with the
- * local branch (a local-only project may have no origin). Why not, when neither has one.
+ * Where HEAD left its base: the newer of its merge bases with origin's copy of the base branch and with the local
+ * branch, so a stale copy on either side (an unfetched origin, a local branch not yet fast-forwarded) never widens
+ * the diff; origin's when the two diverge. Why not, when neither has one (a local-only project may have no origin).
  */
 export async function mergeBaseOf(git: GitRunner, cwd: string, base: string | null): Promise<{ sha: string; base: string } | { error: string }> {
   const ref = await baseRef(git, cwd, base);
   const tried: string[] = [];
+  const found: { sha: string; base: string }[] = [];
   for (const candidate of [ref, `refs/heads/${ref.slice(ORIGIN.length)}`]) {
     const shown = candidate.replace(/^refs\/(remotes|heads)\//, "");
-    const found = await git(["merge-base", candidate, "HEAD"], cwd);
-    if (found.code === 0) return { sha: found.stdout.trim(), base: shown };
-    tried.push(`${shown}: ${found.stderr.trim() || `exit ${found.code}`}`);
+    const out = await git(["merge-base", candidate, "HEAD"], cwd);
+    if (out.code === 0) found.push({ sha: out.stdout.trim(), base: shown });
+    else tried.push(`${shown}: ${out.stderr.trim() || `exit ${out.code}`}`);
   }
-  return { error: `no merge base (${tried.join("; ")})` };
+  const [preferred, other] = found;
+  if (!preferred) return { error: `no merge base (${tried.join("; ")})` };
+  if (!other || other.sha === preferred.sha) return preferred;
+  const otherNewer = await git(["merge-base", "--is-ancestor", preferred.sha, other.sha], cwd);
+  return otherNewer.code === 0 ? other : preferred;
 }
 
+/** The files HEAD changed since it left its base (mergeBaseOf), renames as a deletion and an addition. Why not, when git cannot say. */
+export async function changedSinceFork(git: GitRunner, cwd: string, base: string): Promise<ChangedFiles> {
+  const fork = await mergeBaseOf(git, cwd, base);
+  if ("error" in fork) return fork;
+  const diff = await git(["diff", "--name-only", "--no-renames", "-z", fork.sha, "HEAD"], cwd);
+  if (diff.code !== 0) return { error: `git diff against ${fork.base} failed: ${diff.stderr.trim() || `exit ${diff.code}`}` };
+  return { files: diff.stdout.split("\0").filter((f) => f.length > 0), base: fork.base };
+}

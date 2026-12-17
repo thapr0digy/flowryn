@@ -161,6 +161,8 @@ export const ERROR_CODES = {
   verify_failed: EXIT.policy,
   // a project with verify steps merges only on a passing verify of exactly the head, and none has finished there
   verify_required: EXIT.policy,
+  // a weekly verify-skill refresh's branch changes a file outside .claude/skills/verify-*/
+  verify_skill_scope: EXIT.policy,
   // a local verify at this head ran under another verify policy than today's (or none recorded)
   verify_stale: EXIT.policy,
   worker_token: EXIT.role,
