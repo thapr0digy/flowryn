@@ -153,7 +153,8 @@ export function configStaticLayers(config: Pick<FlowrynConfig, "tasks" | "state_
  * With more than one scope (docs/notes/2026-10-24-leader-scoping-and-vj.md) a leader also may not
  * read Flowryn's backlog, to-dos or database: they hold every scope's tasks, and a leader reads its
  * own through the flowryn verbs. The hook's scope-paths rule (src/policy/toolkit.ts) backs this up
- * for the shell and covers the other scope's folders.
+ * for the shell and covers the other scope's folders, and the code a `[scopes.<id>] reads` makes
+ * read-only; those stores stay denied whatever a scope reads, so this layer has nothing to add.
  */
 export function leaderStaticLayers(config: Pick<FlowrynConfig, "tasks" | "state_dir" | "home">, claudeProjectsDirs: string | readonly string[], options: { multiScope?: boolean } = {}): StaticLayers {
   const base = configStaticLayers(config);

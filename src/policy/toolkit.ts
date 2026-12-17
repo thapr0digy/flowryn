@@ -1,4 +1,4 @@
-import { isAbsolute, join, resolve } from "node:path";
+import { basename as pathBase, dirname, isAbsolute, join, resolve } from "node:path";
 import { isAtOrUnder, isUnder } from "../runtime/paths.ts";
 import type { FolderReader } from "./scope-paths.ts";
 import { PIPELINE_DRIVE, PIPELINE_TIMEOUT } from "../harness/claude/wait.ts";
@@ -59,6 +59,8 @@ export interface ToolkitPaths {
    * scopes' work and the stores that hold every scope's tasks (src/leader/scope-guard.ts). Absolute.
    */
   scopeDenied?: readonly string[];
+  /** The same leader's read-only folders: code of the scopes its `[scopes.<id>] reads` names. Read, never written. Absolute. */
+  scopeReadOnly?: readonly string[];
   /** The hook's disk reads for a refused search's hint (scopeSearchHint); without it, no hint. */
   folderReader?: FolderReader;
 }
@@ -158,7 +160,7 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
     const pushFacts: PushFacts | null = facts.pushedPaths ? { pushedPaths: facts.pushedPaths } : null;
     const law = globalLawHit(commands, call.role, pushFacts);
     if (law) return deny(law.rule, call, law.what);
-    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? scopeShellVerdict(commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
+    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? scopeShellVerdict(command, commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
   }
   if (FILE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
     const named = [call.toolInput.file_path, call.toolInput.path, call.toolInput.notebook_path].find((p): p is string => typeof p === "string" && p.length > 0);
@@ -167,7 +169,7 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
     const what = `${call.toolName} on ${target}`;
     return (
       (FILE_TOOLS.has(tool) && named ? fileVerdict(named, call, paths, what) : null) ??
-      scopeVerdict(target, call, paths, what, RECURSIVE_TOOLS.has(tool)) ??
+      scopeVerdict(target, call, paths, what, RECURSIVE_TOOLS.has(tool), FILE_TOOLS.has(tool)) ??
       (tool === "glob" ? globVerdict(target, call, paths) : null)
     );
   }
@@ -386,25 +388,66 @@ function touchesDenied(path: string, denied: readonly string[], recursive: boole
   return denied.some((d) => isAtOrUnder(p, d) || (recursive && isUnder(d, p)));
 }
 
-function scopeActive(call: ToolCall, paths: ToolkitPaths): paths is ToolkitPaths & { scopeDenied: readonly string[] } {
+/**
+ * touchesDenied by a path's spelling (`..` resolved by name) or by its real path (links and `..` as the
+ * file system resolves them), so a link cannot carry a call into a listed folder. Without a reader, or
+ * when not even the root resolves, the spelling alone decides.
+ */
+function reaches(spelled: string, listed: readonly string[], recursive: boolean, reader: FolderReader | undefined): boolean {
+  if (listed.length === 0) return false;
+  if (touchesDenied(spelled, listed, recursive)) return true;
+  const real = reader && isAbsolute(spelled) ? realPathOf(spelled, reader) : null;
+  return real !== null && touchesDenied(real, listed, recursive);
+}
+
+/** The real path of `path`, or, for a path not there yet, its nearest existing parent's real path and the rest. */
+function realPathOf(path: string, reader: FolderReader): string | null {
+  const rest: string[] = [];
+  for (let at = path; ; at = dirname(at)) {
+    const real = reader.realPath(at);
+    if (real !== null) return join(real, ...rest);
+    if (dirname(at) === at) return null;
+    rest.unshift(pathBase(at));
+  }
+}
+
+function scopeActive(call: ToolCall, paths: ToolkitPaths): paths is ScopedPaths {
   return call.role === "leader" && !!paths.scopeDenied && paths.scopeDenied.length > 0;
 }
 
 type ScopedPaths = ToolkitPaths & { scopeDenied: readonly string[] };
 
-/** A leader's tool call on a path of another scope, or on a store of every scope's tasks; a recursive one also above them. */
-function scopeVerdict(target: string, call: ToolCall, paths: ToolkitPaths, what: string, recursive = false): ToolkitVerdict | null {
+/** Another scope's code this leader may only read (`[scopes.<id>] reads`, src/leader/scope-guard.ts). */
+function readOnlyOf(paths: ScopedPaths): readonly string[] {
+  return paths.scopeReadOnly ?? [];
+}
+
+/**
+ * A leader's tool call on a path of another scope, or on a store of every scope's tasks; a recursive one also
+ * above them. A `write` (an edit tool) is also refused on another scope's read-only code.
+ */
+function scopeVerdict(target: string, call: ToolCall, paths: ToolkitPaths, what: string, recursive: boolean, write: boolean): ToolkitVerdict | null {
   if (!scopeActive(call, paths)) return null;
   const path = resolvePath(target, call.cwd, paths.home);
-  return touchesDenied(path, paths.scopeDenied, recursive) ? searchDeny(call, what, recursive ? path : null, paths) : null;
+  const spelled = spellPath(target, call.cwd, paths.home);
+  if (reaches(spelled, paths.scopeDenied, recursive, paths.folderReader)) return searchDeny(call, what, recursive ? path : null, paths);
+  return write && reaches(spelled, readOnlyOf(paths), recursive, paths.folderReader) ? readOnlyDeny(call, what) : null;
 }
 
 /** A Glob's pattern: an absolute, `../` or brace pattern searches outside its path. */
 function globVerdict(base: string, call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
   if (!scopeActive(call, paths)) return null;
   const pattern = typeof call.toolInput.pattern === "string" ? call.toolInput.pattern : "";
-  const root = wildcardDeniedRoot(pattern, resolvePath(base, call.cwd, paths.home), paths);
+  const root = wildcardRoot(pattern, resolvePath(base, call.cwd, paths.home), paths.scopeDenied, paths);
   return root === null ? null : searchDeny(call, `${call.toolName} on ${pattern}`, root, paths);
+}
+
+const READ_ONLY_HINT =
+  "This leader may read that scope's code, never change it: use Read, Grep or Glob, or a line made only of plain reads (cat, head, tail, rg, grep, find, fd, ls, git -C <dir> log/show/diff/status) with no redirect into a file, no $(...) and no link-following search.";
+
+/** A refusal on another scope's read-only code: a write, or a shell line that is not only plain reads. */
+function readOnlyDeny(call: ToolCall, what: string): ToolkitVerdict {
+  return deny("scope-paths", call, what, READ_ONLY_HINT);
 }
 
 /** A scope-paths refusal; for a search from `root` (null: not a search), with the paths it may search instead. */
@@ -472,16 +515,15 @@ function expandBraces(pattern: string): string[] {
 }
 
 /**
- * The folder through which a wildcard pattern reaches a denied path, or null: each alternative's folder
+ * The folder through which a wildcard pattern reaches a listed path, or null: each alternative's folder
  * before its first wildcard, resolved against `base` (the base itself when the pattern names none),
  * checked as a recursive root.
  */
-function wildcardDeniedRoot(pattern: string, base: string, paths: ScopedPaths): string | null {
+function wildcardRoot(pattern: string, base: string, listed: readonly string[], paths: ScopedPaths): string | null {
   for (const alternative of expandBraces(pattern)) {
     const literal = alternative.split(WILDCARD)[0]!;
     const folder = literal.slice(0, literal.lastIndexOf("/") + 1);
-    const root = folder ? resolvePath(folder, base, paths.home) : base;
-    if (touchesDenied(root, paths.scopeDenied, true)) return root;
+    if (reaches(folder ? spellPath(folder, base, paths.home) : base, listed, true, paths.folderReader)) return folder ? resolvePath(folder, base, paths.home) : base;
   }
   return null;
 }
@@ -527,41 +569,102 @@ function looksLikePath(word: string): boolean {
 /**
  * The scope-paths rule for a shell line: any argument, redirect or tasks-axi file a command names,
  * each resolved against the folder the line's `cd`s have reached, and a recursive command's roots.
+ * A line that reaches another scope's read-only code (by those, or by running in it) passes only when
+ * it is made of plain reads (plainReadLine).
  */
-function scopeShellVerdict(commands: Command[], call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
+function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
   if (!scopeActive(call, paths)) return null;
+  const { folderReader: reader, scopeDenied: denied } = paths;
+  const readOnly = readOnlyOf(paths);
+  // Spelled, not resolved: a `..` after a `cd` through a link leaves the link's target, as the shell's own reads do.
   let cwd = call.cwd;
   const at = (path: string) => resolvePath(path, cwd, paths.home);
+  const spell = (path: string) => spellPath(path, cwd, paths.home);
+  let readOnlyHit: string | null = null;
   for (const c of commands) {
+    if (cwd !== null && reaches(cwd, readOnly, false, reader)) readOnlyHit ??= `\`${c.argv[0]}\` in ${at(".")}`;
     const patterns = searchPatterns(c);
     const words = [...c.argv.filter((w, i) => (i > 0 || w.includes("/")) && !patterns.has(i)), ...c.redirects.map((r) => r.target), ...Object.values(c.assignments)];
     for (const word of words) {
       const path = pathWord(word);
       if (!path) continue;
       const what = `\`${c.argv[0]}\` on ${path}`;
-      if (touchesDenied(at(path), paths.scopeDenied, false)) return searchDeny(call, what, null, paths);
-      const root = c.globs.includes(word) ? wildcardDeniedRoot(path, at("."), paths) : null;
+      if (reaches(spell(path), denied, false, reader)) return searchDeny(call, what, null, paths);
+      const glob = c.globs.includes(word);
+      const root = glob ? wildcardRoot(path, cwd ?? ".", denied, paths) : null;
       if (root !== null) return searchDeny(call, what, root, paths);
+      if (reaches(spell(path), readOnly, false, reader) || (glob && wildcardRoot(path, cwd ?? ".", readOnly, paths) !== null)) readOnlyHit ??= what;
     }
     if (recursiveCommand(c)) {
       const operands = c.argv.filter((a, i) => i > 0 && !a.startsWith("-") && !patterns.has(i));
       const roots = operands.some(looksLikePath) ? operands : [...operands, "."];
-      const root = roots.map(at).find((r) => touchesDenied(r, paths.scopeDenied, true));
-      if (root !== undefined) return searchDeny(call, `\`${c.argv[0]}\` under ${root}`, root, paths);
+      const root = roots.find((r) => reaches(spell(r), denied, true, reader));
+      if (root !== undefined) return searchDeny(call, `\`${c.argv[0]}\` under ${at(root)}`, at(root), paths);
+      const readable = roots.find((r) => reaches(spell(r), readOnly, true, reader));
+      if (readable !== undefined) readOnlyHit ??= `\`${c.argv[0]}\` under ${at(readable)}`;
     }
     // tasks-axi reads backlog.md in its cwd (or TASKS_AXI_FILE) without naming it.
     if (c.name === "tasks-axi") {
       const file = c.assignments.TASKS_AXI_FILE ?? paths.tasksAxiFile ?? "backlog.md";
-      if (!c.argv.includes("--file") && !c.argv.some((a) => a.startsWith("--file=")) && touchesDenied(at(file), paths.scopeDenied, false)) {
+      if (!c.argv.includes("--file") && !c.argv.some((a) => a.startsWith("--file=")) && reaches(spell(file), denied, false, reader)) {
         return deny("scope-paths", call, "`tasks-axi` on Flowryn's backlog");
       }
     }
     if (c.name === "cd" || c.name === "pushd") {
       const dest = c.argv.slice(1).find((a) => !a.startsWith("-"));
-      cwd = dest ? at(dest) : paths.home;
+      cwd = dest ? spell(dest) : paths.home;
     }
   }
-  return null;
+  return readOnlyHit !== null && !plainReadLine(line, paths) ? readOnlyDeny(call, readOnlyHit) : null;
+}
+
+type SafeCommandName = keyof typeof SAFE_COMMANDS;
+
+/** The known-safe commands that only read files: the commands a line on read-only code may run (the type keeps each in SAFE_COMMANDS). */
+const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set<SafeCommandName>(["cat", "head", "tail", "wc", "cut", "sort", "uniq", "tr", "sed", "jq", "rg", "grep", "ls", "find", "fd", "git"]);
+
+/**
+ * A line made only of plain reads: `cd`s, and READ_ONLY_COMMANDS in the shapes the leader-prompt rule's
+ * own check (safeCommand) accepts, with any folder allowed (where a path lies is the scope check's
+ * job), git only for its reads, and no search that follows links; joined by `&&`, `||`, `;`, `|` or a
+ * newline, with no substitution, background job or subshell. Anything else (a write redirect, xargs, a
+ * build, an unknown flag) refuses the whole line, so a read cannot feed a write.
+ */
+function plainReadLine(line: string, paths: ToolkitPaths): boolean {
+  const { raw, nested, operators } = rawCommands(line);
+  if (nested.length > 0 || operators.some((op) => !SAFE_OPERATORS.has(op))) return false;
+  return raw.every((c) => plainCd(c) || plainRead(c, paths));
+}
+
+function plainRead(c: RawCommand, paths: ToolkitPaths): boolean {
+  const [name, ...args] = c.words;
+  if (name === undefined || !READ_ONLY_COMMANDS.has(name) || followsLinks(name, args)) return false;
+  if (name === "git" && !GIT_READS.has(gitSubcommand(args)?.sub ?? "")) return false;
+  return safeCommand(c, { inRoot: () => true, piped: c.pipedOpaque || c.stdin !== "" }, paths);
+}
+
+/** `cd <dir>` or `pushd <dir>` with one literal operand and no redirect: it reads and writes nothing. */
+function plainCd(c: RawCommand): boolean {
+  return (c.words[0] === "cd" || c.words[0] === "pushd") && c.words.length === 2 && !c.words[1]!.startsWith("-") && c.redirects.length === 0 && literalWords(c);
+}
+
+/** A search that follows links into the folders below it: rg or fd -L, grep -R/-S/-O (GNU and BSD), find -L/-H/-follow, ls -L. */
+function followsLinks(name: string, args: readonly string[]): boolean {
+  const flags = args.filter((a) => a.startsWith("-"));
+  const short = (letters: string) => flags.some((f) => /^-[^-]/.test(f) && [...letters].some((l) => f.includes(l)));
+  switch (name) {
+    case "rg":
+    case "fd":
+      return short("L") || flags.includes("--follow");
+    case "grep":
+      return short("RSO") || flags.includes("--dereference-recursive");
+    case "ls":
+      return short("L") || flags.includes("--dereference");
+    case "find":
+      return flags.some((f) => f === "-L" || f === "-H" || f === "-follow");
+    default:
+      return false;
+  }
 }
 
 // --- a leader's known-safe shell calls (docs/notes/2026-12-09-a-leader-s-cp.md) -------------------
@@ -638,7 +741,7 @@ function leaderLine(command: string, call: ToolCall): { cdWord: string | null; c
   if (raw.length === 0 || nested.length > 0 || operators.some((op) => !SAFE_OPERATORS.has(op))) return null;
   const first = raw[0]!;
   if (first.words[0] !== "cd") return { cdWord: null, commands: raw };
-  if (first.words.length !== 2 || first.words[1]!.startsWith("-") || first.redirects.length > 0 || !literalWords(first)) return null;
+  if (!plainCd(first)) return null;
   return { cdWord: first.words[1]!, commands: raw.slice(1) };
 }
 
@@ -663,7 +766,8 @@ function safeCommand(c: RawCommand, ctx: SafeContext, paths: ToolkitPaths): bool
       if (!ctx.inRoot(r.target)) return false;
     } else if (!(WRITE_REDIRECTS.has(r.op) && r.target === "/dev/null")) return false;
   }
-  const check = SAFE_COMMANDS[argv0];
+  // Own keys only: `toString` or `constructor` is no command of the table.
+  const check: SafeCheck | undefined = Object.hasOwn(SAFE_COMMANDS, argv0) ? SAFE_COMMANDS[argv0 as SafeCommandName] : undefined;
   return check !== undefined && check(c.words.slice(1), ctx, paths);
 }
 
@@ -721,7 +825,7 @@ const GREP_FILTER: FilterSpec = {
 /** The searches whose pattern the scope-paths rule skips (searchPatterns). */
 const SEARCH_FILTERS: Record<string, FilterSpec> = { rg: RG_FILTER, grep: GREP_FILTER, egrep: GREP_FILTER, fgrep: GREP_FILTER };
 
-const SAFE_COMMANDS: Record<string, SafeCheck> = {
+const SAFE_COMMANDS = {
   flowryn: flowrynSafe,
   git: gitSafe,
   "tasks-axi": tasksAxiSafe,
@@ -760,13 +864,46 @@ const SAFE_COMMANDS: Record<string, SafeCheck> = {
   cat: filterSafe({}),
   cut: filterSafe({ valued: ["-d", "-f", "-c", "-b", "--delimiter", "--fields", "--characters", "--bytes", "--output-delimiter"] }),
   // -o writes its output to a file; --compress-program runs one.
-  sort: filterSafe({ valued: ["-t", "-k", "-S", "-T", "--field-separator", "--key", "--buffer-size", "--temporary-directory", "--parallel"], never: ["-o", "--output", "--files0-from", "--compress-program"], abbreviates: true }),
+  // -T writes its temporary files into the folder it names.
+  sort: filterSafe({ valued: ["-t", "-k", "-S", "--field-separator", "--key", "--buffer-size", "--parallel"], never: ["-o", "--output", "--files0-from", "--compress-program", "-T", "--temporary-directory"], abbreviates: true }),
   // A second operand is uniq's output file.
   uniq: filterSafe({ valued: ["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"], maxFiles: 1 }),
   // tr's operands are character sets; it reads stdin only.
   tr: () => true,
   ls: filterSafe({ cwdDefault: () => true }),
+  find: findSafe,
+  fd: filterSafe({
+    valued: ["--and", "-d", "--max-depth", "--min-depth", "--exact-depth", "-E", "--exclude", "-t", "--type", "-e", "--extension", "-S", "--size", "--changed-within", "--change-newer-than", "--newer", "--changed-after", "--changed-before", "--change-older-than", "--older", "-o", "--owner", "--format", "--batch-size", "-c", "--color", "--ignore-contain", "-j", "--threads", "--max-results", "--path-separator"],
+    // -x/-X run a program per match; --ignore-file reads one; -C, --base-directory and --search-path name folders the operands do not.
+    never: ["-x", "--exec", "-X", "--exec-batch", "--ignore-file", "-C", "--base-directory", "--search-path"],
+    bare: ["--hidden", "--no-ignore", "--no-ignore-vcs", "--no-require-git", "--no-ignore-parent", "--unrestricted", "--case-sensitive", "--ignore-case", "--glob", "--regex", "--fixed-strings", "--exact", "--absolute-path", "--list-details", "--follow", "--full-path", "--print0", "--prune", "--quiet", "--show-errors", "--one-file-system", "--strip-cwd-prefix", "--hyperlink", "--help", "--version"],
+    patterns: () => 1,
+    cwdDefault: () => true,
+  }),
+} satisfies Record<string, SafeCheck>;
+
+/** find's primaries that only test or print, and how many words each takes; anything else (-exec, -delete, -fprint, -ok, ...) is refused. */
+const FIND_PRIMARIES: Record<string, number> = {
+  ...Object.fromEntries(["-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-lname", "-ilname", "-type", "-xtype", "-maxdepth", "-mindepth", "-size", "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin", "-perm", "-user", "-group", "-uid", "-gid", "-links", "-inum"].map((p) => [p, 1])),
+  ...Object.fromEntries(["-empty", "-print", "-print0", "-ls", "-prune", "-depth", "-d", "-not", "-a", "-and", "-o", "-or", "!", "(", ")", "-true", "-false", "-xdev", "-mount", "-nouser", "-nogroup", "-readable", "-writable", "-executable"].map((p) => [p, 0])),
+  // A file whose time is compared: read, so it must be in a known folder too.
+  "-newer": 1,
 };
+
+/** `find [-H|-L|-P|-E|-X|-s|-x] [path...] [listed primaries]`: start paths and a -newer file in known folders. */
+function findSafe(args: string[], ctx: SafeContext): boolean {
+  let i = 0;
+  while (i < args.length && /^-[HLPEXsx]$/.test(args[i]!)) i++;
+  const starts: string[] = [];
+  for (; i < args.length && !args[i]!.startsWith("-") && args[i] !== "!" && args[i] !== "("; i++) starts.push(args[i]!);
+  for (; i < args.length; i++) {
+    const takes = FIND_PRIMARIES[args[i]!];
+    if (takes === undefined || args[i + takes] === undefined) return false;
+    if (args[i] === "-newer" && !ctx.inRoot(args[i + 1]!)) return false;
+    i += takes;
+  }
+  return starts.length === 0 ? ctx.inRoot(".") : starts.every((s) => ctx.inRoot(s));
+}
 
 interface FilterSpec {
   /** Flags whose value is the next word. */
@@ -1001,17 +1138,21 @@ const GIT_SAFE_SUBS: Record<string, (rest: string[]) => boolean> = {
 
 /** Read-only or fast-forward-only git, with `--no-pager` and one `-C <dir>` as its only globals, in a known folder's repository. */
 function gitSafe(args: string[], ctx: SafeContext): boolean {
+  const git = gitSubcommand(args);
+  if (git?.sub === undefined || !ctx.inRoot(git.dir ?? ".") || git.rest.some(gitNeverFlag)) return false;
+  return GIT_READS.has(git.sub) || (GIT_SAFE_SUBS[git.sub]?.(git.rest) ?? false);
+}
+
+/** git's subcommand, its arguments and its `-C` folder, past `--no-pager` and one `-C <dir>`; null for any other global flag. */
+function gitSubcommand(args: string[]): { dir: string | null; sub: string | undefined; rest: string[] } | null {
   let dir: string | null = null;
   let i = 0;
   for (; i < args.length && args[i]!.startsWith("-"); i++) {
     if (args[i] === "--no-pager") continue;
-    if (args[i] !== "-C" || dir !== null || args[i + 1] === undefined) return false;
+    if (args[i] !== "-C" || dir !== null || args[i + 1] === undefined) return null;
     dir = args[++i]!;
   }
-  const sub = args[i];
-  const rest = args.slice(i + 1);
-  if (sub === undefined || !ctx.inRoot(dir ?? ".") || rest.some(gitNeverFlag)) return false;
-  return GIT_READS.has(sub) || (GIT_SAFE_SUBS[sub]?.(rest) ?? false);
+  return { dir, sub: args[i], rest: args.slice(i + 1) };
 }
 
 /** A tasks-axi read whose backlog (its --file, TASKS_AXI_FILE, or backlog.md in the cwd) is in a known folder. */
@@ -1391,11 +1532,22 @@ function fileVerdict(target: string, call: ToolCall, paths: ToolkitPaths, what: 
 }
 
 function resolvePath(path: string, cwd: string | null, home: string): string {
-  let p = path;
-  if (p === "~" || p.startsWith("~/")) p = home + p.slice(1);
-  else if (p.startsWith("$HOME/") || p.startsWith("${HOME}/")) p = home + p.slice(p.indexOf("/"));
+  const p = expandHome(path, home);
   if (isAbsolute(p)) return resolve(p);
   return cwd ? resolve(cwd, p) : p;
+}
+
+/** A path as resolvePath makes it absolute, but with its `..` left as written, for the real-path check (a `..` after a link leaves the link's target). */
+function spellPath(path: string, cwd: string | null, home: string): string {
+  const p = expandHome(path, home);
+  if (isAbsolute(p) || !cwd) return p;
+  return `${cwd}/${p}`;
+}
+
+function expandHome(path: string, home: string): string {
+  if (path === "~" || path.startsWith("~/")) return home + path.slice(1);
+  if (path.startsWith("$HOME/") || path.startsWith("${HOME}/")) return home + path.slice(path.indexOf("/"));
+  return path;
 }
 
 function samePath(a: string, b: string): boolean {

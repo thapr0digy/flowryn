@@ -99,28 +99,34 @@ function toolkitPaths(io: CliIo): ToolkitPaths {
     flowrynDb: stateFiles(config.state_dir).db,
     globalLaws: globalLawsPath(home),
     tasksAxiFile: io.env.TASKS_AXI_FILE ?? null,
-    scopeDenied: leaderScopeDenied(io, config),
+    ...leaderScopeLists(io, config),
     folderReader,
   };
 }
 
 /**
  * A leader of a home with more than one scope: Flowryn's shared task stores and its scope's list
- * of other scopes' folders (src/leader/scope-guard.ts). `flowryn lead` puts the scope in the
- * leader's environment; a leader with none (an unconfirmed launch) is denied every list's folders.
+ * of other scopes' folders are denied, and the other scopes' code its `reads` names is read-only
+ * (src/leader/scope-guard.ts). `flowryn lead` puts the scope in the leader's environment; a leader
+ * with none (an unconfirmed launch) is denied every list's folders, read-only ones included.
  */
-function leaderScopeDenied(io: CliIo, config: FlowrynConfig): string[] {
-  if (!io.env.FLOWRYN_TOKEN?.startsWith("fwl_")) return [];
+function leaderScopeLists(io: CliIo, config: FlowrynConfig): { scopeDenied: string[]; scopeReadOnly: string[] } {
+  const none = { scopeDenied: [], scopeReadOnly: [] };
+  if (!io.env.FLOWRYN_TOKEN?.startsWith("fwl_")) return none;
   let scopes: string[];
   try {
     scopes = Object.keys(accountsConfig(config).scopes);
   } catch {
-    return [];
+    return none;
   }
-  if (scopes.length < 2) return [];
+  if (scopes.length < 2) return none;
   const scope = io.env.FLOWRYN_LEADER_SCOPE ?? "";
-  const lists = scopes.includes(scope) ? [scope] : scopes;
-  return [...sharedStores(config), ...lists.flatMap((s) => readScopeDeny(config.state_dir, s))];
+  if (scopes.includes(scope)) {
+    const own = readScopeDeny(config.state_dir, scope);
+    return { scopeDenied: [...sharedStores(config), ...own.paths], scopeReadOnly: own.readable };
+  }
+  const every = scopes.map((s) => readScopeDeny(config.state_dir, s));
+  return { scopeDenied: [...sharedStores(config), ...every.flatMap((l) => [...l.paths, ...l.readable])], scopeReadOnly: [] };
 }
 
 /**

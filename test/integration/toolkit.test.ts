@@ -6,11 +6,12 @@
  * records toolkit.denied, and with the daemon unreachable the denial holds.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { globalLawsPath } from "../../src/config/paths.ts";
 import { makeFleetEnv, type FleetEnv, type FleetOptions } from "../helpers/fleet-env.ts";
+import { waitUntil } from "../helpers/harness.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
@@ -299,6 +300,26 @@ describe("rule: scope-paths (docs/notes/2026-10-24-leader-scoping-and-vj.md)", (
     expect(listed).toContain(join(env.h.home, "config.toml"));
     expect(listed).not.toContain(join(env.h.home, "data"));
     expect(listed).not.toContain(join(env.h.home, "state"));
+  });
+
+  test("a scope that reads another's code reads it through the real hook, never writes it; an unconfirmed leader is refused it", async () => {
+    const env = await fleet({ extraConfig: '[scopes]\ndefault = "personal"\n[scopes.work]\npaths = ["/nowhere/"]\nreads = ["personal"]' });
+    const list = join(env.h.stateDir, "leader", "scope-deny", "work.json");
+    await waitUntil(() => existsSync(list) && readFileSync(list, "utf8").includes(env.repo), 15_000, "the work scope's list naming the personal project as readable");
+    const work = { FLOWRYN_LEADER_SCOPE: "work" };
+    const readme = join(env.repo, "README.md");
+    expect(await preTool(env, env.leader, "Read", { file_path: readme }, work)).toBeNull();
+    // A registered checkout is one of the leader-prompt rule's known folders: its known-safe read is answered allow.
+    expect((await preTool(env, env.leader, "Bash", { command: `rg scratch ${env.repo}` }, work))?.permissionDecision).toBe("allow");
+    for (const [tool, input] of [
+      ["Write", { file_path: readme, content: "x" }],
+      ["Bash", { command: `echo x >> ${readme}` }],
+    ] as const) {
+      const denied = await preTool(env, env.leader, tool, input, work);
+      expect(denied?.permissionDecision).toBe("deny");
+      expect(denied!.permissionDecisionReason).toContain("(scope-paths)");
+    }
+    expect((await preTool(env, env.leader, "Read", { file_path: readme }, { FLOWRYN_LEADER_SCOPE: "" }))?.permissionDecision).toBe("deny");
   });
 });
 
