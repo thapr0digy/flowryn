@@ -19,6 +19,7 @@ import { grantLeases, releaseLeases, runLeases, workerSlot, type ProjectLimit } 
 import { answersProblems, DESIGN_TEMPLATE_FILE, designPageProblems } from "../skills/design-template.ts";
 import { QA_CHECKLIST, QA_CHECKLIST_MAX_BYTES, QA_PAGE_MAX_BYTES, QA_TEMPLATE_FILE, qaChecklistProblems, qaNothingVisible, qaPageProblems } from "../skills/qa-template.ts";
 import { skillPath } from "../skills/stages.ts";
+import { projectVerifySkills, verifySkillLine } from "../skills/project-verify.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import type { GateOpenState } from "../lavish/opener.ts";
 import { parseGateQuestions } from "../lavish/questions.ts";
@@ -140,6 +141,8 @@ export interface StageTextContext {
   panelReading?: boolean;
   /** A verifier stage's paragraph: its claims, evidence directory and how it ends (verifierText). */
   verifier?: string | null;
+  /** A checking stage's project verify skills, as verifySkillsFor found them in the worktree. */
+  verifySkills?: readonly string[];
 }
 
 /** What the builder's steer says of a settled review panel round (docs/notes/2026-11-28-phase-fan-out-p9.md). */
@@ -194,6 +197,14 @@ function recordSmallChangeSkips(db: Db, run: RunWithPolicy, passed: readonly str
   const skipped = passed.filter((id) => small.has(id));
   for (const stage of skipped) appendEvent(db, { source: "cli", kind: "panel.skipped", runId: run.id, taskId: run.task_id, payload: { stage, why: small.get(stage) }, ts: now });
   return skipped.map((id) => ` Stage ${id}'s review panel did not read the change: ${small.get(id)}.`).join("");
+}
+
+/**
+ * The project verify skills a checking stage (a verifier or visual QA) follows, found in the run's worktree at
+ * stage start (docs/notes/2026-12-17-the-verifier-drives-n4.md); none for any other stage.
+ */
+export function verifySkillsFor(run: Pick<RunRow, "worktree_path">, stage: StageDef): string[] {
+  return isVerifier(stage) || stage.skill === QA_SKILL ? projectVerifySkills(run.worktree_path) : [];
 }
 
 /** The verifier paragraph of a run's stage, when that stage is a verifier (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md). */
@@ -328,6 +339,7 @@ export function stageInstructions(pos: StagePos, ctx: StageTextContext): string 
   if (stage.skill === DESIGN_SKILL && stage.gate !== "review") parts.push(UNGATED_DESIGN_TEXT);
   if (stage.review === true && !stage.skill) parts.push(REVIEW_STAGE_TEXT);
   if (stage.pools.length > 0) parts.push(`You hold a slot of ${stage.pools.join(" and ")} until this stage ends.`);
+  if (ctx.verifySkills && ctx.verifySkills.length > 0) parts.push(verifySkillLine(ctx.verifySkills));
   if (readsDesign(stage)) parts.push(designPanelInstructions(stage, ctx.panel, ctx.panelReading === true));
   else if (stage.fanout && stage.fanout.length > 0) parts.push(panelInstructions(ctx.panel));
   // A verifier's stage ends only with its claims file; plain code picks the next stage from the verdict.
@@ -379,6 +391,7 @@ export function stageTextContext(db: Db, config: FlowrynConfig, run: RunWithPoli
     panel: panelText(db, run, stage),
     ...(round !== null && isReading(round) ? { panelReading: true } : {}),
     verifier: verifierText(db, run, stage),
+    verifySkills: verifySkillsFor(run, stage),
   };
 }
 

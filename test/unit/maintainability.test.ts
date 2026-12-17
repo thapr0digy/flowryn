@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { FlowrynError } from "../../src/api/errors.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { CORRECTIONS_PASS_KIND, filedNote } from "../../src/leader/corrections.ts";
@@ -16,8 +17,12 @@ import {
   parseFixes,
   type MaintainabilityPass,
 } from "../../src/leader/maintainability.ts";
+import { isVerifySkillRefresh, requireVerifySkillOnly, VERIFY_SKILL_FILER, VERIFY_SKILL_PASS_KIND, verifySkillPass, type VerifySkillPass } from "../../src/leader/verify-skill.ts";
 import { getProject, listProjects, type ProjectRow } from "../../src/lifecycle/projects.ts";
+import type { RunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { gitRunner } from "../../src/policy/git.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
+import { GIT_ENV, sh } from "../helpers/scratch-git.ts";
 
 /**
  * The weekly maintainability scout (docs/notes/2026-12-01-a-weekly-maintainability-45.md): which
@@ -232,5 +237,92 @@ describe("the scout's fixes become ships", () => {
     expect(tx(db, () => fileFixes(db, { project, scoutTask: task, runId: "r-scout", report: "# Report\n\n## Short answer\nClean week.\n", now: NOW + DAY }))).toBeNull();
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(MAINTAINABILITY_FIXES_KIND)).toEqual({ n: 0 });
     expect(parseFixes(REPORT(entry("A", "Duplication", "`src/a.ts:1`, src/a.ts:1 and src/b_c.go:22")))).toEqual([{ title: "A", kind: "duplication", where: ["src/a.ts:1", "src/b_c.go:22"], body: "Kind: Duplication\nWhere: `src/a.ts:1`, src/a.ts:1 and src/b_c.go:22\nFold it into the existing helper." }]);
+  });
+});
+
+// --- the weekly verify-skill refresh (src/leader/verify-skill.ts), on the same weekly pass ---------------------
+
+function giveVerifySkill(project: string): void {
+  const skill = join(h.home, project, ".claude", "skills", `verify-${project}`);
+  mkdirSync(join(skill, "features"), { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), `# Verify ${project}\n`);
+}
+
+function refreshWeek(at: number): VerifySkillPass {
+  tx(db, () => appendEvent(db, { source: "daemon", kind: CORRECTIONS_PASS_KIND, payload: {}, ts: at }));
+  return verifySkillPass(db, listProjects(db), at);
+}
+
+describe("the weekly pass files a verify-skill refresh per project with a verify skill", () => {
+  test("one approved fix ship for a code project with a skill that landed a ship; none without a skill, none for a quiet or notes project; one event", () => {
+    giveVerifySkill("web");
+    giveVerifySkill("quiet");
+    giveVerifySkill("notes");
+    landShip("web-a-a1", "web", NOW - DAY);
+    landShip("api-c-c3", "api", NOW - DAY); // no verify skill
+    landShip("notes-d-d4", "notes", NOW - DAY);
+    landShip("quiet-e-e5", "quiet", NOW - 9 * DAY);
+    const pass = refreshWeek(NOW);
+    expect(pass.filed.map((f) => [f.project, f.skills])).toEqual([["web", [".claude/skills/verify-web/SKILL.md"]]]);
+    expect(pass.skipped).toEqual([]);
+    const task = pass.filed[0]!.task;
+    expect(db.query("SELECT kind, workflow FROM task_policy WHERE task_id = ?1").get(task)).toEqual({ kind: "ship", workflow: "fix" });
+    expect(db.query("SELECT state, filed_by FROM plans WHERE id = ?1").get(pass.filed[0]!.plan)).toEqual({ state: "approved", filed_by: VERIFY_SKILL_FILER });
+    const brief = (db.query("SELECT body FROM plan_phases WHERE task_id = ?1").get(task) as { body: string }).body;
+    expect(brief).toContain("(.claude/skills/verify-web/)");
+    expect(brief).toContain("Change only files under .claude/skills/verify-*/");
+    expect(brief).toContain("clean");
+    expect(brief).toContain("blocked");
+    expect(isVerifySkillRefresh(db, task)).toBe(true);
+    expect(isVerifySkillRefresh(db, "web-a-a1")).toBe(false);
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(VERIFY_SKILL_PASS_KIND)).toEqual({ n: 1 });
+  });
+
+  test("never two open at once; the first weekly pass ever files nothing", () => {
+    giveVerifySkill("web");
+    landShip("web-a-a1", "web", NOW - 2 * WEEK - DAY);
+    expect(refreshWeek(NOW - 2 * WEEK).filed).toEqual([]);
+    landShip("web-b-b2", "web", NOW - DAY);
+    const first = refreshWeek(NOW).filed[0]!;
+    landShip("web-c-c3", "web", NOW + WEEK - DAY);
+    const second = refreshWeek(NOW + WEEK);
+    expect(second.filed).toEqual([]);
+    expect(second.skipped).toEqual([{ project: "web", why: `${first.task}, the last verify-skill refresh, is still open` }]);
+  });
+});
+
+/** A refresh run whose branch, off a one-commit main, changes `paths`. */
+function refreshRun(paths: string[], task: string): RunWithPolicy {
+  const repo = join(h.home, "repo");
+  mkdirSync(repo, { recursive: true });
+  sh(repo, ["init", "-q", "-b", "main"]);
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  sh(repo, ["add", "."]);
+  sh(repo, ["commit", "-q", "-m", "one"]);
+  sh(repo, ["checkout", "-q", "-b", "refresh"]);
+  for (const path of paths) {
+    mkdirSync(join(repo, path, ".."), { recursive: true });
+    writeFileSync(join(repo, path), "changed\n");
+  }
+  sh(repo, ["add", "."]);
+  sh(repo, ["commit", "-q", "-m", "refresh"]);
+  return { task_id: task, worktree_path: repo } as RunWithPolicy;
+}
+
+describe("a refresh's delivery changes only its skill", () => {
+  const git = gitRunner("git", 10_000, GIT_ENV);
+
+  test("a branch changing only .claude/skills/verify-<name>/ passes; one also changing product code is refused, naming it; any other task is never checked", async () => {
+    giveVerifySkill("web");
+    landShip("web-a-a1", "web", NOW - DAY);
+    const task = refreshWeek(NOW).filed[0]!.task;
+    await expect(requireVerifySkillOnly(db, git, refreshRun([".claude/skills/verify-web/features/inventory.md"], task), "main")).resolves.toBeUndefined();
+    rmSync(join(h.home, "repo"), { recursive: true, force: true });
+    const wide = refreshRun([".claude/skills/verify-web/SKILL.md", "src/app.ts", ".claude/skills/other/SKILL.md"], task);
+    const refused = await requireVerifySkillOnly(db, git, wide, "main").catch((e: unknown) => e as FlowrynError);
+    expect(refused).toBeInstanceOf(FlowrynError);
+    expect((refused as FlowrynError).code).toBe("verify_skill_scope");
+    expect((refused as FlowrynError).message).toContain(".claude/skills/other/SKILL.md, src/app.ts");
+    await expect(requireVerifySkillOnly(db, git, { ...wide, task_id: "web-a-a1" }, "main")).resolves.toBeUndefined();
   });
 });

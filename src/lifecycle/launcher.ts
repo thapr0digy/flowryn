@@ -30,7 +30,7 @@ import { PROTO } from "../version.ts";
 import { writeStageSkills } from "../skills/stages.ts";
 import { getProject, type ProjectRow } from "./projects.ts";
 import { failRun, getRun, getRunWithPolicy, isolationUnverifiedSince, isTerminal, startedSince, taskTitle, type RunWithPolicy } from "./runs.ts";
-import { panelText, positionOf, runDelivery, stageInstructions, verifierText, type StagePos } from "./stages.ts";
+import { panelText, positionOf, runDelivery, stageInstructions, verifierText, verifySkillsFor, type StagePos } from "./stages.ts";
 import { stampClaimHead, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { carriedClaims, carriedSection, claimsCheckedBy } from "../claims/carried.ts";
 import { contextBlock } from "./context-block.ts";
@@ -156,7 +156,7 @@ export function dispatchedTask(db: Db, runId: string): DispatchedTask | null {
 export function taskFileText(db: Db, run: RunWithPolicy, config: FlowrynConfig, delivery: ContractDelivery, withNote: boolean): string {
   const body = dispatchedBody(db, run.id).trim();
   const pos = positionOf(db, run, run.kind);
-  const header = stageInstructions(pos, { stateDir: config.state_dir, delivery, panel: panelText(db, run, pos.stage), verifier: verifierText(db, run, pos.stage) });
+  const header = stageInstructions(pos, { stateDir: config.state_dir, delivery, panel: panelText(db, run, pos.stage), verifier: verifierText(db, run, pos.stage), verifySkills: verifySkillsFor(run, pos.stage) });
   const note = withNote && run.stage_note ? `\n\n${run.stage_note}` : "";
   const carried = carriedContext(db, run, config, pos);
   return `${header}${note}${carried ? `\n\n${carried}` : ""}\n\n---\n\n${body}\n`;
