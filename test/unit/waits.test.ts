@@ -376,6 +376,50 @@ describe("the verify queue", () => {
     expect(collectWaits(db, cfg, 29 * MIN).find((w) => w.key === `verify:${r2.id}`)).toMatchObject({ since: MIN, cause: "first in the verify queue behind requests waiting on their own PR and not started: starting" });
   });
 
+  // 2026-12-17 (docs/notes/2026-12-17-the-daemon-never-3f.md): with 20,307 started requests, 17,600 of them two
+  // verifications' (a light check that re-queued every pass), the old statement walked every started request and,
+  // for each, every started request ahead: 14-28 s a pass on the daemon's thread. Plans, not timings, so it is load-proof.
+  test("at today's scale the first request's wait reads only the running verifications' requests, through verify_queue_follows", () => {
+    const db = database();
+    const cfg = config(`[projects.web]\nverify = ["true"]\n`);
+    const newVerification = (task: string, at: number) =>
+      tx(db, () => insertVerification(db, { project_id: "web", pr_url: `local:${task}`, task_id: task, head_sha: "c".repeat(40), steps: initialSteps(["true"]), policy_id: POLICY, dir: () => "/d", worktree: () => "/w", project_path: "/p", source: "daemon", now: at }));
+    const runaway = newVerification("t-runaway", 0);
+    tx(db, () => finishVerification(db, runaway, { state: "passed", steps: runaway.steps, tests: null, detail: null, binary: null }, 15 * MIN));
+    const ahead = newVerification("t-ahead", 30 * MIN);
+    const behind = newVerification("t-behind", 31 * MIN);
+    const started = db.query(
+      `INSERT INTO verify_queue (id, project_id, pr_url, task_id, head_sha, policy_id, source, rank, state, verification_id, requested_at, ended_at)
+       VALUES (?1, 'web', 'local:x', 'x', ?2, ?3, 'auto', ?4, 'started', ?5, ?6, ?6)`,
+    );
+    tx(db, () => {
+      for (let i = 1; i <= 20_000; i++) started.run(`vq${i}`, "c".repeat(40), POLICY, 0, i <= 12_000 ? runaway.id : `v-old-${i % 2600}`, i);
+      started.run("vq20001", "c".repeat(40), POLICY, 0, ahead.id, 30 * MIN);
+      started.run("vq20002", "c".repeat(40), POLICY, 5, behind.id, 31 * MIN);
+      setMeta(db, "next_verify_request_no", "20003");
+    });
+    const first = request(db, 32 * MIN);
+
+    const statements: string[] = [];
+    const query = db.query.bind(db);
+    db.query = ((sql: string) => {
+      statements.push(sql);
+      return query(sql);
+    }) as typeof db.query;
+    const [wait] = collectWaits(db, cfg, 32 * MIN);
+    db.query = query;
+
+    // The verify running ahead counts (its usual run: the one clean pass, 15 min); the one behind does not.
+    expect(wait).toMatchObject({ key: `verify:${first}`, due: 30 * MIN + 15 * MIN + 20 * MIN });
+    const follows = statements.filter((sql) => /verify_queue \w+ WHERE \w+\.verification_id =/.test(sql));
+    expect(follows).toHaveLength(1);
+    const plan = (db.query(`EXPLAIN QUERY PLAN ${follows[0]}`).all(0, 32 * MIN, 20_003) as { detail: string }[]).map((r) => r.detail).join("\n");
+    expect(plan).toContain("verify_queue_follows (verification_id=? AND state=? AND (rank,requested_at)<(?,?))");
+    expect(plan).toContain("verify_queue_follows (verification_id=? AND state=?)");
+    // Never the queue's whole started history by state alone.
+    expect(plan).not.toContain("verify_queue_order (state=?)");
+  });
+
   test("a first request the drain holds names an invalid project config and its fix, or a GitHub outage", () => {
     const db = database();
     const id = request(db, 0);

@@ -339,11 +339,15 @@ export function launchVerification(deps: VerifyDeps, v: Verification, plan: Veri
   void runVerification(deps, v, plan, env).catch((error: unknown) => deps.log(`verify ${v.id}: ${(error as Error).message}`));
 }
 
-/** Today's verify policy for a project, or null when it has none or its config is invalid (the start's re-check reports which). */
-function todaysPolicy(config: FlowrynConfig, projectId: string): string | null {
+/**
+ * The policy a queued request would start under today: its light check's when it is one, else its project's; null when
+ * the project has none or its config is invalid (the start's re-check reports which). A light check never follows a
+ * full verify: the landing batch looks for it under the light policy, and queued another every pass when it did.
+ */
+function todaysPolicy(config: FlowrynConfig, request: VerifyRequest): string | null {
   try {
-    const verify = verifyConfig(config, projectId);
-    return verify ? verifyPolicyId(verify) : null;
+    const verify = verifyConfig(config, request.project_id);
+    return verify ? verifyPolicyId(lightCheckOf(verify, request) ?? verify) : null;
   } catch {
     return null;
   }
@@ -413,7 +417,7 @@ export async function drainVerifyQueue(deps: QueueDeps): Promise<number> {
     const first = own ?? queued[0];
     if (!first) return started;
     const overCap = own !== undefined;
-    if (tx(db, () => followRunning(db, first.id, todaysPolicy(deps.config(), first.project_id), deps.now()))) continue;
+    if (tx(db, () => followRunning(db, first.id, todaysPolicy(deps.config(), first), deps.now()))) continue;
     const caps = capacityConfig(deps.config()).pools;
     if (queueHold(db, caps, deps.now(), overCap)) return started;
     if (!admitsDocker(await deps.host())) return started;

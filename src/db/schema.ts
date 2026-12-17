@@ -1587,6 +1587,18 @@ UPDATE panel_lenses SET role = 'lead' WHERE is_lead = 1;
 ALTER TABLE panel_lenses DROP COLUMN is_lead;
 `;
 
+/**
+ * Migration 86 (docs/notes/2026-12-17-the-daemon-never-3f.md): the verify queue's requests by the verification they
+ * started or followed, then state and place in line. The waits pass asks, per running verification, whether a started
+ * request of it is ahead of the first in line; with only verify_queue(verification_id) SQLite walked every started
+ * request by verify_queue_order instead, which on 20,000 started rows held the daemon 14-28 s a pass. This index
+ * replaces verify_queue_verification, whose one column it starts with.
+ */
+const VERIFY_QUEUE_FOLLOWS_SQL = /* sql */ `
+DROP INDEX verify_queue_verification;
+CREATE INDEX verify_queue_follows ON verify_queue(verification_id, state, rank, requested_at);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1673,6 +1685,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 83, name: "events-kind-index", sql: EVENTS_KIND_INDEX_SQL },
   { version: 84, name: "review-facts", sql: REVIEW_FACTS_SQL },
   { version: 85, name: "panel-checker", sql: PANEL_CHECKER_SQL },
+  { version: 86, name: "verify-queue-follows", sql: VERIFY_QUEUE_FOLLOWS_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
