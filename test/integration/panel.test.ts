@@ -22,7 +22,9 @@ afterEach(async () => {
   ship = null;
 });
 
-const PANEL_WORKFLOW = '[workflows.panel]\nstages = [ { id = "build" }, { id = "review", fanout = "review-panel" }, { id = "ship", gate = "merge" } ]\n';
+/** Four built-in lenses listed by name, fixed so a lens added to the "review-panel" preset does not change what these tests count. */
+const PANEL_WORKFLOW =
+  '[workflows.panel]\nstages = [ { id = "build" }, { id = "review", fanout = [ { lens = "security" }, { lens = "design-rules" }, { lens = "tests" }, { lens = "maintainability" } ] }, { id = "ship", gate = "merge" } ]\n';
 
 function rows<T>(e: ShipEnv, sql: string, ...params: string[]): T[] {
   const db = e.fleet.h.db();
