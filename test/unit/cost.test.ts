@@ -233,7 +233,7 @@ describe("cost per task, stage, model and leader wake", () => {
     writeSession("s1", [line({ id: "a", at: t0 + MIN, read: 400_000 }), line({ id: "b", at: t0 + 2 * MIN, read: 100_000 })]);
     tx(db, () => {
       db.query("INSERT INTO panel_rounds (id, run_id, task_id, stage, round_no, state, created_at) VALUES ('p1', 'r1', 'web-a', 'review', 1, 'settled', ?1)").run(t0);
-      db.query("INSERT INTO panel_lenses (round_id, lens, is_lead, def, state, cost_usd, ended_at) VALUES ('p1', 'maint', 1, '{}', 'done', 0.25, ?1)").run(t0 + MIN);
+      db.query("INSERT INTO panel_lenses (round_id, lens, role, def, state, cost_usd, ended_at) VALUES ('p1', 'maint', 'lead', '{}', 'done', 0.25, ?1)").run(t0 + MIN);
     });
     const sources = costSources(db, config, { since: t0 - HOUR, until: t0 + HOUR, lens: SEES_ALL });
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
