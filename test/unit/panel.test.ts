@@ -15,7 +15,7 @@ import type { HandlerCtx, ReadCtx } from "../../src/api/verbs.ts";
 import { beginLastStage, deliveryStages, STAGE_VERBS, panelInstructions, positionOf, requestStage, stageInstructions, stageTextContext, startPooledStages } from "../../src/lifecycle/stages.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { applyLeadGroups, applyVerdicts, checkable, findingsMarkdown, MAX_FINDINGS_PER_LENS, mergeFindings, parseCheckerReply, parseLensReply, similarity, type CheckedFinding, type LensFinding, type MergedFinding } from "../../src/panel/merge.ts";
-import { drainPanels, lensPrompt, recoverPanels, resetPanelRunner, retryPrompt, settledPanels, stopPanels, type PanelDeps } from "../../src/panel/runner.ts";
+import { citeExists, drainPanels, lensPrompt, recoverPanels, resetPanelRunner, retryPrompt, settledPanels, stopPanels, type PanelDeps } from "../../src/panel/runner.ts";
 import {
   cancelRound,
   endLens,
@@ -231,6 +231,21 @@ describe("the checker's verdicts", () => {
 
   test("not the verdicts object: unreadable, so the checker retries or fails and nothing is dropped", () => {
     for (const text of ["All good.", '{"findings": []}', '{"verdicts": "none"}']) expect(parseCheckerReply(text, ids)).toEqual({ ok: false, reason: "the reply was not the JSON object the checker contract asks for" });
+  });
+
+  test("a cite names a line that exists: one past the last line, with or without a final newline, or any line of an empty file, does not", () => {
+    const root = join(h.home, "checkout");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "ended.ts"), "one\ntwo\n");
+    writeFileSync(join(root, "open.ts"), "one\ntwo");
+    writeFileSync(join(root, "empty.ts"), "");
+    expect(["ended.ts:2", "ended.ts:3", "open.ts:2", "open.ts:3", "empty.ts:1"].map((cite) => [cite, citeExists(root, cite)])).toEqual([
+      ["ended.ts:2", true],
+      ["ended.ts:3", false],
+      ["open.ts:2", true],
+      ["open.ts:3", false],
+      ["empty.ts:1", false],
+    ]);
   });
 
   const merged = (id: string, line: number, extra: Partial<MergedFinding> = {}): MergedFinding => ({ id, lenses: ["security"], file: "src/a.ts", line, severity: "major", finding: `problem at ${line}`, evidence: "", ...extra });

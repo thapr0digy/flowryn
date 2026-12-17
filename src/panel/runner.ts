@@ -462,10 +462,16 @@ export function citeExists(worktree: string, cite: string): boolean {
     if (!isUnder(path, root)) return false;
     const stat = statSync(path);
     if (!stat.isFile() || stat.size > MAX_CITE_BYTES) return false;
-    return parsed.line <= readFileSync(path, "utf8").split("\n").length;
+    return parsed.line <= lineCount(readFileSync(path, "utf8"));
   } catch {
     return false;
   }
+}
+
+function lineCount(text: string): number {
+  if (text === "") return 0;
+  const lines = text.split("\n").length;
+  return text.endsWith("\n") ? lines - 1 : lines;
 }
 
 /**
