@@ -253,28 +253,49 @@ describe("hc runtime", () => {
     await runtime.closeWorkspace(rootPaneId);
   });
 
-  test("startAgent names the Herdr.app tab after the task; the terminal's name and labels stay as before", async () => {
+  test("startAgent puts the worker in its task's own Herdr.app space and names it after the task; the terminal's name stays as before", async () => {
     const { fake, client } = await core();
     const named: AppNameTarget[] = [];
     const runtime = new HcRuntime(client, { now: () => 1_700_000_000_000, appNamer: { show: async (t) => void named.push(t) } });
     const { rootPaneId } = await runtime.openWorkspace("/tmp", "sec-241-release-2m", { FLOWRYN_RUN: "r1" }, "SEC-241: Release secrets via a release environment");
     expect(named).toEqual([]);
     await runtime.startAgent(rootPaneId, { kind: "claude", name: "claude", args: [], shell: "/bin/sh" });
-    expect(named).toEqual([{ space: "flowryn", tab: "sec-241-release-2m", spaceName: "Flowryn", tabName: "sec-241 · Release secrets via a release environment" }]);
+    expect(named).toEqual([{ space: "sec-241-release-2m", name: "sec-241 · Release secrets via a release environment" }]);
     const run = fake.calls.find((c) => c.method === "terminal.run")!;
     expect(run.params.name).toBe(rootPaneId);
     expect(rootPaneId).toMatch(/^flowryn-sec-241-rele-[a-z0-9]{10}$/);
-    expect(run.params.labels).toEqual({ flowryn: "worker", "herdr.space": "flowryn", "herdr.tab": "sec-241-release-2m" });
+    expect(run.params.labels).toEqual({ flowryn: "worker", "herdr.space": "sec-241-release-2m", "herdr.tab": "sec-241-release-2m" });
+    // Run end removes the terminal and asks nothing of Herdr.app: the app closes a space whose only tab went.
     await runtime.closeWorkspace(rootPaneId);
+    expect(fake.calls.map((c) => c.method)).toContain("terminal.rm");
+    expect(named).toHaveLength(1);
   });
 
-  test("a task title with escape, control and bidi characters reaches the Herdr.app tab cleaned", async () => {
+  test("two tasks get two spaces; a second start of the same task (a resume) lands in its space again and names it again", async () => {
+    const { fake, client } = await core();
+    const named: AppNameTarget[] = [];
+    const runtime = new HcRuntime(client, { appNamer: { show: async (t) => void named.push(t) } });
+    const start = async (task: string, title: string) => {
+      const { rootPaneId } = await runtime.openWorkspace("/tmp", task, {}, title);
+      await runtime.startAgent(rootPaneId, { kind: "claude", name: "claude", args: [], shell: "/bin/sh" });
+      return rootPaneId;
+    };
+    const panes = [await start("sec-241-release-2m", "Release secrets"), await start("fix-login-ab", "Fix login"), await start("sec-241-release-2m", "Release secrets")];
+    const spaces = fake.calls.filter((c) => c.method === "terminal.run").map((c) => (c.params.labels as Record<string, string>)["herdr.space"]);
+    const expected = ["sec-241-release-2m", "fix-login-ab", "sec-241-release-2m"];
+    expect(spaces).toEqual(expected);
+    expect(named.map((t) => t.space)).toEqual(expected);
+    expect(named[1]!.name).toBe("fix-login-ab · Fix login");
+    for (const pane of panes) await runtime.closeWorkspace(pane);
+  });
+
+  test("a task title with escape, control and bidi characters reaches the Herdr.app space cleaned", async () => {
     const { client } = await core();
     const named: AppNameTarget[] = [];
     const runtime = new HcRuntime(client, { appNamer: { show: async (t) => void named.push(t) } });
     const { rootPaneId } = await runtime.openWorkspace("/tmp", "fix-login-ab", {}, "Fix\u001b[31m login\u0007\u202e evil\u200b\nnow");
     await runtime.startAgent(rootPaneId, { kind: "claude", name: "claude", args: [], shell: "/bin/sh" });
-    expect(named[0]!.tabName).toBe("fix-login-ab · Fix login evil now");
+    expect(named[0]!.name).toBe("fix-login-ab · Fix login evil now");
     await runtime.closeWorkspace(rootPaneId);
   });
 

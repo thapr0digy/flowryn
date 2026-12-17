@@ -5,24 +5,23 @@ import { runCommand, type CommandResult } from "../../policy/command.ts";
 import { sanitizeLine } from "../../util/sanitize.ts";
 
 /**
- * Names a worker's tab and space in Herdr.app (docs/notes/2026-12-14-hc-backend-s5.md, "Names in
- * Herdr.app"). herdr-core has no display name: the app reads `herdr.space`/`herdr.tab` as ids and
- * names an unnamed space after its first terminal's folder (a pool slot such as `workflows-3`), so
- * names are the app's own `space.rename`/`tab.rename` commands, run through its CLI.
+ * Names a worker's space in Herdr.app (docs/notes/2026-12-14-hc-backend-s5.md, "Names in
+ * Herdr.app"). Each task has its own space, whose id is the task id (`herdr.space`). herdr-core has
+ * no display name: the app names an unnamed space after its first terminal's folder (a pool slot
+ * such as `workflows-3`), so the name is the app's own `space.rename` command, run through its CLI.
+ * The tab stays unnamed: the Agents list shows `<space> · <tab>`, and an unnamed tab shows the
+ * agent's own title or nothing, never the space's name twice.
  */
 
-/** The name of the one space every worker's tab lives in (its id is `herdr.space=flowryn`). */
-export const WORKER_SPACE_NAME = "Flowryn";
-
-/** The longest name a worker's tab gets. */
-export const MAX_TAB_NAME = 60;
+/** The longest name a worker's space gets. */
+export const MAX_SPACE_NAME = 60;
 
 const TICKET_KEY = /^[a-z]+-\d+(?=-|$)/;
 // Bidi overrides and zero-width characters: sanitizeLine keeps them, and they could reorder or hide a row.
 const FORMAT_CHARS = /\p{Cf}/gu;
 
 /**
- * `<short id> · <title>`, at most MAX_TAB_NAME characters. The short id is the task id's ticket key
+ * `<short id> · <title>`, at most MAX_SPACE_NAME characters. The short id is the task id's ticket key
  * (`sec-241` of `sec-241-release-2m`), else the whole id; a title that repeats the key drops it.
  * The title is the leader's or user's text, so escapes, control and format characters go.
  */
@@ -34,22 +33,21 @@ export function workerDisplayName(taskId: string, title: string): string {
     if (rest === "" || /^[\s:·-]/.test(rest)) clean = rest.replace(/^[\s:·-]+/, "");
   }
   const name = clean === "" || clean === taskId ? short : `${short} · ${clean}`;
-  return name.length <= MAX_TAB_NAME ? name : `${name.slice(0, MAX_TAB_NAME - 1).trimEnd()}…`;
+  return name.length <= MAX_SPACE_NAME ? name : `${name.slice(0, MAX_SPACE_NAME - 1).trimEnd()}…`;
 }
 
 export interface AppNameTarget {
+  /** The space's id: the task id, never a title. */
   space: string;
-  tab: string;
-  spaceName: string;
-  tabName: string;
+  name: string;
 }
 
 export interface AppNamer {
-  /** Name the tab, then its space. Never throws; a name that would not take is logged once. */
+  /** Name the space. Never throws; a name that would not take is logged once. */
   show(target: AppNameTarget): Promise<void>;
 }
 
-/** When to try after a terminal starts: Herdr.app shows a new labelled terminal a moment later. */
+/** When to try after a terminal starts: Herdr.app shows a new labelled terminal, and its space, a moment later. */
 export const NAME_DELAYS_MS = [1_000, 2_000, 7_000, 20_000];
 const CALL_TIMEOUT_MS = 10_000;
 const MAX_ERROR_CHARS = 200;
@@ -85,9 +83,9 @@ function failure(result: CommandResult): string | null {
 }
 
 /**
- * The namer the daemon's worker host uses: `herdr-app do tab.rename`, then `space.rename`, each one
- * JSON object in argv (no shell), tried on NAME_DELAYS_MS until the tab exists. Nothing runs while
- * Herdr.app's socket is absent: the app is closed, and `herdr-app` alone would open its window.
+ * The namer the daemon's worker host uses: `herdr-app do space.rename`, one JSON object in argv
+ * (no shell), tried on NAME_DELAYS_MS until the space exists. Nothing runs while Herdr.app's socket
+ * is absent: the app is closed, and `herdr-app` alone would open its window.
  */
 export function herdrAppNamer(options: HerdrAppNamerOptions): AppNamer | null {
   const bin = options.bin;
@@ -96,7 +94,6 @@ export function herdrAppNamer(options: HerdrAppNamerOptions): AppNamer | null {
   const run = options.run ?? ((argv: string[]) => runCommand(argv, { timeoutMs: CALL_TIMEOUT_MS }));
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
   const delays = options.delaysMs ?? NAME_DELAYS_MS;
-  const rename = (command: string, id: string, name: string) => run([bin, "do", command, JSON.stringify({ id, name })]).then(failure);
   return {
     async show(target) {
       let last: string | null = null;
@@ -104,18 +101,13 @@ export function herdrAppNamer(options: HerdrAppNamerOptions): AppNamer | null {
         await sleep(delay);
         if (!existsSync(socket)) return;
         try {
-          last = await rename("tab.rename", target.tab, target.tabName);
-          if (last !== null) continue;
-          last = await rename("space.rename", target.space, target.spaceName);
+          last = failure(await run([bin, "do", "space.rename", JSON.stringify({ id: target.space, name: target.name })]));
           if (last === null) return;
-          // The tab took its name, so the space exists: its failure will not change on a retry.
-          options.log(`herdr.app: named tab ${target.tab}, not space ${target.space}: ${last}`);
-          return;
         } catch (error) {
           last = sanitizeLine((error as Error).message, MAX_ERROR_CHARS);
         }
       }
-      options.log(`herdr.app: could not name tab ${target.tab}: ${last ?? "no try ran"}`);
+      options.log(`herdr.app: could not name space ${target.space}: ${last ?? "no try ran"}`);
     },
   };
 }

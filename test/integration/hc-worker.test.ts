@@ -62,7 +62,7 @@ describe("a worker on hc", () => {
   );
 
   test(
-    "with Herdr.app open, the launch names the worker's tab after its task and the space Flowryn; the terminal keeps its name",
+    "with Herdr.app open, the launch puts the worker in its task's own space and names that space after the task; the tab and the terminal's name stay as they were",
     async () => {
       // A Herdr.app home with its socket (the app is open) and a herdr-app that records its argv: never the real app.
       const app = mkdtempSync(join(tmpdir(), "fw-herdr-app-"));
@@ -75,10 +75,10 @@ describe("a worker on hc", () => {
         const { task, run } = await env.dispatch("Scout the login page\nFAKE: sleep 30000");
         await env.waitRun(run, (r) => r.pane_id !== null, "the worker's terminal");
         const calls = join(app, "calls.log");
-        await waitUntil(() => existsSync(calls) && readFileSync(calls, "utf8").split("\n").length > 2, 10_000, "the tab and space named");
-        const [tab, space] = readFileSync(calls, "utf8").trim().split("\n");
-        expect(tab).toBe(`do tab.rename ${JSON.stringify({ id: task, name: `${task} · Scout the login page` })}`);
-        expect(space).toBe(`do space.rename ${JSON.stringify({ id: "flowryn", name: "Flowryn" })}`);
+        await waitUntil(() => existsSync(calls) && readFileSync(calls, "utf8").trim() !== "", 10_000, "the space named");
+        expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([`do space.rename ${JSON.stringify({ id: task, name: `${task} · Scout the login page` })}`]);
+        const launch = env.herdr.calls.find((c) => c.method === "terminal.run")!;
+        expect((launch.params as { labels: Record<string, string> }).labels).toMatchObject({ "herdr.space": task, "herdr.tab": task });
         expect(env.run(run).pane_id).toMatch(FLOWRYN_TERMINAL);
       } finally {
         rmSync(app, { recursive: true, force: true });
