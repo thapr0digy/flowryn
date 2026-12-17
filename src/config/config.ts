@@ -12,7 +12,7 @@ export const TOOL_NAMES = [
   "git",
   "gh",
   "herdr",
-  // Herdr.app's CLI: names each worker's tab there (src/runtime/hc/app-names.ts).
+  // Herdr.app's CLI: names each worker's space there (src/runtime/hc/app-names.ts).
   "herdr_app",
   "claude",
   "pi",

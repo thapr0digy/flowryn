@@ -19,7 +19,7 @@ import { realpathSync } from "node:fs";
 
 process.env.FLOWRYN_NOTIFY = "off";
 process.env.TZ = "UTC";
-// Nor this machine's Herdr.app: its tab namer (src/runtime/hc/app-names.ts) runs only while the app's
+// Nor this machine's Herdr.app: its space namer (src/runtime/hc/app-names.ts) runs only while the app's
 // socket exists, and this home has none, in this process and every daemon the harness starts.
 process.env.HERDR_APP_HOME = "/nonexistent/flowryn-test-herdr-app";
 
