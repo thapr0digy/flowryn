@@ -413,7 +413,7 @@ describe("the verify queue", () => {
     expect(wait).toMatchObject({ key: `verify:${first}`, due: 30 * MIN + 15 * MIN + 20 * MIN });
     const follows = statements.filter((sql) => /verify_queue \w+ WHERE \w+\.verification_id =/.test(sql));
     expect(follows).toHaveLength(1);
-    const plan = (db.query(`EXPLAIN QUERY PLAN ${follows[0]}`).all(0, 32 * MIN, 20_003) as { detail: string }[]).map((r) => r.detail).join("\n");
+    const plan = (db.query(`EXPLAIN QUERY PLAN ${follows[0]}`).all(0, 32 * MIN, 20_003, ahead.id) as { detail: string }[]).map((r) => r.detail).join("\n");
     expect(plan).toContain("verify_queue_follows (verification_id=? AND state=? AND (rank,requested_at)<(?,?))");
     expect(plan).toContain("verify_queue_follows (verification_id=? AND state=?)");
     // Never the queue's whole started history by state alone.

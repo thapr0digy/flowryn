@@ -25,27 +25,25 @@ For every started request, every started request ahead of the first in line: abo
 
 ## The fix
 
-- The statement starts from the running verifications (a handful) and asks, per verification, for a started request of it, and one ahead of the first in line:
+- For each verification `runningVerifications` returns (a handful), one statement asks whether all its started requests are behind the first in line:
 
   ```sql
-  SELECT v.id FROM verifications v WHERE v.state = 'running'
-    AND EXISTS (SELECT 1 FROM verify_queue q WHERE q.verification_id = v.id AND q.state = 'started')
-    AND NOT EXISTS (SELECT 1 FROM verify_queue a WHERE a.verification_id = v.id AND a.state = 'started' AND <ahead>)
+  SELECT EXISTS (SELECT 1 FROM verify_queue q WHERE q.verification_id = ?4 AND q.state = 'started')
+     AND NOT EXISTS (SELECT 1 FROM verify_queue a WHERE a.verification_id = ?4 AND a.state = 'started' AND <ahead>) AS behind
   ```
 
 - Migration 86 `verify-queue-follows`: `verify_queue_follows(verification_id, state, rank, requested_at)` replaces `verify_queue_verification(verification_id)`. With an index on `(verification_id, state)` alone SQLite still took `verify_queue_order` for the ahead subquery; with rank and requested_at in it both subqueries seek by verification. `requestOf` (`verification_id = ? AND state = 'started'`) uses it too.
-- A queued light check follows only a running verify under its own (light) policy (`todaysPolicy` in src/verify/start.ts takes the request), as the drain's later `followRunning` already did. So the runaway cannot recur; its rows stay (history), and the statement no longer reads them.
+- Which verify a request starts under (a merge check's merge_verify, a light check's light_verify, else the project's) is one helper, `startConfig` in src/verify/start.ts. `stillWanted` starts with it and the drain's first `followRunning` follows under its policy, so a light check follows only a running light check of its ref and head. The runaway cannot recur; its rows stay (history), and the statement no longer reads them.
 
-Plan after:
+Plan after, per running verification:
 
 ```
-SCAN v
-CORRELATED SCALAR SUBQUERY 2
+SCAN CONSTANT ROW
+SCALAR SUBQUERY 1
+SEARCH q USING COVERING INDEX verify_queue_follows (verification_id=? AND state=?)
+SCALAR SUBQUERY 2
 SEARCH a USING INDEX verify_queue_follows (verification_id=? AND state=? AND (rank,requested_at)<(?,?))
-SEARCH q EXISTS USING COVERING INDEX verify_queue_follows (verification_id=? AND state=?)
 ```
-
-`SCAN v` reads `verifications` (2,672 rows), as `runningVerifications` already does every pass.
 
 ## Timings on a copy of the live database (2026-12-17 14:49)
 

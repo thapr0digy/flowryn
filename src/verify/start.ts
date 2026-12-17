@@ -264,38 +264,36 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
     return { wait: `the [projects.${request.project_id}] config is invalid: ${(error as Error).message}`, own: { reason: "config_invalid", ref: null } };
   }
   if (!config) return { cancel: `project ${request.project_id} has no verify steps now` };
-  // A light check (light_verify): a batch entry's delivered head alone, or a ship's head before `deliver`.
-  const light = lightCheckOf(config, request);
+  const start = startConfig(config, request);
+  if (!start) return { cancel: `project ${request.project_id} has no merge_verify now` };
   if (request.pr_number === null && request.worktree === null) {
     // A merge check (src/policy/merge-check.ts): the PR head merged into today's main, in the object store; wanted while its auto-merge waits on it.
     if (request.pr_url.startsWith(MERGE_REF_PREFIX)) {
-      const merge = mergeVerifyConfig(config);
-      if (!merge) return { cancel: `project ${request.project_id} has no merge_verify now` };
       if (!deps.db.query("SELECT 1 FROM auto_merges WHERE state = 'merge_checking' AND check_head = ?1").get(request.head_sha)) {
         return { cancel: `no auto-merge waits on the merge check of ${request.head_sha.slice(0, 8)} now` };
       }
-      return { start: merge, projectPath, base: null };
+      return { start, projectPath, base: null };
     }
     // A landing batch's head (src/verify/landing-batch.ts): in the object store, wanted while its batch is live at that head.
     if (request.pr_url.startsWith(BATCH_REF_PREFIX)) {
       if (!liveBatchAt(deps.db, request.pr_url, request.head_sha)) return { cancel: `the landing batch ${request.pr_url.slice(BATCH_REF_PREFIX.length)} no longer tests ${request.head_sha.slice(0, 8)}` };
-      return { start: config, projectPath, base: null };
+      return { start, projectPath, base: null };
     }
     // A lone landing batch's baseline: main's tip, wanted while that batch waits on it before sending its member back.
     if (request.pr_url.startsWith(BASE_REF_PREFIX)) {
       if (!liveBaselineAt(deps.db, request.pr_url, request.head_sha)) return { cancel: `no lone landing batch waits on main ${request.head_sha.slice(0, 8)} for ${request.pr_url.slice(BASE_REF_PREFIX.length)}` };
-      return { start: config, projectPath, base: null };
+      return { start, projectPath, base: null };
     }
     // A batch project's light check: the entry's delivered head alone, while the entry waits at it.
-    if (light) {
+    if (lightCheckOf(config, request)) {
       const waits = deps.db.query("SELECT 1 FROM landing_queue WHERE ref = ?1 AND head_sha = ?2 AND state = 'waiting'").get(request.pr_url, request.head_sha);
       if (!waits) return { cancel: `no landing entry waits at ${request.head_sha.slice(0, 8)} for its light check now` };
-      return { start: light, projectPath, base: null };
+      return { start, projectPath, base: null };
     }
     // A landing train's candidate (src/verify/landing-queue.ts): in the object store, never pushed; wanted while its entry keeps it.
     const kept = deps.db.query("SELECT 1 FROM landing_queue WHERE ref = ?1 AND train_head = ?2 AND state IN ('waiting','landing')").get(request.pr_url, request.head_sha);
     if (!kept) return { cancel: `the landing train no longer tests ${request.head_sha.slice(0, 8)}` };
-    return { start: config, projectPath, base: null };
+    return { start, projectPath, base: null };
   }
   if (request.pr_number === null) {
     const head = request.worktree ? await deps.git(["rev-parse", "HEAD"], request.worktree) : null;
@@ -303,7 +301,7 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
     const sha = head.stdout.trim();
     if (sha !== request.head_sha) return { cancel: headMovedCancel("head", request.head_sha, sha) };
     // A light check before `deliver` (src/verify/pre-deliver.ts): the worker's head, while its worktree is still there.
-    return { start: light ?? config, projectPath, base: null };
+    return { start, projectPath, base: null };
   }
   const ref = parsePrUrl(request.pr_url, deps.webUrl());
   if (!ref) return { cancel: `${request.pr_url} is not a pull request URL` };
@@ -320,7 +318,7 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
       if (staleRead(deps.db, request, pr.headSha)) {
         if (observedHead(deps.db, request) === request.head_sha) {
           deps.log(`verify ${request.id}: GitHub's read shows ${pr.headSha.slice(0, 8)}, but the watcher last saw ${request.head_sha.slice(0, 8)}; starting on it`);
-          return { start: config, projectPath, base };
+          return { start, projectPath, base };
         }
         if (deps.now() - request.requested_at < STALE_READ_WAIT_MS) return { wait: `GitHub still shows ${pr.headSha.slice(0, 8)}, a head delivered before ${request.head_sha.slice(0, 8)}`, own: { reason: "stale_read", ref: pr.headSha.slice(0, 8) } };
       }
@@ -331,7 +329,7 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
     if (isForgeOutage(error)) return { wait: `GitHub is unavailable (${(error as Error).message})`, own: { reason: "forge_outage", ref: forgeRef(error) } };
     return { wait: `cannot read ${request.pr_url} (${(error as Error).message})`, own: { reason: "pr_unreadable", ref: forgeRef(error) } };
   }
-  return { start: config, projectPath, base };
+  return { start, projectPath, base };
 }
 
 /** Run a started verification in the background; whatever happens is recorded on its row. */
@@ -340,14 +338,21 @@ export function launchVerification(deps: VerifyDeps, v: Verification, plan: Veri
 }
 
 /**
- * The policy a queued request would start under today: its light check's when it is one, else its project's; null when
- * the project has none or its config is invalid (the start's re-check reports which). A light check never follows a
- * full verify: the landing batch looks for it under the light policy, and queued another every pass when it did.
+ * The verify a request starts under today: a merge check's merge_verify (null when the project has none now), a light
+ * check's light_verify, else the project's verify. One choice for the start and for following a running verify: a light
+ * check that followed a full one was never found under its own policy, so the landing batch queued another every pass.
  */
+function startConfig(config: VerifyConfig, request: Pick<VerifyRequest, "pr_url" | "policy_id">): VerifyConfig | null {
+  if (request.pr_url.startsWith(MERGE_REF_PREFIX)) return mergeVerifyConfig(config);
+  return lightCheckOf(config, request) ?? config;
+}
+
+/** The policy a queued request would start under today, or null when there is none or its project's config is invalid (the start's re-check reports which). */
 function todaysPolicy(config: FlowrynConfig, request: VerifyRequest): string | null {
   try {
     const verify = verifyConfig(config, request.project_id);
-    return verify ? verifyPolicyId(lightCheckOf(verify, request) ?? verify) : null;
+    const start = verify && startConfig(verify, request);
+    return start ? verifyPolicyId(start) : null;
   } catch {
     return null;
   }
