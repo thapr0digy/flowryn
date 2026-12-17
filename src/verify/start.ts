@@ -348,7 +348,7 @@ function startConfig(config: VerifyConfig, request: Pick<VerifyRequest, "pr_url"
 }
 
 /** The policy a queued request would start under today, or null when there is none or its project's config is invalid (the start's re-check reports which). */
-function todaysPolicy(config: FlowrynConfig, request: VerifyRequest): string | null {
+function requestPolicy(config: FlowrynConfig, request: VerifyRequest): string | null {
   try {
     const verify = verifyConfig(config, request.project_id);
     const start = verify && startConfig(verify, request);
@@ -422,7 +422,7 @@ export async function drainVerifyQueue(deps: QueueDeps): Promise<number> {
     const first = own ?? queued[0];
     if (!first) return started;
     const overCap = own !== undefined;
-    if (tx(db, () => followRunning(db, first.id, todaysPolicy(deps.config(), first), deps.now()))) continue;
+    if (tx(db, () => followRunning(db, first.id, requestPolicy(deps.config(), first), deps.now()))) continue;
     const caps = capacityConfig(deps.config()).pools;
     if (queueHold(db, caps, deps.now(), overCap)) return started;
     if (!admitsDocker(await deps.host())) return started;
