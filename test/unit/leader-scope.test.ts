@@ -624,10 +624,9 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
     expect(READS).toContain('reads = ["personal"]');
     expect(accountsConfig(readsConfig()).scopes.work!.reads).toEqual(["personal"]);
     expect(accountsConfig(twoScopes()).scopes.work!.reads).toEqual([]);
-    const invalid = (text: string) => refusal(() => accountsConfig(parseConfig(text, HOME)));
-    expect(invalid(READS.replace('reads = ["personal"]', 'reads = ["offsec"]'))).toBe("config_invalid");
-    expect(invalid(READS.replace('reads = ["personal"]', 'reads = ["work"]'))).toBe("config_invalid");
-    expect(invalid(READS.replace('reads = ["personal"]', "reads = [1]"))).toBe("config_invalid");
+    for (const bad of ['reads = ["offsec"]', 'reads = ["work"]', "reads = [1]"]) {
+      expect([bad, refusal(() => accountsConfig(parseConfig(READS.replace('reads = ["personal"]', bad), HOME)))]).toEqual([bad, "config_invalid"]);
+    }
   });
 
   test("the reading scope's list moves the read scope's code to readable and keeps its task, run and spool folders denied", () => {
