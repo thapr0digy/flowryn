@@ -313,7 +313,7 @@ describe("worker contract text", () => {
 
   test("a steer names its id and how to ack it; the waiter's pointer stands on its own", () => {
     expect(steerLine("m3", "use\nthe new API")).toBe("Flowryn steer [m3]: use the new API (when done: $FLOWRYN_BIN ack m3)");
-    expect(steerPointer("m3")).toContain("$FLOWRYN_BIN inbox");
+    expect(steerPointer("m3", false)).toContain("$FLOWRYN_BIN inbox");
   });
 });
 
