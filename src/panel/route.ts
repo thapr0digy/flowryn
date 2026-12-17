@@ -57,7 +57,7 @@ function passedNote(db: Db, round: RoundRow, findings: readonly FindingRow[], un
   ].join(" ");
 }
 
-/** What failed again when a panel sends a run back a second time in a row: the item, note and ask name it so. */
+/** What failed again when a panel sends a run back a second time in a row, as the note and the premise ask name it. */
 const panelWhat = (stage: string): string => `the ${stage} panel`;
 
 /**
