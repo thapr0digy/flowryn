@@ -142,7 +142,7 @@ export interface TerminalRuntime {
   /** Where the host is reached (Herdr: its API socket path), recorded on the run; null when unknown. */
   readonly endpoint: string | null;
   ping(): Promise<void>;
-  /** A new workspace rooted at `cwd` whose root pane gets `env`; `title` is the task's, for a host that shows one (Herdr.app's tab). */
+  /** A new workspace rooted at `cwd` whose root pane gets `env`; `title` is the task's, for a host that shows one (Herdr.app's space). */
   openWorkspace(cwd: string, label: string, env?: Record<string, string>, title?: string): Promise<{ workspaceId: string; rootPaneId: string }>;
   /** Name the pane's run, so the reconciler can find candidates. */
   tagPane(paneId: string, runId: string, title: string): Promise<void>;
