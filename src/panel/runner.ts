@@ -300,13 +300,18 @@ function makeReportDir(config: FlowrynConfig, round: RoundRow): { dir: string | 
 }
 
 /** The project's rules as its default branch has them at the change's base: the worker cannot rewrite them. */
-async function rulesAtBase(git: GitRunner, worktree: string, base: string): Promise<{ name: string; text: string }[]> {
+export async function rulesAtBase(git: GitRunner, worktree: string, base: string): Promise<{ name: string; text: string }[]> {
   const out: { name: string; text: string }[] = [];
   for (const name of RULE_FILES) {
     const shown = await git(["show", `${base}:${name}`], worktree);
     if (shown.code === 0 && shown.stdout.trim().length > 0) out.push({ name, text: cut(shown.stdout, MAX_RULE_BYTES) });
   }
   return out;
+}
+
+/** A reviewer's system prompt: the reply contract, then the lens's own text (scripts/lab/lens-replay.ts scores a candidate text through it). */
+export function reviewLensContract(text: string, proves: boolean): string {
+  return `${lensContract(proves)}\n\n${cut(text, MAX_RULE_BYTES)}`;
 }
 
 /** A reviewer's prompt: the brief, the spec, the project's rules from its base, then the diff, each fenced. */
@@ -401,7 +406,7 @@ async function runLens(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, row
     const diff = await readDiff(own);
     if (diff === null || round.base_sha === null) return { state: "failed", reason: "the round's diff is gone", costUsd: null };
     const rules = await rulesAtBase(deps.git, run.worktree_path, round.base_sha);
-    contract = `${lensContract(text.proves)}\n\n${cut(text.text, MAX_RULE_BYTES)}`;
+    contract = reviewLensContract(text.text, text.proves);
     replyRule = replyRuleFor(text.proves);
     parseReply = (reply) => parseLensReply(def.lens, reply, text.proves);
     prompt = lensPrompt({ lens: def.lens, brief: dispatchedBody(deps.db, run.id), spec: approvedSpec(deps.db, run.task_id)?.text ?? null, rules, diff, base: round.base_sha, stat: round.diff_stat ?? "", checkout: run.worktree_path });

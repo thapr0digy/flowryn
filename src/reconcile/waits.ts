@@ -162,15 +162,14 @@ function lineVerifyWait(db: Db, config: FlowrynConfig, deadlines: Record<WaitKin
   const ahead = (t: string) => `(${t}.rank, ${t}.requested_at, CAST(substr(${t}.id, 3) AS INTEGER)) < (?1, ?2, ?3)`;
   const place = [first.rank, first.requested_at, Number(first.id.slice(2))] as const;
   const moved = (db.query(`SELECT MAX(q.ended_at) AS t FROM verify_queue q WHERE q.ended_at IS NOT NULL AND ${ahead("q")}`).get(...place) as { t: number | null }).t ?? 0;
-  const startedBehind = new Set(
-    (
-      db
-        .query(`SELECT q.verification_id FROM verify_queue q WHERE q.state = 'started' AND q.verification_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM verify_queue a WHERE a.verification_id = q.verification_id AND a.state = 'started' AND ${ahead("a")})`)
-        .all(...place) as { verification_id: string }[]
-    ).map((r) => r.verification_id),
+  // A running verification whose every request is behind this one does not hold it up. Asked per running verification
+  // through verify_queue_follows, never by walking the queue's started history (docs/notes/2026-12-17-the-daemon-never-3f.md).
+  const onlyBehind = db.query(
+    `SELECT EXISTS (SELECT 1 FROM verify_queue q WHERE q.verification_id = ?4 AND q.state = 'started')
+        AND NOT EXISTS (SELECT 1 FROM verify_queue a WHERE a.verification_id = ?4 AND a.state = 'started' AND ${ahead("a")}) AS behind`,
   );
   const ends = runningVerifications(db)
-    .filter((v) => !startedBehind.has(v.id))
+    .filter((v) => (onlyBehind.get(...place, v.id) as { behind: number }).behind === 0)
     .map((v) => v.started_at + usualVerifyMs(db, config, v.project_id));
   const expected = Math.max(first.requested_at, moved, ...ends);
   let caps: Record<string, number>;
