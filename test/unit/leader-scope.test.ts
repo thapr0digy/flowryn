@@ -11,8 +11,10 @@ import { openItem } from "../../src/attention/items.ts";
 import { NotifyPump, recordingNotify } from "../../src/attention/notify.ts";
 import { digestCandidates, p0Candidate } from "../../src/attention/router.ts";
 import { leaderEnv, leaderLaunchArgs, leaderToolkit } from "../../src/cli/commands/lead.ts";
-import { accountById, CLAUDE_CREDENTIAL_ENV } from "../../src/config/accounts.ts";
+import { accountById, accountsConfig, CLAUDE_CREDENTIAL_ENV } from "../../src/config/accounts.ts";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
+import { spoolDir } from "../../src/config/paths.ts";
+import { workersConfig } from "../../src/config/workers.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { applyLogin, confirmLogin, leaderAccount, loginArgs, sessionProjectsDir } from "../../src/leader/login.ts";
@@ -580,7 +582,9 @@ describe("the folder guard", () => {
     expect(lists.work).toContain(join(CODE, "site"));
     expect(writeScopeDenyLists(db, config).toSorted()).toEqual([scopeDenyFile(config.state_dir, "personal"), scopeDenyFile(config.state_dir, "work")]);
     expect(writeScopeDenyLists(db, config)).toEqual([]);
-    expect(readScopeDeny(config.state_dir, "personal")).toEqual(lists.personal!);
+    expect(readScopeDeny(config.state_dir, "personal")).toEqual({ paths: lists.personal!, readable: [] });
+    // A home without `reads` writes no `readable` field: its files stay as they were.
+    expect(readFileSync(scopeDenyFile(config.state_dir, "personal"), "utf8")).not.toContain("readable");
     expect(scopeDenyLists(db, oneScope())).toEqual([]);
     expect(sharedStores(config)).toContain(config.tasks.backlog);
   });
@@ -609,5 +613,183 @@ describe("the folder guard", () => {
     expect(multi.permissionsDeny).toContain(`Edit(/${join(HOME, ".claude", "projects")}/**/*.jsonl)`);
     const single = leaderStaticLayers(oneScope(), "/u/.claude/projects");
     expect(single.permissionsDeny.some((rule) => rule.startsWith("Read("))).toBe(false);
+  });
+});
+
+describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
+  const READS = SCOPES.replace(`[scopes.work]\npaths = [${JSON.stringify(WORK)}]`, `[scopes.work]\npaths = [${JSON.stringify(WORK)}]\nreads = ["personal"]`);
+  const readsConfig = (): FlowrynConfig => parseConfig(READS, HOME);
+
+  test("reads parses, defaults to none, and must name another scope that exists", () => {
+    expect(READS).toContain('reads = ["personal"]');
+    expect(accountsConfig(readsConfig()).scopes.work!.reads).toEqual(["personal"]);
+    expect(accountsConfig(twoScopes()).scopes.work!.reads).toEqual([]);
+    for (const bad of ['reads = ["offsec"]', 'reads = ["work"]', "reads = [1]"]) {
+      expect([bad, refusal(() => accountsConfig(parseConfig(READS.replace('reads = ["personal"]', bad), HOME)))]).toEqual([bad, "config_invalid"]);
+    }
+  });
+
+  test("the reading scope's list moves the read scope's code to readable and keeps its task, run and spool folders denied", () => {
+    seedBoth();
+    const config = readsConfig();
+    const lists = Object.fromEntries(scopeDenyLists(db, config).map((l) => [l.scope, l]));
+    const code = [join(CODE, "site"), join(config.data_dir, "worktrees", "site"), join(workersConfig(config).worktree_root, "site"), join(config.data_dir, "worktrees", "site", "site-p1")];
+    for (const path of code) {
+      expect(lists.work!.readable).toContain(path);
+      expect(lists.work!.paths).not.toContain(path);
+    }
+    for (const path of [join(config.data_dir, "site-p1"), join(config.state_dir, "runs", "r01HOME"), join(spoolDir(config.data_dir), "r01HOME")]) {
+      expect(lists.work!.paths).toContain(path);
+      expect(lists.work!.readable).not.toContain(path);
+    }
+    // One direction: the read scope's own list is what it was without `reads`.
+    const before = Object.fromEntries(scopeDenyLists(db, twoScopes()).map((l) => [l.scope, l]));
+    expect(lists.personal).toEqual(before.personal!);
+    expect(lists.personal!.paths).toContain(join(WORK, "api"));
+    expect(lists.personal!.readable).toEqual([]);
+    writeScopeDenyLists(db, config);
+    expect(readScopeDeny(config.state_dir, "work")).toEqual({ paths: lists.work!.paths, readable: lists.work!.readable });
+  });
+
+  test("a project of no known scope stays denied to every scope, the reading one too", () => {
+    seedBoth();
+    seedProject("stray", join(root, "stray"));
+    const config = parseConfig(`${READS}\n[projects.stray]\nscope = "nowhere"\n`, HOME);
+    const lists = Object.fromEntries(scopeDenyLists(db, config).map((l) => [l.scope, l]));
+    expect(lists.work!.paths).toContain(join(root, "stray"));
+    expect(lists.work!.readable).not.toContain(join(root, "stray"));
+    expect(lists.work!.readable).toContain(join(CODE, "site"));
+  });
+
+  describe("the rule", () => {
+    const shared = join(root, "shared");
+    const CLOUD = join(shared, "cloud");
+    const DATA = join(HOME, "flowryn", "data");
+    const TASK = join(DATA, "cloud-t1");
+    const OWN = join(CODE, "site");
+    mkdirSync(join(CLOUD, "src"), { recursive: true });
+    mkdirSync(join(TASK, "sub"), { recursive: true });
+    writeFileSync(join(CLOUD, "README.md"), "code\n");
+    writeFileSync(join(TASK, "report.md"), "task\n");
+    writeFileSync(join(TASK, "x"), "task\n");
+    symlinkSync(TASK, join(CLOUD, "notes"));
+    symlinkSync(join(TASK, "sub"), join(CLOUD, "deep"));
+    symlinkSync(CLOUD, join(OWN, "cloud-link"));
+    const PATHS: ToolkitPaths = {
+      home: HOME,
+      flowrynBacklog: join(DATA, "backlog.md"),
+      flowrynTodos: join(DATA, "todos.md"),
+      flowrynDb: join(HOME, "flowryn", "state", "flowryn.db"),
+      scopeDenied: [TASK, join(DATA, "backlog.md"), join(HOME, "flowryn", "state", "flowryn.db"), join(HOME, "flowryn", "state", "runs", "r1")],
+      scopeReadOnly: [CLOUD],
+      folderReader,
+    };
+    const verdict = (toolName: string, toolInput: Record<string, unknown>, cwd = OWN, paths = PATHS) =>
+      toolkitVerdict({ harness: "claude", role: "leader", toolName, toolInput, cwd }, paths)?.rule ?? null;
+    const bash = (command: string, cwd = OWN) => verdict("Bash", { command }, cwd);
+
+    test("reads, searches, listings and git history of the readable code pass", () => {
+      expect(verdict("Read", { file_path: join(CLOUD, "README.md") })).toBeNull();
+      expect(verdict("Grep", { pattern: "x", path: CLOUD })).toBeNull();
+      expect(verdict("Glob", { pattern: "**/*.ts", path: CLOUD })).toBeNull();
+      expect(verdict("Glob", { pattern: `${CLOUD}/**/*.ts` })).toBeNull();
+      expect(verdict("LS", { path: CLOUD })).toBeNull();
+      expect(verdict("Grep", { pattern: "x" }, CLOUD)).toBeNull();
+      for (const command of [
+        `cat ${CLOUD}/README.md`,
+        `head -n 5 ${CLOUD}/README.md`,
+        `tail -n 5 ${CLOUD}/README.md`,
+        `wc -l ${CLOUD}/README.md`,
+        `rg -n billing ${CLOUD}`,
+        `rg billing ${CLOUD} | head -20`,
+        `rg billing ${CLOUD} 2>/dev/null`,
+        `grep -rn billing ${CLOUD}`,
+        `fd -e ts handler ${CLOUD}`,
+        `find ${CLOUD} -name '*.ts' -type f`,
+        `ls -la ${CLOUD}`,
+        `git -C ${CLOUD} log --oneline -5`,
+        `git -C ${CLOUD} show HEAD`,
+        `git -C ${CLOUD} diff HEAD~1`,
+        `git -C ${CLOUD} status`,
+        `cd ${CLOUD} && rg billing`,
+        `cd ${CLOUD} && git log -3 && ls src`,
+      ]) {
+        expect([command, bash(command)]).toEqual([command, null]);
+      }
+    });
+
+    test("edits, writes and any line that is not only plain reads are refused on the readable code", () => {
+      for (const [toolName, input] of [
+        ["Edit", { file_path: join(CLOUD, "README.md"), old_string: "a", new_string: "b" }],
+        ["Write", { file_path: join(CLOUD, "new.ts"), content: "x" }],
+        ["MultiEdit", { file_path: join(CLOUD, "README.md"), edits: [] }],
+        ["NotebookEdit", { notebook_path: join(CLOUD, "n.ipynb") }],
+      ] as const) {
+        expect([toolName, verdict(toolName, input)]).toEqual([toolName, "scope-paths"]);
+      }
+      for (const command of [
+        `cat ${OWN}/a > ${CLOUD}/x`,
+        `echo x >> ${CLOUD}/README.md`,
+        `rg x ${CLOUD}; rm -rf ${CLOUD}`,
+        `rg -l x ${CLOUD} | xargs rm`,
+        `rm ${CLOUD}/README.md`,
+        `touch ${CLOUD}/x`,
+        `cp ${OWN}/a ${CLOUD}/`,
+        `mv ${CLOUD}/README.md /tmp/x`,
+        `tee ${CLOUD}/x`,
+        `sed -i '' s/a/b/ ${CLOUD}/README.md`,
+        `sort -T ${CLOUD} ${OWN}/a`,
+        `cd ${CLOUD} && make`,
+        `cd ${CLOUD} && git commit -am x`,
+        `cd ${CLOUD} && bun install`,
+        `git -C ${CLOUD} fetch`,
+        `git -C ${CLOUD} pull --ff-only`,
+        `git -C ${CLOUD} checkout -b x`,
+        `find ${CLOUD} -delete`,
+        `find ${CLOUD} -name x -exec rm {} +`,
+        `fd x ${CLOUD} -x rm`,
+        `cat $(echo ${CLOUD}/README.md)`,
+        `cat ${CLOUD}/README.md &`,
+        `rg -L x ${CLOUD}`,
+        `rg --follow x ${CLOUD}`,
+        `grep -R x ${CLOUD}`,
+        `find -L ${CLOUD} -name x`,
+        `fd -L x ${CLOUD}`,
+        `cat ${CLOUD}/*.md > ${OWN}/out`,
+        `python3 ${CLOUD}/script.py`,
+      ]) {
+        expect([command, bash(command)]).toEqual([command, "scope-paths"]);
+      }
+      expect(bash("make", CLOUD)).toBe("scope-paths");
+      expect(bash("rm README.md", CLOUD)).toBe("scope-paths");
+    });
+
+    test("task folders, run state and Flowryn's stores stay refused, by `..` or through a link inside the readable code", () => {
+      expect(verdict("Read", { file_path: join(TASK, "report.md") })).toBe("scope-paths");
+      expect(verdict("Read", { file_path: join(CLOUD, "..", "..", "home", "flowryn", "data", "cloud-t1", "report.md") })).toBe("scope-paths");
+      expect(verdict("Read", { file_path: join(CLOUD, "notes", "report.md") })).toBe("scope-paths");
+      expect(verdict("Grep", { pattern: "x", path: join(CLOUD, "notes") })).toBe("scope-paths");
+      expect(verdict("LS", { path: join(CLOUD, "notes") })).toBe("scope-paths");
+      expect(bash(`cat ${CLOUD}/notes/report.md`)).toBe("scope-paths");
+      expect(bash(`cat ${CLOUD}/deep/../x`)).toBe("scope-paths");
+      expect(bash(`cd ${CLOUD}/deep && cat ../x`)).toBe("scope-paths");
+      expect(bash(`cat ${DATA}/backlog.md`)).toBe("scope-paths");
+      expect(bash(`ls ${HOME}/flowryn/state/runs/r1`)).toBe("scope-paths");
+      expect(bash(`rg x ${DATA}`)).toBe("scope-paths");
+    });
+
+    test("a write through a link from the leader's own folder into the readable code is refused", () => {
+      expect(verdict("Write", { file_path: join(OWN, "cloud-link", "new.ts"), content: "x" })).toBe("scope-paths");
+      expect(verdict("Edit", { file_path: join(OWN, "cloud-link", "README.md"), old_string: "a", new_string: "b" })).toBe("scope-paths");
+      expect(verdict("Read", { file_path: join(OWN, "cloud-link", "README.md") })).toBeNull();
+      expect(verdict("Write", { file_path: join(OWN, "new.ts"), content: "x" })).toBeNull();
+    });
+
+    test("without a read-only list (the read scope's own leader) nothing changes", () => {
+      const noReads = { ...PATHS, scopeReadOnly: undefined, scopeDenied: [...PATHS.scopeDenied!, CLOUD] };
+      expect(verdict("Read", { file_path: join(CLOUD, "README.md") }, OWN, noReads)).toBe("scope-paths");
+      expect(verdict("Bash", { command: `cat ${CLOUD}/README.md` }, OWN, noReads)).toBe("scope-paths");
+      expect(verdict("Write", { file_path: join(CLOUD, "x"), content: "x" }, OWN, { ...PATHS, scopeReadOnly: [] })).toBeNull();
+    });
   });
 });

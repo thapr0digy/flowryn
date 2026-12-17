@@ -72,6 +72,11 @@ export function scopeIds(config: FlowrynConfig): string[] {
   return accounts ? Object.keys(accounts.scopes) : [];
 }
 
+/** The scopes whose code `scope`'s leader may read (`[scopes.<id>] reads`); none when the accounts config is invalid. */
+export function scopeReads(config: FlowrynConfig, scope: string): string[] {
+  return cacheOf(config).accounts?.scopes[scope]?.reads ?? [];
+}
+
 export function defaultScope(config: FlowrynConfig): string {
   return cacheOf(config).accounts?.default_scope ?? IMPLICIT_SCOPE;
 }

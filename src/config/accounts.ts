@@ -58,6 +58,8 @@ export interface ScopeRule {
   remotes: string[];
   /** Account order for this scope: the first of a harness is that harness's default here. */
   accounts: string[];
+  /** Scopes whose project code this scope's leader may read, never change (src/leader/scope-guard.ts). */
+  reads: string[];
 }
 
 export interface AccountsConfig {
@@ -82,7 +84,7 @@ export const CLAUDE_CREDENTIAL_ENV = [
 ] as const;
 
 const ACCOUNT_KEYS = new Set(["harness", "scope", "config_dir", "agent_dir", "provider", "model", "effort", "overflow"]);
-const SCOPE_KEYS = new Set(["paths", "remotes", "accounts"]);
+const SCOPE_KEYS = new Set(["paths", "remotes", "accounts", "reads"]);
 const PROVIDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 function optString(value: unknown, where: string): string | null {
@@ -206,9 +208,16 @@ export function accountsConfig(config: FlowrynConfig): AccountsConfig {
       paths: stringList(raw.paths, `${where} paths`).map((p) => pathPrefix(p, config.home)),
       remotes: stringList(raw.remotes, `${where} remotes`).map(remotePrefix),
       accounts: stringList(raw.accounts, `${where} accounts`),
+      reads: [...new Set(stringList(raw.reads, `${where} reads`))],
     };
   }
-  if (!scopes[defaultScope]) scopes[defaultScope] = { id: defaultScope, paths: [], remotes: [], accounts: [] };
+  if (!scopes[defaultScope]) scopes[defaultScope] = { id: defaultScope, paths: [], remotes: [], accounts: [], reads: [] };
+  for (const scope of Object.values(scopes)) {
+    for (const ref of scope.reads) {
+      if (ref === scope.id) throw new FlowrynError("config_invalid", `[scopes.${scope.id}] reads: a scope always reads its own code; name another scope`);
+      if (!scopes[ref]) throw new FlowrynError("config_invalid", `[scopes.${scope.id}] reads: no scope ${ref}`);
+    }
+  }
 
   const accounts: Record<string, Account> = {};
   for (const [key, value] of Object.entries(rawAccounts)) {

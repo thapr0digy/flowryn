@@ -5,7 +5,7 @@ import { spoolDir } from "../config/paths.ts";
 import { workersConfig } from "../config/workers.ts";
 import { scopeDenyFile } from "../policy/scope-paths.ts";
 import type { Db } from "../db/db.ts";
-import { projectScopeById, scopeIds, taskScope } from "./scope.ts";
+import { projectScopeById, scopeIds, scopeReads, taskScope } from "./scope.ts";
 
 /**
  * The folder guard's lists (docs/notes/2026-10-24-leader-scoping-and-vj.md).
@@ -19,30 +19,43 @@ import { projectScopeById, scopeIds, taskScope } from "./scope.ts";
 
 export interface ScopeDenyList {
   scope: string;
+  /** Folders its leader may not touch. */
   paths: string[];
+  /** Code folders of the scopes its `[scopes.<id>] reads` names: its leader may read them, never change them. */
+  readable: string[];
 }
 
 function clean(path: string): string {
   return normalize(path).replace(/\/+$/, "");
 }
 
-/** Each scope's denied folders, from the projects and runs Flowryn knows now. Empty with one scope. */
+/**
+ * Each scope's denied and read-only folders, from the projects and runs Flowryn knows now. Empty with one
+ * scope. Code (a project's checkout and worktrees, a live run's worktree) of a scope another one reads is
+ * read-only to that one; task, run-state and spool folders are always denied.
+ */
 export function scopeDenyLists(db: Db, config: FlowrynConfig): ScopeDenyList[] {
   const scopes = scopeIds(config);
   if (scopes.length < 2) return [];
-  const owned = new Map<string, Set<string>>(scopes.map((s) => [s, new Set<string>()]));
-  const add = (scope: string | null, path: string | null | undefined) => {
+  const reads = new Map(scopes.map((s) => [s, scopeReads(config, s)]));
+  const denied = new Map<string, Set<string>>(scopes.map((s) => [s, new Set<string>()]));
+  const readable = new Map<string, Set<string>>(scopes.map((s) => [s, new Set<string>()]));
+  const add = (scope: string | null, path: string | null | undefined, code = false) => {
     if (!path) return;
     // A thing of no known scope (a broken project rule) is every scope's to avoid: denied to all.
-    for (const [s, paths] of owned) if (s !== scope) paths.add(clean(path));
+    for (const s of scopes) {
+      if (s === scope) continue;
+      const readsIt = code && scope !== null && reads.get(s)!.includes(scope);
+      (readsIt ? readable : denied).get(s)!.add(clean(path));
+    }
   };
   const projects = db.query("SELECT id, path FROM projects").all() as { id: string; path: string }[];
   for (const p of projects) {
     const scope = projectScopeById(db, config, p.id);
-    add(scope, p.path);
-    add(scope, join(config.data_dir, "worktrees", p.id));
+    add(scope, p.path, true);
+    add(scope, join(config.data_dir, "worktrees", p.id), true);
     // The configured root, which also holds the project's treehouse pool (src/runtime/treehouse.ts).
-    add(scope, join(workersConfig(config).worktree_root, p.id));
+    add(scope, join(workersConfig(config).worktree_root, p.id), true);
   }
   const tasks = db.query("SELECT task_id FROM task_policy").all() as { task_id: string }[];
   for (const { task_id } of tasks) {
@@ -55,11 +68,11 @@ export function scopeDenyLists(db: Db, config: FlowrynConfig): ScopeDenyList[] {
     const scope = taskScope(db, config, r.task_id);
     if (scope === "global") continue;
     // A cleaned-up run's worktree is gone, or (a pool worktree) back in the pool and maybe another run's: that run decides.
-    if (r.cleanup !== "done") add(scope, r.worktree_path);
+    if (r.cleanup !== "done") add(scope, r.worktree_path, true);
     add(scope, join(config.state_dir, "runs", r.id));
     add(scope, join(spoolDir(config.data_dir), r.id));
   }
-  return scopes.map((scope) => ({ scope, paths: [...owned.get(scope)!].toSorted() }));
+  return scopes.map((scope) => ({ scope, paths: [...denied.get(scope)!].toSorted(), readable: [...readable.get(scope)!].toSorted() }));
 }
 
 const written = new Map<string, string>();
@@ -69,7 +82,8 @@ export function writeScopeDenyLists(db: Db, config: FlowrynConfig): string[] {
   const out: string[] = [];
   for (const list of scopeDenyLists(db, config)) {
     const file = scopeDenyFile(config.state_dir, list.scope);
-    const text = `${JSON.stringify({ scope: list.scope, paths: list.paths })}\n`;
+    // `readable` only when a scope reads another: a home without `reads` keeps its files byte for byte.
+    const text = `${JSON.stringify(list.readable.length > 0 ? list : { scope: list.scope, paths: list.paths })}\n`;
     if (written.get(file) === text) continue;
     mkdirSync(join(config.state_dir, "leader", "scope-deny"), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
