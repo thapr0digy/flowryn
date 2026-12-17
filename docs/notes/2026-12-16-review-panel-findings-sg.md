@@ -17,7 +17,7 @@ A proof lens's reply rule (`PROOF_LENS_REPLY`, in `lensContract(true)`) adds thr
 
 For a missing test, the tests lens fills them with the untested code path, the tests searched, and what can break unnoticed.
 
-The same rule carries `CONSEQUENCE_SEVERITY`, the one copy of the severity rule: blocker only for data loss or corruption, a security hole, an outage, or a wrong result a user sees; major for a real bug with limited impact; logging, ordering, style and wording minor at most.
+The same rule carries `CONSEQUENCE_SEVERITY`, the one copy of the severity rule: blocker only for data loss or corruption, a security hole, an outage, or a wrong result a user sees; major for a real bug with limited impact; logging, ordering, style and wording minor at most. It applies only to the proof lenses: `maintainability`, `design-rules` and skill lenses keep their own severity wording.
 
 ## The drop
 
