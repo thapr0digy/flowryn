@@ -80,8 +80,15 @@ describe("[projects.<id>] verify", () => {
   test("a project without verify steps has none; a full table reads", () => {
     expect(verifyConfig(config(""), "web")).toBeNull();
     expect(verifyConfig(config("[projects.other]\nverify = [\"true\"]\n"), "web")).toBeNull();
-    expect(verifyConfig(config('[projects.web]\nverify = ["bun install", "bun test"]\nverify_binary = "dist/flowryn"\nverify_timeout_min = 5\n'), "web")).toEqual({ laws: true, steps: ["bun install", "bun test"], review: null, binary: "dist/flowryn", timeout_ms: 300_000, step_timeout_ms: null });
+    expect(verifyConfig(config('[projects.web]\nverify = ["bun install", "bun test"]\nverify_binary = "dist/flowryn"\nverify_timeout_min = 5\n'), "web")).toEqual({ laws: true, fails_before: null, steps: ["bun install", "bun test"], review: null, binary: "dist/flowryn", timeout_ms: 300_000, step_timeout_ms: null });
     expect(verifyConfig(config('[projects.web]\nverify = ["true"]\n'), "web")!.timeout_ms).toBe(30 * 60_000);
+  });
+
+  test("fails_before: the project's own switch, null when unset; never a listed step", () => {
+    expect(verifyConfig(config('[projects.web]\nverify = ["true"]\nfails_before = false\n'), "web")!.fails_before).toBe(false);
+    expect(verifyConfig(config('[projects.web]\nverify = ["true"]\nfails_before = true\n'), "web")!.fails_before).toBe(true);
+    expect(bad('[projects.web]\nverify = ["true"]\nfails_before = "yes"\n')).toBe("config_invalid");
+    expect(bad('[projects.web]\nverify = ["flowryn:fails-before"]\n')).toBe("config_invalid");
   });
 
   test("malformed settings are refused, and a binary must stay inside the worktree", () => {

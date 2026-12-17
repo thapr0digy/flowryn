@@ -33,6 +33,13 @@ export const REVIEW_STEP = "flowryn:review";
  * verify runs it after the steps that install and build, before a review step (initialSteps). It checks the AGENTS.md laws table.
  */
 export const LAWS_STEP = "flowryn:laws";
+/**
+ * The fails-before step (src/verify/fails-before.ts, docs/notes/2026-12-17-a-fix-s-4h.md): a fix's changed tests
+ * must fail at the merge base and pass at the head. Added after the laws step when its task's workflow or project asks.
+ */
+export const FAILS_BEFORE_STEP = "flowryn:fails-before";
+/** The steps verify adds itself: never configured, so none takes a `when_changed` or `rerun_failed` place. */
+export const BUILT_IN_STEPS: ReadonlySet<string> = new Set([LAWS_STEP, FAILS_BEFORE_STEP]);
 /** The review step's spend cap and deadline when its entry sets none. */
 export const DEFAULT_REVIEW_USD = 2;
 export const DEFAULT_REVIEW_TIMEOUT_MIN = 10;
@@ -67,6 +74,12 @@ export interface VerifyConfig {
    * check. Not part of the verify policy: the step is the same built-in on every project.
    */
   laws?: boolean;
+  /**
+   * `[projects.<id>] fails_before` on the full verify: true or false sets whether the fails-before step
+   * (FAILS_BEFORE_STEP) runs; null: as the task's workflow says. Absent on a light or merge check: never.
+   * Not part of the verify policy, like the laws step.
+   */
+  fails_before?: boolean | null;
   /** A file the steps build, relative to the worktree, copied out before the worktree goes. */
   binary: string | null;
   /** The whole run, every step together. */
@@ -93,7 +106,7 @@ export interface VerifyConfig {
 export const DEFAULT_VERIFY_TIMEOUT_MIN = 30;
 
 // scope and account are read by src/config/accounts.ts, max_workers and review_model by src/config/workflows.ts, release by src/lifecycle/release.ts, terminal by src/config/workers.ts.
-const KNOWN = new Set(["verify", "verify_binary", "verify_timeout_min", "verify_step_timeout_min", "auto_merge", "auto_verify", "landing", "landing_train_depth", "light_verify", "merge_verify", "batch_max", "push_after_landing", "gate_pass", "design_gate", "scope", "account", "safeguard_account", "max_workers", "review_model", "release", "terminal"]);
+const KNOWN = new Set(["verify", "verify_binary", "verify_timeout_min", "verify_step_timeout_min", "auto_merge", "auto_verify", "landing", "landing_train_depth", "light_verify", "merge_verify", "batch_max", "push_after_landing", "fails_before", "gate_pass", "design_gate", "scope", "account", "safeguard_account", "max_workers", "review_model", "release", "terminal"]);
 
 /** `gate_pass`'s one value: the daemon passes a design or QA review gate on objective evidence. */
 export const GATE_PASS_EVIDENCE = "evidence";
@@ -109,7 +122,7 @@ function projectTable(config: FlowrynConfig, projectId: string): Record<string, 
   return table(projects[projectId], `[projects.${projectId}]`);
 }
 
-const isStep = (s: unknown): s is string => typeof s === "string" && s.trim().length > 0 && s.trim() !== REVIEW_STEP && s.trim() !== LAWS_STEP;
+const isStep = (s: unknown): s is string => typeof s === "string" && s.trim().length > 0 && s.trim() !== REVIEW_STEP && !BUILT_IN_STEPS.has(s.trim());
 const isTable = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const REVIEW_KEYS = new Set(["review", "max_usd", "timeout_min", "harness", "model"]);
 
@@ -219,6 +232,7 @@ export function verifyConfig(config: FlowrynConfig, projectId: string): VerifyCo
   for (const key of Object.keys(raw)) if (!KNOWN.has(key)) throw new FlowrynError("config_invalid", `${where} ${key} is not a known setting (${[...KNOWN].join(", ")})`);
   if (raw.auto_merge !== undefined && typeof raw.auto_merge !== "boolean") throw new FlowrynError("config_invalid", `${where} auto_merge must be true or false`);
   if (raw.auto_verify !== undefined && typeof raw.auto_verify !== "boolean") throw new FlowrynError("config_invalid", `${where} auto_verify must be true or false`);
+  if (raw.fails_before !== undefined && typeof raw.fails_before !== "boolean") throw new FlowrynError("config_invalid", `${where} fails_before must be true or false (or unset: as the task's workflow says)`);
   if (raw.gate_pass !== undefined && raw.gate_pass !== GATE_PASS_EVIDENCE) throw new FlowrynError("config_invalid", `${where} gate_pass must be "${GATE_PASS_EVIDENCE}" (or unset: every review gate waits for you)`);
   if (raw.design_gate !== undefined && raw.design_gate !== DESIGN_GATE_USER && raw.design_gate !== DESIGN_GATE_REVIEW) {
     throw new FlowrynError("config_invalid", `${where} design_gate must be "${DESIGN_GATE_USER}" or "${DESIGN_GATE_REVIEW}" (or unset: "${DESIGN_GATE_USER}" in a workflow with a visual QA stage, else "${DESIGN_GATE_REVIEW}")`);
@@ -258,6 +272,7 @@ export function verifyConfig(config: FlowrynConfig, projectId: string): VerifyCo
   const merge = readShortSteps(raw.merge_verify, where, "merge_verify");
   return {
     laws: true,
+    fails_before: typeof raw.fails_before === "boolean" ? raw.fails_before : null,
     steps: read.items,
     ...(when_changed ? { when_changed } : {}),
     ...(rerun_failed ? { rerun_failed } : {}),

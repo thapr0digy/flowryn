@@ -1,6 +1,7 @@
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta, tx } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
+import type { FailsBeforeResult } from "./fails-before.ts";
 import type { LawResult } from "./laws.ts";
 import type { TestCounts } from "./summary.ts";
 
@@ -49,6 +50,8 @@ export interface VerifyStep {
   rerun?: { of: string; command: string; passes: number; tests: string[] };
   /** The laws step's result for each law of the table (src/verify/laws.ts). Absent on any other step. */
   laws?: LawResult[];
+  /** The fails-before step's runs of each changed test, at the head then at the merge base (src/verify/fails-before.ts). Absent on any other step. */
+  fails_before?: FailsBeforeResult[];
 }
 
 /** What a verification cut off by a daemon stop records (src/verify/runner.ts): never judged. */

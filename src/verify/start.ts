@@ -14,6 +14,7 @@ import { hostState } from "../sched/scheduler.ts";
 import { BASE_REF_PREFIX, BATCH_REF_PREFIX, liveBaselineAt, liveBatchAt } from "./batch-store.ts";
 import { MERGE_REF_PREFIX } from "../policy/merge-check.ts";
 import { lightVerifyConfig, mergeVerifyConfig, verifyConfig, type VerifyConfig } from "./config.ts";
+import { failsBeforeApplies } from "./fails-before.ts";
 import { pendingFlakeFor, withRerun } from "./flake.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { cancelRequest, clearWaiting, getRequest, markStarted, markWaiting, positionOf, queuedRequests, type OwnWait, type VerifyRequest } from "./queue.ts";
@@ -95,7 +96,7 @@ export function resumeSteps(from: Verification, steps: readonly VerifyStep[]): V
  */
 export function admitRequest(db: Db, request: VerifyRequest, config: VerifyConfig, caps: Record<string, number>, root: string, projectPath: string, now: number, overCap = false): Verification {
   const policy = verifyPolicyId(config);
-  const steps = initialSteps(config.steps, config.when_changed, config.laws === true);
+  const steps = initialSteps(config.steps, config.when_changed, config.laws === true, failsBeforeApplies(db, config, request.task_id));
   // A flake rerun, a landing batch's or a task verify's (src/verify/flake.ts): the failed step runs only its failing tests.
   const flake = request.policy_id === policy ? pendingFlakeFor(db, request) : null;
   const fresh = flake ? withRerun(steps, flake) : steps;

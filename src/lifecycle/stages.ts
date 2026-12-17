@@ -319,6 +319,10 @@ export const REVIEW_STAGE_TEXT = [
   "Fix what you find in new commits on this branch and run the affected tests again; a problem you cannot fix: $FLOWRYN_BIN report finding --body-file -.",
 ].join(" ");
 
+/** A fails-before workflow's build stage (docs/notes/2026-12-17-a-fix-s-4h.md): what its verify will hold the change to. */
+export const FAILS_BEFORE_TEXT =
+  "Verify runs the test files you add or edit at the merge base, with them laid over the old code: at least one must fail there on a test (failing only to load does not count) and all must pass at your head; a code change with no test file is refused.";
+
 /** An ungated stage goes straight on to the next one in the same turn (`stage begin`); only a stage that waits for its slots ends the turn. */
 function beginNextText(next: StageDef, stage: StageDef, answers = false): string {
   const handoff = stage.skill === HANDOFF_REQUIRED_SKILL ? " --handoff-file <your handoff>" : "";
@@ -339,6 +343,7 @@ export function stageInstructions(pos: StagePos, ctx: StageTextContext): string 
   if (stage.skill) parts.push(path ? `Follow the ${stage.skill} skill: read ${path} first.` : `Follow the ${stage.skill} skill.`);
   if (stage.skill === DESIGN_SKILL && stage.gate !== "review") parts.push(UNGATED_DESIGN_TEXT);
   if (stage.review === true && !stage.skill) parts.push(REVIEW_STAGE_TEXT);
+  if (def.fails_before === true && index === buildStageBefore(def, def.stages.length - 1)) parts.push(FAILS_BEFORE_TEXT);
   if (stage.pools.length > 0) parts.push(`You hold a slot of ${stage.pools.join(" and ")} until this stage ends.`);
   if (ctx.verifySkills && ctx.verifySkills.length > 0) parts.push(verifySkillLine(ctx.verifySkills));
   if (readsDesign(stage)) parts.push(designPanelInstructions(stage, ctx.panel, ctx.panelReading === true));

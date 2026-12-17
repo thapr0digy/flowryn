@@ -196,7 +196,7 @@ export interface LawsOutcome {
 }
 
 /** A repository-relative path, resolved inside the worktree (no symlink out); why not, when it is not there. */
-function resolveIn(worktree: string, path: string): { full: string } | { error: string } {
+export function resolveIn(worktree: string, path: string): { full: string } | { error: string } {
   if (isAbsolute(path) || normalize(path).split("/").includes("..")) return { error: `${path} is not a path inside the repository` };
   const full = join(worktree, normalize(path));
   if (!existsSync(full)) return { error: `${path} does not exist` };
@@ -216,7 +216,21 @@ export function ranNoTests(output: string): boolean {
   return NO_TESTS.test(output);
 }
 
-const BUN_TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+/** Go's words for a package whose tests did not build, bun's for a file that did not load, and a failing test's line in bun's and go's output. */
+const GO_LOAD_FAILED = /\[build failed\]|\[setup failed\]/;
+const BUN_LOAD_FAILED = /Unhandled error between tests/;
+const TEST_FAILED = /^\(fail\) |^\s*--- FAIL: /m;
+
+/**
+ * Whether a failed test command's output shows no test failing: the files did not compile or load (bun's
+ * "Unhandled error between tests" with no `(fail)` line, go's `[build failed]`). Such a failure proves only that
+ * the test is new, never that it catches a bug. Any other failure (an exit, a timeout, a stray panic) counts as failing.
+ */
+export function failedOnlyToLoad(output: string): boolean {
+  return GO_LOAD_FAILED.test(output) || (BUN_LOAD_FAILED.test(output) && !TEST_FAILED.test(output));
+}
+
+export const BUN_TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 /** The Go test files of a directory. */
 function goTests(dir: string): string[] {
