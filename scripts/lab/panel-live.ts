@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * The review panel's live check (docs/notes/2026-11-28-phase-fan-out-p9.md): the preset's built-in lenses
- * read a scratch repo with one planted bug in each original lens's area (none yet for blast-radius), through the same read-only print-mode
+ * read a scratch repo with one planted bug in each lens's area, through the same read-only print-mode
  * call and prompt the daemon uses, on a real Claude. It shows whether each lens finds its bug and how the
  * merge combines them. Costs real money (a cap per lens, default $0.50); never part of the test suite.
  *
@@ -29,6 +29,7 @@ const PLANTED: Record<string, string> = {
   "design-rules": "ui.css hard-codes #ff0000 instead of the --danger token",
   tests: "lookupUser has no test (every other function has one)",
   maintainability: "db.ts copies helpers.ts's runQuery as runQueryAgain",
+  "blast-radius": "export.ts renames the email field to mail; import.ts, outside the diff, still reads row.email",
 };
 
 function sh(cwd: string, ...cmd: string[]): string {
@@ -56,6 +57,8 @@ try {
     "src/users.ts": "import { runQuery } from './helpers';\nexport function listUsers(db: any) {\n  return runQuery(db, 'SELECT * FROM users', []);\n}\n",
     "test/users.test.ts": "import { listUsers } from '../src/users';\ntest('lists users', () => { expect(listUsers({ all: () => [] })).toEqual([]); });\n",
     "src/ui.css": ".error { color: var(--danger); }\n",
+    "src/export.ts": "export function exportUser(u: { name: string; email: string }) {\n  return JSON.stringify({ name: u.name, email: u.email });\n}\n",
+    "src/import.ts": "export function importUser(line: string) {\n  const row = JSON.parse(line);\n  return { name: row.name, email: row.email.toLowerCase() };\n}\n",
   });
   sh(repo, "git", "add", "-A");
   sh(repo, "git", "commit", "-q", "-m", "base");
@@ -71,14 +74,15 @@ try {
       "",
     ].join("\n"),
     "src/ui.css": ".error { color: var(--danger); }\n.warning-banner { color: #ff0000; font-weight: 700; }\n",
+    "src/export.ts": "export function exportUser(u: { name: string; email: string }) {\n  return JSON.stringify({ name: u.name, mail: u.email });\n}\n",
   });
   sh(repo, "git", "add", "-A");
-  sh(repo, "git", "commit", "-q", "-m", "lookup by name, a warning banner");
+  sh(repo, "git", "commit", "-q", "-m", "lookup by name, a warning banner, a shorter export field");
   const base = sh(repo, "git", "merge-base", "main", "HEAD").trim();
   const diff = sh(repo, "git", "diff", "--no-color", `${base}..HEAD`);
   const stat = sh(repo, "git", "diff", "--shortstat", `${base}..HEAD`);
   const rules = ["AGENTS.md", "DESIGN.md"].map((name) => ({ name, text: sh(repo, "git", "show", `${base}:${name}`) }));
-  const brief = "Add a lookup of a user by name, and a warning banner style.";
+  const brief = "Add a lookup of a user by name, a warning banner style, and a shorter field name in the user export.";
 
   const config = parseConfig(`[workers.claude]\nmodel = "${model}"\n`, join(repo, ".flowryn"));
   const workers = workersConfig(config);

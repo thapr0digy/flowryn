@@ -28,3 +28,5 @@ It is `proves: true`, so it gets `PROOF_LENS_REPLY` and everything docs/notes/20
 ## Tests
 
 `test/unit/panel.test.ts`: the preset holds `blast-radius` and every preset lens has built-in text; a configured list names it with no skill and it resolves as a proof lens; the proof-lens loop includes it. The runner tests use a fixed four-lens fixture panel, so a preset change does not move their counts.
+
+`scripts/lab/panel-live.ts` (the live check, not run yet for this lens) plants one breakage for it: the change renames `email` to `mail` in `src/export.ts`, and `src/import.ts`, outside the diff, still reads `row.email`.
