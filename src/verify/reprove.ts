@@ -110,9 +110,10 @@ export function ignorePattern(path: string): string {
 /**
  * Write to `keep` what the setup left that HEAD ignores (a wholly ignored directory is one entry), so a
  * checkout of an old commit, whose .gitignore may lack them, never cleans them away; why not, or null.
+ * `untracked`: every file HEAD does not track, ignored or not (earlier verify steps' products in the verify's own checkout).
  */
-export async function keepIgnored(deps: Pick<ReproveDeps, "git">, checkout: string, keep: string): Promise<string | null> {
-  const listed = await deps.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], checkout);
+export async function keepIgnored(deps: Pick<ReproveDeps, "git">, checkout: string, keep: string, untracked = false): Promise<string | null> {
+  const listed = await deps.git(["ls-files", "-z", "--others", ...(untracked ? [] : ["--ignored", "--exclude-standard"]), "--directory"], checkout);
   if (listed.code !== 0) return `the setup's ignored files cannot be listed: ${(listed.stderr || listed.stdout).trim().split("\n")[0]}`;
   const paths = listed.stdout.split("\0").filter((p) => p !== "");
   try {

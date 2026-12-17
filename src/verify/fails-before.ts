@@ -45,7 +45,7 @@ export interface FailsBeforeDeps {
   head: string;
   /** The PR's base branch; null: origin's default. */
   base: string | null;
-  /** Where the setup's ignored files are listed while the checkout is at the merge base (keepIgnored); removed after. */
+  /** Where the files the head does not track (the earlier steps' products) are listed for the check (keepIgnored); removed after. */
   keep: string;
   env: Record<string, string>;
   /** Epoch ms by which every run must be done. */
@@ -104,8 +104,19 @@ export function selectTests(files: readonly string[], runners: Runners): Selecti
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/** Check that the change's tests fail at its merge base and pass at its head. Never throws on the project's content. */
+/**
+ * Check that the change's tests fail at its merge base and pass at its head. Never throws on the project's content.
+ * Whatever the head does not track (install and build products of the steps before) stays through the check.
+ */
 export async function checkFailsBefore(deps: FailsBeforeDeps): Promise<FailsBeforeOutcome> {
+  try {
+    return await check(deps);
+  } finally {
+    rmSync(deps.keep, { force: true });
+  }
+}
+
+async function check(deps: FailsBeforeDeps): Promise<FailsBeforeOutcome> {
   const log: string[] = [];
   const results: FailsBeforeResult[] = [];
   const end = (state: FailsBeforeOutcome["state"], detail: string): FailsBeforeOutcome => {
@@ -114,8 +125,10 @@ export async function checkFailsBefore(deps: FailsBeforeDeps): Promise<FailsBefo
   };
   const refuse = (detail: string) => end("refused", detail);
   const head8 = deps.head.slice(0, 8);
+  const kept = await keepIgnored(deps, deps.worktree, deps.keep, true);
+  if (kept) return refuse(kept);
   // A verification resumed after a daemon stop may find the checkout where a cut-off check left it.
-  const atHead = await reset(deps, deps.worktree, deps.head, null);
+  const atHead = await reset(deps, deps.worktree, deps.head, deps.keep);
   if (atHead) return refuse(atHead);
   const base = await mergeBaseOf(deps.git, deps.worktree, deps.base);
   if ("error" in base) return refuse(base.error);
@@ -158,15 +171,12 @@ export async function checkFailsBefore(deps: FailsBeforeDeps): Promise<FailsBefo
   const broken = atHeadRuns.find((o) => o.out.result !== "passed");
   if (broken) return refuse(`at the head ${head8}: ${broken.out.result === "void" ? broken.out.why : `${broken.command.what} fails`}; the change's tests must pass with the change`);
 
-  const kept = await keepIgnored(deps, deps.worktree, deps.keep);
-  if (kept) return refuse(kept);
   let verdict: FailsBeforeOutcome;
   let back: string | null;
   try {
     verdict = await atBase(deps, base.sha, picked.overlay, runAll, refuse, end);
   } finally {
     back = await reset(deps, deps.worktree, deps.head, deps.keep);
-    rmSync(deps.keep, { force: true });
   }
   if (back) return refuse(`the checkout could not be put back at ${head8}: ${back}`);
   return verdict;

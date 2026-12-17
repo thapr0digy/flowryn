@@ -86,11 +86,13 @@ function expectAtHead(s: { repo: string; head: string }): void {
 }
 
 describe("the fails-before step", () => {
-  test("a test that fails at the base and passes at the head is proven; the setup's ignored files survive the old commit", async () => {
+  test("a test that fails at the base and passes at the head is proven; the earlier steps' products survive the check", async () => {
     const s = scenario({ "src/sum.ts": BAD_SUM }, { "src/sum.ts": GOOD_SUM, "test/sum.test.ts": SUM_TEST, ".gitignore": "node_modules/\n" });
-    // A setup product HEAD ignores and the base, with no .gitignore, would clean away.
+    // A product HEAD ignores and the base, with no .gitignore, would clean away; and one nothing ignores.
     mkdirSync(join(s.repo, "node_modules"));
     writeFileSync(join(s.repo, "node_modules", "marker"), "x");
+    mkdirSync(join(s.repo, "dist"));
+    writeFileSync(join(s.repo, "dist", "app"), "built");
     const out = await check(s);
     expect(out.state).toBe("proven");
     expect(out.detail).toBe(`proven: bun test test/sum.test.ts fails at ${s.base.slice(0, 8)} and passes at ${s.head.slice(0, 8)}`);
@@ -98,8 +100,10 @@ describe("the fails-before step", () => {
       { test: "bun test test/sum.test.ts", at: "head", result: "passed" },
       { test: "bun test test/sum.test.ts", at: "base", result: "failed" },
     ]);
-    expectAtHead(s);
+    expect(git(s.repo, ["rev-parse", "HEAD"])).toBe(s.head);
+    expect(git(s.repo, ["status", "--porcelain"])).toBe("?? dist/");
     expect(existsSync(join(s.repo, "node_modules", "marker"))).toBe(true);
+    expect(existsSync(join(dirname(s.repo), "fails-before.keep"))).toBe(false);
   });
 
   test("a test that passes at the base too is refused: it does not catch the bug", async () => {
