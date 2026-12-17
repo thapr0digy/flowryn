@@ -7,7 +7,7 @@ AI review raised races that cannot happen, or do not matter, as blockers, and co
 
 ## Proof lenses
 
-Each built-in review lens in `src/skills/lenses.ts` says whether it `proves` its findings: `security` and `tests` do; `maintainability` and `design-rules` judge structure and keep the plain reply shape. A lens with its own skill text, and every design-panel lens, never proves. `lensText` returns the flag with the text, so the prompt that asks for the fields and the parse that requires them read one value.
+Each built-in review lens in `src/skills/lenses.ts` says whether it `proves` its findings: `security`, `tests` and `blast-radius` (docs/notes/2026-12-17-a-blast-radius-hp.md) do; `maintainability` and `design-rules` judge structure and keep the plain reply shape. A lens with its own skill text, and every design-panel lens, never proves. `lensText` returns the flag with the text, so the prompt that asks for the fields and the parse that requires them read one value.
 
 A proof lens's reply rule (`PROOF_LENS_REPLY`, in `lensContract(true)`) adds three fields to each finding:
 
