@@ -18,7 +18,8 @@ import { failedReleases, projectRelease, runRelease } from "../lifecycle/release
 import type { FlowrynConfig } from "../config/config.ts";
 import { globalLawsPath } from "../config/paths.ts";
 import { anyMatches, baseKey, changedSinceBase, commitTree, type ChangedFiles } from "./changed.ts";
-import { DEFAULT_VERIFY_TIMEOUT_MIN, LAWS_STEP, REVIEW_STEP, type ReviewConfig, type VerifyItem } from "./config.ts";
+import { BUILT_IN_STEPS, DEFAULT_VERIFY_TIMEOUT_MIN, FAILS_BEFORE_STEP, LAWS_STEP, REVIEW_STEP, type ReviewConfig, type VerifyItem } from "./config.ts";
+import { checkFailsBefore, type FailsBeforeResult } from "./fails-before.ts";
 import { checkLaws, lawsSummary, readGlobalLaws, type LawResult, type LawsOutcome } from "./laws.ts";
 import { deadlineLine, duration, stepDeadlines, type StepDeadline } from "./deadline.ts";
 import { reviewLog, runReview, type ReviewInput } from "./review.ts";
@@ -290,17 +291,19 @@ export function logName(index: number, step: string): string {
 
 /**
  * One waiting row per step, groups flattened in order; `group` is the entry of `verify` it came from, `when_changed` its globs by flattened place.
- * With `laws`, the laws step (LAWS_STEP) is a group of its own, just before the review step (REVIEW_STEP) or last.
+ * With `laws`, the laws step (LAWS_STEP) is a group of its own, just before the review step (REVIEW_STEP) or last;
+ * with `failsBefore`, the fails-before step (FAILS_BEFORE_STEP) is one more, after it.
  */
-export function initialSteps(items: readonly VerifyItem[], whenChanged: readonly (readonly string[] | null)[] = [], laws = false): VerifyStep[] {
+export function initialSteps(items: readonly VerifyItem[], whenChanged: readonly (readonly string[] | null)[] = [], laws = false, failsBefore = false): VerifyStep[] {
   const steps: VerifyStep[] = [];
   const review = items.indexOf(REVIEW_STEP);
   const at = review === -1 ? items.length : review;
-  const all = laws ? [...items.slice(0, at), LAWS_STEP, ...items.slice(at)] : items;
+  const builtIn = [...(laws ? [LAWS_STEP] : []), ...(failsBefore ? [FAILS_BEFORE_STEP] : [])];
+  const all = [...items.slice(0, at), ...builtIn, ...items.slice(at)];
   let configured = 0;
   all.forEach((item, group) => {
     for (const name of typeof item === "string" ? [item] : item) {
-      const when = item === LAWS_STEP ? null : (whenChanged[configured++] ?? null);
+      const when = BUILT_IN_STEPS.has(name) ? null : (whenChanged[configured++] ?? null);
       steps.push({ name, state: "waiting", exit: null, ms: null, log: logName(steps.length, name), tests: null, detail: null, group, ...(when ? { when_changed: [...when] } : {}) });
     }
   });
@@ -575,6 +578,41 @@ async function lawsStep(deps: VerifyDeps, job: Job, v: Verification, plan: Verif
 export function lawsStepResult(outcome: LawsOutcome): { exit: number; laws: LawResult[] | undefined; summary: string | null } {
   const failed = outcome.aborted || outcome.error !== null || outcome.laws.some((l) => l.state === "failed");
   return { exit: failed ? 1 : 0, laws: outcome.aborted ? undefined : outcome.laws, summary: lawsSummary(outcome) };
+}
+
+/**
+ * The fails-before step (src/verify/fails-before.ts): the change's tests run at the head and at the merge base in
+ * the verification's checkout, through runBounded by the step's deadline. Exit 0 when proven or skipped (`skipped`
+ * set), 1 when refused; the run's deadline is a run timeout as for any step.
+ */
+async function failsBeforeStep(deps: VerifyDeps, job: Job, v: Verification, plan: VerifyPlan, logPath: string, env: Record<string, string>, deadline: number, runDeadline: number): Promise<StepResult & { results: FailsBeforeResult[]; summary: string; skipped: boolean }> {
+  const controller = new AbortController();
+  job.calls.add(controller);
+  try {
+    const outcome = await checkFailsBefore({
+      git: deps.git,
+      run: (argv, opts) => runBounded(argv, opts),
+      worktree: v.worktree_path,
+      head: v.head_sha,
+      base: plan.base ?? null,
+      keep: join(v.dir, "fails-before.keep"),
+      env,
+      deadline: Math.min(deadline, runDeadline),
+      now: Date.now,
+      signal: controller.signal,
+    });
+    const fd = openSync(logPath, LOG_FLAGS, 0o600);
+    try {
+      appendFileSync(fd, outcome.log);
+    } finally {
+      closeSync(fd);
+    }
+    const exit = outcome.state === "refused" ? 1 : 0;
+    const timedOut = exit !== 0 && !controller.signal.aborted && Date.now() >= runDeadline ? "run" : null;
+    return { exit, timedOut, stopped: false, results: outcome.results, summary: outcome.detail, skipped: outcome.state === "skipped" };
+  } finally {
+    job.calls.delete(controller);
+  }
 }
 
 /** A review step that ended with no verdict: not the worker's to fix (src/verify/auto-merge.ts holds it). */
@@ -1100,7 +1138,9 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
       const firstLog = step.log;
       const began = Date.now();
       let result: StepResult = { exit: 127, timedOut: null, stopped: false };
-      let lawsNote: string | null = null;
+      // A built-in step's one-line summary, and whether it found nothing to check (fails-before).
+      let builtInNote: string | null = null;
+      let skipped = false;
       step.hangs = 0;
       for (let attempt = 1; attempt <= 2; attempt++) {
         if (stoppedBy() !== null) {
@@ -1119,8 +1159,14 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
         }
         if (step.name === LAWS_STEP) {
           const laws = await lawsStep(deps, job, v, plan, join(v.dir, step.log), childEnv, deadline ? Date.now() + deadline.ms : runDeadline, runDeadline);
-          ({ laws: step.laws, summary: lawsNote } = laws);
+          ({ laws: step.laws, summary: builtInNote } = laws);
           result = laws;
+          break;
+        }
+        if (step.name === FAILS_BEFORE_STEP) {
+          const proof = await failsBeforeStep(deps, job, v, plan, join(v.dir, step.log), childEnv, deadline ? Date.now() + deadline.ms : runDeadline, runDeadline);
+          ({ results: step.fails_before, summary: builtInNote, skipped } = proof);
+          result = proof;
           break;
         }
         result = await runStep(
@@ -1143,10 +1189,10 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
       }
       step.ms = Date.now() - began;
       step.exit = result.exit;
-      // The laws step's log holds only the tails of failing enforcers: never the suite's counts.
-      step.tests = step.name === LAWS_STEP ? null : parseBunSummary(readTail(join(v.dir, step.log)));
-      step.state = result.stopped ? "stopped" : result.exit === 0 && result.timedOut === null ? "passed" : "failed";
-      step.detail = [gate.note, rerunNote(step), lawsNote, stepDetail(step, result, deadline, plan, firstLog, stoppedBy())].filter((d) => d !== null).join("; ") || null;
+      // A built-in step's log holds only the tails of the tests it ran: never the suite's counts.
+      step.tests = BUILT_IN_STEPS.has(step.name) ? null : parseBunSummary(readTail(join(v.dir, step.log)));
+      step.state = result.stopped ? "stopped" : result.exit === 0 && result.timedOut === null ? (skipped ? "skipped" : "passed") : "failed";
+      step.detail = [gate.note, rerunNote(step), builtInNote, stepDetail(step, result, deadline, plan, firstLog, stoppedBy())].filter((d) => d !== null).join("; ") || null;
       if (result.note !== undefined && result.timedOut !== "run") step.detail = `${result.timedOut === "step" ? "the review timed out" : "the review gave no verdict"}: ${result.note}`;
       record(step);
     };

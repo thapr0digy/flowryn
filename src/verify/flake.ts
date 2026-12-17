@@ -10,7 +10,7 @@ import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { fenceFor, sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { liveBatchAt, type BatchRow } from "./batch-store.ts";
-import { FAILED_PLACEHOLDER, LAWS_STEP, verifyConfig, type VerifyConfig } from "./config.ts";
+import { BUILT_IN_STEPS, FAILED_PLACEHOLDER, verifyConfig, type VerifyConfig } from "./config.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { requeue, type VerifyRequest } from "./queue.ts";
 import { readTail } from "./runner.ts";
@@ -280,7 +280,7 @@ export function rerunOutcome(v: Verification): { state: Exclude<FlakeState, "pen
  */
 export function flakeCandidate(db: Db, config: VerifyConfig, v: Verification, step: VerifyStep, now: number): { flake: FlakeRerun } | { refused: string; tests: string[] } | null {
   const index = v.steps.indexOf(step);
-  const template = config.rerun_failed?.[v.steps.filter((s) => s.name !== LAWS_STEP).indexOf(step)] ?? null;
+  const template = config.rerun_failed?.[v.steps.filter((s) => !BUILT_IN_STEPS.has(s.name)).indexOf(step)] ?? null;
   if (!template) return null;
   const failed = failuresOf(v, step);
   if (!failed) return { refused: `its log names no failing tests a rerun can retry alone (Go or bun output, at most ${MAX_TARGETS} packages or files, no build failure)`, tests: [] };

@@ -147,7 +147,7 @@ describe("re-proving a project's laws", () => {
     const run: CommandRunner = async (argv, opts) => {
       const hasCode = existsSync(join(opts.cwd, "internal/x/x.go"));
       seen.push({ argv: argv.slice(1), hasTest: existsSync(join(opts.cwd, "internal/x/x_test.go")), hasCode });
-      return { code: hasCode ? 0 : 1, stdout: "ok", stderr: "" };
+      return { code: hasCode ? 0 : 1, stdout: hasCode ? "ok" : "--- FAIL: TestX (0.00s)\nFAIL", stderr: "" };
     };
     // The command must resolve on the verify PATH; the runner above stands in for it.
     const bin = scratch("fl-reprove-bin-");

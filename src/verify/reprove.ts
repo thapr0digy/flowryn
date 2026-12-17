@@ -12,7 +12,7 @@ import { withRepoLock } from "../runtime/repo-lock.ts";
 import { DEFAULT_VERIFY_TIMEOUT_MIN, REVIEW_STEP, verifyConfig, type VerifyConfig } from "./config.ts";
 import { autoVerifyPath } from "./queue.ts";
 import { initialSteps, stepEnv } from "./runner.ts";
-import { confirmNamed, LAWS_FILE, LAWS_HEADING, notRecorded, parseEnforcers, parseLaws, planPath, provenCommits, ranNoTests, type CommandRunner, type Enforcer, type Law } from "./laws.ts";
+import { confirmNamed, failedOnlyToLoad, LAWS_FILE, LAWS_HEADING, notRecorded, parseEnforcers, parseLaws, planPath, provenCommits, ranNoTests, tail, type CommandRunner, type Enforcer, type Law } from "./laws.ts";
 
 /**
  * Laws re-proved on a schedule (docs/notes/2026-11-27-phase-corrections-become-jx.md). A law's row
@@ -74,7 +74,15 @@ export interface ReproveDeps {
 
 const COULD_NOT_RUN = "could not run: ";
 
-type Runnable = { argv: string[]; what: string; overlay: string };
+/** A test command, as planPath builds it. */
+export type TestCommand = { argv: string[]; what: string };
+type Runnable = TestCommand & { overlay: string };
+
+/** What running one test command needs: also the fails-before step's (src/verify/fails-before.ts). */
+export type RunDeps = Pick<ReproveDeps, "run" | "env" | "timeoutMs" | "signal">;
+
+/** One run's outcome: passed; failed with a test failing; compile-only (no test failed: the files did not load); or void, proving nothing either way. */
+export type RunOutcome = { result: "passed" } | { result: "failed" | "compile-only"; tail: string } | { result: "void"; why: string };
 
 /** The files of HEAD a runnable path enforcer brings to an old commit: a Go package's test files, or the file. Call with the checkout at HEAD. */
 function overlayOf(checkout: string, e: Extract<Enforcer, { kind: "path" }>): string {
@@ -103,7 +111,7 @@ export function ignorePattern(path: string): string {
  * Write to `keep` what the setup left that HEAD ignores (a wholly ignored directory is one entry), so a
  * checkout of an old commit, whose .gitignore may lack them, never cleans them away; why not, or null.
  */
-async function keepIgnored(deps: ReproveDeps, checkout: string, keep: string): Promise<string | null> {
+export async function keepIgnored(deps: Pick<ReproveDeps, "git">, checkout: string, keep: string): Promise<string | null> {
   const listed = await deps.git(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], checkout);
   if (listed.code !== 0) return `the setup's ignored files cannot be listed: ${(listed.stderr || listed.stdout).trim().split("\n")[0]}`;
   const paths = listed.stdout.split("\0").filter((p) => p !== "");
@@ -116,12 +124,18 @@ async function keepIgnored(deps: ReproveDeps, checkout: string, keep: string): P
 }
 
 /** Make the checkout exactly `ref`, keeping ignored files and those `keep` lists (the setup's products); why not, or null. */
-async function reset(deps: ReproveDeps, checkout: string, ref: string, keep: string | null): Promise<string | null> {
+export async function reset(deps: Pick<ReproveDeps, "git">, checkout: string, ref: string, keep: string | null): Promise<string | null> {
   const out = await deps.git(["checkout", "--quiet", "--force", "--detach", ref], checkout);
   if (out.code !== 0) return `${ref.slice(0, 12)} cannot be checked out: ${(out.stderr || out.stdout).trim().split("\n")[0]}`;
   const cleaned = await deps.git([...(keep ? ["-c", `core.excludesFile=${keep}`] : []), "clean", "-ffdq"], checkout);
   if (cleaned.code !== 0) return `the checkout cannot be cleaned at ${ref.slice(0, 12)}`;
   return null;
+}
+
+/** Lay `from`'s versions of `pathspecs` over the checkout (an old commit's tree): the tests the change brings; why not, or null. */
+export async function layOver(deps: Pick<ReproveDeps, "git">, checkout: string, from: string, pathspecs: readonly string[], at: string): Promise<string | null> {
+  const laid = await deps.git(["checkout", from, "--", ...pathspecs], checkout);
+  return laid.code === 0 ? null : `${from.slice(0, 12)}'s test files cannot be laid over ${at}: ${(laid.stderr || laid.stdout).trim().split("\n")[0]}`;
 }
 
 /** Run the setup steps at HEAD, each a verify step's shell command under the step deadline; why one failed, or null. */
@@ -138,14 +152,17 @@ async function setUp(deps: ReproveDeps, checkout: string): Promise<string | null
   return null;
 }
 
-/** One command's outcome: passed, failed with tests run, or why it proves nothing either way. */
-async function runOne(deps: ReproveDeps, checkout: string, r: Runnable): Promise<{ result: "passed" | "failed" } | { result: "void"; why: string }> {
+/** One command's outcome (RunOutcome). `label` names it among the daemon's processes. */
+export async function runOne(deps: RunDeps, checkout: string, r: TestCommand, label = "reprove"): Promise<RunOutcome> {
   const bin = Bun.which(r.argv[0]!, { PATH: deps.env.PATH ?? "" });
   if (!bin) return { result: "void", why: `${r.argv[0]} is not on the verify PATH` };
-  const out = await deps.run([bin, ...r.argv.slice(1)], { cwd: checkout, env: deps.env, timeoutMs: deps.timeoutMs, signal: deps.signal, label: `reprove ${r.what}` });
+  if (deps.timeoutMs <= 0) return { result: "void", why: `no time left to run ${r.what}` };
+  const out = await deps.run([bin, ...r.argv.slice(1)], { cwd: checkout, env: deps.env, timeoutMs: deps.timeoutMs, signal: deps.signal, label: `${label} ${r.what}` });
   if (out.code === 124 || out.code === 125) return { result: "void", why: `${r.what} timed out` };
-  if (ranNoTests(`${out.stdout}\n${out.stderr}`)) return { result: "void", why: `${r.what} ran no tests` };
-  return { result: out.code === 0 ? "passed" : "failed" };
+  const output = `${out.stdout}\n${out.stderr}`;
+  if (ranNoTests(output)) return { result: "void", why: `${r.what} ran no tests` };
+  if (out.code === 0) return { result: "passed" };
+  return { result: failedOnlyToLoad(output) ? "compile-only" : "failed", tail: tail(output) };
 }
 
 /** Re-prove one law in the checkout: at HEAD, then at each commit its row names. `unready`: why the setup failed, or null; `keep`: the setup's products to keep (keepIgnored), or null. */
@@ -178,18 +195,25 @@ async function reproveLaw(deps: ReproveDeps, checkout: string, head: string, law
   const commits = notRecorded(law) ? [] : provenCommits(law.proven_on);
   if (runnable.length === 0) return { rule: law.rule, state: "holds", detail: `${confirmed.join("; ")} at HEAD; nothing runs to re-prove at a commit` };
   if (commits.length === 0) return { rule: law.rule, state: "holds", detail: "passes at HEAD; no commit recorded to re-prove it on" };
+  // A failure only to load still proves a law (its row predates telling them apart); its detail says so.
+  const loadOnly: string[] = [];
   for (const commit of commits) {
     const at = await reset(deps, checkout, commit, keep);
     if (at) return unproven(at);
-    const laid = await deps.git(["checkout", head, "--", ...runnable.map((r) => r.overlay)], checkout);
-    if (laid.code !== 0) return unproven(`HEAD's enforcer files cannot be laid over ${commit}: ${(laid.stderr || laid.stdout).trim().split("\n")[0]}`);
+    const laid = await layOver(deps, checkout, head, runnable.map((r) => r.overlay), commit);
+    if (laid) return unproven(laid);
     const outcomes = [];
     for (const r of runnable) outcomes.push({ r, out: await runOne(deps, checkout, r) });
     if (outcomes.some((o) => o.out.result === "failed")) continue;
+    if (outcomes.some((o) => o.out.result === "compile-only")) {
+      loadOnly.push(commit);
+      continue;
+    }
     const blank = outcomes.find((o) => o.out.result === "void");
     return unproven(blank && blank.out.result === "void" ? `at ${commit}: ${blank.out.why}` : `${outcomes.map((o) => o.r.what).join(", ")} passes at ${commit}: it no longer fails where the mistake was`);
   }
-  return { rule: law.rule, state: "proven", detail: `fails at ${commits.join(", ")}, passes at HEAD` };
+  const onlyLoads = loadOnly.length > 0 ? ` (fails only to load at ${loadOnly.join(", ")})` : "";
+  return { rule: law.rule, state: "proven", detail: `fails at ${commits.join(", ")}, passes at HEAD${onlyLoads}` };
 }
 
 /** A fresh detached checkout of `sha` at `checkout`; why not, or null. Under the repository's worktree lock. */

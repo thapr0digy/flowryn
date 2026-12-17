@@ -138,6 +138,11 @@ export interface WorkflowDef {
   /** `[workflows.<id>.<harness>] model/effort`: the defaults a run of this workflow starts with (src/config/model-choice.ts). */
   models?: Partial<Record<HarnessId, ModelPins>>;
   /**
+   * `[workflows.<id>] fails_before`: a task's verify runs the fails-before step (its changed tests must fail at the
+   * merge base; docs/notes/2026-12-17-a-fix-s-4h.md) unless its project's `fails_before` says otherwise. On for `fix`.
+   */
+  fails_before?: boolean;
+  /**
    * Frozen by migration 5 for a run already open before M5: its worker has
    * M4's contract (pipeline, then deliver), so its ship slot is granted at
    * delivery time, never required before the pipeline.
@@ -215,6 +220,7 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
       stage("review", { fanout: [lensDef("maintainability")], send_back: true }),
       shipStage(),
     ],
+    fails_before: true,
   },
   // Scouts by workflow (docs/notes/2026-12-02-cheaper-models-where-5y.md): `scout` (visual reviews, gap scouts,
   // area reviewers) defaults to Sonnet; `deep-scout` (threat models, security reviews, hunts) stays on Opus.
@@ -610,15 +616,19 @@ export function workflowsConfig(config: FlowrynConfig): Record<string, WorkflowD
   for (const [id, value] of Object.entries(raw)) {
     if (!WORKFLOW_ID.test(id)) throw new FlowrynError("config_invalid", `[workflows.${id}]: a workflow id is lowercase letters, digits and dashes`);
     const t = table(value, `[workflows.${id}]`);
-    unknownKeys(t, ["stages", ...HARNESS_IDS], `[workflows.${id}]`);
+    unknownKeys(t, ["stages", "fails_before", ...HARNESS_IDS], `[workflows.${id}]`);
+    if (t.fails_before !== undefined && typeof t.fails_before !== "boolean") throw new FlowrynError("config_invalid", `[workflows.${id}] fails_before must be true or false`);
     const builtIn = DEFAULT_WORKFLOWS[id];
     const models = overModels(parseModels(t, id), builtIn?.models);
+    // The table's own value, else the built-in's: a [workflows.fix] with its own stages keeps the check.
+    const failsBefore = (t.fails_before as boolean | undefined) ?? builtIn?.fails_before;
+    const extras = { ...(models ? { models } : {}), ...(failsBefore !== undefined ? { fails_before: failsBefore } : {}) };
     if (t.stages === undefined && builtIn) {
-      out[id] = models ? { ...builtIn, models } : builtIn;
+      out[id] = { ...builtIn, ...extras };
       continue;
     }
     if (!Array.isArray(t.stages)) throw new FlowrynError("config_invalid", `[workflows.${id}] stages must be a list of stage tables`);
-    const wf: WorkflowDef = { id, stages: t.stages.map((s, i) => parseStage(s, `[workflows.${id}] stage ${i + 1}`, pools)), ...(models ? { models } : {}) };
+    const wf: WorkflowDef = { id, stages: t.stages.map((s, i) => parseStage(s, `[workflows.${id}] stage ${i + 1}`, pools)), ...extras };
     checkWorkflow(wf);
     out[id] = wf;
   }

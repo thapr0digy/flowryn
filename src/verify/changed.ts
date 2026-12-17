@@ -149,7 +149,15 @@ export async function changedSinceBase(git: GitRunner, cwd: string, base: string
   const shown = ref.replace(/^refs\/remotes\//, "");
   const mergeBase = await git(["merge-base", ref, "HEAD"], cwd);
   if (mergeBase.code !== 0) return { error: `no merge base with ${shown}: ${mergeBase.stderr.trim() || `exit ${mergeBase.code}`}` };
-  const diff = await git(["diff", "--name-only", "--no-renames", "-z", mergeBase.stdout.trim(), "HEAD"], cwd);
+  return filesSince(git, cwd, mergeBase.stdout.trim(), shown);
+}
+
+/**
+ * The files HEAD changed since `from`, renames as a deletion and an addition; with `presentOnly`, only those
+ * HEAD has (added or modified). `shown` names `from` in an error and in the result's `base`.
+ */
+export async function filesSince(git: GitRunner, cwd: string, from: string, shown: string, presentOnly = false): Promise<ChangedFiles> {
+  const diff = await git(["diff", "--name-only", "--no-renames", ...(presentOnly ? ["--diff-filter=AM"] : []), "-z", from, "HEAD"], cwd);
   if (diff.code !== 0) return { error: `git diff against ${shown} failed: ${diff.stderr.trim() || `exit ${diff.code}`}` };
   return { files: diff.stdout.split("\0").filter((f) => f.length > 0), base: shown };
 }
