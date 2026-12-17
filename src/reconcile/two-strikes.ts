@@ -4,6 +4,7 @@ import { appendEvent } from "../db/events.ts";
 import { signatureLabel } from "../forge/failure-signature.ts";
 import type { Delivered } from "../lifecycle/delivery.ts";
 import { heldBy, holdRun, releaseRun } from "../lifecycle/hold.ts";
+import { PREMISE_QUESTION } from "../lifecycle/premise.ts";
 import { getRunWithPolicy, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { workerSlot } from "../sched/pools.ts";
 import { redForSharedAt } from "./shared-failures.ts";
@@ -122,7 +123,7 @@ export function holdTwice(db: Db, run: RunWithPolicy, prUrl: string, strikes: { 
     eventSeq: event.seq,
     taskId: run.task_id,
     runId: run.id,
-    line: `PR checks failed the same way twice (at ${first}, then ${second}): ${title} (${run.project_id}): ${labels}; held, not sent back again: flowryn decline ${run.task_id} --body-file - with a different approach (lifts the hold), or flowryn cancel ${run.task_id}`,
+    line: `PR checks failed the same way twice (at ${first}, then ${second}; ${PREMISE_QUESTION}): ${title} (${run.project_id}): ${labels}; held: flowryn decline ${run.task_id} --body-file - with a different approach (lifts the hold), or flowryn cancel ${run.task_id}`,
     now,
   });
 }

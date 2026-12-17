@@ -13,7 +13,10 @@ import { checkStage, gateRef, openReviewGate, recordGatePass, reviewedHead, stag
 import { pendingPlanLine } from "../lifecycle/plans.ts";
 import { verificationLine } from "../verify/store.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
-import { liftTwice } from "../reconcile/two-strikes.ts";
+import { CHECKS_TWICE_EVENT, heldTwice, liftTwice } from "../reconcile/two-strikes.ts";
+import { askPremise, premiseSection } from "../lifecycle/premise.ts";
+import { ESCALATED_KIND } from "../verify/route.ts";
+import type { Db } from "../db/db.ts";
 import { gateQuestionsLine, requireGateAnswered } from "../lifecycle/gate-questions.ts";
 import { openUserActed } from "../attention/follow-up.ts";
 import { channelOf, checkGateAndCountersign, chooseApproval, gatherFacts, standingApproval, type MergeFacts } from "./merge.ts";
@@ -142,6 +145,30 @@ function queueMerge(ctx: HandlerCtx, prepared: QueuedMerge): HandlerResult {
 
 // --- decline ------------------------------------------------------------------------------------
 
+/**
+ * What failed again, for a decline to ask the premise of (src/lifecycle/premise.ts): the PR checks while the run is
+ * held by two strikes (a green read that lifted the hold ended the repeat), else a verify step whose repeat escalation
+ * (`verify.escalated` with `repeat`) came after the run's last `run.delivered`. Null when there is none: a first
+ * failure is declined as before.
+ */
+function repeatToDecline(db: Db, run: RunWithPolicy): string | null {
+  if (heldTwice(db, run)) {
+    const twice = db
+      .query(`SELECT (SELECT group_concat(json_extract(f.value, '$.check'), ', ') FROM json_each(events.payload, '$.failures') f) AS checks FROM events WHERE run_id = ?1 AND kind = '${CHECKS_TWICE_EVENT}' ORDER BY seq DESC LIMIT 1`)
+      .get(run.id) as { checks: string | null } | null;
+    return twice?.checks ? `PR checks ${twice.checks}` : "the PR checks";
+  }
+  const verify = db
+    .query(
+      `SELECT json_extract(payload, '$.step') AS step FROM events WHERE run_id = ?1 AND kind = '${ESCALATED_KIND}' AND json_extract(payload, '$.repeat') = 1
+          AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?1 AND kind = 'run.delivered'), 0)
+        ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(run.id) as { step: string | null } | null;
+  if (!verify) return null;
+  return verify.step ? `\`${verify.step}\`` : "the verify step";
+}
+
 const decline: VerbSpec = {
   name: "decline",
   summary: "Decline a delivered ship: the worker gets your words as a steer and delivers again",
@@ -156,9 +183,13 @@ const decline: VerbSpec = {
     const now = ctx.now();
     const note = (stringArg(args, "body") ?? "").trim();
     const delivered = deliveredOf(ctx.db, run.task_id);
-    const text = `Your delivery ${delivered ? `(${delivered.ref} at ${delivered.head.slice(0, 8)}) ` : ""}was declined.${note ? ` ${note}` : " Ask your leader what to change."} Change it, then deliver again.`;
+    // A decline after a repeat failure asks for the premise of the last fix before another one.
+    const repeat = repeatToDecline(ctx.db, run);
+    const declined = `Your delivery ${delivered ? `(${delivered.ref} at ${delivered.head.slice(0, 8)}) ` : ""}was declined.${note ? ` ${note}` : " Ask your leader what to change."} Change it, then deliver again.`;
+    const text = repeat ? `${declined}\n\n${premiseSection(repeat, "deliver again")}` : declined;
     // A decline is the leader's way on from a two-strikes hold: its words are the different approach.
     liftTwice(ctx.db, run.id, text, ctx.caller.role, now);
+    if (repeat) askPremise(ctx.db, run, repeat, "decline", now);
     const { stage } = sendBack(
       ctx.db,
       run,

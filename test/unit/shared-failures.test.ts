@@ -542,7 +542,7 @@ describe("two strikes on a PR's own red checks", () => {
     expect(openItems("checks_red")).toEqual([]);
     const items = openItems("failed_twice");
     expect(items).toHaveLength(1);
-    expect(items[0]!.line).toContain(`at ${head("a1").slice(0, 8)}, then ${head("a1", 2).slice(0, 8)}`);
+    expect(items[0]!.line).toContain(`at ${head("a1").slice(0, 8)}, then ${head("a1", 2).slice(0, 8)}; what assumption did both fixes share?`);
     expect(items[0]!.line).toContain("unit: fail web/src/login.test.ts > signs in");
     expect(items[0]!.line).toContain("flowryn decline a1 --body-file -");
     expect(eventCount("pr.checks_twice")).toBe(1);
@@ -641,6 +641,11 @@ describe("two strikes on a PR's own red checks", () => {
     expect(heldBy("a1")).toBeNull();
     expect(getRun(db, "r-a1")!.state).toBe("ready");
     expect(openItems("failed_twice")).toEqual([]);
+
+    // The green read ended the repeat: a later decline carries the leader's words alone, and asks for no premise.
+    decline("a1", "Try the other login path.");
+    expect(getRun(db, "r-a1")!.stage_note).not.toContain("## Premise");
+    expect(eventCount("premise.asked")).toBe(0);
   });
 
   test("the leader's decline lifts the hold and sends its words back; the next head is judged afresh", () => {
@@ -651,6 +656,10 @@ describe("two strikes on a PR's own red checks", () => {
     expect(run.held_at).toBeNull();
     expect(run.state).toBe("running");
     expect(run.stage_note).toContain("Stub the session store instead of the clock.");
+    // A repeat: the worker states the premise of its last fix and tests it before another fix.
+    expect(run.stage_note).toContain("This is a repeat: PR checks unit failed again after a fix.");
+    expect(run.stage_note).toContain("## Premise section of four lines:\nPremise:");
+    expect(eventCount("premise.asked")).toBe(1);
     expect(openItems("failed_twice")).toEqual([]);
     const released = db.query("SELECT json_extract(payload, '$.by') AS by FROM events WHERE run_id = 'r-a1' AND kind = 'run.released'").all();
     expect(released).toEqual([{ by: "leader" }]);

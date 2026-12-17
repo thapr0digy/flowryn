@@ -100,8 +100,8 @@ export function parseSections(markdown: string): Section[] {
 }
 
 /** A template slot left as it was: a line that is wholly `{{...}}` (code with braces inside a line is text). */
-const PLACEHOLDER = /^\s*\{\{[^\n]*\}\}\s*$/m;
-const ONLY_TODO = /^(?:todo|tbd|tba|fixme|\.\.\.|…|-)\.?$/i;
+export const PLACEHOLDER = /^\s*\{\{[^\n]*\}\}\s*$/m;
+export const ONLY_TODO = /^(?:todo|tbd|tba|fixme|\.\.\.|…|-)\.?$/i;
 const NONE_WITH_REASON = /^none\s*[:.—-]\s*\S/i;
 
 function sectionFor<S extends Section>(def: SectionDef, sections: S[]): S | undefined {

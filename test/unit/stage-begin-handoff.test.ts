@@ -7,6 +7,7 @@ import type { HandlerCtx } from "../../src/api/verbs.ts";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { migrate, openDb, type Db } from "../../src/db/db.ts";
 import { handoffsOf } from "../../src/lifecycle/handoffs.ts";
+import { askPremise, premiseOwed } from "../../src/lifecycle/premise.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { DEFAULT_WORKFLOWS, type WorkflowDef } from "../../src/config/workflows.ts";
 import { beginLastStage, deliveryHandoff, deliveryStages, recordStageDelivered, smallChangeSkips, startPooledStages } from "../../src/lifecycle/stages.ts";
@@ -236,5 +237,64 @@ describe("a delivery straight from a build stage", () => {
     seed("fix", { mode: "direct-PR" });
     expect(() => deliveryStages(db, getRunWithPolicy(db, RUN)!)).toThrow(expect.objectContaining({ code: "wrong_stage" }));
     expect(stageOf()).toEqual({ stage: "build", stage_state: "active" });
+  });
+});
+
+/**
+ * A repeat's send-back asked for the premise of the last fix (src/lifecycle/premise.ts,
+ * docs/notes/2026-12-17-a-repeat-failure-67.md): the next handoff must carry its ## Premise section.
+ */
+describe("a premise a repeat's send-back asked for", () => {
+  const PREMISE = "## Premise\nPremise: the cache key is stable across restarts\nTest: bun test test/cache.test.ts -t restart\nResult: the key changes; the premise was wrong\nFix: key by content hash";
+  const ask = () => askPremise(db, { id: RUN, task_id: TASK }, "`bun test`", "decline", Date.now());
+  const stated = () => (db.query("SELECT payload FROM events WHERE kind = 'premise.stated'").all() as { payload: string }[]).map((r) => JSON.parse(r.payload) as Record<string, unknown>);
+
+  test("stage begin is refused without it, naming the repeat and the section, and nothing moves", async () => {
+    seed("feature");
+    ask();
+    const missing = await refusal(beginLastStage(ctxFor(ENFORCED), RUN, "ship", HANDOFF));
+    expect(missing.code).toBe("handoff_invalid");
+    expect(missing.message).toContain("missing section: ## Premise (Premise:, Test:, Result:, Fix:)");
+    expect(missing.help).toContain("`bun test` failed again after a fix: add a ## Premise section");
+    const slot = await refusal(beginLastStage(ctxFor(ENFORCED), RUN, "ship", `${HANDOFF}\n\n${PREMISE.replace("Result: the key changes; the premise was wrong", "Result: {{what it showed}}")}`));
+    expect(slot.message).toContain('## Premise "Result:" is empty; write it');
+    expect(stageOf().stage).toBe("build");
+    expect(stated()).toEqual([]);
+  });
+
+  test("a fix workflow build that owes no handoff owes one now", async () => {
+    seed("fix");
+    ask();
+    const error = await refusal(beginLastStage(ctxFor(ENFORCED), RUN, "ship"));
+    expect(error.message).toBe("your send-back asked for the premise of your last fix (`bun test` failed again after it): state it in a handoff");
+    expect(error.help).toContain('then $FLOWRYN_BIN stage begin ship --handoff-file "$TMPDIR/handoff.md"');
+  });
+
+  test("assumption: a ## Premise heading inside a fenced block is text, not the section", async () => {
+    seed("feature");
+    ask();
+    const error = await refusal(beginLastStage(ctxFor(ENFORCED), RUN, "ship", `${HANDOFF}\n\n\`\`\`\n${PREMISE}\n\`\`\``));
+    expect(error.message).toContain("missing section: ## Premise");
+  });
+
+  test("with it the stage begins, the premise is recorded, and nothing more is owed", async () => {
+    seed("feature");
+    ask();
+    await beginLastStage(ctxFor(ENFORCED), RUN, "ship", `${HANDOFF}\n\n${PREMISE}`);
+    expect(stageOf().stage).toBe("ship");
+    expect(stated()).toEqual([{ what: "`bun test`", premise: PREMISE.replace("## Premise\n", "") }]);
+    expect(premiseOwed(db, RUN)).toBeNull();
+  });
+
+  test("assumption: a redelivery from the last stage (checked, not kept) owes it too, and records it only when the call commits", () => {
+    seed("feature", { stage: "ship", mode: "direct-PR" });
+    ask();
+    const run = getRunWithPolicy(db, RUN)!;
+    expect(() => deliveryHandoff(ctxFor(ENFORCED), run, undefined)).toThrow(expect.objectContaining({ code: "handoff_invalid" }));
+    expect(deliveryHandoff(ctxFor(ENFORCED), run, `${HANDOFF}\n\n${PREMISE}`)).toBeNull();
+    expect(stated()).toEqual([]);
+    expect(deliveryHandoff(ctxFor(ENFORCED), run, `${HANDOFF}\n\n${PREMISE}`, Date.now())).toBeNull();
+    expect(stated()).toHaveLength(1);
+    expect(deliveryHandoff(ctxFor(ENFORCED), run, undefined)).toBeNull();
   });
 });
