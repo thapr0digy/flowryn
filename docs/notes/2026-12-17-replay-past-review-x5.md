@@ -17,12 +17,12 @@ bun scripts/lab/lens-replay.ts --lens tests --candidate $TMPDIR/tests-v2.md --ma
 - `--max-usd` (required): `0` is a dry run. A round starts only when both of its calls fit under the remaining cap at their full per-call cap (the round's stored lens `max_usd`, default $2), so ten rounds need a cap of about $40 even though a lens call has averaged about $1. A call that reports no cost counts its full cap.
 - `--sample` (default 10), `--seed` (default 1): rounds are sorted by id and shuffled by the seed. The call order inside a round is drawn from the seed as well.
 - `--model`: one model for both variants. Without it each round uses what the panel resolved: the lens's model, else the project's `review_model`, else the run's model, else the account's.
-- `--out`: the plan, every round's graded findings and the summary as JSON. It's refused inside the Flowryn checkout or a project's repo, because stored code must never be committed. Write it under `$TMPDIR`.
+- `--out`: the plan, every round's graded findings and the summary as JSON. It's refused inside the Flowryn checkout or a project's repo, because stored code must never be committed, and refused before any call when its folder doesn't exist or can't be written. Write it under `$TMPDIR`.
 - `--keep`: keep the scratch folder (the checkouts and each call's contract) and print its path.
 
 ## What it does
 
-1. It picks rounds: settled change-panel rounds (not design rounds) where the lens reported, where it raised at least one finding the builder answered, and whose stored diff (`<state_dir>/panels/<round>/diff.patch`) still exists. The plan lists every round left out, by reason.
+1. It picks rounds: settled change-panel rounds (not design rounds) where the lens reported, where it raised at least one finding the builder answered, and whose stored diff (`<state_dir>/panels/<round>/diff.patch`) still exists. The plan lists every round left out, by reason. A sampled round whose head can't be unpacked or whose diff can't be read when it comes up is skipped before any call, with its reason.
 2. It prints the frozen plan before any call: lens, model, each variant's size and sha256, the sampled rounds with their stored answered counts, the cap, the grading rule, and how many sampled heads the project repos still hold.
 3. For each round it unpacks the head with `git archive` into a fresh temp folder, so no worktree or ref is added to the repo. It reads the rules at the base with the panel's own `rulesAtBase` and builds the prompt with `lensPrompt` (brief, approved spec, rules, stored diff). Then it calls each variant through `readOnlyCall` with the contract from `reviewLensContract`, the same pieces `runLens` uses. The variant names never reach the model.
 4. It grades deterministically (`matchFindings`). A new finding matches a stored finding of the lens in the same round when the file is the same and the lines are within `LINE_WINDOW` (3), or either has no line. Matching is one to one, nearest line first, and ignores wording, since a text change is meant to reword. A round is scored only when both variants replied readably.
@@ -38,7 +38,7 @@ bun scripts/lab/lens-replay.ts --lens tests --candidate $TMPDIR/tests-v2.md --ma
 
 ## Tests
 
-`test/unit/lens-replay.test.ts` covers arguments (no cap refuses), the `--out` refusal, round eligibility and its skip reasons on an in-memory database, seeded sampling, the matcher (window edge, across files, null lines, one to one, nearest first), the tally, and `replay` with an injected call. Those `replay` tests check that both variants run on the same prompt blind, that a round stops before it would pass the cap, that a zero cap makes no call, that a failed or unreadable variant leaves the round unscored, and that an unpreparable round is skipped before any spend. No test reaches a model or git.
+`test/unit/lens-replay.test.ts` covers arguments (no cap refuses), the `--out` refusals (inside a repo, a missing folder), round eligibility and its skip reasons on an in-memory database, seeded sampling, the matcher (window edge, across files, null lines, one to one, nearest first), the tally, and `replay` with an injected call. Those `replay` tests check that both variants run on the same prompt blind, that a round stops before it would pass the cap, that a zero cap makes no call, that a failed or unreadable variant leaves the round unscored, and that an unpreparable round is skipped before any spend. No test reaches a model or git.
 
 ## Later
 
