@@ -246,6 +246,10 @@ export function makeHome(options: HomeOptions = {}): TestHome {
   const gh = join(bin, "gh-absent");
   writeFileSync(gh, "#!/bin/sh\necho 'gh is not available in tests' >&2\nexit 1\n");
   chmodSync(gh, 0o755);
+  // Nor the real jira-axi (acli's Jira login): the delivery watcher reads review posts' priorities through it.
+  const jira = join(bin, "jira-axi-absent");
+  writeFileSync(jira, "#!/bin/sh\necho 'jira-axi is not available in tests' >&2\nexit 1\n");
+  chmodSync(jira, 0o755);
   // Nor a real harness: unless a test brings its own stand-in, `claude` and `pi` answer no version (so the
   // daemon's startup check of the harnesses in use finds none installed, whatever this machine has on PATH).
   const noHarness = join(bin, "harness-absent");
@@ -272,6 +276,7 @@ export function makeHome(options: HomeOptions = {}): TestHome {
     ...(git && !/^git\s*=/m.test(extraConfig) ? [`git = ${JSON.stringify(git)}`] : []),
     `no_mistakes = ${JSON.stringify(noMistakes)}`,
     `gh = ${JSON.stringify(gh)}`,
+    ...(/^jira_axi\s*=/m.test(extraConfig) ? [] : [`jira_axi = ${JSON.stringify(jira)}`]),
     ...(/^lavish_axi\s*=/m.test(extraConfig) ? [] : [`lavish_axi = ${JSON.stringify(lavish)}`]),
     ...(/^quota_axi\s*=/m.test(extraConfig) ? [] : [`quota_axi = ${JSON.stringify(quota)}`]),
     ...harnessStandIns,

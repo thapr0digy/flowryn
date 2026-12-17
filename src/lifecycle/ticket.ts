@@ -55,7 +55,7 @@ function bracketed(line: string, key: string, at: number): boolean {
 }
 
 /** A title key counts written bracketed or as the title's first word ("SEC-227: Fix"); a bare key later in the title does not ("Add X86-64 builds"). */
-function titleKeys(title: string): string[] {
+export function titleKeys(title: string): string[] {
   return proseLines(title).flatMap((line, i) =>
     keysIn(line)
       .filter(({ key, at }) => bracketed(line, key, at) || (i === 0 && line.slice(0, at).trim() === "" && title.trimStart().startsWith(key)))

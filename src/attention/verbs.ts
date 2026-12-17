@@ -1,5 +1,6 @@
 import { FlowrynError } from "../api/errors.ts";
-import { boolArg, stringArg, type Args, type HandlerCtx, type VerbSpec } from "../api/verbs.ts";
+import { boolArg, stringArg, type Args, type HandlerCtx, type ReadCtx, type VerbSpec } from "../api/verbs.ts";
+import type { FlowrynConfig } from "../config/config.ts";
 import type { Db } from "../db/db.ts";
 import { listProjects } from "../lifecycle/projects.ts";
 import { AUTONOMY_MAX_MS, autonomyRef, awayRef, canonicalTerms, checkProjects, checkTerms, consentLine, giveConsent, grantSpan, liveAutonomy, parseAutonomyRenewRef, projectsOf, renewableAutonomy, revokeConsent, splitProjects, stampOf, startAutonomy, unattendedRef, type AutonomyRow, type AutonomyTerms, type UnattendedConsent } from "../policy/autonomy.ts";
@@ -7,7 +8,9 @@ import { AUTONOMY_SUMMARY, chatAsk, chatForm } from "../policy/chat-questions.ts
 import { claudeLeaderSession, GRANT_ARG, grantActor, prepareCaptainGrant, recordPending, takeGrant } from "../policy/grants.ts";
 import { mergeConfig } from "../config/merge.ts";
 import { PARKING_CLASSES } from "./autonomy-pass.ts";
-import { awayConfig, leaderTiming } from "../config/leader.ts";
+import { awayConfig, DEFAULT_REVIEWS, leaderTiming, reviewsConfig, type ReviewsConfig } from "../config/leader.ts";
+import { githubConfig } from "../config/delivery.ts";
+import { findPost, prSetOf, reviewPosts, reviewQueue, type ReviewPost } from "./review-posts.ts";
 import { appendEvent } from "../db/events.ts";
 import { recordIntent } from "../journal/journal.ts";
 import { CI_WAIT_ORIGIN } from "../lifecycle/ci-wait.ts";
@@ -51,7 +54,107 @@ const brief: VerbSpec = {
     const site = jiraSite(homedir());
     const needs = briefing.needs.map((i) => ({ id: i.id, lane: i.lane, kind: i.kind, task: i.task_id, line: i.full_line ?? i.line, opened_at: i.opened_at, url: itemUrl(ctx.db, i, site) }));
     const decisions = briefing.reserved.map((d) => ({ id: d.id, task: d.task_id, question: d.question, reason: d.reserved_reason, url: itemUrl(ctx.db, { kind: null, task_id: d.task_id, run_id: d.run_id }, site) }));
-    return { data: { briefing: briefing.text.split("\n"), needs, decisions }, hints: ["flowryn fleet", "flowryn show <id>"] };
+    // A [reviews] setting the file gets wrong costs the posts their Slack tag, never the briefing: `flowryn reviews` names the error.
+    const { posts } = reviewQueueFor(ctx, briefReviewsConfig(ctx.config));
+    return { data: { briefing: briefing.text.split("\n"), needs, decisions, posts }, hints: ["flowryn fleet", "flowryn show <id>"] };
+  },
+};
+
+function reviewQueueFor(ctx: ReadCtx, reviews: ReviewsConfig): { posts: ReviewPost[]; drafts: number } {
+  return reviewQueue(ctx.db, { lens: lensFor(ctx.db, ctx.config, ctx.caller.scope), webUrl: githubConfig(ctx.config).web_url, now: ctx.now, reviews });
+}
+
+function briefReviewsConfig(config: FlowrynConfig): ReviewsConfig {
+  try {
+    return reviewsConfig(config);
+  } catch (error) {
+    if (error instanceof FlowrynError && error.code === "config_invalid") return { ...DEFAULT_REVIEWS, slack_ids: {} };
+    throw error;
+  }
+}
+
+/**
+ * `flowryn reviews [post] [--slack]`: the PRs waiting for your review, grouped into the posts you put in
+ * #reviews, with merge order, checks and who to tag (docs/notes/2026-12-16-flowryn-groups-ready-54.md).
+ * A read of what the delivery watcher saved; Flowryn never posts to Slack.
+ */
+const reviews: VerbSpec = {
+  name: "reviews",
+  summary: "Ready PRs grouped into review posts: merge order, checks and who to tag",
+  positionals: [{ name: "post", required: false, help: "One post, by ticket key or PR (repo#n or its URL)" }],
+  flags: { slack: { type: "boolean", help: "Print the posts as text to paste into Slack" } },
+  kind: "read",
+  roles: ["leader", "reader", "human"],
+  scope: { kind: "list" },
+  read(ctx, args) {
+    const { posts: all, drafts } = reviewQueueFor(ctx, reviewsConfig(ctx.config));
+    const wanted = stringArg(args, "post");
+    const posts = wanted ? [findPost(all, wanted)].filter((p): p is ReviewPost => p !== null) : all;
+    if (wanted && posts.length === 0) throw new FlowrynError("not_found", `no review post names ${sanitizeLine(wanted, 80)}`, "flowryn reviews");
+    // Drafts are in no post: the list only counts them.
+    const data: Record<string, unknown> = wanted ? { posts } : { posts, drafts };
+    if (boolArg(args, "slack")) data.text = posts.length > 0 ? posts.map((p) => p.slack).join("\n\n") : "No PRs are waiting for review.";
+    return { data, hints: posts.length > 0 ? ["flowryn reviews <ticket> --slack"] : [] };
+  },
+  text: (data) => (typeof data.text === "string" ? data.text : null),
+};
+
+/**
+ * `flowryn reviews next`: the one post to put in #reviews now, as the text to paste: the most critical unposted
+ * post with nothing blocking it. The leader shows it, posts it through its own Slack connector after the user's
+ * OK, then records it with `flowryn reviews posted`.
+ */
+const reviewsNext: VerbSpec = {
+  name: "reviews next",
+  summary: "The next review post to put in #reviews, as the text to paste",
+  positionals: [],
+  flags: {},
+  kind: "read",
+  roles: ["leader", "reader", "human"],
+  scope: { kind: "list" },
+  read(ctx) {
+    const all = reviewQueueFor(ctx, reviewsConfig(ctx.config)).posts;
+    const next = all.find((p) => p.state === "next") ?? null;
+    const waiting = all.filter((p) => p.state === "waiting").length;
+    const text = next ? next.slack : `No review post is ready${waiting > 0 ? `: ${waiting} waiting (flowryn reviews says why)` : "."}`;
+    return { data: { post: next, text }, hints: next ? [`after posting it: flowryn reviews posted ${next.id} --link <slack message url>`] : ["flowryn reviews"] };
+  },
+  text: (data) => (typeof data.text === "string" ? data.text : null),
+};
+
+/** A Slack message link: the workspace's own host, a channel and a message timestamp. */
+const SLACK_MESSAGE_URL = /^https:\/\/[a-z0-9-]{1,63}\.slack\.com\/archives\/[A-Z0-9]{1,20}\/p\d{10,20}(?:\?[A-Za-z0-9_=&.%-]{0,200})?$/;
+
+/**
+ * `flowryn reviews posted <post> --link <url>`: record that a post is in #reviews, with the PR set it had. It
+ * stays out of the queue until that set changes (a PR added, closed or merged). Flowryn never posts itself.
+ */
+const reviewsPosted: VerbSpec = {
+  name: "reviews posted",
+  summary: "Record that a review post is in #reviews, with its Slack message link",
+  positionals: [{ name: "post", required: true, help: "The post, by ticket key or PR (repo#n or its URL)" }],
+  flags: { link: { type: "string", help: "The Slack message's link (required)", placeholder: "url" } },
+  kind: "mutation",
+  roles: ["leader", "human"],
+  // The post is looked up through the caller's lens: a scoped leader can only record a post it sees.
+  scope: { kind: "self" },
+  apply(ctx, args) {
+    const config = ctx.config();
+    const now = ctx.now();
+    const link = stringArg(args, "link") ?? "";
+    if (!SLACK_MESSAGE_URL.test(link)) throw new FlowrynError("bad_args", "--link must be a Slack message link, like https://acme.slack.com/archives/C0123ABC/p1765900000123456", "copy it from the message's Copy link");
+    const wanted = stringArg(args, "post") ?? "";
+    const post = findPost(reviewPosts(ctx.db, { lens: lensFor(ctx.db, config, ctx.caller.scope), webUrl: githubConfig(config).web_url, now, reviews: briefReviewsConfig(config) }), wanted);
+    if (!post) throw new FlowrynError("not_found", `no review post names ${sanitizeLine(wanted, 80)}`, "flowryn reviews");
+    const prs = post.prs.map((p) => p.url);
+    ctx.db
+      .query(
+        `INSERT INTO review_posted (post_id, pr_set, link, posted_by, posted_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(post_id) DO UPDATE SET pr_set = excluded.pr_set, link = excluded.link, posted_by = excluded.posted_by, posted_at = excluded.posted_at`,
+      )
+      .run(post.id, prSetOf(post), link, ctx.caller.role, now);
+    appendEvent(ctx.db, { source: "cli", kind: "review.posted", payload: { post: post.id, prs, link, by: ctx.caller.role }, ts: now });
+    return { data: { post: post.id, prs, link }, hints: ["flowryn reviews next"] };
   },
 };
 
@@ -602,4 +705,4 @@ const notifyTest: VerbSpec = {
   },
 };
 
-export const ATTENTION_VERBS: VerbSpec[] = [brief, dismiss, away, back, notifyTest, autonomyBegin, autonomyConfirm, unattendedOn, unattendedOff];
+export const ATTENTION_VERBS: VerbSpec[] = [brief, reviews, reviewsNext, reviewsPosted, dismiss, away, back, notifyTest, autonomyBegin, autonomyConfirm, unattendedOn, unattendedOff];

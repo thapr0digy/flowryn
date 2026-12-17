@@ -1543,6 +1543,39 @@ CREATE INDEX events_kind ON events(kind, seq);
 CREATE INDEX events_run_kind ON events(run_id, kind, seq);
 `;
 
+/**
+ * Migration 84, review posts (docs/notes/2026-12-16-flowryn-groups-ready-54.md): what the delivery watcher read of
+ * each PR waiting for the user's review that the run's PR evidence does not hold: its author, the PRs its
+ * description depends on, its go.mod pins and the open PRs they resolve to (pinned_prs, matched every pass, so a
+ * PR that becomes ready later is still found), and who owns its changed files by CODEOWNERS. Read again when the
+ * head or the description changes; a row goes when its run is no longer ready.
+ *
+ * ticket_priority: each waiting post's Jira tickets' priority (jira-axi, read again after an hour), or why it
+ * could not be read. review_posted: a post the user put in #reviews (`flowryn reviews posted`), with the PR set it
+ * had then; the post is out of the queue while its PR set is the same. review_github_prs: the user's open PRs in
+ * their orgs that GitHub's search found and no live Flowryn run holds (task_id: the task that delivered it, if
+ * one did), with the PR evidence a run would have (null for a draft, which is only counted). review_facts rows
+ * of such PRs have no task or run.
+ */
+const REVIEW_FACTS_SQL = /* sql */ `
+CREATE TABLE review_facts (
+  pr_url TEXT PRIMARY KEY, task_id TEXT, run_id TEXT,
+  head_sha TEXT NOT NULL, body_hash TEXT NOT NULL, author TEXT,
+  depends_on TEXT NOT NULL, pins TEXT NOT NULL, pinned_prs TEXT NOT NULL,
+  owners TEXT NOT NULL, owners_note TEXT,
+  read_at INTEGER NOT NULL);
+CREATE INDEX review_facts_run ON review_facts(run_id);
+CREATE TABLE ticket_priority (
+  key TEXT PRIMARY KEY, priority TEXT, error TEXT, read_at INTEGER NOT NULL);
+CREATE TABLE review_posted (
+  post_id TEXT PRIMARY KEY, pr_set TEXT NOT NULL, link TEXT NOT NULL,
+  posted_by TEXT NOT NULL, posted_at INTEGER NOT NULL);
+CREATE TABLE review_github_prs (
+  pr_url TEXT PRIMARY KEY, task_id TEXT, title TEXT NOT NULL, tickets TEXT NOT NULL,
+  draft INTEGER NOT NULL, changes_requested INTEGER NOT NULL, base_ref TEXT, evidence TEXT,
+  created_at INTEGER NOT NULL, read_at INTEGER NOT NULL);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1627,6 +1660,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 81, name: "unattended-consent", sql: UNATTENDED_CONSENT_SQL },
   { version: 82, name: "merge-check", sql: MERGE_CHECK_SQL },
   { version: 83, name: "events-kind-index", sql: EVENTS_KIND_INDEX_SQL },
+  { version: 84, name: "review-facts", sql: REVIEW_FACTS_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

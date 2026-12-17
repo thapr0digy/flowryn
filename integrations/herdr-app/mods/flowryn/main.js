@@ -1,6 +1,8 @@
 // Flowryn panel for Herdr Desktop: what needs you, in lanes by what you do next, and the
 // work in flight, from `flowryn brief --json` and `flowryn fleet --json`. A row opens its
 // page (review, PR or Jira ticket) in the browser; its ›_ button opens `flowryn show`.
+// Ready to merge groups PRs into the review posts the brief names (`flowryn reviews`), each
+// with who to tag and a Copy post button for #reviews; Flowryn never posts to Slack.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { exec, home, run, theme, props, window, checking } from "herdr";
@@ -10,6 +12,7 @@ const POLL_MS = 30000;
 const FINISHED = new Set(["cleaned", "cancelled", "landed", "merged"]);
 const SPINNER = "mods/workspace-chrome/spinner.svg";
 const FOLDS_KEY = "flowryn.panel.folds";
+const COPIED_MS = 2000;
 
 // Items that wait on your words: a worker's question, a review, a report to read.
 const ANSWER_KINDS = new Set([
@@ -116,6 +119,33 @@ function linkLabel(url) {
   return /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url) ? "review page" : null;
 }
 
+// The review posts as Ready to merge draws them. A post of two or more PRs is a block once any
+// of them is ready: its PRs still waiting on checks move in (out of Waiting on checks), its red
+// ones stay in Needs a look. A one-PR post is its row, with its tag and a copy button.
+function reviewView(posts, rows) {
+  const byItem = new Map(rows.map(r => [r.id, r]));
+  const blocks = [];
+  const moved = new Set();
+  const lone = new Map();
+  for (const post of posts) {
+    const members = post.prs.map(pr => ({ pr, row: byItem.get(pr.item) })).filter(m => m.row);
+    if (post.prs.length === 1) {
+      if (members[0]?.row.lane === "merge") lone.set(members[0].row.id, post);
+      continue;
+    }
+    if (!members.some(m => m.row.lane === "merge")) continue;
+    const shown = members.filter(m => m.row.lane === "merge" || m.row.lane === "waiting");
+    for (const m of shown) moved.add(m.row.id);
+    blocks.push({ post, shown, waiting: shown.filter(m => m.row.lane === "waiting").length, looking: members.filter(m => m.row.lane === "look").length });
+  }
+  return { blocks, moved, lone };
+}
+
+function blockNote(block) {
+  const order = block.post.order === "in order" ? "in order" : block.post.order === "any order" ? "any order" : "order unclear";
+  return [`${block.post.prs.length} PRs`, block.waiting > 0 ? `${block.waiting} waiting` : order, block.looking > 0 ? `${block.looking} in Needs a look` : null].filter(Boolean).join(" · ");
+}
+
 function readFolds() {
   try {
     const stored = JSON.parse(localStorage.getItem(FOLDS_KEY) ?? "{}");
@@ -129,6 +159,8 @@ export default class FlowrynPanel extends View {
   init(_props, cx) {
     this.workers = [];
     this.rows = [];
+    this.posts = [];
+    this.copied = null;
     this.error = null;
     this.loading = true;
     this.folds = readFolds();
@@ -146,6 +178,7 @@ export default class FlowrynPanel extends View {
         const [fleet, brief] = await Promise.all([flowryn(["fleet"]), flowryn(["brief"])]);
         this.workers = fleet.fleet.filter(w => !FINISHED.has(w.state));
         this.rows = [...(brief.decisions ?? []).map(decisionRow), ...(brief.needs ?? []).map(parseItem)];
+        this.posts = Array.isArray(brief.posts) ? brief.posts : [];
         this.error = null;
       } catch (error) {
         this.error = `Can't read Flowryn: ${error?.message ?? error}`;
@@ -167,6 +200,18 @@ export default class FlowrynPanel extends View {
     else this.show(row.id);
   }
 
+  // The post's Slack text on the clipboard, for pasting into #reviews; "✓ Copied" for a moment.
+  copy(post, cx) {
+    cx.write_to_clipboard(post.slack);
+    this.copied = post.id;
+    cx.timer.after(COPIED_MS, cx => {
+      if (this.copied !== post.id) return;
+      this.copied = null;
+      cx.notify();
+    });
+    cx.notify();
+  }
+
   folded(lane) {
     return this.folds[lane.id] ?? lane.folded === true;
   }
@@ -181,8 +226,14 @@ export default class FlowrynPanel extends View {
     cx.notify();
   }
 
+  // A lane's rows by check state: what the header's chips count.
   lane(id) {
     return id === "flight" ? this.workers : this.rows.filter(r => r.lane === id);
+  }
+
+  // The rows a lane draws on its own: a post block's rows are drawn in the block instead.
+  looseRows(id, view) {
+    return this.lane(id).filter(r => !view.moved.has(r.id));
   }
 
   pill(text, t, color) {
@@ -208,13 +259,27 @@ export default class FlowrynPanel extends View {
       .child("›_");
   }
 
-  row(r, dot, t) {
+  // A small copy button for a one-PR post, in place of the row's ↗ (the row itself still opens the PR).
+  copyIcon(post, t) {
+    const done = this.copied === post.id;
+    return div().id(`copy-${post.id}`).w(14).flex_none().text_size(11).text_center().rounded(4).cursor_pointer()
+      .text_color(done ? t.ansi2 : t.dim).tooltip(done ? "Copied" : "Copy post for #reviews")
+      .hover(s => s.text_color(t.foreground))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.copy(post, cx); })
+      .child(done ? "✓" : "⧉");
+  }
+
+  // `extra`: a block's merge `step` and `after` refs, or a one-PR `post` (its first tag and a copy button).
+  row(r, dot, t, extra = {}) {
     const url = webUrl(r.url);
     const ref = linkLabel(url);
     const summaryColor = r.checks === "green" ? t.ansi2 : r.checks === "red" || r.checks === "failing" ? t.ansi1 : t.dim;
+    const after = extra.after?.length ? `after ${extra.after.map(a => a.replace(/^.*#/, "#").replace(/ \(.*\)$/, "")).join(", ")}` : null;
+    const tag = extra.post?.tag?.[0] ?? null;
     return h_flex().id(`row-${r.id}`).flex_none().px(8).py(5).gap(6).items_start().rounded(7).cursor_pointer()
       .hover(s => s.bg(t.hover)).tooltip(url ? `${r.line}\n${url}` : r.line)
       .on_click((_e, cx) => this.open(r, cx))
+      .when(extra.step !== undefined, el => el.child(div().w(12).flex_none().mt(1).text_size(11).text_color(t.dim).text_right().child(String(extra.step))))
       .child(div().mt(6).size(6).flex_none().rounded(3).bg(r.p0 ? t.ansi1 : dot))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().child(r.title))
@@ -223,11 +288,35 @@ export default class FlowrynPanel extends View {
           .when(Boolean(r.project), el => el.child(div().flex_none().child(r.project)))
           .when(Boolean(r.project && ref), el => el.child(div().flex_none().child("·")))
           .when(Boolean(ref), el => el.child(div().flex_none().child(ref)))
+          .when(Boolean(after), el => el.child(div().flex_none().child(`· ${after}`)))
+          .when(Boolean(tag), el => el.child(div().flex_none().text_color(t.accent).child(`· ${tag}`)))
           .when(Boolean(r.note), el => el.child(div().min_w(0).truncate().child(r.note)))
           .child(div().flex_1())
           .when(Boolean(r.summary), el => el.child(div().min_w(0).truncate().text_color(summaryColor).child(r.summary)))))
-      .child(div().w(14).flex_none().text_size(11).text_color(t.dim).text_center().child(url ? "↗" : ""))
+      .child(extra.post ? this.copyIcon(extra.post, t) : div().w(14).flex_none().text_size(11).text_color(t.dim).text_center().child(url ? "↗" : ""))
       .child(this.showButton(r.id, t));
+  }
+
+  // A review post of two or more PRs: its tickets, size and order, Copy post, who to tag, then its rows.
+  postBlock(block, dot, t) {
+    const { post } = block;
+    const done = this.copied === post.id;
+    const ordered = post.order === "in order";
+    return v_flex().id(`post-${post.id}`).flex_none().ml(18).mr(2).mt(4).mb(6).pl(6).border_l_2().border_color(t.ansi2)
+      .child(h_flex().gap(6).items_center().px(2).pt(4)
+        .child(div().flex_none().font_semibold().text_size(11.5).child(post.tickets.length ? post.tickets.join(" · ") : post.id))
+        .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(blockNote(block)))
+        .child(div().flex_1())
+        .child(div().id(`copy-post-${post.id}`).flex_none().px(7).py(2).rounded(5).bg(t.raised).border_1().border_color(done ? t.ansi2 : t.border)
+          .text_size(10.5).text_color(done ? t.ansi2 : t.foreground).cursor_pointer().tooltip("Copy the post's text for #reviews")
+          .hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.copy(post, cx); })
+          .child(done ? "✓ Copied" : "Copy post")))
+      .child(h_flex().gap(4).px(2).pt(1).pb(3).text_size(11).text_color(t.muted)
+        .child(div().flex_none().child("tag"))
+        .child(div().min_w(0).truncate().text_color(post.tag.length ? t.accent : t.dim).child(post.tag.length ? post.tag.join(" ") : post.tag_from))
+        .when(post.tag.length > 0 && post.tag_from !== "code owners", el => el.child(div().flex_none().text_color(t.dim).child(`· ${post.tag_from}`))))
+      .children(block.shown.map(({ pr, row }) => this.row(row, row.lane === "waiting" ? t.dim : dot, t, ordered ? { step: pr.step, after: pr.after } : {})));
   }
 
   workerRow(w, t) {
@@ -248,7 +337,11 @@ export default class FlowrynPanel extends View {
     return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   }
 
-  laneHint(lane, rows) {
+  laneHint(lane, rows, view) {
+    if (lane.id === "merge") {
+      const posts = view.blocks.length + rows.filter(r => view.lone.has(r.id)).length;
+      return posts > 0 ? `${posts} post${posts === 1 ? "" : "s"} · ${lane.hint}` : lane.hint;
+    }
     if (lane.id !== "waiting") return lane.hint ?? null;
     const projects = this.byProject(rows);
     if (projects.length === 0) return null;
@@ -256,8 +349,13 @@ export default class FlowrynPanel extends View {
     return more > 0 ? `${top[0]} ${top[1]} · ${more} more` : `${top[0]} ${top[1]}`;
   }
 
-  laneBody(lane, rows, t) {
+  laneBody(lane, rows, view, t) {
     const dot = t[lane.color] ?? t.dim;
+    if (lane.id === "merge") {
+      return v_flex().flex_none()
+        .children(view.blocks.map(block => this.postBlock(block, dot, t)))
+        .children(rows.map(r => this.row(r, dot, t, view.lone.has(r.id) ? { post: view.lone.get(r.id) } : {})));
+    }
     if (lane.id === "flight") {
       const projects = [...new Set(rows.map(w => w.project))].sort();
       return v_flex().flex_none().children(projects.map(project => v_flex().flex_none()
@@ -272,12 +370,14 @@ export default class FlowrynPanel extends View {
   }
 
   lanes(t) {
+    const view = reviewView(this.posts, this.rows);
     return LANES.flatMap(lane => {
-      const rows = this.lane(lane.id);
-      if (rows.length === 0) return [];
+      const rows = lane.id === "flight" ? this.lane(lane.id) : this.looseRows(lane.id, view);
+      const count = rows.length + (lane.id === "merge" ? view.blocks.reduce((n, b) => n + b.shown.length, 0) : 0);
+      if (count === 0) return [];
       return [v_flex().flex_none()
-        .child(this.laneHeader(lane, rows.length, this.laneHint(lane, rows), t))
-        .when(!this.folded(lane), el => el.child(this.laneBody(lane, rows, t)))];
+        .child(this.laneHeader(lane, count, this.laneHint(lane, rows, view), t))
+        .when(!this.folded(lane), el => el.child(this.laneBody(lane, rows, view, t)))];
     });
   }
 

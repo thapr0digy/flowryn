@@ -16,7 +16,7 @@ The daemon shares the user's GitHub identity with Signal and gh-axi. A code read
 
 ## Spend per caller, hourly
 
-Every forge request is counted under its caller (`asForgeCaller`, src/forge/spend.ts): `watch.prs`, `watch.stacks`, `watch.reviews`, `watch.ci-wait` and `watch.after` for the delivery watcher's parts, `other` for the rest (merges, verbs). Once an hour has passed, the next request writes one line per caller:
+Every forge request is counted under its caller (`asForgeCaller`, src/forge/spend.ts): `watch.prs`, `watch.stacks`, `watch.reviews`, `watch.review-posts`, `watch.ci-wait` and `watch.after` for the delivery watcher's parts, `other` for the rest (merges, verbs). Once an hour has passed, the next request writes one line per caller:
 
 ```
 github spend: watch.prs 60 requests, 58 not modified (304), rate limit remaining 4870, 2026-11-22T05:00:00.000Z to 2026-11-22T06:00:12.000Z
