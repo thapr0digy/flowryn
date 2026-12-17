@@ -44,8 +44,10 @@ function buildEnvelope(spec: VerbSpec, args: Record<string, unknown>, io: CliIo)
   return { proto: PROTO, ulid: ulid(), verb: spec.name, token, channel: human ? "tty" : null, args };
 }
 
-function print(io: CliIo, reply: Reply, banner?: string): number {
-  io.stdout(renderReply(reply, { json: io.json, banner }));
+function print(io: CliIo, spec: VerbSpec, reply: Reply, banner?: string): number {
+  const plain = !io.json && reply.ok && spec.text && reply.data && typeof reply.data === "object" ? spec.text(reply.data as Record<string, unknown>) : null;
+  if (plain === null) io.stdout(renderReply(reply, { json: io.json, banner }));
+  else io.stdout(`${banner ? `${banner}\n\n` : ""}${plain}\n`);
   return exitCodeOf(reply);
 }
 
@@ -139,7 +141,7 @@ export async function runServerVerb(spec: VerbSpec, args: Record<string, unknown
     else io.stdout(`spooled: ${outcome.spooled}\nhelp: queued, delivered when the daemon is back; ${spec.endsTurn ? "end your turn" : "go on with your work"}, never retry it\n`);
     return EXIT.spooled;
   }
-  return print(io, outcome.reply, outcome.banner);
+  return print(io, spec, outcome.reply, outcome.banner);
 }
 
 export interface ServerVerbResult {

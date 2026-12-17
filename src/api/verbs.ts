@@ -196,6 +196,8 @@ export interface VerbSpec {
    * `read`, in its own transaction; the read-only fallback never does.
    */
   afterRead?: (ctx: HandlerCtx, result: HandlerResult) => HandlerResult;
+  /** Reads: plain text the CLI prints in place of TOON (not with --json), such as a post to paste; null prints TOON. */
+  text?: (data: Record<string, unknown>) => string | null;
   /** Local verbs run in the CLI process only. Returns the exit code. */
   local?: (args: Args, io: CliIo) => Promise<number>;
 }

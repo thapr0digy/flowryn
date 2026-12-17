@@ -12,13 +12,15 @@ Count chips head it, then folding lanes by what you do next, each hidden when em
 | Your answer | worker questions, reviews and reports to read; reserved decisions that are not credentials |
 | Only you can set | reserved decisions whose reason starts with `credential` |
 | Needs a look | red or failing deliveries, failures and every other kind (a new kind lands here) |
-| Ready to merge | `pr_ready` / `sensitive_action_waiting` with green checks or no checks (nothing to wait on), or a local-only branch |
-| Waiting on checks | the same kinds pending or with checks unknown; folded by default, grouped by project |
+| Ready to merge | `pr_ready` / `sensitive_action_waiting` with green checks or no checks (nothing to wait on), or a local-only branch; grouped into review posts |
+| Waiting on checks | the same kinds pending or with checks unknown; folded by default, grouped by project; a pending PR of a post in Ready to merge is drawn there instead |
 | In flight | workers by project, a spinner while busy, stage and age |
 
 A lane is picked from the item's kind and the check words of its line (`checksLine`, src/forge/types.ts); a line starting `Branch ready` or `Sensitive local-only branch` (src/lifecycle/delivery.ts) is a local-only branch. Folds persist in Herdr's `localStorage` (`flowryn.panel.folds`). P0 rows keep a P0 pill.
 
 Clicking a row opens its `url` in the browser through Herdr's `cx.open_url` (absolute http(s) only; no process starts); a row without one opens a tab running `flowryn show <id>`, as does the `›_` button on every row. The second line names the link (`#2920`, `SEC-174`, `review page`) and the check summary.
+
+Ready to merge draws the review posts of `brief --json` `posts` (docs/notes/2026-12-16-flowryn-groups-ready-54.md). A post of two or more PRs is a block once any of its PRs is ready: its tickets, `N PRs · in order|any order|M waiting` (and `K in Needs a look` for a red one, whose row stays there), a Copy post button, a `tag` line, then its rows, numbered by merge step with `after #n` when the order is known. Its PRs still waiting on checks move into the block, so no row is drawn twice. A one-PR post is an ordinary row whose second line adds its first tag, with a `⧉` copy button in place of `↗`. Copying writes the post's Slack text with `cx.write_to_clipboard` and shows `✓ Copied` for 2 s; Flowryn never posts. The lane's count is the rows it draws; the header chips still count by check state.
 
 `brief --json` carries `needs` (every actionable item, uncut: `id`, `lane`, `kind`, `task`, `line`, `opened_at`, `url`) and `decisions` (reserved: `id`, `task`, `question`, `reason`, `url`) beside the text `briefing`. `url` (`itemUrl`, src/attention/briefing.ts) is the page to act on, from Flowryn's own records, no forge or Jira read: a review item's (or a decision's) open review page, else the task's delivered PR, else the run's Jira ticket when the acli config names the site, else null. Anything but an absolute http(s) URL is dropped.
 

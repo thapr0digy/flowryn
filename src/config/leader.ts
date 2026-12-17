@@ -289,6 +289,62 @@ export const DEFAULT_REVIEW: ReviewConfig = { open_browser: true, browser: "Goog
 
 const MAX_BROWSER_NAME = 100;
 
+/** [reviews]: who a pasted review post tags (docs/notes/2026-12-16-flowryn-groups-ready-54.md). */
+export interface ReviewsConfig {
+  /** A GitHub login to the Slack member ID the post tags; a login without one is never tagged. */
+  slack_ids: Record<string, string>;
+  /** The repositories (by name) whose PRs tag their one suggested reviewer; elsewhere a post tags nobody. */
+  tag_repos: string[];
+  /** Checks that stay red until a pinned PR merges: a PR red only on these is ready while that PR is in its post. */
+  pin_checks: string[];
+  /** The GitHub orgs searched for the user's open PRs; empty: the owners of the projects' GitHub repositories. */
+  orgs: string[];
+}
+
+export const DEFAULT_REVIEWS: ReviewsConfig = { slack_ids: {}, tag_repos: ["signal", "devops"], pin_checks: ["check-common-pin"], orgs: [] };
+
+const CHECK_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:/()-]{0,99}$/;
+
+const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const GITHUB_REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+/** A Slack member ID: it becomes `<@ID>` in the post, so nothing else may pass. */
+const SLACK_MEMBER_ID = /^[UW][A-Z0-9]{2,20}$/;
+
+export function reviewsConfig(config: FlowrynConfig): ReviewsConfig {
+  const raw = table(config.extra.reviews, "[reviews]");
+  for (const key of Object.keys(raw)) {
+    if (!(key in DEFAULT_REVIEWS)) throw new FlowrynError("config_invalid", `[reviews] ${key} is not a known setting`);
+  }
+  const out: ReviewsConfig = { slack_ids: {}, tag_repos: [...DEFAULT_REVIEWS.tag_repos], pin_checks: [...DEFAULT_REVIEWS.pin_checks], orgs: [] };
+  for (const [login, id] of Object.entries(table(raw.slack_ids, "[reviews] slack_ids"))) {
+    if (!GITHUB_LOGIN.test(login)) throw new FlowrynError("config_invalid", `[reviews] slack_ids: "${login.slice(0, 80)}" is not a GitHub login (teams are never tagged)`);
+    if (typeof id !== "string" || !SLACK_MEMBER_ID.test(id)) throw new FlowrynError("config_invalid", `[reviews] slack_ids.${login} must be a Slack member ID, like "U012AB3CD"`);
+    out.slack_ids[login] = id;
+  }
+  if (raw.tag_repos !== undefined) {
+    const repos = raw.tag_repos;
+    if (!Array.isArray(repos) || !repos.every((r) => typeof r === "string" && GITHUB_REPO_NAME.test(r))) {
+      throw new FlowrynError("config_invalid", `[reviews] tag_repos must be a list of repository names, like ["signal", "devops"]`);
+    }
+    out.tag_repos = repos as string[];
+  }
+  if (raw.pin_checks !== undefined) {
+    const checks = raw.pin_checks;
+    if (!Array.isArray(checks) || !checks.every((c) => typeof c === "string" && CHECK_NAME.test(c))) {
+      throw new FlowrynError("config_invalid", `[reviews] pin_checks must be a list of check names, like ["check-common-pin"]`);
+    }
+    out.pin_checks = checks as string[];
+  }
+  if (raw.orgs !== undefined) {
+    const orgs = raw.orgs;
+    if (!Array.isArray(orgs) || !orgs.every((o) => typeof o === "string" && GITHUB_LOGIN.test(o))) {
+      throw new FlowrynError("config_invalid", `[reviews] orgs must be a list of GitHub org names, like ["acme"]`);
+    }
+    out.orgs = orgs as string[];
+  }
+  return out;
+}
+
 function hasControlChars(text: string): boolean {
   return [...text].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
 }

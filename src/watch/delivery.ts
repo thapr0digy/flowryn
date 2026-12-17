@@ -21,6 +21,10 @@ import { isForgeOutage, noteForgeDown, noteForgeUp, settleForgeAlert } from "../
 import { applyFeedback, openInlineThreads } from "../reconcile/reviews.ts";
 import { feedbackItems } from "../forge/feedback.ts";
 import { asForgeCaller } from "../forge/spend.ts";
+import { ReviewFactsReader } from "./review-facts.ts";
+import { ReviewSearch } from "./review-search.ts";
+import { refreshPriorities, type ReadPriorities } from "./ticket-priority.ts";
+import { reviewTickets } from "../attention/review-posts.ts";
 import type { AutoMergeDelivery } from "../verify/auto-merge.ts";
 import { watchMainCi } from "./main-ci.ts";
 import { redCheckSignatures, touchesFailure } from "../forge/failure-signature.ts";
@@ -57,6 +61,10 @@ export interface DeliveryWatcherDeps {
   /** The ancestry check's PR-head fetch, with a short deadline (HEAD_FETCH_TIMEOUT_MS); `git` when absent. */
   headFetchGit?: GitRunner;
   noMistakes(): string | null;
+  /** The Jira priorities of the review posts' tickets (jira-axi); absent, none are read and posts say so. */
+  jiraPriorities?: ReadPriorities;
+  /** `[reviews] orgs`, where the user's own open PRs are searched; absent or empty: the projects' owners. */
+  reviewOrgs?: () => string[];
   /** The status read itself (readNmStatus); tests pause it on a barrier. */
   readNmStatus?: typeof readNmStatus;
   nmTimeoutMs(): number;
@@ -146,6 +154,8 @@ export class DeliveryWatcher {
   private mainCiReadAt = Number.NEGATIVE_INFINITY;
   /** The pass's PR reads, by PR URL: one `pull` per PR per pass, shared by every watcher. */
   private passPulls = new Map<string, Promise<PullRequest>>();
+  private readonly reviewFacts = new ReviewFactsReader();
+  private readonly reviewSearch = new ReviewSearch();
 
   constructor(deps: DeliveryWatcherDeps) {
     this.deps = deps;
@@ -203,6 +213,9 @@ export class DeliveryWatcher {
       await asForgeCaller("watch.stacks", () => this.retargetStacks()).catch((error: unknown) => this.deps.log(`delivery watcher: stacks: ${(error as Error).stack ?? String(error)}`));
       // Its own failure never holds up the watchers after it.
       await asForgeCaller("watch.reviews", () => this.watchReviews()).catch((error: unknown) => this.deps.log(`delivery watcher: reviews: ${(error as Error).stack ?? String(error)}`));
+      await asForgeCaller("watch.review-posts", () => this.watchReviewPosts()).catch((error: unknown) => this.deps.log(`delivery watcher: review posts: ${(error as Error).stack ?? String(error)}`));
+      // Jira, not GitHub: a GitHub backoff never holds it, and its failure is recorded on the tickets it read.
+      await this.watchTicketPriorities().catch((error: unknown) => this.deps.log(`delivery watcher: Jira priorities: ${(error as Error).stack ?? String(error)}`));
       await this.watchLocalMerges();
       await asForgeCaller("watch.ci-wait", () => this.watchNoMistakes());
       this.landDeliveredScouts();
@@ -523,6 +536,43 @@ export class DeliveryWatcher {
     this.deps.log(`delivery watcher: shared red check fixed; released ${released.join(", ")}`);
     for (const runId of released) this.deps.notifySteer?.(runId);
     this.deps.kickScheduler();
+  }
+
+  /** What the review posts need of each PR waiting for the user (src/watch/review-facts.ts); GitHub away backs off. */
+  private async watchReviewPosts(): Promise<void> {
+    if (this.stopped || this.deps.now() < this.forgeQuietUntil) return;
+    const forge = this.deps.forge();
+    try {
+      // The user's other open PRs first, so their facts are read in the same pass.
+      await this.reviewSearch.refresh({
+        db: this.deps.db,
+        forge,
+        webUrl: this.deps.webUrl(),
+        orgs: this.deps.reviewOrgs?.() ?? [],
+        pullOf: (ref, url) => this.pullOf(forge, ref, url),
+        log: this.deps.log,
+        now: this.deps.now,
+      });
+      await this.reviewFacts.refresh({
+        db: this.deps.db,
+        forge,
+        webUrl: this.deps.webUrl(),
+        pullOf: (ref, url) => this.pullOf(forge, ref, url),
+        log: this.deps.log,
+        now: this.deps.now,
+      });
+    } catch (error) {
+      // Only GitHub being away backs off; anything else is a fault for the pass's log.
+      if (!isForgeOutage(error)) throw error;
+      this.forgeFailed(error);
+    }
+  }
+
+  /** The Jira priority of each waiting post's tickets, so `flowryn reviews` puts the most critical first. */
+  private async watchTicketPriorities(): Promise<void> {
+    const read = this.deps.jiraPriorities;
+    if (this.stopped || !read) return;
+    await refreshPriorities({ db: this.deps.db, keys: reviewTickets(this.deps.db, this.deps.webUrl()), read, now: this.deps.now, log: this.deps.log });
   }
 
   /** GitHub failed: back off (to a rate limit's own end when it names one), never retrying in a tight loop. */

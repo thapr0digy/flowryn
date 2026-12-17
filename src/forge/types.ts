@@ -204,7 +204,35 @@ export interface Forge {
   jobLogTail(repo: RepoRef, jobId: number): Promise<string | null>;
   /** The paths a PR changes; a PR with more files than the forge reads throws a `refused` error, never a partial list. */
   pullFiles(ref: PrRef): Promise<string[]>;
+  /**
+   * A file's text at a branch or commit (CODEOWNERS, go.mod); null when there is no such file. A file over
+   * MAX_FILE_TEXT_BYTES throws a `refused` error, never a cut-off text.
+   */
+  fileText(repo: RepoRef, path: string, ref: string): Promise<string | null>;
+  /**
+   * The PRs a search names (`is:pr is:open author:@me org:acme`), every page GitHub gives up to its 1,000-result
+   * cap. `complete` is false when GitHub said its answer is incomplete or more exist than were read.
+   */
+  searchPulls(query: string): Promise<{ pulls: SearchedPull[]; complete: boolean }>;
 }
+
+/** A PR as the issue search lists it: no head, base or checks (a `pull` read gives those). */
+export interface SearchedPull {
+  /** The canonical web URL, <web_url>/<owner>/<repo>/pull/<n>. */
+  url: string;
+  owner: string;
+  repo: string;
+  number: number;
+  title: string;
+  body: string | null;
+  draft: boolean;
+  author: string | null;
+  /** When it was opened, ms since the epoch. */
+  createdAt: number;
+}
+
+/** The largest file `fileText` reads: CODEOWNERS and go.mod files are far smaller. */
+export const MAX_FILE_TEXT_BYTES = 256 * 1024;
 
 /** The most of a job log's tail kept: the failing lines a test runner prints come last. */
 export const MAX_LOG_TAIL_BYTES = 512 * 1024;

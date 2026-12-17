@@ -8,6 +8,7 @@ import {
   type ChecksSummary,
   type CommitInfo,
   type FeedbackAuthor,
+  MAX_FILE_TEXT_BYTES,
   MAX_LOG_BYTES,
   MAX_LOG_TAIL_BYTES,
   MAX_PR_COMMITS,
@@ -22,6 +23,7 @@ import {
   type ReviewComment,
   type ReviewThread,
   type RunBase,
+  type SearchedPull,
 } from "./types.ts";
 
 /** A full commit SHA (SHA-1 or SHA-256), the only base a run's answer may hand to git. */
@@ -61,6 +63,8 @@ const MAX_PAGES = 5;
 const PER_PAGE = 100;
 /** The most items list() reads. */
 const MAX_LISTED = MAX_PAGES * PER_PAGE;
+/** GitHub's search gives at most 1,000 results: ten pages of 100. */
+const MAX_SEARCH_PAGES = 10;
 const GH_TOKEN_TIMEOUT_MS = 5_000;
 /** A failed `gh auth token` is asked again after this long, never sooner. */
 export const GH_TOKEN_RETRY_MS = 5 * 60_000;
@@ -433,6 +437,68 @@ export class GitHubForge implements Forge {
     // A list as long as list() reads at most may have been cut off: never pass a partial list.
     if (items.length >= MAX_LISTED) throw new ForgeError("refused", `${ref.owner}/${ref.repo}#${ref.number} changes ${MAX_LISTED} or more files, more than are read`);
     return items.map((item) => str(item.filename)).filter((f) => f.length > 0);
+  }
+
+  async searchPulls(query: string): Promise<{ pulls: SearchedPull[]; complete: boolean }> {
+    const pulls = new Map<string, SearchedPull>();
+    let total = 0;
+    let incomplete = false;
+    for (let page = 1; page <= MAX_SEARCH_PAGES; page++) {
+      const { body } = await this.request("GET", `/search/issues?q=${encodeURIComponent(query)}&per_page=${PER_PAGE}&page=${page}`);
+      const answer = body as { total_count?: unknown; incomplete_results?: unknown; items?: unknown } | null;
+      if (!answer || typeof answer.total_count !== "number" || !Array.isArray(answer.items)) throw new ForgeError("protocol", "a search answer has no total_count or items");
+      total = answer.total_count;
+      incomplete ||= answer.incomplete_results === true;
+      for (const item of answer.items as Record<string, any>[]) {
+        const pull = this.toSearchedPull(item);
+        if (pull) pulls.set(pull.url.toLowerCase(), pull);
+      }
+      if (answer.items.length < PER_PAGE || pulls.size >= total) break;
+    }
+    return { pulls: [...pulls.values()], complete: !incomplete && pulls.size >= total };
+  }
+
+  /** A search item that is a PR, or null (an issue, or one with no repository). */
+  private toSearchedPull(item: Record<string, any>): SearchedPull | null {
+    if (typeof item.number !== "number" || !item.pull_request) return null;
+    const repo = /\/repos\/([^/]+)\/([^/]+)$/.exec(str(item.repository_url));
+    if (!repo) return null;
+    const owner = decodeURIComponent(repo[1]!);
+    const name = decodeURIComponent(repo[2]!);
+    const created = Date.parse(str(item.created_at));
+    return {
+      url: `${this.opts.webUrl}/${owner}/${name}/pull/${item.number}`,
+      owner,
+      repo: name,
+      number: item.number,
+      title: str(item.title),
+      body: typeof item.body === "string" ? item.body : null,
+      draft: item.draft === true,
+      author: typeof item.user?.login === "string" ? item.user.login : null,
+      createdAt: Number.isFinite(created) ? created : 0,
+    };
+  }
+
+  /**
+   * The contents API's JSON answer (base64 text, up to 1 MB, through the same conditional read as every GET);
+   * a directory or a file over MAX_FILE_TEXT_BYTES is not read as text.
+   */
+  async fileText(repo: RepoRef, path: string, ref: string): Promise<string | null> {
+    const filePath = path.split("/").map(encodeURIComponent).join("/");
+    let body: unknown;
+    try {
+      ({ body } = await this.request("GET", `/repos/${enc(repo.owner)}/${enc(repo.repo)}/contents/${filePath}?ref=${encodeURIComponent(ref)}`));
+    } catch (error) {
+      if (error instanceof ForgeError && error.kind === "not_found") return null;
+      throw error;
+    }
+    const file = body as { type?: unknown; size?: unknown; encoding?: unknown; content?: unknown } | null;
+    if (!file || Array.isArray(body) || file.type !== "file") return null;
+    if (typeof file.size === "number" && file.size > MAX_FILE_TEXT_BYTES) throw new ForgeError("refused", `${repo.owner}/${repo.repo}:${path} is ${file.size} bytes, more than ${MAX_FILE_TEXT_BYTES} are read`);
+    if (file.encoding !== "base64" || typeof file.content !== "string") throw new ForgeError("protocol", `${repo.owner}/${repo.repo}:${path} is not base64 text`);
+    const text = Buffer.from(file.content, "base64");
+    if (text.length > MAX_FILE_TEXT_BYTES) throw new ForgeError("refused", `${repo.owner}/${repo.repo}:${path} is more than ${MAX_FILE_TEXT_BYTES} bytes`);
+    return text.toString("utf8");
   }
 
   /**

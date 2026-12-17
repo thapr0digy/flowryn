@@ -54,7 +54,7 @@ The answer instructions (the stage steps, the findings file's header, the send-b
 
 ## Data
 
-Migration 84 (`panel-checker`) replaces `panel_lenses.is_lead` with `role` (`reviewer`, `lead`, `checker`), backfilling the lead. Every reviewer filter reads `role = reviewer` (`reviewers()` in `src/panel/store.ts`). The checker row's `findings` column stores the findings it tried with their verdicts. A configured lens may not be named `checker`.
+Migration 85 (`panel-checker`) replaces `panel_lenses.is_lead` with `role` (`reviewer`, `lead`, `checker`), backfilling the lead. Every reviewer filter reads `role = reviewer` (`reviewers()` in `src/panel/store.ts`). The checker row's `findings` column stores the findings it tried with their verdicts. A configured lens may not be named `checker`.
 
 ## Not done
 

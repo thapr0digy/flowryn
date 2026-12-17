@@ -308,12 +308,12 @@ describe("migrations", () => {
     db.close();
   });
 
-  test("migration 84 gives each panel member a role: a lead row stays the lead, the rest are reviewers, and the lead flag is gone", () => {
+  test("migration 85 gives each panel member a role: a lead row stays the lead, the rest are reviewers, and the lead flag is gone", () => {
     const db = openDb(join(tempDir(), "flowryn.db"));
-    migrate(db, MIGRATIONS.slice(0, 83));
+    migrate(db, MIGRATIONS.slice(0, 84));
     db.exec("PRAGMA foreign_keys = OFF");
     db.exec("INSERT INTO panel_lenses (round_id, lens, is_lead, def, state) VALUES ('pr1', 'security', 0, '{}', 'done'), ('pr1', 'lead', 1, '{}', 'queued')");
-    expect(migrate(db, MIGRATIONS.slice(0, 84))).toEqual([84]);
+    expect(migrate(db, MIGRATIONS.slice(0, 85))).toEqual([85]);
     expect(db.query("SELECT lens, role FROM panel_lenses ORDER BY rowid").all()).toEqual([{ lens: "security", role: "reviewer" }, { lens: "lead", role: "lead" }]);
     expect((db.query("PRAGMA table_info(panel_lenses)").all() as { name: string }[]).map((c) => c.name)).not.toContain("is_lead");
     expect(() => db.exec("INSERT INTO panel_lenses (round_id, lens, role, def, state) VALUES ('pr1', 'x', 'judge', '{}', 'queued')")).toThrow();

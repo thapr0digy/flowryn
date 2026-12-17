@@ -64,6 +64,8 @@ export interface FakePr {
   author?: string;
   /** The PR's description (body); null by default, as GitHub reads an empty one. */
   body?: string | null;
+  /** When it was opened (ISO time), as the search lists it; 2026-12-01 by default. */
+  createdAt?: string;
   /** The PR's commits for static data; with a bare origin they are read from base..head there. */
   commits?: FakeCommit[];
   /** The files the PR changes, as pulls/{n}/files lists them; none by default. */
@@ -124,6 +126,8 @@ export interface FakeRepo {
   runs: Map<string, FakeRun[]>;
   mergeMode: MergeMode;
   deleteBranchOnMerge: boolean;
+  /** File texts by `<ref>\u0000<path>` (setFile), served by contents/{path}?ref=; any other is 404. */
+  files: Map<string, string>;
 }
 
 /** A pull_request workflow run at a head: its workflow, and the base it tested (null: GitHub names none, as after a merge). */
@@ -159,6 +163,8 @@ export class FakeGitHub {
   rateLimited = false;
   /** Check-run annotation reads answer 500. */
   annotationsDown = false;
+  /** The login the token belongs to: a search's `author:@me`. */
+  viewer = "me";
   /** A silent forge: "headers" never answers; "body" answers 200 and a start of a body that never ends. */
   stall: "none" | "headers" | "body" = "none";
   /** Releases the requests held by `stall`, on stop. */
@@ -206,6 +212,7 @@ export class FakeGitHub {
       runs: new Map(),
       mergeMode: "real",
       deleteBranchOnMerge: options.deleteBranchOnMerge ?? true,
+      files: new Map(),
     };
     this.repos.set(`${owner}/${repo}`, entry);
     return entry;
@@ -239,6 +246,7 @@ export class FakeGitHub {
       ...(pr.mergeable !== undefined ? { mergeable: pr.mergeable } : {}),
       ...(pr.author ? { author: pr.author } : {}),
       ...(pr.body !== undefined ? { body: pr.body } : {}),
+      ...(pr.createdAt ? { createdAt: pr.createdAt } : {}),
       ...(pr.commits ? { commits: pr.commits } : {}),
       ...(pr.files ? { files: pr.files } : {}),
       reviews: [],
@@ -284,6 +292,11 @@ export class FakeGitHub {
   /** Resolve the review thread whose first comment is `rootId`. */
   resolveThread(fullName: string, number: number, rootId: number): void {
     this.pr(fullName, number).resolvedThreads.add(rootId);
+  }
+
+  /** A file's text at `ref` (a branch or a SHA), as contents/{path}?ref= serves it. */
+  setFile(fullName: string, ref: string, path: string, text: string): void {
+    this.repo(fullName).files.set(`${ref}\u0000${path}`, text);
   }
 
   setChecks(fullName: string, sha: string, checks: FakeCheck[]): void {
@@ -431,6 +444,55 @@ export class FakeGitHub {
     return this.json(req, path, 200, { data: { repository: { pullRequest: { reviewThreads: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } } } });
   }
 
+  /**
+   * GET /search/issues for PRs, newest first, paged: the qualifiers Flowryn sends (is:pr, is:open, author:@me or a
+   * login, org:/user: (any of them), draft:, review:changes_requested); any other word is ignored. An org:/user: that
+   * owns no repository is refused with GitHub's 422.
+   */
+  private search(req: Request, path: string, params: URLSearchParams): Response {
+    const words = (params.get("q") ?? "").split(/\s+/).filter(Boolean);
+    const value = (key: string) => words.filter((w) => w.startsWith(`${key}:`)).map((w) => w.slice(key.length + 1).toLowerCase());
+    const owners = [...value("org"), ...value("user")];
+    const known = new Set([...this.repos.values()].map((r) => r.owner.toLowerCase()));
+    if (owners.some((o) => !known.has(o))) {
+      return this.json(req, path, 422, { message: "Validation Failed", errors: [{ message: "The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them." }] });
+    }
+    const author = value("author")[0];
+    const draft = value("draft")[0];
+    const changes = value("review")[0] === "changes_requested";
+    const found: { repo: FakeRepo; pr: FakePr }[] = [];
+    for (const repo of this.repos.values()) {
+      if (owners.length > 0 && !owners.includes(repo.owner.toLowerCase())) continue;
+      for (const pr of repo.prs) {
+        if (words.includes("is:open") && (pr.state !== "open" || pr.merged)) continue;
+        const login = (pr.author ?? repo.owner).toLowerCase();
+        if (author && login !== (author === "@me" ? this.viewer.toLowerCase() : author)) continue;
+        if (draft && String(pr.draft) !== draft) continue;
+        if (changes && !pr.reviews.some((r) => r.state === "CHANGES_REQUESTED")) continue;
+        found.push({ repo, pr });
+      }
+    }
+    found.reverse();
+    const perPage = Math.min(Number(params.get("per_page") ?? "30"), 100);
+    const page = Number(params.get("page") ?? "1");
+    const items = found.slice((page - 1) * perPage, page * perPage).map(({ repo, pr }) => {
+      const full = `${repo.owner}/${repo.repo}`;
+      return {
+        number: pr.number,
+        title: pr.title,
+        body: pr.body ?? null,
+        draft: pr.draft,
+        state: pr.state,
+        html_url: `${this.webUrl}/${full}/pull/${pr.number}`,
+        repository_url: `${this.apiUrl}/repos/${full}`,
+        user: { login: pr.author ?? repo.owner },
+        created_at: pr.createdAt ?? "2026-12-01T00:00:00Z",
+        pull_request: { url: `${this.apiUrl}/repos/${full}/pulls/${pr.number}` },
+      };
+    });
+    return this.json(req, path, 200, { total_count: found.length, incomplete_results: false, items });
+  }
+
   private json(req: Request, path: string, status: number, body: unknown, extraHeaders: Record<string, string> = {}): Response {
     const text = JSON.stringify(body);
     const etag = `"${createHash("sha1").update(text).digest("hex")}"`;
@@ -484,6 +546,7 @@ export class FakeGitHub {
       this.requests.push({ method: req.method, path, status: 200 });
       return new Response(this.checkRuns.get(jobId)?.log ?? "", { status: 200, headers: { "Content-Type": "text/plain" } });
     }
+    if (req.method === "GET" && url.pathname === "/search/issues") return this.search(req, path, url.searchParams);
     const match = /^\/repos\/([^/]+)\/([^/]+)\/(.*)$/.exec(url.pathname);
     const repo = match ? this.repos.get(`${decodeURIComponent(match[1]!)}/${decodeURIComponent(match[2]!)}`) : undefined;
     if (!match || !repo) return this.json(req, path, 404, { message: "Not Found" });
@@ -538,6 +601,14 @@ export class FakeGitHub {
       const pr = repo.prs.find((p) => p.number === Number(files[1]));
       if (!pr) return this.json(req, path, 404, { message: "Not Found" });
       return this.json(req, path, 200, this.page(url, (pr.files ?? []).map((filename) => ({ filename, status: "modified" }))));
+    }
+    const contents = /^contents\/(.+)$/.exec(rest);
+    if (req.method === "GET" && contents) {
+      const filePath = contents[1]!.split("/").map(decodeURIComponent).join("/");
+      const text = repo.files.get(`${url.searchParams.get("ref") ?? ""}\u0000${filePath}`);
+      if (text === undefined) return this.json(req, path, 404, { message: "Not Found" });
+      const bytes = Buffer.from(text, "utf8");
+      return this.json(req, path, 200, { type: "file", path: filePath, encoding: "base64", size: bytes.length, content: bytes.toString("base64").replace(/(.{60})/g, "$1\n") });
     }
     if (req.method === "GET" && rest === "actions/runs") {
       const head = url.searchParams.get("head_sha") ?? "";
