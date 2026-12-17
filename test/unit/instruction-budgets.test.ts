@@ -60,7 +60,7 @@ describe("every rule the worker contract no longer carries has a home", () => {
     ["a conflict-only ci gate: merge, never respond", shipText, "never respond (its fix rebases)"],
     ["an ask-user finding goes to the leader", shipText, "$FLOWRYN_BIN ask --nomistakes"],
     ["stage begin before the pipeline", deliveryLines(nm).join("\n"), "Before the pipeline: $FLOWRYN_BIN stage begin ship"],
-    ["a waiting steer: inbox, act, ack", steerPointer("m1"), "Run $FLOWRYN_BIN inbox, act on it, then $FLOWRYN_BIN ack m1."],
+    ["a waiting steer: inbox, act, ack", steerPointer("m1", false), "Run $FLOWRYN_BIN inbox, act on it, then $FLOWRYN_BIN ack m1."],
     ["a blocked call is redone after an urgent steer", urgentBlockLine("m1", "x"), "redo it if it still applies"],
     ["a call cut short for a Pi urgent steer is redone", urgentCutLine("m1", "x"), "A tool call cut short for this: redo it if it still applies."],
     ["review pages while away are private claude.ai artifacts (moved from the leader skill)", LEADER_RULES, "private claude.ai artifacts while away"],
