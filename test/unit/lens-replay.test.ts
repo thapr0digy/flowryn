@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ReadOnlyResult } from "../../src/ask/read-only.ts";
 import type { WorkersConfig } from "../../src/config/workers.ts";
 import { migrate, openDb, type Db } from "../../src/db/db.ts";
@@ -46,7 +49,21 @@ describe("parseArgs", () => {
 describe("outPath", () => {
   test("refuses a file inside a repo the stored code came from, allows one elsewhere", () => {
     expect(() => outPath("/tmp/lens-replay-test-repo/out.json", ["/tmp/lens-replay-test-repo"])).toThrow("is inside /tmp/lens-replay-test-repo");
-    expect(outPath("/tmp/lens-replay-elsewhere/out.json", ["/tmp/lens-replay-test-repo"])).toEndWith("/lens-replay-elsewhere/out.json");
+    const elsewhere = mkdtempSync(join(tmpdir(), "lens-replay-elsewhere-"));
+    try {
+      expect(outPath(join(elsewhere, "out.json"), ["/tmp/lens-replay-test-repo"])).toEndWith(`/${elsewhere.split("/").at(-1)}/out.json`);
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses, before any call, a file whose folder does not exist", () => {
+    const parent = mkdtempSync(join(tmpdir(), "lens-replay-out-"));
+    try {
+      expect(() => outPath(join(parent, "missing-dir", "replay.json"), [])).toThrow(new UsageError(`--out ${join(parent, "missing-dir", "replay.json")}: its folder cannot be written (ENOENT)`));
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 });
 

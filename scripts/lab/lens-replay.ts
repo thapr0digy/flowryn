@@ -14,7 +14,7 @@
  *     [--model claude-sonnet-5-5] [--out $TMPDIR/replay.json] [--keep]
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { readOnlyCall, type ReadOnlyResult } from "../../src/ask/read-only.ts";
@@ -428,12 +428,17 @@ function inside(path: string, dir: string): boolean {
   return path === root || path.startsWith(`${root}/`);
 }
 
-/** The --out file's resolved path; refused inside the Flowryn checkout or a project's repo, where it could be committed. */
+/** The --out file's resolved path; refused inside the Flowryn checkout or a project's repo, where it could be committed, and refused before any call when its folder cannot be written. */
 export function outPath(out: string, repos: readonly string[]): string {
   const dir = resolve(dirname(out));
   const real = join(existsSync(dir) ? realpathSync(dir) : dir, basename(out));
   const repo = repos.find((r) => inside(real, r));
   if (repo) throw new UsageError(`--out ${out} is inside ${repo}; write it under $TMPDIR so stored code never lands in a repo`);
+  try {
+    accessSync(dirname(real), constants.W_OK);
+  } catch (error) {
+    throw new UsageError(`--out ${out}: its folder cannot be written (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})`);
+  }
   return real;
 }
 
@@ -465,7 +470,12 @@ function liveDeps(db: Db, config: FlowrynConfig, scratch: string, model: string 
       const untar = Bun.spawnSync(["tar", "-xf", tar, "-C", checkout], { stdout: "ignore", stderr: "pipe" });
       if (untar.exitCode !== 0) return { skip: `its head could not be unpacked: ${untar.stderr.toString().trim()}` };
       rmSync(tar, { force: true });
-      const diff = readFileSync(join(panelDir(config, e.round), "diff.patch"), "utf8");
+      let diff: string;
+      try {
+        diff = readFileSync(join(panelDir(config, e.round), "diff.patch"), "utf8");
+      } catch (error) {
+        return { skip: `its stored diff cannot be read (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})` };
+      }
       const rules = await rulesAtBase(git, project.path, e.round.base_sha!);
       const prompt = lensPrompt({ lens: e.def.lens, brief: dispatchedBody(db, run.id), spec: approvedSpec(db, e.round.task_id)?.text ?? null, rules, diff, base: e.round.base_sha!, stat: e.round.diff_stat ?? "", checkout });
       return { prompt, checkout, workers };
