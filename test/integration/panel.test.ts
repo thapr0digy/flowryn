@@ -45,7 +45,10 @@ describe("a fan-out stage", () => {
       expect((await f.json(["project", "set", "web", "--workflow", "panel"])).code).toBe(0);
       const steps = [
         "Panel acceptance",
-        `ASK[security]: ${reply([{ file: "db.ts", line: 1, severity: "blocker", finding: "SQL query built from user input without parameters", evidence: "WHERE id = ${id}" }])}`,
+        // Security proves its blocker; the tests major has no trigger/reachability/consequence, so it is dropped in code.
+        // The proven blocker shares a cluster with maintainability's unproven one, so no finding goes to the checker
+        // (whose prompt carries no brief, so this fake cannot script it; test/unit/panel.test.ts drives the checker).
+        `ASK[security]: ${reply([{ file: "db.ts", line: 1, severity: "blocker", finding: "SQL query built from user input without parameters", evidence: "WHERE id = ${id}", trigger: "GET /t?id=1 OR 1=1 reaches db.ts:1", reachable: "nothing between the handler and db.ts:1 escapes id", consequence: "any caller reads every row" }])}`,
         `ASK[design-rules]: ${reply([{ file: "ui.css", line: 1, severity: "major", finding: "Hard-coded colour #ff0000 where the accent token exists", evidence: "color: #ff0000" }])}`,
         `ASK[tests]: ${reply([{ file: "db.ts", line: 1, severity: "major", finding: "No test covers the lookup by id", evidence: "" }])}`,
         `ASK[maintainability]: ${reply([{ file: "db.ts", line: 2, severity: "major", finding: "SQL query built from raw user input, without parameters", evidence: "helpers.ts query() exists" }])}`,
@@ -83,43 +86,44 @@ describe("a fan-out stage", () => {
       const findings = rows<{ id: string; severity: string; file: string; lenses: string }>(e, "SELECT f.id, f.severity, f.file, f.lenses FROM panel_findings f JOIN panel_rounds r ON r.id = f.round_id WHERE r.run_id = ?1 ORDER BY f.id", run);
       expect(findings.map((x) => [x.id, x.severity, x.file, JSON.parse(x.lenses)])).toEqual([
         ["f1", "blocker", "db.ts", ["security", "maintainability"]],
-        ["f2", "major", "db.ts", ["tests"]],
-        ["f3", "major", "ui.css", ["design-rules"]],
+        ["f2", "major", "ui.css", ["design-rules"]],
       ]);
+      expect(calls).toHaveLength(4);
       // The stage's steer names the findings file and how to answer.
       const steer = rows<{ body: string }>(e, "SELECT body FROM messages WHERE run_id = ?1 AND body LIKE '%review panel%' ORDER BY rowid DESC", run)[0]!.body;
-      expect(steer).toContain("3 findings in");
+      expect(steer).toContain("2 findings in");
       expect(steer).toContain("findings.md");
       expect(steer).toContain("--answers-file");
+      expect(steer).toContain("a not-a-problem why cites the file:line that shows it");
       const findingsFile = /in (\S+findings\.md)/.exec(steer)![1]!;
-      expect(readFileSync(findingsFile, "utf8")).toContain("### f1 · blocker · db.ts:1 · security, maintainability");
+      const markdown = readFileSync(findingsFile, "utf8");
+      expect(markdown).toContain("### f1 · blocker · db.ts:1 · security, maintainability");
+      expect(markdown).toContain("tests: 1 malformed finding was dropped (a blocker or major with no trigger/reachability/consequence)");
 
       // fleet shows the round waiting for answers.
       const fleetView = await f.json(["fleet"]);
-      expect(JSON.stringify(fleetView.reply.data)).toContain(`${task} review panel (review r1): 3 findings waiting for the builder's answers`);
+      expect(JSON.stringify(fleetView.reply.data)).toContain(`${task} review panel (review r1): 2 findings waiting for the builder's answers`);
 
       // Leaving without answers is refused; with every answer (fixed after a commit) it goes on and they are recorded.
       writeFileSync(
         join(f.h.dataDir, task, "answers.json"),
         JSON.stringify([
           { id: "f1", answer: "fixed", why: "parameterised the query" },
-          { id: "f2", answer: "fixed", why: "added a lookup test" },
-          { id: "f3", answer: "not-a-problem", why: "the error banner colour is the design's danger mark" },
+          { id: "f2", answer: "not-a-problem", why: "the error banner colour is the design's danger mark, DESIGN.md:12" },
         ]),
       );
       writeFileSync(join(f.h.dataDir, task, "go"), "");
       await f.waitRun(run, (r) => r.state === "ready", "the delivery", 60_000);
       const begins = (await e.replies(task, 3)).filter((r) => r.args[0] === "stage" && r.args[1] === "begin");
-      expect(begins[1]!.reply.error).toMatchObject({ code: "panel_unanswered", message: "the review panel's findings f1, f2, f3 have no answer" });
+      expect(begins[1]!.reply.error).toMatchObject({ code: "panel_unanswered", message: "the review panel's findings f1, f2 have no answer" });
       expect(begins[2]!.reply.ok).toBe(true);
       const answered = rows<{ id: string; answer: string; why: string }>(e, "SELECT f.id, f.answer, f.why FROM panel_findings f JOIN panel_rounds r ON r.id = f.round_id WHERE r.run_id = ?1 ORDER BY f.id", run);
       expect(answered.map((a) => [a.id, a.answer])).toEqual([
         ["f1", "fixed"],
-        ["f2", "fixed"],
-        ["f3", "not-a-problem"],
+        ["f2", "not-a-problem"],
       ]);
       const shown = await f.json(["show", task]);
-      expect(JSON.stringify(shown.reply.data)).toContain("f3 major ui.css:1 [design-rules]");
+      expect(JSON.stringify(shown.reply.data)).toContain("f2 major ui.css:1 [design-rules]");
     },
     { timeout: 120_000 },
   );
