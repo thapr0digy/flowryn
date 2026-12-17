@@ -14,7 +14,7 @@ import { autonomyForDecision } from "../policy/autonomy.ts";
 import { COUNTERSIGN_ORIGIN } from "../policy/countersign.ts";
 import { prepareCaptainGrant, takeGrant, voidItemGrants } from "../policy/grants.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
-import { createStandaloneDecision, DEADLINE_VIA, VALIDATOR_VIA, DECISION_OPTION, getDecision, isDeferred, isRuleAnswer, LEADER_AWAY_VIA, type DecisionRow } from "./decisions.ts";
+import { createStandaloneDecision, DEADLINE_VIA, NO_CI_VIA, VALIDATOR_VIA, DECISION_OPTION, getDecision, isDeferred, isRuleAnswer, LEADER_AWAY_VIA, type DecisionRow } from "./decisions.ts";
 import { CI_WAIT_ORIGIN, ciWaitSteer } from "./ci-wait.ts";
 import { blockersOf } from "./plans.ts";
 import { getProject, requireActiveProject } from "./projects.ts";
@@ -88,7 +88,7 @@ export function answerDecision(
   let steer: string | null = null;
   if (run && !isTerminal(run.state) && !held) {
     // The CI-wait watchdog's question was never the worker's: its answer is carried out as an instruction (keep-waiting sends none).
-    const text = d.origin === CI_WAIT_ORIGIN ? ciWaitSteer(d.id, a.choice, a.words, runBase(run, getProject(ctx.db, run.project_id)!), a.via === DEADLINE_VIA) : `Answer to your question ${d.id} ("${sanitizeLine(d.question, 100)}"): ${a.choice}.${a.words ? ` ${a.words}` : ""}`;
+    const text = d.origin === CI_WAIT_ORIGIN ? ciWaitSteer(d.id, a.choice, a.words, runBase(run, getProject(ctx.db, run.project_id)!), a.via === DEADLINE_VIA ? "deadline" : a.via === NO_CI_VIA ? "no-ci" : "user") : `Answer to your question ${d.id} ("${sanitizeLine(d.question, 100)}"): ${a.choice}.${a.words ? ` ${a.words}` : ""}`;
     if (text !== null) steer = createSteer(ctx.db, run, text, now, d.id).id;
   }
   return { steer, run: run?.id ?? null, dependents: d.run_id === null ? dependentsOf(backlogTasks(ctx), d.task_id).map((t) => t.id) : [], held };

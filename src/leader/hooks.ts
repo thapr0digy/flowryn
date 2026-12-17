@@ -844,7 +844,7 @@ function promptFacts(ctx: HandlerCtx, gated: GatedCommand, command: string): { l
   const where = shipped.kind === "pr" ? `PR ${shipped.ref} at ${head.slice(0, 8)}, checks ${evidence?.checks?.line ?? "unknown"}` : `branch ${run.branch} at ${head.slice(0, 8)} into local main`;
   const agrees = gated.allowRed === undefined ? "" : waiverAgreement(gated.allowRed, shipped.kind === "pr" ? (evidence?.checks?.red ?? null) : []);
   const noCi = acceptedWithoutCi(ctx.db, run.id);
-  const accepted = noCi ? `; the user accepted it without CI (${noCi})` : "";
+  const accepted = noCi ? `; ${noCi}` : "";
   return { line: `${waive}merge ${run.task_id} (${title}): ${where}${agrees}${accepted}`, prUrl: approvalRef(shipped), head };
 }
 

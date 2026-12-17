@@ -135,6 +135,8 @@ export function optionCostsOf(d: Pick<DecisionRow, "consequences" | "downside">)
 export const DEADLINE_VIA = "deadline";
 /** answered_via of a review-gate question the validator took as the worker recommended (src/attention/gate-validator.ts): a policy answer the user may undo. */
 export const VALIDATOR_VIA = "validator";
+/** answered_via of a no_ci project's CI wait Flowryn accepted without CI itself (src/lifecycle/ci-wait.ts noCiSettles): a policy answer the user may undo. */
+export const NO_CI_VIA = "no-ci";
 
 /**
  * answered_via of a reserved question the leader answered under a live autonomy grant

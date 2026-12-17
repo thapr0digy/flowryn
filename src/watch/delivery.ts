@@ -5,7 +5,9 @@ import { parsePrUrl } from "../forge/github.ts";
 import { ForgeError, type ChecksSummary, type Forge, type PrRef, type PullRequest } from "../forge/types.ts";
 import { deliveredOf, projectRepo, type Delivered } from "../lifecycle/delivery.ts";
 import { applyVerdict, backlogTasks, closeWatch, openWatches, orphanReason, ownPrVerdict, pendingTaskIds, prUrlOf, prVerdict, reportVerdict, watchOfTask, type WatchVerdict } from "../lifecycle/watches.ts";
-import { ciWaitDue, ciWaitMinutes, closeCiWaits, openCiWait, readBranchFacts, strandedCiWaits } from "../lifecycle/ci-wait.ts";
+import { ciWaitDue, ciWaitMinutes, closeCiWaits, NO_CI_WHY, noCiSettles, openCiWait, readBranchFacts, strandedCiWaits } from "../lifecycle/ci-wait.ts";
+import { answerDecision } from "../lifecycle/decision-verbs.ts";
+import { getDecision, NO_CI_VIA } from "../lifecycle/decisions.ts";
 import { landScout } from "../lifecycle/landing.ts";
 import { retargetStacks } from "../lifecycle/stacks.ts";
 import { getProject } from "../lifecycle/projects.ts";
@@ -700,15 +702,18 @@ export class DeliveryWatcher {
     const project = getProject(db, run.project_id);
     if (!project) return;
     const facts = await readBranchFacts(this.deps.git, run.worktree_path, runBase(run, project));
+    // A no_ci project's no-checks wait has one answer: Flowryn takes it, as a policy answer the user may undo.
+    const settle = noCiSettles(facts, checks, nm.pr);
     const observed = deliveryTransition(db, seen, CI_WAIT_PARTS, "ci_wait", "nomistakes", now(), (current) => {
       if (current.state !== "validating" && current.state !== "running") return null;
       if (!ciWaitDue(db, run.id, nm.id, minutes, alert, now()) || conflictActedOn(db, run.id, head)) return null;
-      const id = openCiWait(db, current, project.id, { nmRun: nm.id, minutes, pr: nm.pr, defaultBranch: runBase(run, project) }, facts, alert, now());
+      const id = openCiWait(db, current, project.id, { nmRun: nm.id, minutes, pr: nm.pr, defaultBranch: runBase(run, project) }, facts, alert, now(), settle);
+      if (settle) answerDecision({ db, now }, getDecision(db, id)!, { choice: "accept-without-ci", words: NO_CI_WHY, by: "policy", via: NO_CI_VIA });
       yieldToCiWait(db, current, nm, now());
       return id;
     });
     const opened = observed.applied ? observed.value : null;
-    if (opened) this.deps.log(`delivery watcher: ${run.task_id} waited ${minutes} min on CI with no checks; asked the user (${opened})`);
+    if (opened) this.deps.log(`delivery watcher: ${run.task_id} waited ${minutes} min on CI with no checks; ${settle ? "accepted it without CI (no_ci project)" : "asked the user"} (${opened})`);
   }
 
   /** How many checks the PR's head has; 0 with no PR named; null when unknown (GitHub failed or backing off, not a PR here, or no longer open). */
