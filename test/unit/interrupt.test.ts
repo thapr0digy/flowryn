@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_TIMING } from "../../src/config/workers.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
-import { FLOWRYN_STOP_NOTE, steerPointer } from "../../src/harness/contract-text.ts";
-import { flowrynStopped, interruptRun, type ControlDeps } from "../../src/lifecycle/control.ts";
+import { FLOWRYN_STOP_NOTE } from "../../src/harness/contract-text.ts";
+import { claudeSteerPointer, interruptRun, type ControlDeps } from "../../src/lifecycle/control.ts";
 import { openBlockedPrompt } from "../../src/lifecycle/prompt-wedge.ts";
 import { getRun } from "../../src/lifecycle/runs.ts";
 import { createSteer, dueSteers, getMessage, markRung, SteerBus } from "../../src/lifecycle/steers.ts";
@@ -161,7 +161,7 @@ describe("the Claude interrupt key never answers a dialog", () => {
   });
 
   test("once Flowryn interrupts a session, its Claude pointers say the stop was Flowryn's, not the user's (Claude 2.1.351, M0 c04)", async () => {
-    const pointer = (id: string) => steerPointer(id, flowrynStopped(db, getRun(db, "r1")!));
+    const pointer = (id: string) => claudeSteerPointer(db, getRun(db, "r1")!, id);
     expect(pointer("m1")).not.toContain(FLOWRYN_STOP_NOTE);
     // A refused interrupt sends nothing, so it stops nothing.
     status = "blocked";

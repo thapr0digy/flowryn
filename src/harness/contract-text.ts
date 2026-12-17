@@ -237,9 +237,10 @@ export const FLOWRYN_STOP_NOTE =
 
 /**
  * The one-line pointer an idle-wake waiter prints: a fact that stands on its
- * own (M0 finding 5). `flowrynStopped` when Flowryn has interrupted this session.
+ * own (M0 finding 5). `flowrynStopped` when Flowryn has interrupted this
+ * session; Claude callers use claudeSteerPointer (src/lifecycle/control.ts), which works it out.
  */
-export function steerPointer(id: string, flowrynStopped = false): string {
+export function steerPointer(id: string, flowrynStopped: boolean): string {
   const line = `Flowryn: steer ${id} from your leader is waiting. Run $FLOWRYN_BIN inbox, act on it, then $FLOWRYN_BIN ack ${id}.`;
   return flowrynStopped ? `${line} ${FLOWRYN_STOP_NOTE}` : line;
 }

@@ -3,6 +3,7 @@ import type { Timing } from "../config/workers.ts";
 import type { Db } from "../db/db.ts";
 import { tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
+import { steerPointer } from "../harness/contract-text.ts";
 import { adapterFor } from "../harness/registry.ts";
 import type { Verified } from "../harness/types.ts";
 import type { TerminalRuntime } from "../runtime/terminal.ts";
@@ -33,9 +34,15 @@ const GATE_SCREEN_LINES = 20;
 /** Recorded before an interrupt goes to the worker: the turn it ends is the daemon's doing, so the turn-end guard gives it no reminder. */
 export const INTERRUPT_SENT_KIND = "run.interrupt_sent";
 
-/** Whether Flowryn has sent this run's current session an interrupt (an urgent cut or the leader's interrupt). */
-export function flowrynStopped(db: Db, run: RunRow): boolean {
-  return db.query("SELECT 1 FROM events WHERE run_id = ?1 AND kind = ?2 AND ts >= ?3 LIMIT 1").get(run.id, INTERRUPT_SENT_KIND, run.launched_at ?? 0) !== null;
+/** The event seq of the last interrupt Flowryn sent the run (an urgent cut or the leader's interrupt) at or after `since`, or null. */
+export function lastInterruptSent(db: Db, runId: string, since: number): number | null {
+  const row = db.query("SELECT seq FROM events WHERE run_id = ?1 AND kind = ?2 AND ts >= ?3 ORDER BY seq DESC LIMIT 1").get(runId, INTERRUPT_SENT_KIND, since) as { seq: number } | null;
+  return row?.seq ?? null;
+}
+
+/** The waiting-steer pointer a Claude worker gets: it says the stop was Flowryn's once Flowryn has interrupted its current session. */
+export function claudeSteerPointer(db: Db, run: RunRow, steerId: string): string {
+  return steerPointer(steerId, lastInterruptSent(db, run.id, run.launched_at ?? 0) !== null);
 }
 
 function recordInterruptSent(deps: ControlDeps, run: RunRow, via: "keys" | "bus"): void {
