@@ -5,6 +5,7 @@ import { appendEvent } from "../db/events.ts";
 import { findOpenRunItem } from "../attention/items.ts";
 import { steerPointer } from "../harness/contract-text.ts";
 import type { TerminalRuntime } from "../runtime/terminal.ts";
+import { flowrynStopped } from "./control.ts";
 import { getRun, isTerminal, type RunRow } from "./runs.ts";
 import { dueSteers, markRung, type MessageRow, type SteerBus } from "./steers.ts";
 
@@ -74,7 +75,7 @@ export async function carryIdleSteer(deps: IdleCarryDeps, runId: string, runtime
     tx(db, () => appendEvent(db, { source: "reconciler", kind: "steer.idle_carry_refused", runId, taskId: run.task_id, payload: { reason: blocker ?? "no steer is due", status }, ts: deps.now() }));
     return null;
   }
-  await runtime.typeLine(run.pane_id!, steerPointer(due.id));
+  await runtime.typeLine(run.pane_id!, steerPointer(due.id, flowrynStopped(db, run)));
   tx(db, () => {
     // A waiter (re-armed by the turn the keys just started) may have carried it in between.
     const still = dueSteers(db, run.id, deps.now(), deps.timing()).find((m) => m.id === due.id);

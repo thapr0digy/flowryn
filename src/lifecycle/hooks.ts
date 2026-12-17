@@ -20,6 +20,7 @@ import { pendingPlanLine } from "./plans.ts";
 import { gateQuestionsLine } from "./gate-questions.ts";
 import { dueSteers, dueUrgent, getMessage, loseUnseenUrgent, markLost, markRung, markSeen, nextDueAt, noteDeliveryMode, type RingPath } from "./steers.ts";
 import { piPreempt } from "./urgent.ts";
+import { flowrynStopped } from "./control.ts";
 import { guardTurnEnd } from "./turn-end-guard.ts";
 import { holdTurnEnd } from "./background-hold.ts";
 import { backgroundStartOf, recordBackgroundStart } from "./background-jobs.ts";
@@ -940,7 +941,7 @@ const waitSteer: VerbSpec = {
     // The Claude waiter fires only while idle; the extension says how it delivered (hook steer-carried).
     markRung(ctx.db, due, run, harness === "pi" ? "extension" : "waiter", now, harness === "claude" || idleNow(run, now), ctx.fleet.timing());
     const message = getMessage(ctx.db, due.id)!;
-    if (harness === "claude") return { data: { fire: { id: message.id, line: steerPointer(message.id) } } };
+    if (harness === "claude") return { data: { fire: { id: message.id, line: steerPointer(message.id, flowrynStopped(ctx.db, run)) } } };
     // An urgent steer: the extension blocks the next tool call and cuts a tool past the threshold (asking hook preempt).
     if (message.urgent !== 1) return { data: { fire: { id: message.id, line: steerLine(message.id, message.body, message.end_turn === 1) } } };
     return { data: { fire: { id: message.id, line: urgentCutLine(message.id, message.body, message.end_turn === 1), urgent: true, preempt_after_ms: ctx.fleet.timing().steer_preempt_after_ms } } };

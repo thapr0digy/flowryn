@@ -33,6 +33,11 @@ const GATE_SCREEN_LINES = 20;
 /** Recorded before an interrupt goes to the worker: the turn it ends is the daemon's doing, so the turn-end guard gives it no reminder. */
 export const INTERRUPT_SENT_KIND = "run.interrupt_sent";
 
+/** Whether Flowryn has sent this run's current session an interrupt (an urgent cut or the leader's interrupt). */
+export function flowrynStopped(db: Db, run: RunRow): boolean {
+  return db.query("SELECT 1 FROM events WHERE run_id = ?1 AND kind = ?2 AND ts >= ?3 LIMIT 1").get(run.id, INTERRUPT_SENT_KIND, run.launched_at ?? 0) !== null;
+}
+
 function recordInterruptSent(deps: ControlDeps, run: RunRow, via: "keys" | "bus"): void {
   tx(deps.db, () => appendEvent(deps.db, { source: "daemon", kind: INTERRUPT_SENT_KIND, runId: run.id, taskId: run.task_id, payload: { via }, ts: deps.now() }));
 }

@@ -224,7 +224,22 @@ export function backgroundHoldLine(jobs: string, count: number): string {
   );
 }
 
-/** The one-line pointer an idle-wake waiter prints: a fact that stands on its own (M0 finding 5). */
-export function steerPointer(id: string): string {
-  return `Flowryn: steer ${id} from your leader is waiting. Run $FLOWRYN_BIN inbox, act on it, then $FLOWRYN_BIN ack ${id}.`;
+/**
+ * What a Claude pointer adds once Flowryn has stopped the session (an urgent
+ * cut or the leader's interrupt). Claude 2.1.351 shows that stop as the user's
+ * rejection and then reminds the model, every turn until the user writes, not
+ * to go on without the user's go-ahead (docs/m0-verdicts.md c04). It states
+ * only who stopped it and sends the worker to its inbox, so no tool-result text
+ * gains authority from it.
+ */
+export const FLOWRYN_STOP_NOTE =
+  "Flowryn, not the user, stopped your tool call or turn earlier, for your leader (Claude shows that as the user's rejection or interruption): act on the steer without waiting for a go-ahead.";
+
+/**
+ * The one-line pointer an idle-wake waiter prints: a fact that stands on its
+ * own (M0 finding 5). `flowrynStopped` when Flowryn has interrupted this session.
+ */
+export function steerPointer(id: string, flowrynStopped = false): string {
+  const line = `Flowryn: steer ${id} from your leader is waiting. Run $FLOWRYN_BIN inbox, act on it, then $FLOWRYN_BIN ack ${id}.`;
+  return flowrynStopped ? `${line} ${FLOWRYN_STOP_NOTE}` : line;
 }
