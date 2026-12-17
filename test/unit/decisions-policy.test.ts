@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseConfig } from "../../src/config/config.ts";
-import { decisionsConfig, reservedReason } from "../../src/attention/decisions-policy.ts";
+import { DEADLINE_REFUSED_ANSWERS, decisionsConfig, reservedReason } from "../../src/attention/decisions-policy.ts";
+import { CI_WAIT_RESERVED } from "../../src/lifecycle/ci-wait.ts";
 
 const cfg = decisionsConfig(parseConfig("", "/tmp/h"));
 const ask = (question: string, extra: Partial<Parameters<typeof reservedReason>[0]> = {}) =>
@@ -33,5 +34,10 @@ describe("reserved decisions", () => {
     expect(reservedReason({ question: "Delete the bucket?", context: null, sourceReason: null, blocksYoloOff: false }, narrow)).toBeNull();
     expect(() => decisionsConfig(parseConfig('[decisions]\nreserved_classes = ["vibes"]\n', "/tmp/h"))).toThrow(/vibes/);
     expect(() => decisionsConfig(parseConfig("[decisions]\nother = 1\n", "/tmp/h"))).toThrow(/other/);
+  });
+
+  test("the CI wait stays the user's outside no_ci: its reason holds, and a deadline never takes accept-without-ci", () => {
+    expect(ask("waited 65 min in CI with no checks registered", { sourceReason: CI_WAIT_RESERVED })).toBe(CI_WAIT_RESERVED);
+    expect(DEADLINE_REFUSED_ANSWERS).toContain("accept-without-ci");
   });
 });

@@ -4,7 +4,7 @@ import { appendEvent } from "../db/events.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { durationSeconds, waitsOnlyOnCi, type NmRun } from "../policy/nomistakes.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
-import { nextRunDecisionId, type DecisionRow } from "./decisions.ts";
+import { NO_CI_VIA, nextRunDecisionId, type DecisionRow } from "./decisions.ts";
 import { taskTitle, type RunRow } from "./runs.ts";
 
 /**
@@ -24,6 +24,10 @@ export const CI_WAIT_ORIGIN = "ci-wait";
 export const CI_WAIT_OPTIONS = ["merge-main", "accept-without-ci", "keep-waiting"] as const;
 export type CiWaitChoice = (typeof CI_WAIT_OPTIONS)[number];
 export const CI_WAIT_RESERVED = "the user's call: a ship waiting on CI";
+/** The rationale of the no_ci policy answer (docs/notes/2026-12-17-a-no-ci-sv.md). */
+export const NO_CI_WHY = "no_ci project: verify is the merge gate";
+/** Who carried out a CI-wait answer, for the steer's opening words. */
+export type CiWaitAnswerer = "user" | "deadline" | "no-ci";
 /** Answers that settle a stall for good: a later wait of the same pipeline run is not asked again. */
 const SETTLING: readonly string[] = ["merge-main", "accept-without-ci"];
 
@@ -109,6 +113,24 @@ export async function readBranchFacts(git: GitRunner, worktree: string, defaultB
   return { lacksNoCi: mainNoCi && !declaresNoCi(await show("HEAD")), hasMain, mainNoCi };
 }
 
+/**
+ * no-mistakes counts a PR with no checks as passed: the default branch says
+ * `no_ci: true` and the branch carries it too. Unread facts (null) never count.
+ */
+export function countsGreenUnderNoCi(facts: BranchFacts): boolean {
+  return facts.mainNoCi === true && facts.lacksNoCi === false;
+}
+
+/**
+ * Flowryn answers the CI wait accept-without-ci itself, with no question for
+ * the user: a no_ci project (countsGreenUnderNoCi), a named PR, and zero
+ * checks registered on it. A project with CI, any check (red, pending or
+ * green), or no PR yet still reaches the user.
+ */
+export function noCiSettles(facts: BranchFacts, checks: number, pr: string): boolean {
+  return countsGreenUnderNoCi(facts) && checks === 0 && pr !== "";
+}
+
 export interface CiStall {
   nmRun: string;
   minutes: number;
@@ -124,7 +146,7 @@ export function ciWaitText(title: string, project: string, stall: CiStall, facts
   const remarks: string[] = [];
   if (facts.lacksNoCi) remarks.push(`Its branch lacks ${stall.defaultBranch}'s \`no_ci: true\` (.no-mistakes.yaml), so its pipeline cannot count a PR with no checks as green; merging ${main} brings it.`);
   if (facts.hasMain && !facts.lacksNoCi) remarks.push(`Its branch already has ${main}: merging changes nothing.`);
-  const countedGreen = facts.mainNoCi === true && facts.lacksNoCi === false;
+  const countedGreen = countsGreenUnderNoCi(facts);
   if (countedGreen) remarks.push("no-mistakes counts a PR with no checks as passed under no_ci and keeps watching until merge, so waiting ends only at ci_timeout.");
   const recommend: CiWaitChoice = countedGreen ? "accept-without-ci" : facts.hasMain && !facts.lacksNoCi ? "keep-waiting" : "merge-main";
   const question = [
@@ -136,8 +158,12 @@ export function ciWaitText(title: string, project: string, stall: CiStall, facts
   return { question, recommend, context };
 }
 
-/** Open the stall's decision and its item. Call inside a transaction. Returns the decision id. */
-export function openCiWait(db: Db, run: RunRow, project: string, stall: CiStall, facts: BranchFacts, alertMin: number, now: number): string {
+/**
+ * Open the stall's decision and its item. With `settle` (noCiSettles) no item
+ * opens: the caller answers it accept-without-ci in the same transaction, and
+ * the event says why. Call inside a transaction. Returns the decision id.
+ */
+export function openCiWait(db: Db, run: RunRow, project: string, stall: CiStall, facts: BranchFacts, alertMin: number, now: number, settle = false): string {
   const title = taskTitle(db, run.task_id);
   const { question, recommend, context } = ciWaitText(title, project, stall, facts, alertMin);
   const id = nextRunDecisionId(db);
@@ -151,9 +177,10 @@ export function openCiWait(db: Db, run: RunRow, project: string, stall: CiStall,
     kind: "decision.opened",
     runId: run.id,
     taskId: run.task_id,
-    payload: { decision: id, origin: CI_WAIT_ORIGIN, key, nm_run: stall.nmRun, minutes: stall.minutes, pr: stall.pr || null, lacks_no_ci: facts.lacksNoCi, has_main: facts.hasMain, recommend },
+    payload: { decision: id, origin: CI_WAIT_ORIGIN, key, nm_run: stall.nmRun, minutes: stall.minutes, pr: stall.pr || null, lacks_no_ci: facts.lacksNoCi, has_main: facts.hasMain, recommend, ...(settle ? { auto_answer: "accept-without-ci", why: NO_CI_WHY } : {}) },
     ts: now,
   });
+  if (settle) return id;
   const lacks = facts.lacksNoCi ? `; branch lacks ${stall.defaultBranch}'s no_ci: true` : "";
   const item = openItem(db, {
     kind: "worker_question",
@@ -195,10 +222,16 @@ export function strandedCiWaits(db: Db): { id: string; task_id: string; state: s
     .all(CI_WAIT_ORIGIN) as { id: string; task_id: string; state: string }[];
 }
 
-/** The steer that carries out the answer (the user's, or a deadline default's while they were away); null for keep-waiting (the watchdog asks again later). */
-export function ciWaitSteer(decisionId: string, choice: string, words: string | null, base = "main", byDeadline = false): string | null {
-  const who = byDeadline ? "A deadline default (the user was away)" : "The user";
-  const said = words ? ` ${byDeadline ? "Its note" : "The user's words"}: "${sanitizeLine(words, 300)}"` : "";
+const ANSWERER_NAMES: Record<CiWaitAnswerer, string> = { user: "The user", deadline: "A deadline default (the user was away)", "no-ci": "Flowryn (a no_ci project: verify is the merge gate)" };
+
+/**
+ * The steer that carries out the answer (the user's, a deadline default's
+ * while they were away, or Flowryn's own under no_ci); null for keep-waiting
+ * (the watchdog asks again later).
+ */
+export function ciWaitSteer(decisionId: string, choice: string, words: string | null, base = "main", answerer: CiWaitAnswerer = "user"): string | null {
+  const who = ANSWERER_NAMES[answerer];
+  const said = words && answerer !== "no-ci" ? ` ${answerer === "user" ? "The user's words" : "Its note"}: "${sanitizeLine(words, 300)}"` : "";
   if (choice === "merge-main") {
     return (
       `${who} chose merge-main for ${decisionId}: your no-mistakes pipeline waited in CI with no checks registered. ` +
@@ -216,10 +249,11 @@ export function ciWaitSteer(decisionId: string, choice: string, words: string | 
   return null;
 }
 
-/** The run's latest accept-without-ci answer, for the merge prompt line; null when there is none. */
+/** The merge prompt line's words for the run's latest accept-without-ci answer, naming who took it; null when there is none. */
 export function acceptedWithoutCi(db: Db, runId: string): string | null {
   const row = db
-    .query("SELECT id FROM decisions WHERE origin = ?1 AND run_id = ?2 AND state = 'answered' AND answer = 'accept-without-ci' ORDER BY answered_at DESC LIMIT 1")
-    .get(CI_WAIT_ORIGIN, runId) as { id: string } | null;
-  return row?.id ?? null;
+    .query("SELECT id, answered_via FROM decisions WHERE origin = ?1 AND run_id = ?2 AND state = 'answered' AND answer = 'accept-without-ci' ORDER BY answered_at DESC LIMIT 1")
+    .get(CI_WAIT_ORIGIN, runId) as { id: string; answered_via: string | null } | null;
+  if (!row) return null;
+  return row.answered_via === NO_CI_VIA ? `Flowryn accepted it without CI as a no_ci project (${row.id})` : `the user accepted it without CI (${row.id})`;
 }

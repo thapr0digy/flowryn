@@ -8,8 +8,8 @@ import { getMeta, migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import type { ChecksSummary, Forge, PullRequest } from "../../src/forge/types.ts";
 import { ForgeError } from "../../src/forge/types.ts";
-import { acceptedWithoutCi, CI_WAIT_ORIGIN, CI_WAIT_RESERVED, ciWaitMinutes, ciWaitSteer, declaresNoCi } from "../../src/lifecycle/ci-wait.ts";
-import { answerDecision } from "../../src/lifecycle/decision-verbs.ts";
+import { acceptedWithoutCi, CI_WAIT_ORIGIN, CI_WAIT_RESERVED, ciWaitMinutes, ciWaitSteer, declaresNoCi, NO_CI_WHY, noCiSettles } from "../../src/lifecycle/ci-wait.ts";
+import { answerDecision, overrideRuleAnswer } from "../../src/lifecycle/decision-verbs.ts";
 import { getDecision, type DecisionRow } from "../../src/lifecycle/decisions.ts";
 import { deliveredOf, recordDelivery } from "../../src/lifecycle/delivery.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
@@ -254,15 +254,79 @@ describe("the CI-wait watchdog", () => {
     expect(d!.question).not.toContain("no_ci");
   });
 
-  test("a no_ci project's CI wait recommends accept-without-ci: no-mistakes already counts it green", async () => {
+  test("a no_ci project's no-checks CI wait is answered accept-without-ci by Flowryn: no user item, a policy answer with its reason, the worker steered to deliver", async () => {
+    mainAddsNoCi();
+    sh(worktree, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main");
+    nmSays(CI_WAIT("2h"));
+    await watcher().pass();
+    const [d, ...rest] = ciWaits();
+    expect(rest).toEqual([]);
+    expect(d).toMatchObject({ state: "answered", answer: "accept-without-ci", answered_by: "policy", answered_via: "no-ci", rationale: NO_CI_WHY, recommendation: "accept-without-ci" });
+    expect(d!.question).toContain("no-mistakes counts a PR with no checks as passed under no_ci and keeps watching until merge, so waiting ends only at ci_timeout.");
+    expect(db.query("SELECT COUNT(*) AS n FROM items WHERE decision_id = ?1").get(d!.id)).toEqual({ n: 0 });
+    expect(openItems()).toEqual([]);
+    const events = db.query("SELECT kind, payload FROM events WHERE kind IN ('decision.opened', 'decision.answered') ORDER BY seq").all() as { kind: string; payload: string }[];
+    expect(events.map((e) => e.kind)).toEqual(["decision.opened", "decision.answered"]);
+    expect(JSON.parse(events[0]!.payload)).toMatchObject({ decision: d!.id, auto_answer: "accept-without-ci", why: NO_CI_WHY });
+    expect(JSON.parse(events[1]!.payload)).toMatchObject({ decision: d!.id, choice: "accept-without-ci", by: "policy", via: "no-ci" });
+    const [steer, ...more] = steers();
+    expect(more).toEqual([]);
+    expect(steer).toStartWith(`Flowryn (a no_ci project: verify is the merge gate) accepted this ship without CI (${d!.id}).`);
+    expect(steer).toContain("deliver --pr");
+    expect(acceptedWithoutCi(db, "r1")).toBe(`Flowryn accepted it without CI as a no_ci project (${d!.id})`);
+    // Settled for this pipeline run: a later poll asks nothing and sends nothing more.
+    now += 3 * 60 * 60_000;
+    await watcher().pass();
+    expect(ciWaits()).toHaveLength(1);
+    expect(steers()).toHaveLength(1);
+  });
+
+  test("a project with CI still asks the user: its CI wait stays open and reserved, with its item", async () => {
+    nmSays(CI_WAIT("2h"));
+    await watcher().pass();
+    const [d] = ciWaits();
+    expect(d).toMatchObject({ state: "open", answered_by: null, reserved_reason: CI_WAIT_RESERVED });
+    expect(openItems()).toHaveLength(1);
+    expect(steers()).toEqual([]);
+  });
+
+  test("a no_ci project whose PR has a red or pending check accepts nothing", async () => {
+    mainAddsNoCi();
+    sh(worktree, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main");
+    nmSays(CI_WAIT("2h"));
+    for (const state of ["red", "pending"] as const) {
+      checks = { state, checks: [{ name: "ci/test", state, detail: state === "red" ? "failure" : "queued" }] };
+      await watcher().pass();
+      expect(ciWaits()).toEqual([]);
+      expect(acceptedWithoutCi(db, "r1")).toBeNull();
+      expect(steers()).toEqual([]);
+    }
+  });
+
+  test("a no_ci main the branch lacks, or a wait with no PR named, still asks the user", async () => {
+    mainAddsNoCi();
+    nmSays(CI_WAIT("2h"));
+    await watcher().pass();
+    expect(ciWaits()[0]).toMatchObject({ state: "open", recommendation: "merge-main" });
+    tx(db, () => db.query("DELETE FROM items").run());
+    tx(db, () => db.query("DELETE FROM decisions").run());
+    sh(worktree, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main");
+    nmSays(CI_WAIT("2h").replace(`  pr: "${PR}"\n`, ""));
+    await watcher().pass();
+    expect(ciWaits()[0]).toMatchObject({ state: "open", answered_by: null });
+    expect(openItems()).toHaveLength(1);
+    expect(steers()).toEqual([]);
+  });
+
+  test("the user can undo Flowryn's no_ci answer: the worker is steered to the new choice", async () => {
     mainAddsNoCi();
     sh(worktree, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main");
     nmSays(CI_WAIT("2h"));
     await watcher().pass();
     const [d] = ciWaits();
-    expect(d!.recommendation).toBe("accept-without-ci");
-    expect(d!.question).toContain("no-mistakes counts a PR with no checks as passed under no_ci and keeps watching until merge, so waiting ends only at ci_timeout.");
-    expect(d!.question).not.toContain("lacks");
+    tx(db, () => overrideRuleAnswer({ db, now: () => now }, getDecision(db, d!.id)!, { choice: "keep-waiting", words: null, via: "shell" }));
+    expect(getDecision(db, d!.id)).toMatchObject({ answer: "keep-waiting", answered_by: "captain" });
+    expect(steers()[1]).toContain(`The user changed the answer to ${d!.id} from accept-without-ci (no-ci) to keep-waiting.`);
   });
 
   test("merge-main steers the worker to merge and ship again, and settles this pipeline run; the next run is a new stall", async () => {
@@ -295,7 +359,7 @@ describe("the CI-wait watchdog", () => {
     const [steer] = steers();
     expect(steer).toContain("no-mistakes axi abort");
     expect(steer).toContain("deliver --pr");
-    expect(acceptedWithoutCi(db, "r1")).toBe(d!.id);
+    expect(acceptedWithoutCi(db, "r1")).toBe(`the user accepted it without CI (${d!.id})`);
   });
 
   test("keep-waiting sends no steer and asks again only after another alert period", async () => {
@@ -410,12 +474,30 @@ describe("CI-wait pieces", () => {
   });
 
   test("a deadline default's answer is credited to the deadline, not the user", () => {
-    const merge = ciWaitSteer("q1", "merge-main", "Taken as recommended", "main", true)!;
+    const merge = ciWaitSteer("q1", "merge-main", "Taken as recommended", "main", "deadline")!;
     expect(merge).toStartWith("A deadline default (the user was away) chose merge-main for q1");
     expect(merge).toContain('Its note: "Taken as recommended"');
     expect(merge).not.toContain("The user");
-    expect(ciWaitSteer("q1", "accept-without-ci", null, "main", true)).toStartWith("A deadline default (the user was away) accepted this ship without CI (q1)");
+    expect(ciWaitSteer("q1", "accept-without-ci", null, "main", "deadline")).toStartWith("A deadline default (the user was away) accepted this ship without CI (q1)");
     expect(ciWaitSteer("q1", "merge-main", "go", "main")).toContain('The user chose merge-main for q1');
+  });
+
+  test("Flowryn's no_ci answer is credited to Flowryn and its reason, not the user", () => {
+    const steer = ciWaitSteer("q1", "accept-without-ci", NO_CI_WHY, "main", "no-ci")!;
+    expect(steer).toStartWith("Flowryn (a no_ci project: verify is the merge gate) accepted this ship without CI (q1).");
+    expect(steer).toContain("no-mistakes axi abort");
+    expect(steer).not.toContain("The user");
+  });
+
+  test("noCiSettles: only a no_ci main the branch carries, a named PR and zero checks", () => {
+    const green = { lacksNoCi: false, hasMain: true, mainNoCi: true };
+    expect(noCiSettles(green, 0, PR)).toBe(true);
+    expect(noCiSettles(green, 1, PR)).toBe(false);
+    expect(noCiSettles(green, 0, "")).toBe(false);
+    expect(noCiSettles({ ...green, lacksNoCi: true }, 0, PR)).toBe(false);
+    expect(noCiSettles({ ...green, mainNoCi: false }, 0, PR)).toBe(false);
+    expect(noCiSettles({ lacksNoCi: null, hasMain: null, mainNoCi: null }, 0, PR)).toBe(false);
+    expect(noCiSettles({ ...green, lacksNoCi: null }, 0, PR)).toBe(false);
   });
 
   test("keep-waiting and unknown answers carry no steer", () => {
