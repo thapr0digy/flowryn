@@ -61,7 +61,7 @@ export function designPanelReport(db: Db, project: string, since: number): Desig
   };
   for (const round of rounds) {
     for (const l of roundLenses(db, round.id)) {
-      if (l.is_lead === 1) continue;
+      if (l.role !== "reviewer") continue;
       if (l.state === "done") tally(l.lens).read++;
       else if (l.state === "failed" || l.state === "cancelled") tally(l.lens).failed++;
     }

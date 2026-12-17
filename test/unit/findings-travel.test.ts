@@ -69,7 +69,7 @@ function round(id: string, opts: { design: boolean; at: number; gate?: string | 
       opts.design ? JSON.stringify({ page: "/x/design.html", spec: null, digest: "d" }) : null,
       opts.gate ?? null,
     );
-    for (const [lens, state] of opts.lenses) db.query("INSERT INTO panel_lenses (round_id, lens, is_lead, def, state) VALUES (?1, ?2, 0, '{}', ?3)").run(id, lens, state);
+    for (const [lens, state] of opts.lenses) db.query("INSERT INTO panel_lenses (round_id, lens, role, def, state) VALUES (?1, ?2, 'reviewer', '{}', ?3)").run(id, lens, state);
     opts.findings.forEach((f, i) =>
       db.query("INSERT INTO panel_findings (round_id, id, lenses, file, line, severity, finding, evidence, answer, why) VALUES (?1, ?2, ?3, 'design.html', 1, 'major', ?4, 'seen', ?5, ?6)").run(id, `f${i + 1}`, JSON.stringify(f.lenses), f.finding, f.answer, f.why ?? null),
     );

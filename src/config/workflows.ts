@@ -115,6 +115,14 @@ export function designPanel(): LensDef[] {
   return DESIGN_PANEL_LENSES.map((lens) => lensDef(lens));
 }
 
+/** The review panel's checker (docs/notes/2026-12-16-review-panel-findings-sg.md): its row's name, reserved in config. */
+export const CHECKER_LENS = "checker";
+
+/** The checker's def: built in, the project's review model, a lens's cap and deadline. */
+export function checkerDef(): LensDef {
+  return lensDef(CHECKER_LENS);
+}
+
 /**
  * A design panel stage: a gated design stage with a fan-out. Its lenses read the finished design page, spec and
  * screenshots when the worker runs `stage done`, before the review gate opens, instead of reading earlier stages'
@@ -501,6 +509,7 @@ function parseLens(raw: unknown, where: string): LensDef {
   const t = table(raw, where);
   unknownKeys(t, ["lens", "skill", "model", "lead", "max_usd", "timeout_min"], where);
   if (typeof t.lens !== "string" || !LENS_NAME.test(t.lens)) throw new FlowrynError("config_invalid", `${where} lens must be a name such as security (lowercase letters, digits, dashes)`);
+  if (t.lens === CHECKER_LENS) throw new FlowrynError("config_invalid", `${where} lens ${CHECKER_LENS} is the name of the panel's own checker; pick another`);
   const skill = t.skill ?? null;
   if (skill !== null && (typeof skill !== "string" || !SKILL_NAME.test(skill))) throw new FlowrynError("config_invalid", `${where} skill must be a skill name such as lens-security`);
   if (t.lead !== undefined && typeof t.lead !== "boolean") throw new FlowrynError("config_invalid", `${where} lead must be true or false`);

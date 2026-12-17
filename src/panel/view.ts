@@ -1,7 +1,8 @@
 import type { Db } from "../db/db.ts";
 import { durationLabel as span } from "../util/age.ts";
 import { escapeHtml } from "../util/sanitize.ts";
-import { notReported, roundFindings, roundLenses, roundsOfTask, type FindingRow, type LensRow, type RoundRow } from "./store.ts";
+import type { CheckedFinding } from "./merge.ts";
+import { checkerOf, notReported, reviewers, roundFindings, roundLenses, roundsOfTask, type FindingRow, type LensRow, type RoundRow } from "./store.ts";
 
 /**
  * How review panels show (docs/notes/2026-11-28-phase-fan-out-p9.md): one fleet line per round that is still
@@ -48,20 +49,36 @@ export function findingLine(f: FindingRow, line: (text: string, max: number) => 
   return `${f.id} ${f.severity} ${f.file}${f.line !== null ? `:${f.line}` : ""} [${(JSON.parse(f.lenses) as string[]).join(", ")}] ${line(f.finding, 500)}${check}${answer}`;
 }
 
-/** A task's rounds for `show`, newest first: each lens's state, count and spend; each finding with its answer. */
+/**
+ * One round member's `show` line: its state, then what it found (a reviewer: found, and disproved by the checker; the
+ * checker: how many it tried and disproved), its spend, and why it did not finish.
+ */
+function memberLine(l: LensRow, disproved: readonly CheckedFinding[], line: (text: string, max: number) => string): string {
+  let counts = "";
+  if (l.state === "done" && l.findings && l.role === "reviewer") {
+    const mine = disproved.filter((d) => d.lenses.includes(l.lens)).length;
+    counts = `, ${(JSON.parse(l.findings) as unknown[]).length} found${mine > 0 ? `, ${mine} disproved` : ""}`;
+  } else if (l.state === "done" && l.role === "checker") {
+    counts = `, ${(JSON.parse(l.findings ?? "[]") as unknown[]).length} checked, ${disproved.length} disproved`;
+  }
+  const cost = l.cost_usd !== null ? `, $${l.cost_usd.toFixed(2)}` : "";
+  const why = l.reason && l.state !== "done" ? ` (${line(l.reason, 80)})` : "";
+  const dropsNothing = l.role === "checker" && (l.state === "failed" || l.state === "cancelled") ? ", nothing dropped" : "";
+  return `${l.lens}${l.role === "lead" ? " (lead)" : ""}: ${l.state}${counts}${cost}${why}${dropsNothing}`;
+}
+
+/** A task's rounds for `show`, newest first: each lens's state, count and spend; each finding with its answer; what the checker dropped. */
 export function panelView(db: Db, taskId: string, line: (text: string, max: number) => string): Record<string, unknown>[] {
   return roundsOfTask(db, taskId).map((r) => {
-    const lenses = roundLenses(db, r.id).map((l) => {
-      const found = l.state === "done" && l.findings && l.is_lead === 0 ? `, ${(JSON.parse(l.findings) as unknown[]).length} found` : "";
-      const cost = l.cost_usd !== null ? `, $${l.cost_usd.toFixed(2)}` : "";
-      const why = l.reason && l.state !== "done" ? ` (${line(l.reason, 80)})` : "";
-      return `${l.lens}${l.is_lead === 1 ? " (lead)" : ""}: ${l.state}${found}${cost}${why}`;
-    });
+    const disproved = (checkerOf(db, r.id)?.checked ?? []).filter((c) => c.verdict === "disproved");
+    const lenses = roundLenses(db, r.id).map((l) => memberLine(l, disproved, line));
     const findings = roundFindings(db, r.id).map((f) => findingLine(f, line));
+    const dropped = disproved.map((d) => `${d.severity} ${d.file}${d.line !== null ? `:${d.line}` : ""} [${d.lenses.join(", ")}] ${line(d.finding, 300)} → blocked at ${d.cite ?? "-"}: ${line(d.why, 200)}`);
     return {
       round: `${r.id} · stage ${r.stage} r${r.round_no} · ${r.state}${r.head_sha ? ` at ${r.head_sha.slice(0, 7)}` : ""}${r.note ? ` · ${line(r.note, 100)}` : ""}`,
       lenses,
       findings,
+      ...(dropped.length > 0 ? { dropped_by_checker: dropped } : {}),
       ...(r.dir ? { dir: r.dir } : {}),
     };
   });
@@ -95,7 +112,7 @@ export function designPanelLine(db: Db, round: Pick<RoundRow, "id" | "task_id">)
  */
 export function designPanelSection(db: Db, round: Pick<RoundRow, "id"> | null): string {
   if (!round) return "";
-  const lenses = roundLenses(db, round.id).filter((l) => l.is_lead === 0).map((l) => l.lens);
+  const lenses = reviewers(roundLenses(db, round.id)).map((l) => l.lens);
   const { findings, missing, fixed } = designTally(db, round);
   const counts = findings.length === 0 ? "none found" : `${findings.length}: ${fixed} fixed, ${findings.length - fixed} not a problem`;
   const unread = missing.length > 0 ? `; ${missing.length} lens${missing.length === 1 ? "" : "es"} did not report` : "";

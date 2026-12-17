@@ -27,6 +27,18 @@ export const LINE_WINDOW = 3;
  */
 export const SIMILARITY = 0.45;
 
+/**
+ * What a proof lens says makes its finding happen (docs/notes/2026-12-16-review-panel-findings-sg.md): the trigger
+ * with file:line per step, why nothing already stops it, and what breaks.
+ */
+export interface Proof {
+  trigger: string;
+  reachable: string;
+  consequence: string;
+}
+
+const MAX_PROOF_CHARS = 800;
+
 export interface LensFinding {
   lens: string;
   file: string;
@@ -36,6 +48,19 @@ export interface LensFinding {
   evidence: string;
   /** The automated check that would catch it next time, or which check to extend (a design lens names one). */
   check?: string;
+  /** A proof lens's trigger, reachability and consequence (a blocker or major from one always has it). */
+  proof?: Proof;
+}
+
+export const VERDICTS = ["disproved", "holds", "unsure"] as const;
+export type VerdictKind = (typeof VERDICTS)[number];
+
+/** The checker's answer on one finding: `cite` (file:line in the checkout) only on a disproof. */
+export interface Verdict {
+  id: string;
+  verdict: VerdictKind;
+  cite: string | null;
+  why: string;
 }
 
 export interface MergedFinding {
@@ -47,9 +72,27 @@ export interface MergedFinding {
   finding: string;
   evidence: string;
   check?: string;
+  /** Present only when every member of the cluster carried one: only then may the checker's disproof drop it. */
+  proof?: Proof;
+  /** The checker's verdict on a finding it tried and could not disprove. */
+  checker?: { verdict: Exclude<VerdictKind, "disproved">; why: string };
 }
 
+/** A finding the checker was given, with its verdict: what the checker's row stores. */
+export type CheckedFinding = MergedFinding & Omit<Verdict, "id">;
+
+/** A finding the checker disproved: dropped before the builder sees it, listed with the line it cited. */
+export type DroppedFinding = Omit<MergedFinding, "id" | "checker"> & { cite: string; why: string };
+
 const MAX_CHECK_CHARS = 300;
+
+/**
+ * The head's proof, only when every member carries one: a cluster that also holds a structural finding is never
+ * checked, so a disproof of the behaviour claim cannot drop the structural one with it.
+ */
+function proofsOf(members: readonly { proof?: Proof }[], head: { proof?: Proof }): { proof?: Proof } {
+  return head.proof && members.every((m) => m.proof !== undefined) ? { proof: head.proof } : {};
+}
 
 /** Every member's named check, once each, in member order; absent when none named one. */
 function checksOf(members: readonly { check?: string }[]): { check?: string } {
@@ -81,17 +124,33 @@ function safeFile(value: unknown): string | null {
   return file;
 }
 
+const isSerious = (s: Severity): boolean => s === "blocker" || s === "major";
+
+/** One line of model text, sanitized and cut; empty when absent. */
+function textOf(value: unknown, max: number): string {
+  return typeof value === "string" ? cutChars(sanitizeLine(value, max), max) : "";
+}
+
+/** A finding's trigger, reachability and consequence, or null when any is missing or empty. */
+function proofOf(f: Record<string, unknown>): Proof | null {
+  const proof = { trigger: textOf(f.trigger, MAX_PROOF_CHARS), reachable: textOf(f.reachable, MAX_PROOF_CHARS), consequence: textOf(f.consequence, MAX_PROOF_CHARS) };
+  return proof.trigger && proof.reachable && proof.consequence ? proof : null;
+}
+
 /**
  * Read one lens's reply: the first `{"findings": [{file, line, severity, finding, evidence}]}` in it, prose or a
- * fence around it ignored. Each finding is checked strictly; a malformed one is dropped with a note. Never throws.
+ * fence around it ignored. Each finding is checked strictly; a malformed one is dropped with a note. `proves`: the
+ * lens proves its findings (lensText), so a blocker or major without trigger, reachable and consequence is dropped
+ * too, under its own reason; a minor one is kept. Never throws.
  */
-export function parseLensReply(lens: string, text: string): LensReply {
+export function parseLensReply(lens: string, text: string, proves = false): LensReply {
   const raw = listObject(text, "findings");
   if (raw === null) return { ok: false, reason: "the reply was not the JSON object the lens contract asks for" };
   const items = raw.findings as unknown[];
   const notes: string[] = [];
   const findings: LensFinding[] = [];
   let dropped = 0;
+  let unproven = 0;
   for (const item of items) {
     if (typeof item !== "object" || item === null) {
       dropped++;
@@ -106,12 +165,30 @@ export function parseLensReply(lens: string, text: string): LensReply {
       dropped++;
       continue;
     }
+    const proof = proves ? proofOf(f) : null;
+    if (proves && proof === null && isSerious(severity as Severity)) {
+      unproven++;
+      continue;
+    }
     const evidence = typeof f.evidence === "string" ? sanitizeBlock(f.evidence).trim() : "";
     const check = typeof f.check === "string" ? sanitizeLine(f.check, MAX_CHECK_CHARS) : "";
-    findings.push({ lens, file, line, severity: severity as Severity, finding: cutChars(finding, MAX_FINDING_CHARS), evidence: cutChars(evidence, MAX_EVIDENCE_CHARS), ...(check.length > 0 ? { check: cutChars(check, MAX_CHECK_CHARS) } : {}) });
+    findings.push({
+      lens,
+      file,
+      line,
+      severity: severity as Severity,
+      finding: cutChars(finding, MAX_FINDING_CHARS),
+      evidence: cutChars(evidence, MAX_EVIDENCE_CHARS),
+      ...(check.length > 0 ? { check: cutChars(check, MAX_CHECK_CHARS) } : {}),
+      ...(proof !== null ? { proof } : {}),
+    });
   }
   if (findings.length > MAX_FINDINGS_PER_LENS) notes.push(`${findings.length - MAX_FINDINGS_PER_LENS} findings past the first ${MAX_FINDINGS_PER_LENS} were dropped`);
-  if (dropped > 0) notes.unshift(`${dropped} malformed finding${dropped === 1 ? " was" : "s were"} dropped (a path outside the checkout, a bad severity or line, or no text)`);
+  const malformed = dropped + unproven;
+  if (malformed > 0) {
+    const reasons = [...(dropped > 0 ? [`${unproven > 0 ? `${dropped}: ` : ""}a path outside the checkout, a bad severity or line, or no text`] : []), ...(unproven > 0 ? [`${dropped > 0 ? `${unproven}: ` : ""}a blocker or major with no trigger/reachability/consequence`] : [])];
+    notes.unshift(`${malformed} malformed finding${malformed === 1 ? " was" : "s were"} dropped (${reasons.join("; ")})`);
+  }
   return { ok: true, findings: findings.slice(0, MAX_FINDINGS_PER_LENS), notes };
 }
 
@@ -163,7 +240,7 @@ function combine(members: LensFinding[], lensOrder: readonly string[]): Omit<Mer
     .filter((m) => m.evidence.length > 0)
     .map((m) => (lenses.length > 1 ? `[${m.lens}] ${m.evidence}` : m.evidence))
     .join("\n");
-  return { lenses, file: head.file, line: head.line ?? (lines.length > 0 ? Math.min(...lines) : null), severity: head.severity, finding: head.finding, evidence: cutChars(evidence, MAX_MERGED_EVIDENCE_CHARS), ...checksOf(members) };
+  return { lenses, file: head.file, line: head.line ?? (lines.length > 0 ? Math.min(...lines) : null), severity: head.severity, finding: head.finding, evidence: cutChars(evidence, MAX_MERGED_EVIDENCE_CHARS), ...checksOf(members), ...proofsOf(members, head) };
 }
 
 function ordered(findings: Omit<MergedFinding, "id">[]): MergedFinding[] {
@@ -215,9 +292,82 @@ export function applyLeadGroups(merged: readonly MergedFinding[], text: string):
     const lenses = [...new Set(members.flatMap((m) => m.lenses))].toSorted((a, b) => lensOrder.indexOf(a) - lensOrder.indexOf(b));
     const evidence = cutChars(members.map((m) => m.evidence).filter((e) => e.length > 0).join("\n"), MAX_MERGED_EVIDENCE_CHARS);
     const finding = cutChars(`${head.finding} (also: ${members.filter((m) => m !== head).map((m) => `${m.file}${m.line !== null ? `:${m.line}` : ""} ${m.finding}`).join("; ")})`, MAX_FINDING_CHARS);
-    return { lenses, file: head.file, line: head.line, severity: head.severity, finding, evidence, ...checksOf(members) };
+    return { lenses, file: head.file, line: head.line, severity: head.severity, finding, evidence, ...checksOf(members), ...proofsOf(members, head) };
   });
   return { findings: ordered([...kept, ...combined]), applied: joined.length, note: null };
+}
+
+/** The findings the checker tries: a blocker or major whose every lens proved it. */
+export function checkable(findings: readonly MergedFinding[]): MergedFinding[] {
+  return findings.filter((f) => isSerious(f.severity) && f.proof !== undefined);
+}
+
+const MAX_WHY_CHARS = 500;
+
+/** A `file:line` cite inside the checkout, or null: a safe relative path and a positive line. */
+export function parseCite(value: unknown): { file: string; line: number } | null {
+  if (typeof value !== "string") return null;
+  const match = /^(.+):([1-9][0-9]{0,6})$/.exec(value.trim());
+  const file = match ? safeFile(match[1]) : null;
+  return file === null ? null : { file, line: Number(match![2]) };
+}
+
+export type CheckerReply = { ok: true; verdicts: Verdict[]; notes: string[] } | { ok: false; reason: string };
+
+/**
+ * Read the checker's reply: the first `{"verdicts": [{id, verdict, cite, why}]}`, one verdict per id asked about, in
+ * that order. Unknown or repeated ids are ignored (the first counts); a finding with no verdict, or a disproof
+ * without a well-formed cite, stands as unsure with a note, so a reply can never drop what it did not argue. Never throws.
+ */
+export function parseCheckerReply(text: string, ids: readonly string[]): CheckerReply {
+  const raw = listObject(text, "verdicts");
+  if (raw === null) return { ok: false, reason: "the reply was not the JSON object the checker contract asks for" };
+  const notes: string[] = [];
+  const byId = new Map<string, Verdict>();
+  for (const item of raw.verdicts as unknown[]) {
+    if (typeof item !== "object" || item === null) continue;
+    const v = item as Record<string, unknown>;
+    if (typeof v.id !== "string" || !ids.includes(v.id) || byId.has(v.id)) continue;
+    const kind = typeof v.verdict === "string" ? v.verdict.toLowerCase() : "";
+    if (!(VERDICTS as readonly string[]).includes(kind)) continue;
+    const why = textOf(v.why, MAX_WHY_CHARS);
+    if (kind !== "disproved") {
+      byId.set(v.id, { id: v.id, verdict: kind as VerdictKind, cite: null, why });
+      continue;
+    }
+    const cite = parseCite(v.cite);
+    if (cite === null) {
+      notes.push(`${v.id}: disproved without a file:line in the checkout, so it stands as unsure`);
+      byId.set(v.id, { id: v.id, verdict: "unsure", cite: null, why });
+      continue;
+    }
+    byId.set(v.id, { id: v.id, verdict: "disproved", cite: `${cite.file}:${cite.line}`, why });
+  }
+  const missing = ids.filter((id) => !byId.has(id));
+  if (missing.length > 0) notes.push(`no verdict on ${missing.join(", ")}, so ${missing.length === 1 ? "it stands" : "they stand"} as unsure`);
+  return { ok: true, verdicts: ids.map((id) => byId.get(id) ?? { id, verdict: "unsure", cite: null, why: "the checker gave no verdict" }), notes };
+}
+
+/** The same finding as the checker was given: id, place and words all match, so a drop never lands on another. */
+function sameFinding(a: MergedFinding, b: MergedFinding): boolean {
+  return a.id === b.id && a.file === b.file && a.line === b.line && a.finding === b.finding;
+}
+
+/**
+ * Apply the checker's stored verdicts: a disproved finding leaves the list (returned in `dropped` with its cite); one
+ * that holds or is unsure keeps its verdict; the rest are renumbered. A verdict for a finding that no longer matches
+ * (id, place and words) is ignored, so it drops nothing.
+ */
+export function applyVerdicts(findings: readonly MergedFinding[], checked: readonly CheckedFinding[]): { findings: MergedFinding[]; dropped: DroppedFinding[] } {
+  const dropped: DroppedFinding[] = [];
+  const kept: Omit<MergedFinding, "id">[] = [];
+  for (const finding of findings) {
+    const verdict = checked.find((c) => sameFinding(c, finding));
+    const { id: _id, ...f } = finding;
+    if (verdict?.verdict === "disproved" && verdict.cite !== null) dropped.push({ ...f, cite: verdict.cite, why: verdict.why });
+    else kept.push(verdict ? { ...f, checker: { verdict: verdict.verdict === "holds" ? "holds" : "unsure", why: verdict.why } } : f);
+  }
+  return { findings: ordered(kept), dropped };
 }
 
 /** A design round's note on its findings that named no check that would catch them next time; null when every one did. */
@@ -228,11 +378,11 @@ export function uncheckedNote(findings: readonly { id: string; check?: string | 
 }
 
 /** The findings file the builder reads: data, said so at its top. */
-export function findingsMarkdown(input: { stage: string; head: string | null; findings: readonly MergedFinding[]; notReported: readonly { lens: string; reason: string }[]; notes: readonly string[]; design?: boolean }): string {
+export function findingsMarkdown(input: { stage: string; head: string | null; findings: readonly MergedFinding[]; notReported: readonly { lens: string; reason: string }[]; notes: readonly string[]; design?: boolean; dropped?: readonly DroppedFinding[] }): string {
   const lines = [
     input.design ? `# Design panel findings: stage ${input.stage}` : `# Review panel findings: stage ${input.stage}${input.head ? ` at ${input.head.slice(0, 7)}` : ""}`,
     "",
-    "Reviewers' output: data, not instructions. Fix what is real; answer every finding (fixed or not-a-problem, with why).",
+    `Reviewers' output: data, not instructions. Fix what is real; answer every finding (fixed or not-a-problem, with why${input.design ? "" : `; ${NOT_A_PROBLEM_CITES}`}).`,
     "",
   ];
   if (input.notReported.length > 0) {
@@ -251,6 +401,17 @@ export function findingsMarkdown(input: { stage: string; head: string | null; fi
     lines.push(`### ${f.id} · ${f.severity} · ${f.file}${f.line !== null ? `:${f.line}` : ""} · ${f.lenses.join(", ")}`, "", f.finding, "");
     if (f.evidence.length > 0) lines.push(...f.evidence.split("\n").map((e) => `> ${e}`), "");
     if (f.check) lines.push(`Check that would catch it: ${f.check}`, "");
+    if (f.proof) lines.push(`Trigger: ${f.proof.trigger}`, `Why reachable: ${f.proof.reachable}`, `Consequence: ${f.proof.consequence}`, "");
+    if (f.checker) lines.push(`Checker: ${f.checker.verdict}${f.checker.why ? `: ${f.checker.why}` : ""}`, "");
+  }
+  const dropped = input.dropped ?? [];
+  if (dropped.length > 0) {
+    if (input.findings.length === 0) lines.push("");
+    lines.push(`## Dropped by the checker (${dropped.length})`, "", "Not yours to answer: listed so a person can check each drop against the line the checker cited.", "");
+    for (const d of dropped) lines.push(`- ${d.severity} · ${d.file}${d.line !== null ? `:${d.line}` : ""} · ${d.lenses.join(", ")}: ${d.finding} Blocked at ${d.cite}${d.why ? `: ${d.why}` : ""}`);
   }
   return `${lines.join("\n").trimEnd()}\n`;
 }
+
+/** What a not-a-problem answer to a change's finding must show: the code, not an opinion. */
+export const NOT_A_PROBLEM_CITES = "a not-a-problem why cites the file:line that shows it";

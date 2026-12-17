@@ -1576,6 +1576,17 @@ CREATE TABLE review_github_prs (
   created_at INTEGER NOT NULL, read_at INTEGER NOT NULL);
 `;
 
+/**
+ * Migration 85: a panel round's members by role (docs/notes/2026-12-16-review-panel-findings-sg.md): a reviewer,
+ * the lead that joins findings, or the checker that tries to disprove the serious ones. One column replaces the
+ * lead flag, so no reviewer filter has to know about the checker.
+ */
+const PANEL_CHECKER_SQL = /* sql */ `
+ALTER TABLE panel_lenses ADD COLUMN role TEXT NOT NULL DEFAULT 'reviewer' CHECK (role IN ('reviewer','lead','checker'));
+UPDATE panel_lenses SET role = 'lead' WHERE is_lead = 1;
+ALTER TABLE panel_lenses DROP COLUMN is_lead;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1661,6 +1672,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 82, name: "merge-check", sql: MERGE_CHECK_SQL },
   { version: 83, name: "events-kind-index", sql: EVENTS_KIND_INDEX_SQL },
   { version: 84, name: "review-facts", sql: REVIEW_FACTS_SQL },
+  { version: 85, name: "panel-checker", sql: PANEL_CHECKER_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

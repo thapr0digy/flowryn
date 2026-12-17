@@ -7,7 +7,7 @@ import { WORKER_POOL } from "../config/workflows.ts";
 import { getMeta, setMeta, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { grantJobLease, releaseJobLeases } from "../sched/pools.ts";
-import { mergeFindings, type LensFinding, type MergedFinding, type Severity } from "./merge.ts";
+import { applyLeadGroups, mergeFindings, NOT_A_PROBLEM_CITES, type CheckedFinding, type LensFinding, type MergedFinding, type Severity } from "./merge.ts";
 
 /**
  * The review panel's record (docs/notes/2026-11-28-phase-fan-out-p9.md): a round per entry into a
@@ -60,10 +60,16 @@ export function designOf(round: Pick<RoundRow, "design">): DesignRead | null {
   return round.design ? (JSON.parse(round.design) as DesignRead) : null;
 }
 
+/**
+ * A round member's part: a reviewer reads the change or design; the lead joins findings once the reviewers end; the
+ * checker tries to disprove the serious proven findings last (docs/notes/2026-12-16-review-panel-findings-sg.md).
+ */
+export type LensRole = "reviewer" | "lead" | "checker";
+
 export interface LensRow {
   round_id: string;
   lens: string;
-  is_lead: number;
+  role: LensRole;
   def: string;
   state: LensState;
   attempts: number;
@@ -169,8 +175,8 @@ export function createRound(db: Db, run: { id: string; task_id: string }, stage:
   const id = nextRoundId(db);
   const roundNo = (last.n ?? 0) + 1;
   db.query("INSERT INTO panel_rounds (id, run_id, task_id, stage, round_no, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6)").run(id, run.id, run.task_id, stage.id, roundNo, now);
-  const insert = db.query("INSERT INTO panel_lenses (round_id, lens, is_lead, def, state) VALUES (?1, ?2, ?3, ?4, 'queued')");
-  for (const lens of stage.fanout) insert.run(id, lens.lens, lens.lead ? 1 : 0, JSON.stringify(lens));
+  const insert = db.query("INSERT INTO panel_lenses (round_id, lens, role, def, state) VALUES (?1, ?2, ?3, ?4, 'queued')");
+  for (const lens of stage.fanout) insert.run(id, lens.lens, lens.lead ? "lead" : "reviewer", JSON.stringify(lens));
   appendEvent(db, { source: "daemon", kind: "panel.round_created", runId: run.id, taskId: run.task_id, payload: { round: id, stage: stage.id, round_no: roundNo, lenses: stage.fanout.map((l) => l.lens) }, ts: now });
   return getRound(db, id)!;
 }
@@ -200,8 +206,8 @@ export function startLens(db: Db, round: RoundRow, lens: string, caps: Record<st
 }
 
 export type LensEnd =
-  /** `stored`: the lead's reply, kept as it came (its groups are applied when the round settles). */
-  | { state: "done"; findings: LensFinding[]; notes: string[]; costUsd: number | null; stored?: string }
+  /** `stored`, kept in place of findings: the lead's reply as it came, or the checker's tried findings (both applied when the round settles). */
+  | { state: "done"; findings: LensFinding[]; notes: string[]; costUsd: number | null; stored?: string | CheckedFinding[] }
   | { state: "failed"; reason: string; costUsd: number | null }
   /** Try once more (a spawn failure, a daemon stop) while attempts remain; else failed. An unreadable reply is retried inside the call (runner.ts). */
   | { state: "retry"; reason: string; costUsd: number | null };
@@ -232,12 +238,40 @@ export function endLens(db: Db, round: RoundRow, lens: string, end: LensEnd, now
   return true;
 }
 
-/** The lens rows that are not the lead. */
-function reviewers(lenses: readonly LensRow[]): LensRow[] {
-  return lenses.filter((l) => l.is_lead === 0);
+/** The rows that read the change or design: neither the lead nor the checker. */
+export function reviewers<T extends Pick<LensRow, "role">>(lenses: readonly T[]): T[] {
+  return lenses.filter((l) => l.role === "reviewer");
 }
 
-const ended = (l: LensRow): boolean => l.state === "done" || l.state === "failed" || l.state === "cancelled";
+export const ended = (l: Pick<LensRow, "state">): boolean => l.state === "done" || l.state === "failed" || l.state === "cancelled";
+
+/**
+ * The reviewers have ended and their serious proven findings wait to be tried: the round's one checker, queued. It starts
+ * through the same grant as a lens (a worker lease, the usage and harness gates). Call once per round.
+ */
+export function addChecker(db: Db, round: Pick<RoundRow, "id" | "run_id" | "task_id">, def: LensDef, checking: number, now: number): void {
+  db.query("INSERT INTO panel_lenses (round_id, lens, role, def, state) VALUES (?1, ?2, 'checker', ?3, 'queued')").run(round.id, def.lens, JSON.stringify(def));
+  appendEvent(db, { source: "daemon", kind: "panel.checker_queued", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, checking }, ts: now });
+}
+
+/** The round's checker row and the findings it tried with their verdicts (empty until it is done); null when it has none. */
+export function checkerOf(db: Db, roundId: string): { row: LensRow; checked: CheckedFinding[] } | null {
+  const row = roundLenses(db, roundId).find((l) => l.role === "checker");
+  if (!row) return null;
+  return { row, checked: row.state === "done" && row.findings ? (JSON.parse(row.findings) as CheckedFinding[]) : [] };
+}
+
+/**
+ * The round's findings before the checker: the reviewers' deterministic merge with the lead's groups applied, and the
+ * lead's note. The checker's prompt and the settle both read it, so the ids the checker saw are the ones settled.
+ */
+export function roundFindingsSoFar(db: Db, roundId: string): { findings: MergedFinding[]; leadNote: string | null } {
+  const merged = mergedSoFar(db, roundId);
+  const lead = roundLenses(db, roundId).find((l) => l.role === "lead" && l.state === "done" && l.findings !== null);
+  if (!lead) return { findings: merged, leadNote: null };
+  const applied = applyLeadGroups(merged, JSON.parse(lead.findings!) as string);
+  return { findings: applied.findings, leadNote: applied.note ?? `lead: joined ${applied.applied} group${applied.applied === 1 ? "" : "s"} of findings` };
+}
 
 /** Every reviewer has ended (the lead aside). */
 export function reviewersEnded(db: Db, roundId: string): boolean {
@@ -255,7 +289,7 @@ export function mergedSoFar(db: Db, roundId: string): MergedFinding[] {
 export function notReported(db: Db, roundId: string): { lens: string; reason: string }[] {
   return roundLenses(db, roundId)
     .filter((l) => l.state === "failed" || l.state === "cancelled")
-    .map((l) => ({ lens: l.is_lead === 1 ? `${l.lens} (lead)` : l.lens, reason: l.reason ?? l.state }));
+    .map((l) => ({ lens: l.role === "lead" ? `${l.lens} (lead)` : l.lens, reason: l.reason ?? l.state }));
 }
 
 /** Every lens's notes (malformed findings dropped, a cut list). */
@@ -277,12 +311,14 @@ export function settleRound(db: Db, round: RoundRow, findings: readonly MergedFi
   const missing = notReported(db, round.id);
   const lenses = roundLenses(db, round.id);
   const cost = lenses.reduce((sum, l) => sum + (l.cost_usd ?? 0), 0);
+  const checker = checkerOf(db, round.id);
+  const tried = checker ? { checked: checker.checked.length, disproved: checker.checked.filter((c) => c.verdict === "disproved").length } : {};
   const event = appendEvent(db, {
     source: "daemon",
     kind: "panel.settled",
     runId: round.run_id,
     taskId: round.task_id,
-    payload: { round: round.id, stage: round.stage, findings: findings.length, by_lens: Object.fromEntries(reviewers(lenses).map((l) => [l.lens, l.state === "done" && l.findings ? (JSON.parse(l.findings) as unknown[]).length : null])), not_reported: missing.map((m) => m.lens), cost_usd: cost, ...(note ? { note } : {}) },
+    payload: { round: round.id, stage: round.stage, findings: findings.length, by_lens: Object.fromEntries(reviewers(lenses).map((l) => [l.lens, l.state === "done" && l.findings ? (JSON.parse(l.findings) as unknown[]).length : null])), not_reported: missing.map((m) => m.lens), cost_usd: cost, ...tried, ...(note ? { note } : {}) },
     ts: now,
   });
   if (warn) {
@@ -340,7 +376,7 @@ export function parseAnswers(text: string): AnswerInput[] {
     seen.add(a.id);
     if (typeof a.answer !== "string" || !(ANSWERS as readonly string[]).includes(a.answer)) throw new FlowrynError("bad_args", `${where}: answer must be ${ANSWERS.join(" or ")}`);
     const why = typeof a.why === "string" ? a.why.trim() : "";
-    if (why.length === 0) throw new FlowrynError("bad_args", `${where}: why is required (what you changed, or why it is not a problem)`);
+    if (why.length === 0) throw new FlowrynError("bad_args", `${where}: why is required (what you changed, or why it is not a problem, citing the file:line that shows it)`);
     if ([...why].length > MAX_WHY_CHARS) throw new FlowrynError("bad_args", `${where}: why is over ${MAX_WHY_CHARS} characters`);
     return { id: a.id, answer: a.answer as Answer, why };
   });
@@ -362,7 +398,7 @@ export function recordAnswers(db: Db, round: RoundRow, answers: readonly AnswerI
     throw new FlowrynError("bad_args", "you answered fixed, but the design page and its spec are unchanged since the panel read them", "revise the page, spec or a mockup first, or answer not-a-problem with why");
   }
   if (fixed && design === null && round.head_sha !== null && seenNow === round.head_sha) {
-    throw new FlowrynError("bad_args", `you answered fixed, but nothing is committed since the panel read ${round.head_sha.slice(0, 7)}`, "commit your fixes first, or answer not-a-problem with why");
+    throw new FlowrynError("bad_args", `you answered fixed, but nothing is committed since the panel read ${round.head_sha.slice(0, 7)}`, `commit your fixes first, or answer not-a-problem with why (${NOT_A_PROBLEM_CITES})`);
   }
   const update = db.query("UPDATE panel_findings SET answer = ?3, why = ?4, answered_at = ?5 WHERE round_id = ?1 AND id = ?2");
   for (const a of answers) update.run(round.id, a.id, a.answer, a.why, now);

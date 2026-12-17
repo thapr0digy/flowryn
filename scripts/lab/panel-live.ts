@@ -16,7 +16,7 @@ import { workersConfig } from "../../src/config/workers.ts";
 import { REVIEW_PANEL_LENSES } from "../../src/config/workflows.ts";
 import { mergeFindings, parseLensReply, type LensFinding } from "../../src/panel/merge.ts";
 import { lensPrompt } from "../../src/panel/runner.ts";
-import { LENS_CONTRACT, lensText } from "../../src/skills/lenses.ts";
+import { lensContract, lensText } from "../../src/skills/lenses.ts";
 
 const args = process.argv.slice(2);
 const option = (name: string, fallback: string) => (args.includes(name) ? args[args.indexOf(name) + 1]! : fallback);
@@ -95,26 +95,26 @@ try {
         harness: "claude",
         binary,
         workers,
-        contract: `${LENS_CONTRACT}\n\n${text.text}`,
+        contract: `${lensContract(text.proves)}\n\n${text.text}`,
         dir: join(repo, ".panel", lens),
         worktree: repo,
         prompt: lensPrompt({ lens, brief, spec: null, rules, diff, base, stat, checkout: repo }),
         maxUsd,
         timeoutMs: 10 * 60_000,
       });
-      return { lens, call, ms: Date.now() - started };
+      return { lens, call, proves: text.proves, ms: Date.now() - started };
     }),
   );
   const all: LensFinding[] = [];
   let spent = 0;
-  for (const { lens, call, ms } of results) {
+  for (const { lens, call, proves, ms } of results) {
     spent += call.costUsd ?? 0;
     console.log(`\n## ${lens} (${Math.round(ms / 1000)} s, $${(call.costUsd ?? 0).toFixed(3)}) — planted: ${PLANTED[lens]}`);
     if (!call.ok) {
       console.log(`  did not report: ${call.reason}`);
       continue;
     }
-    const reply = parseLensReply(lens, call.text);
+    const reply = parseLensReply(lens, call.text, proves);
     if (!reply.ok) {
       console.log(`  unreadable reply: ${reply.reason}\n${call.text.slice(0, 500)}`);
       continue;
