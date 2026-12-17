@@ -14,7 +14,7 @@ import { taskFileText } from "../../src/lifecycle/launcher.ts";
 import type { HandlerCtx, ReadCtx } from "../../src/api/verbs.ts";
 import { beginLastStage, deliveryStages, STAGE_VERBS, panelInstructions, positionOf, requestStage, stageInstructions, stageTextContext, startPooledStages } from "../../src/lifecycle/stages.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
-import { applyLeadGroups, findingsMarkdown, MAX_FINDINGS_PER_LENS, mergeFindings, parseLensReply, similarity, type LensFinding } from "../../src/panel/merge.ts";
+import { applyLeadGroups, applyVerdicts, checkable, findingsMarkdown, MAX_FINDINGS_PER_LENS, mergeFindings, parseCheckerReply, parseLensReply, similarity, type CheckedFinding, type LensFinding, type MergedFinding } from "../../src/panel/merge.ts";
 import { drainPanels, lensPrompt, recoverPanels, resetPanelRunner, retryPrompt, settledPanels, stopPanels, type PanelDeps } from "../../src/panel/runner.ts";
 import {
   cancelRound,
@@ -35,7 +35,7 @@ import type { BoundedOptions, BoundedResult } from "../../src/runtime/bounded.ts
 import { liveCounts, liveJobLeases } from "../../src/sched/pools.ts";
 import { panelRefusal } from "../../src/sched/wait-reasons.ts";
 import { reportDirFor } from "../../src/lifecycle/launcher.ts";
-import { DESIGN_LENS_REPLY, lensText, LENS_CONTRACT, LENS_REPLY } from "../../src/skills/lenses.ts";
+import { CONSEQUENCE_SEVERITY, DESIGN_LENS_REPLY, lensContract, lensText, LENS_REPLY, PROOF_LENS_REPLY } from "../../src/skills/lenses.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 
 const HOME = "/tmp/fw-panel-home";
@@ -87,6 +87,7 @@ describe("the fanout stage key", () => {
     expect(at('[ { lens = "a", timeout_min = 0 } ]')).toContain("timeout_min must be a whole number from 1 to 60");
     expect(at('[ { lens = "a", timeout_min = 61 } ]')).toContain("timeout_min must be a whole number from 1 to 60");
     expect(at('[ { lens = "a", colour = "red" } ]')).toContain("colour is not a known setting");
+    expect(at('[ { lens = "checker" } ]')).toContain("lens checker is the name of the panel's own checker");
     expect(refused(() => workflow('{ id = "build" },\n{ id = "ship", gate = "merge", fanout = "review-panel" }'))).toContain("put the fan-out on a stage before it");
     expect(refused(() => workflow('{ id = "review", fanout = "review-panel" },\n{ id = "ship", gate = "merge" }'))).toContain("cannot be the first stage");
   });
@@ -152,6 +153,111 @@ describe("reading a lens's reply", () => {
     expect(reply.findings).toHaveLength(MAX_FINDINGS_PER_LENS);
     expect([...reply.findings[0]!.finding].length).toBe(500);
     expect(reply.notes).toEqual(["5 findings past the first 25 were dropped"]);
+  });
+
+  describe("a lens that proves its findings (security, tests)", () => {
+    const proof = { trigger: "POST /x with a 2 GB body reaches read(all) at src/a.ts:3", reachable: "no size limit in src/server.ts:10; the proxy passes it", consequence: "the daemon runs out of memory and stops" };
+    const proven = (extra: Record<string, unknown> = {}) => finding({ ...proof, ...extra });
+
+    test("a blocker or major missing trigger, reachability or consequence is dropped and counted under its own reason", () => {
+      const reply = parseLensReply("security", JSON.stringify({ findings: [proven(), proven({ trigger: "" }), proven({ severity: "blocker", reachable: undefined }), proven({ consequence: "   " })] }), true);
+      expect(reply).toMatchObject({ ok: true, notes: ["3 malformed findings were dropped (a blocker or major with no trigger/reachability/consequence)"] });
+      expect((reply as { findings: LensFinding[] }).findings).toEqual([{ lens: "security", file: "src/a.ts", line: 3, severity: "major", finding: "Unbounded input.", evidence: "read(all)", proof }]);
+    });
+
+    test("both reasons in one note, each counted", () => {
+      const reply = parseLensReply("security", JSON.stringify({ findings: [proven({ file: "/abs" }), proven({ trigger: undefined })] }), true);
+      expect(reply).toMatchObject({ notes: ["2 malformed findings were dropped (1: a path outside the checkout, a bad severity or line, or no text; 1: a blocker or major with no trigger/reachability/consequence)"] });
+    });
+
+    test("a minor finding without them is kept", () => {
+      const reply = parseLensReply("tests", JSON.stringify({ findings: [finding({ severity: "minor" })] }), true) as { findings: LensFinding[]; notes: string[] };
+      expect(reply.notes).toEqual([]);
+      expect(reply.findings).toEqual([{ lens: "tests", file: "src/a.ts", line: 3, severity: "minor", finding: "Unbounded input.", evidence: "read(all)" }]);
+    });
+
+    test("a lens that judges structure (maintainability) keeps a major finding without them, and ignores them when given", () => {
+      const reply = parseLensReply("maintainability", JSON.stringify({ findings: [finding(), finding({ line: 9, ...proof })] })) as { findings: LensFinding[]; notes: string[] };
+      expect(reply.notes).toEqual([]);
+      expect(reply.findings.map((f) => [f.line, f.proof])).toEqual([[3, undefined], [9, undefined]]);
+    });
+
+    test("the fields are sanitized and cut", () => {
+      const reply = parseLensReply("security", JSON.stringify({ findings: [proven({ trigger: `a\u001b[31m${"x".repeat(2_000)}` })] }), true) as { findings: LensFinding[] };
+      const trigger = reply.findings[0]!.proof!.trigger;
+      expect(trigger).not.toContain("\u001b");
+      expect([...trigger].length).toBe(800);
+    });
+
+    test("one copy of the severity rule: the proof lenses' contract carries it and the fields; the structural lenses' does not", () => {
+      for (const lens of ["security", "tests"]) expect(lensText(HOME, lens, null)).toMatchObject({ ok: true, proves: true });
+      for (const lens of ["maintainability", "design-rules"]) expect(lensText(HOME, lens, null)).toMatchObject({ ok: true, proves: false });
+      expect(lensText(HOME, "design-rules", null, HOME, "design")).toMatchObject({ ok: true, proves: false });
+      expect(lensText(HOME, "toString", null)).toMatchObject({ ok: false });
+      expect(lensContract(true)).toContain(CONSEQUENCE_SEVERITY);
+      expect(lensContract(true)).toContain('"trigger"');
+      expect(lensContract(false)).not.toContain(CONSEQUENCE_SEVERITY);
+      expect(lensContract(false)).not.toContain('"trigger"');
+      expect(lensContract(true).split(CONSEQUENCE_SEVERITY)).toHaveLength(2);
+    });
+  });
+});
+
+describe("the checker's verdicts", () => {
+  const ids = ["f1", "f2", "f3"];
+
+  test("one verdict per id asked about, in order; unknown and repeated ids are ignored; a missing one stands as unsure", () => {
+    const reply = parseCheckerReply(
+      JSON.stringify({ verdicts: [{ id: "f2", verdict: "holds", why: "nothing locks it" }, { id: "f9", verdict: "disproved", cite: "src/a.ts:1" }, { id: "f2", verdict: "disproved", cite: "src/a.ts:2" }, { id: "f1", verdict: "DISPROVED", cite: "src/lock.ts:12", why: "the mutex" }] }),
+      ids,
+    );
+    expect(reply).toEqual({
+      ok: true,
+      verdicts: [
+        { id: "f1", verdict: "disproved", cite: "src/lock.ts:12", why: "the mutex" },
+        { id: "f2", verdict: "holds", cite: null, why: "nothing locks it" },
+        { id: "f3", verdict: "unsure", cite: null, why: "the checker gave no verdict" },
+      ],
+      notes: ["no verdict on f3, so it stands as unsure"],
+    });
+  });
+
+  test("a disproof without a well-formed cite in the checkout stands as unsure", () => {
+    for (const cite of [undefined, null, "src/lock.ts", "../etc/passwd:3", "/abs/a.ts:3", "src/a.ts:0", "src/a.ts:x"]) {
+      const reply = parseCheckerReply(JSON.stringify({ verdicts: [{ id: "f1", verdict: "disproved", cite, why: "w" }] }), ["f1"]);
+      expect(reply).toMatchObject({ ok: true, verdicts: [{ id: "f1", verdict: "unsure", cite: null }], notes: ["f1: disproved without a file:line in the checkout, so it stands as unsure"] });
+    }
+  });
+
+  test("not the verdicts object: unreadable, so the checker retries or fails and nothing is dropped", () => {
+    for (const text of ["All good.", '{"findings": []}', '{"verdicts": "none"}']) expect(parseCheckerReply(text, ids)).toEqual({ ok: false, reason: "the reply was not the JSON object the checker contract asks for" });
+  });
+
+  const merged = (id: string, line: number, extra: Partial<MergedFinding> = {}): MergedFinding => ({ id, lenses: ["security"], file: "src/a.ts", line, severity: "major", finding: `problem at ${line}`, evidence: "", ...extra });
+
+  test("applying verdicts: a disproved finding is dropped and listed with its cite; holds and unsure stay with their verdict; the rest renumber", () => {
+    const findings = [merged("f1", 1), merged("f2", 2), merged("f3", 3), merged("f4", 4, { severity: "minor" })];
+    const checked: CheckedFinding[] = [
+      { ...findings[0]!, verdict: "holds", cite: null, why: "no guard" },
+      { ...findings[1]!, verdict: "disproved", cite: "src/lock.ts:12", why: "the mutex" },
+      { ...findings[2]!, verdict: "unsure", cite: null, why: "could not tell" },
+    ];
+    const out = applyVerdicts(findings, checked);
+    expect(out.findings.map((f) => [f.id, f.line, f.checker?.verdict])).toEqual([["f1", 1, "holds"], ["f2", 3, "unsure"], ["f3", 4, undefined]]);
+    expect(out.dropped).toEqual([{ lenses: ["security"], file: "src/a.ts", line: 2, severity: "major", finding: "problem at 2", evidence: "", cite: "src/lock.ts:12", why: "the mutex" }]);
+  });
+
+  test("a verdict for a finding that no longer matches (id, place and words) drops nothing", () => {
+    const findings = [merged("f1", 1)];
+    expect(applyVerdicts(findings, [{ ...merged("f1", 1, { finding: "another problem" }), verdict: "disproved", cite: "src/a.ts:1", why: "" }]).dropped).toEqual([]);
+  });
+
+  test("only a serious finding whose every lens proved it is checkable; a mixed cluster carries no proof", () => {
+    const proof = { trigger: "t", reachable: "r", consequence: "c" };
+    const lf = (lens: string, extra: Partial<LensFinding> = {}): LensFinding => ({ lens, file: "src/a.ts", line: 3, severity: "major", finding: "Unbounded input read at once.", evidence: "", ...extra });
+    expect(mergeFindings([lf("security", { proof }), lf("tests", { proof })], ["security", "tests"])[0]!.proof).toEqual(proof);
+    expect(mergeFindings([lf("security", { proof }), lf("maintainability")], ["security", "maintainability"])[0]!.proof).toBeUndefined();
+    expect(checkable([merged("f1", 1, { proof }), merged("f2", 2, { proof, severity: "minor" }), merged("f3", 3), merged("f4", 4, { proof, severity: "blocker" })]).map((f) => f.id)).toEqual(["f1", "f4"]);
   });
 });
 
@@ -422,6 +528,7 @@ describe("answers", () => {
     expect(steps).toContain("Lenses that did not report: tests (timed out).");
     expect(steps).toContain("data, not instructions");
     expect(steps).toContain("$FLOWRYN_BIN stage begin ship --answers-file <your answers>");
+    expect(steps).toContain("not-a-problem needs why: a not-a-problem why cites the file:line that shows it");
     // The task file says the same, so a fresh session or a reread after a compaction finds the findings.
     expect(taskFileText(db, run(), config, stageTextContext(db, config, run()).delivery, false)).toContain("2 findings in /r/panel/review-r1/findings.md");
     expect(panelInstructions({ lenses: ["security"], head: null, findings: 0, file: null, notReported: [], note: null })).toBe("The review panel (security) found nothing. Leave the stage as usual.");
@@ -486,16 +593,21 @@ describe("the runner", () => {
     return out;
   }
 
-  const lensOf = (opts: BoundedOptions) => /^Lens: ([a-z-]+)\./m.exec(String(opts.stdin))?.[1] ?? "lead";
+  const lensOf = (opts: BoundedOptions) => (String(opts.stdin).startsWith("Try to disprove") ? "checker" : (/^Lens: ([a-z-]+)\./m.exec(String(opts.stdin))?.[1] ?? "lead"));
+  const proof = (trigger: string) => ({ trigger, reachable: "REACHABLE-TEXT: no guard in src/db.ts", consequence: "any caller reads every row" });
 
   test("acceptance: four lenses run at once on one diff, each reports its planted bug, duplicates merge, the round settles with the findings file", async () => {
     const { git } = fakeGit("+const q = `SELECT * FROM t WHERE id = ${id}`;\n");
-    const planted: Record<string, object[]> = {
-      security: [{ file: "src/db.ts", line: 4, severity: "blocker", finding: "SQL query built from user input without parameters", evidence: "SELECT ... ${id}" }],
-      "design-rules": [{ file: "src/ui.css", line: 2, severity: "major", finding: "Hard-coded colour #ff0000 where the --accent token exists", evidence: "color: #ff0000" }],
-      tests: [{ file: "src/db.ts", line: 4, severity: "major", finding: "No test covers the lookup by id", evidence: "" }],
-      maintainability: [{ file: "src/db.ts", line: 5, severity: "major", finding: "SQL query built from raw user input, without parameters", evidence: "dup of helpers.ts query()" }],
+    const planted: Record<string, object> = {
+      security: { findings: [{ file: "src/db.ts", line: 4, severity: "blocker", finding: "SQL query built from user input without parameters", evidence: "SELECT ... ${id}", ...proof("GET /t?id=1 OR 1=1 reaches src/db.ts:4") }] },
+      "design-rules": { findings: [{ file: "src/ui.css", line: 2, severity: "major", finding: "Hard-coded colour #ff0000 where the --accent token exists", evidence: "color: #ff0000" }] },
+      tests: { findings: [{ file: "src/db.ts", line: 4, severity: "major", finding: "No test covers the lookup by id", evidence: "EVIDENCE-TEXT", ...proof("the lookup at src/db.ts:4 runs in no test") }] },
+      maintainability: { findings: [{ file: "src/db.ts", line: 5, severity: "major", finding: "SQL query built from raw user input, without parameters", evidence: "dup of helpers.ts query()" }] },
+      // The tests finding is the only one every lens proved (security's shares a cluster with maintainability's).
+      checker: { verdicts: [{ id: "f2", verdict: "disproved", cite: "src/db.test.ts:2", why: "the lookup test covers it" }] },
     };
+    mkdirSync(join(h.home, "wt", "src"), { recursive: true });
+    writeFileSync(join(h.home, "wt", "src", "db.test.ts"), "import { lookup } from './db';\ntest('lookup', () => lookup(1));\n");
     let inFlight = 0;
     let peak = 0;
     const prompts: Record<string, string> = {};
@@ -510,42 +622,61 @@ describe("the runner", () => {
       peak = Math.max(peak, inFlight);
       await Bun.sleep(50);
       inFlight--;
-      return result(claude(JSON.stringify({ findings: planted[lens] })));
+      return result(claude(JSON.stringify(planted[lens])));
     }, git);
     const round = enterReview();
     expect(await drainPanels(d)).toBe(4);
     expect(liveCounts(db).worker).toBe(4);
     await settledPanels();
     expect(peak).toBe(4);
+    // One batched checker call once the lenses end, holding a worker slot like a lens; then the round settles.
+    expect(await drainPanels(d)).toBe(1);
+    await settledPanels();
     expect(await drainPanels(d)).toBe(0);
     const settled = getRound(db, round.id)!;
     expect(settled).toMatchObject({ state: "settled", head_sha: "headsha123", note: null });
     const findings = roundFindings(db, round.id);
     expect(findings.map((f) => [f.id, f.severity, f.file, JSON.parse(f.lenses)])).toEqual([
       ["f1", "blocker", "src/db.ts", ["security", "maintainability"]],
-      ["f2", "major", "src/db.ts", ["tests"]],
-      ["f3", "major", "src/ui.css", ["design-rules"]],
+      ["f2", "major", "src/ui.css", ["design-rules"]],
     ]);
-    expect(readFileSync(join(settled.dir!, "findings.md"), "utf8")).toContain("### f1 · blocker · src/db.ts:4 · security, maintainability");
+    // The checker saw each finding's place, claim, trigger and consequence, never the lens's evidence or reachability.
+    expect(prompts.checker).toContain("the lookup at src/db.ts:4 runs in no test");
+    expect(prompts.checker).toContain("any caller reads every row");
+    expect(prompts.checker).not.toContain("EVIDENCE-TEXT");
+    expect(prompts.checker).not.toContain("REACHABLE-TEXT");
+    expect(prompts.checker).not.toContain("GET /t?id=1");
+    expect(contracts.security).toContain('"trigger"');
+    expect(contracts["design-rules"]).not.toContain('"trigger"');
+    const markdown = readFileSync(join(settled.dir!, "findings.md"), "utf8");
+    expect(markdown).toContain("### f1 · blocker · src/db.ts:4 · security, maintainability");
+    expect(markdown).toContain("## Dropped by the checker (1)");
+    expect(markdown).toContain("- major · src/db.ts:4 · tests: No test covers the lookup by id Blocked at src/db.test.ts:2: the lookup test covers it");
+    expect(markdown).toContain("a not-a-problem why cites the file:line that shows it");
+    const shown = panelView(db, TASK, (t) => t)[0]!;
+    expect(shown.lenses).toEqual(["security: done, 1 found, $0.25", "design-rules: done, 1 found, $0.25", "tests: done, 1 found, 1 disproved, $0.25", "maintainability: done, 1 found, $0.25", "checker: done, 1 checked, 1 disproved, $0.25"]);
+    expect(shown.dropped_by_checker).toEqual(["major src/db.ts:4 [tests] No test covers the lookup by id → blocked at src/db.test.ts:2: the lookup test covers it"]);
+    expect(kinds()).toContain("panel.checker_queued");
     expect(existsSync(join(settled.dir!, "security.json"))).toBe(true);
     expect(liveCounts(db).worker ?? 0).toBe(0);
     // Nothing a lens runs in or the daemon reads back is in the report directory, which the worker can write.
     const report = realpathSync(reportDirFor(loadConfig(h.home).config, TASK));
     expect(settled.dir!.startsWith(report)).toBe(true);
-    expect(cwds).toHaveLength(4);
+    expect(cwds).toHaveLength(5);
     expect(cwds.every((cwd) => cwd.startsWith(join(realpathSync(h.stateDir), "panels", round.id)) && !cwd.startsWith(report))).toBe(true);
     expect(existsSync(join(settled.dir!, "diff.patch"))).toBe(false);
     expect(settled).toMatchObject({ base_sha: "basesha456", diff_stat: " 1 file changed, 2 insertions(+)\n" });
     // Each lens reads the same diff, fenced, and the project's rules from the base, not the worker's branch.
     expect(prompts.security).toContain("SELECT * FROM t WHERE id");
     expect(prompts["design-rules"]).toContain("The project's DESIGN.md, from its main branch at basesha456");
-    expect(contracts.security).toContain(LENS_CONTRACT.split("\n")[0]!);
+    expect(contracts.security).toContain(lensContract(true));
     expect(contracts.security).toContain("Lens: security.");
-    expect(kinds().filter((k) => k === "panel.lens_started")).toHaveLength(4);
+    // The checker starts through the same grant as the four lenses.
+    expect(kinds().filter((k) => k === "panel.lens_started")).toHaveLength(5);
   });
 
   test("a symlink the worker planted in its report directory is never followed: its target stays as it was", async () => {
-    const finding = '{"findings": [{"file": "a.ts", "line": 1, "severity": "major", "finding": "token logged", "evidence": ""}]}';
+    const finding = JSON.stringify({ findings: [{ file: "a.ts", line: 1, severity: "major", finding: "token logged", evidence: "", ...proof("a.ts:1 logs the token") }] });
     const d = deps(async () => result(claude(finding)), fakeGit("+x\n").git);
     const report = reportDirFor(loadConfig(h.home).config, TASK);
     const outside = join(h.home, "outside");
@@ -741,8 +872,9 @@ describe("the runner", () => {
       const lens = lensOf(opts);
       order.push(lens);
       if (lens === "lead") return result(claude('{"same": [["f1", "f2"]]}'));
+      if (lens === "checker") return result(claude(JSON.stringify({ verdicts: [{ id: String(opts.stdin).includes('"id": "f1"') ? "f1" : "f9", verdict: "holds", why: "nothing redacts it" }] })));
       const text = lens === "security" ? "token printed to the log" : "secret leaked into log output";
-      return result(claude(JSON.stringify({ findings: [{ file: lens === "security" ? "a.ts" : "b.ts", line: 1, severity: "major", finding: text, evidence: "" }] })));
+      return result(claude(JSON.stringify({ findings: [{ file: lens === "security" ? "a.ts" : "b.ts", line: 1, severity: "major", finding: text, evidence: "", ...proof(`${text} at a.ts:1`) }] })));
     }, fakeGit("+x\n").git);
     tx(db, () => requestStage(db, run(), wf, 1, null, 1_000));
     db.query("UPDATE runs SET held_at = 1 WHERE id = ?1").run(RUN);
@@ -752,11 +884,77 @@ describe("the runner", () => {
     await settledPanels();
     expect(await drainPanels(d)).toBe(1);
     await settledPanels();
+    // The checker runs last, on the lead's joined ids, and its verdict reaches the findings file.
+    expect(await drainPanels(d)).toBe(1);
+    await settledPanels();
     await drainPanels(d);
-    expect(order.at(-1)).toBe("lead");
-    const findings = roundFindings(db, latestRound(db, RUN, "review")!.id);
+    expect(order.slice(-2)).toEqual(["lead", "checker"]);
+    const round = latestRound(db, RUN, "review")!;
+    const findings = roundFindings(db, round.id);
     expect(findings).toHaveLength(1);
     expect(JSON.parse(findings[0]!.lenses)).toEqual(["security", "tests"]);
+    expect(readFileSync(join(round.dir!, "findings.md"), "utf8")).toContain("Checker: holds: nothing redacts it");
+  });
+
+  test("no finding the lenses proved serious: no checker call, and the round settles after the lenses", async () => {
+    const lenses: string[] = [];
+    const d = deps(async (_argv, opts) => {
+      lenses.push(lensOf(opts));
+      return result(claude(JSON.stringify({ findings: [{ file: "a.ts", line: 1, severity: "minor", finding: "a hunch about a.ts", evidence: "" }] })));
+    }, fakeGit("+x\n").git);
+    const round = enterReview();
+    expect(await drainPanels(d)).toBe(4);
+    await settledPanels();
+    expect(await drainPanels(d)).toBe(0);
+    expect(lenses).not.toContain("checker");
+    expect(getRound(db, round.id)).toMatchObject({ state: "settled" });
+    expect(roundLenses(db, round.id).map((l) => l.role)).toEqual(["reviewer", "reviewer", "reviewer", "reviewer"]);
+  });
+
+  test("holds and unsure route to the builder with their verdicts; a disproof citing a line not in the checkout stands as unsure", async () => {
+    const d = deps(async (_argv, opts) => {
+      const lens = lensOf(opts);
+      if (lens === "checker") return result(claude(JSON.stringify({ verdicts: [{ id: "f1", verdict: "holds", why: "no guard" }, { id: "f2", verdict: "disproved", cite: "src/nowhere.ts:3", why: "made up" }] })));
+      if (lens !== "security") return result(claude('{"findings": []}'));
+      return result(claude(JSON.stringify({ findings: [1, 2].map((n) => ({ file: `src/s${n}.ts`, line: n, severity: "major", finding: `problem ${n}`, evidence: "", ...proof(`trigger ${n}`) })) })));
+    }, fakeGit("+x\n").git);
+    const round = enterReview();
+    await drainPanels(d);
+    await settledPanels();
+    expect(await drainPanels(d)).toBe(1);
+    await settledPanels();
+    await drainPanels(d);
+    expect(roundFindings(db, round.id).map((f) => [f.id, f.file])).toEqual([["f1", "src/s1.ts"], ["f2", "src/s2.ts"]]);
+    const markdown = readFileSync(join(getRound(db, round.id)!.dir!, "findings.md"), "utf8");
+    expect(markdown).toContain("Checker: holds: no guard");
+    expect(markdown).toContain("Checker: unsure: made up");
+    expect(markdown).toContain("checker: f2: disproved citing src/nowhere.ts:3, a line not in the checkout, so it stands as unsure");
+    expect(markdown).not.toContain("Dropped by the checker");
+  });
+
+  test("a malformed checker reply, twice, drops nothing: every finding routes, the notes say the checker failed, and an item opens", async () => {
+    let checkerCalls = 0;
+    const d = deps(async (_argv, opts) => {
+      const lens = lensOf(opts);
+      if (lens === "checker") {
+        checkerCalls++;
+        return result(claude("Everything here is disproved."));
+      }
+      if (lens !== "tests") return result(claude('{"findings": []}'));
+      return result(claude(JSON.stringify({ findings: [{ file: "src/a.ts", line: 1, severity: "blocker", finding: "no test for the delete path", evidence: "", ...proof("src/a.ts:1 deletes rows with no test") }] })));
+    }, fakeGit("+x\n").git);
+    const round = enterReview();
+    await drainPanels(d);
+    await settledPanels();
+    await drainPanels(d);
+    await settledPanels();
+    await drainPanels(d);
+    expect(checkerCalls).toBe(2);
+    expect(roundFindings(db, round.id).map((f) => [f.id, f.severity])).toEqual([["f1", "blocker"]]);
+    const markdown = readFileSync(join(getRound(db, round.id)!.dir!, "findings.md"), "utf8");
+    expect(markdown).toContain("the checker did not report (the reply was not the JSON object the checker contract asks for, again after a retry that restated it); nothing was dropped");
+    expect(panelView(db, TASK, (t) => t)[0]!.lenses).toContain("checker: failed, $0.50 (the reply was not the JSON object the checker contract asks for, again after a retry that restated it), nothing dropped");
+    expect(db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'panel_failed'").get()).toEqual({ n: 1 });
   });
 
   test("a lens's prompt fences each part", () => {
