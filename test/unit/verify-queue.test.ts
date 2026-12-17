@@ -508,6 +508,24 @@ describe("draining the queue", () => {
     await settled(f.db, ["v1"]);
   }, 20_000);
 
+  // 2026-11-25: a landing batch's light check followed the full verify of its entry's head, so the batch, which looks
+  // for it under the light policy, queued another every pass: 12,000 requests in 14 min (docs/notes/2026-12-17-the-daemon-never-3f.md).
+  test("a light check never follows a running full verify of its ref and head: it starts under its own policy", async () => {
+    const f = fixture(["sleep 0.3"]);
+    f.config = parseConfig('[projects.web]\nverify = ["sleep 0.3"]\nlight_verify = ["true"]\n[capacity]\nvalidation = 5\n', tempDir());
+    const verify = verifyConfig(f.config, "web")!;
+    const local = { pr_url: "local:t1", pr_number: null, head_ref: null, worktree: f.repo, task_id: "t1", source: "auto" as const };
+    const full = f.request(1, { ...local, policy_id: verifyPolicyId(verify) });
+    expect(await drainVerifyQueue(f.deps)).toBe(1);
+    const check = f.request(1, { ...local, policy_id: verifyPolicyId(lightVerifyConfig(verify)!) });
+    expect(await drainVerifyQueue(f.deps)).toBe(1);
+    const fullRun = getRequest(f.db, full.id)!.verification_id!;
+    const lightRun = getRequest(f.db, check.id)!.verification_id!;
+    expect(lightRun).not.toBe(fullRun);
+    expect(getVerification(f.db, lightRun)!.policy_id).toBe(verifyPolicyId(lightVerifyConfig(verify)!));
+    await settled(f.db, [fullRun, lightRun]);
+  }, 20_000);
+
   test("a start runs today's verify steps, whatever policy the request was queued under", async () => {
     const f = fixture(["true"]);
     const queued = f.request(1, { policy_id: "vp1:queued-under-old-steps" });
