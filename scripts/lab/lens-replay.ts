@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { readOnlyCall, type ReadOnlyResult } from "../../src/ask/read-only.ts";
 import { runAccount, workersFor } from "../../src/config/accounts.ts";
 import { loadConfig, resolveTool, type FlowrynConfig } from "../../src/config/config.ts";
@@ -431,7 +431,7 @@ function inside(path: string, dir: string): boolean {
 /** The --out file's resolved path; refused inside the Flowryn checkout or a project's repo, where it could be committed. */
 export function outPath(out: string, repos: readonly string[]): string {
   const dir = resolve(dirname(out));
-  const real = join(existsSync(dir) ? realpathSync(dir) : dir, out.split("/").at(-1)!);
+  const real = join(existsSync(dir) ? realpathSync(dir) : dir, basename(out));
   const repo = repos.find((r) => inside(real, r));
   if (repo) throw new UsageError(`--out ${out} is inside ${repo}; write it under $TMPDIR so stored code never lands in a repo`);
   return real;
