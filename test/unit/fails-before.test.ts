@@ -169,6 +169,9 @@ describe("what the fails-before step reads", () => {
       ["--- FAIL: TestX (0.00s)\nFAIL\texample.com/x 0.01s\n", false],
       ["    --- FAIL: TestX/sub (0.00s)\n", false],
       ["# example.com/x [example.com/x.test]\n./x_test.go:3:2: undefined: Mul\nFAIL\texample.com/x [setup failed]\n--- FAIL: TestY\n", true],
+      ["=== RUN   TestX\n2026/12/17 11:00:00 boom\nexit status 1\nFAIL\texample.com/x 0.01s\n", false],
+      ["panic: test timed out after 30s\n\ngoroutine 1 [running]:\nFAIL\texample.com/x 30.01s\n", false],
+      ["bun test v1.2.0\n\ntest/sum.test.ts:\n", false],
     ];
     for (const [output, loadOnly] of cases) expect([output, failedOnlyToLoad(output)]).toEqual([output, loadOnly]);
   });
