@@ -36,7 +36,8 @@ import { runTicket } from "./ticket.ts";
 import { checkDraftPage, DRAFT_SKILL, draftPageDigest, type DraftFile } from "./draft.ts";
 import { briefsConfig } from "../config/briefs.ts";
 import { pinDesign, readDesignSpec, requireSpecLinked, specAsShown, type DesignSpec } from "./design-spec.ts";
-import { checkHandoff, HANDOFF_REQUIRED_SKILL, handoffNote, recordHandoff, startedUnderRichBriefs } from "./handoffs.ts";
+import { checkHandoff, HANDOFF_REQUIRED_SKILL, handoffNote, premiseHint, recordHandoff, startedUnderRichBriefs } from "./handoffs.ts";
+import { premiseOwed, statePremise } from "./premise.ts";
 import { designPanelLine, designPanelSection, findingLine } from "../panel/view.ts";
 import { NOT_A_PROBLEM_CITES, uncheckedNote } from "../panel/merge.ts";
 import {
@@ -819,7 +820,7 @@ export async function startPooledStages(ctx: HandlerCtx, runId: string, handoffT
         if (!(error instanceof FlowrynError && error.code === "stage_waiting")) throw error;
       }
       const stage = pos.def.stages[index]!;
-      return requestLater(ctx, run, pos, index, `Your delivery waited for stage ${stage.id}, which holds a slot of ${stage.pools.join(" and ")}; it has started now: deliver again.`, "deliver", deliveryHandoff(ctx, run, handoff), small);
+      return requestLater(ctx, run, pos, index, `Your delivery waited for stage ${stage.id}, which holds a slot of ${stage.pools.join(" and ")}; it has started now: deliver again.`, "deliver", deliveryHandoff(ctx, run, handoff, ctx.now()), small);
     });
     if (!requested) return { handoffKept };
     handoffKept ||= handoff !== undefined;
@@ -877,7 +878,7 @@ export async function beginLastStage(ctx: HandlerCtx, runId: string, target: str
     const pooled = before.slice(1).find((s) => s.pools.length > 0);
     if (pooled) throw new FlowrynError("wrong_stage", `stage ${pooled.id} comes first and holds a slot of ${pooled.pools.join(" and ")}`, stageDoneHelp(pos));
     const owed = handoffOwedBy(ctx, run, before);
-    const handoff = takeHandoff(handoffText, owed, `$FLOWRYN_BIN stage begin ${begun.id} --handoff-file "$TMPDIR/handoff.md"`);
+    const handoff = takeHandoff(ctx.db, run, handoffText, owed, `$FLOWRYN_BIN stage begin ${begun.id} --handoff-file "$TMPDIR/handoff.md"`, ctx.now());
     answerPanel(ctx.db, run, pos.stage, answersText, head, ctx.now());
     const handoffStage = owed?.id ?? pos.stage.id;
     return requestLater(ctx, run, pos, targetIndex, `Stage ${begun.id} has started; go on from where you stopped.`, "begin", handoff !== null ? { stage: handoffStage, text: handoff } : null, small);
@@ -900,18 +901,19 @@ async function panelHead(ctx: HandlerCtx, runId: string): Promise<string | null>
  * direct-PR deliver straight from build): checked like stage done's, kept
  * under that stage. Null when none is owed nor given, from the last stage
  * (a given one is checked, not kept), or once the stages are over (a redelivery).
+ * `recordAt`: when the call commits, the time its stated premise is recorded at; without it, the handoff is only checked.
  */
-export function deliveryHandoff(ctx: { db: Db; config: () => FlowrynConfig }, run: RunWithPolicy, text: string | undefined): { stage: string; text: string } | null {
+export function deliveryHandoff(ctx: { db: Db; config: () => FlowrynConfig }, run: RunWithPolicy, text: string | undefined, recordAt?: number): { stage: string; text: string } | null {
   if (run.state === "ready" || run.stage_state === "done") return null;
   const pos = positionOf(ctx.db, run, run.kind);
-  // From the last stage, the stage before it has ended already and kept its handoff then.
+  const command = `${run.delivery_mode === "local-only" ? "$FLOWRYN_BIN deliver --local" : "$FLOWRYN_BIN deliver --pr <url>"} --handoff-file "$TMPDIR/handoff.md"`;
+  // From the last stage, the stage before it has ended already and kept its handoff then: a given one is checked, not kept.
   if (pos.last) {
-    if (text !== undefined) checkHandoff(text);
+    takeHandoff(ctx.db, run, text, null, command, recordAt);
     return null;
   }
   const owed = handoffOwedBy(ctx, run, pos.def.stages.slice(pos.index));
-  const command = run.delivery_mode === "local-only" ? "$FLOWRYN_BIN deliver --local" : "$FLOWRYN_BIN deliver --pr <url>";
-  const handoff = takeHandoff(text, owed, `${command} --handoff-file "$TMPDIR/handoff.md"`);
+  const handoff = takeHandoff(ctx.db, run, text, owed, command, recordAt);
   return handoff !== null ? { stage: owed?.id ?? pos.stage.id, text: handoff } : null;
 }
 
@@ -925,12 +927,23 @@ function handoffOwedBy(ctx: { db: Db; config: () => FlowrynConfig }, run: RunWit
   return ending.findLast((s) => s.skill === HANDOFF_REQUIRED_SKILL) ?? null;
 }
 
-/** The handoff a call carries, cleaned and checked; refused when one is owed and missing. One rule for stage done and stage begin. */
-function takeHandoff(text: string | undefined, owed: StageDef | null, command: string): string | null {
+/**
+ * The handoff a call carries, cleaned and checked; refused when one is owed and missing. One rule for stage done,
+ * stage begin and deliver. A premise a repeat's send-back asked for (src/lifecycle/premise.ts) makes the handoff owed
+ * and adds its `## Premise` check; with `recordAt` the stated premise is recorded, answering the ask.
+ */
+function takeHandoff(db: Db, run: Pick<RunRow, "id" | "task_id">, text: string | undefined, owed: StageDef | null, command: string, recordAt?: number): string | null {
+  const premise = premiseOwed(db, run.id);
+  if (text === undefined && premise !== null) {
+    throw new FlowrynError("handoff_invalid", `your send-back asked for the premise of your last fix (${premise} failed again after it): state it in a handoff`, `${premiseHint(premise)}; then ${command}`);
+  }
   if (text === undefined && owed !== null) {
     throw new FlowrynError("handoff_invalid", `stage ${owed.id} ends with a handoff to the next stage: what you did, deviations from the spec and why, open risks`, `$FLOWRYN_BIN template handoff > "$TMPDIR/handoff.md", fill it, then ${command}`);
   }
-  return text !== undefined ? checkHandoff(text) : null;
+  if (text === undefined) return null;
+  const checked = checkHandoff(text, premise);
+  if (premise !== null && recordAt !== undefined) statePremise(db, run, premise, checked, recordAt);
+  return checked;
 }
 
 function stageDoneHelp(pos: StagePos): string {
@@ -1333,7 +1346,7 @@ const stageDone: VerbSpec = {
     const page = stringArg(args, "page");
     const questionsText = stringArg(args, "questions");
     const enforce = briefsConfig(ctx.config()).enforce && startedUnderRichBriefs(ctx.db, run.started_at);
-    const handoff = takeHandoff(stringArg(args, "handoff"), handoffOwedBy(ctx, run, [pos.stage]), '$FLOWRYN_BIN stage done --handoff-file "$TMPDIR/handoff.md"');
+    const handoff = takeHandoff(ctx.db, run, stringArg(args, "handoff"), handoffOwedBy(ctx, run, [pos.stage]), '$FLOWRYN_BIN stage done --handoff-file "$TMPDIR/handoff.md"', now);
     answerPanel(ctx.db, run, pos.stage, stringArg(args, "answers"), reviewHead, now);
     if (questionsText !== undefined && page === undefined) throw new FlowrynError("bad_args", "--questions-file needs --page: the questions go on that page");
     if (questionsText !== undefined && pos.stage.gate !== "review") throw new FlowrynError("bad_args", `questions ride with a review gate; stage ${pos.stage.id} has none: decide them yourself and record your choices`);

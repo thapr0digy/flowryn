@@ -2,6 +2,7 @@ import { FlowrynError } from "../api/errors.ts";
 import type { Db } from "../db/db.ts";
 import { sanitizeBlock } from "../util/sanitize.ts";
 import { docProblems } from "./brief.ts";
+import { PREMISE_LABELS, premiseProblems } from "./premise.ts";
 
 /**
  * Stage handoffs (docs/notes/2026-11-05-workers-get-rich-hx.md): `stage done
@@ -27,14 +28,22 @@ export function startedUnderRichBriefs(db: Db, startedAt: number): boolean {
   return row?.applied_at != null && startedAt >= row.applied_at;
 }
 
-/** A handoff as the worker wrote it, cleaned and checked: refused with every problem. */
-export function checkHandoff(raw: string): string {
+/**
+ * A handoff as the worker wrote it, cleaned and checked: refused with every problem. `premise`: what a repeat's
+ * send-back asked the premise of (src/lifecycle/premise.ts); the handoff must then carry its `## Premise` section.
+ */
+export function checkHandoff(raw: string, premise: string | null = null): string {
   const text = sanitizeBlock(raw).trim();
   if (text.length === 0) throw new FlowrynError("handoff_invalid", "the handoff is empty", "$FLOWRYN_BIN template handoff prints its shape");
   if (text.length > HANDOFF_MAX_CHARS) throw new FlowrynError("handoff_invalid", `the handoff is ${text.length} characters; keep it to ${HANDOFF_MAX_CHARS}`, "the detail belongs in commits and the PR; the handoff says what the next stage must know");
-  const problems = docProblems("handoff", text);
-  if (problems.length > 0) throw new FlowrynError("handoff_invalid", `the handoff is incomplete: ${problems.join("; ")}`, "$FLOWRYN_BIN template handoff prints its shape");
+  const problems = [...docProblems("handoff", text), ...(premise !== null ? premiseProblems(text) : [])];
+  if (problems.length > 0) throw new FlowrynError("handoff_invalid", `the handoff is incomplete: ${problems.join("; ")}`, premise !== null ? premiseHint(premise) : "$FLOWRYN_BIN template handoff prints its shape");
   return text;
+}
+
+/** The hint of a refusal while a premise is owed. */
+export function premiseHint(what: string): string {
+  return `${what} failed again after a fix: add a ## Premise section (${PREMISE_LABELS.map((l) => `${l}:`).join(", ")}) to your handoff ($FLOWRYN_BIN template handoff prints the rest)`;
 }
 
 /** Keep a stage's handoff. Call inside a transaction, with the stage.done event. */

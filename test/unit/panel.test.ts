@@ -1098,15 +1098,20 @@ describe("the runner", () => {
     });
 
     test(`assumption: the send-backs are capped; round ${FAILED_ROUNDS_LIMIT} in a row with a major finding is the builder's to answer`, async () => {
+      const asked = () => db.query("SELECT COUNT(*) AS n FROM events WHERE run_id = ?1 AND kind = 'premise.asked'").get(RUN) as { n: number };
       for (let i = 1; i < FAILED_ROUNDS_LIMIT; i++) {
         head = `head000${i}`;
         await roundWith([MAJOR]);
         expect(run().stage).toBe("build");
+        // The first send-back is no repeat; the second asks the builder for the premise of its last fix.
+        if (i === 1) expect(run().stage_note).not.toContain("## Premise");
+        else expect(run().stage_note).toContain("This is a repeat: the review panel failed again after a fix.");
+        expect(asked().n).toBe(i - 1);
       }
       head = "head0009";
       const last = await roundWith([MAJOR]);
       expect(run()).toMatchObject({ stage: "review", stage_state: "waiting" });
-      expect(last.round.note).toBe(`major findings in ${FAILED_ROUNDS_LIMIT} rounds in a row: answer each finding`);
+      expect(last.round.note).toBe(`major findings in ${FAILED_ROUNDS_LIMIT} rounds in a row: answer each finding; the review panel failed again after its fix: what assumption did both fixes share?`);
     });
 
     test("a partial round (the lens failed) goes on to ship and says the lens did not report", async () => {

@@ -2,7 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Args, HandlerCtx } from "../../src/api/verbs.ts";
 import { openItem } from "../../src/attention/items.ts";
+import { premiseOwed } from "../../src/lifecycle/premise.ts";
+import { POLICY_VERBS } from "../../src/policy/verbs.ts";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
@@ -192,6 +195,8 @@ describe("the auto-merge's verify", () => {
     expect(steer).not.toContain("ghp_");
     expect(steer).not.toContain("\u001b");
     expect(steer).not.toContain("line 9\n");
+    // A first failure is no repeat: no premise asked.
+    expect(steer).not.toContain("## Premise");
     expect(events(f.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: v.id, step: "bun test", exit: 2, head: HEAD, path: "auto_merge", auto_merge: row.id })]);
 
     // The worker's fix at a new head fails the same step: the leader's now.
@@ -203,7 +208,18 @@ describe("the auto-merge's verify", () => {
     expect(getAutoMerge(f.db, row2.id)).toMatchObject({ state: "held", reason: "verify_failed" });
     expect(getAutoMerge(f.db, row2.id)!.detail).toContain(`the same step failed after its send-back at ${HEAD.slice(0, 8)} (verify ${v.id})`);
     expect(f.run().state).toBe("ready");
-    expect(openKinds(f.db, "auto_merge_held")).toHaveLength(1);
+    // A repeat: the leader's item opens with the step and the premise question, and the event marks it.
+    const held = openKinds(f.db, "auto_merge_held");
+    expect(held).toHaveLength(1);
+    expect(held[0]).toContain("Auto-merge held: t1 (t1): `bun test` failed again after its fix: what assumption did both fixes share? verify");
+    expect(events(f.db, "verify.escalated")).toEqual([expect.objectContaining({ verification: v2.id, step: "bun test", repeat: true })]);
+
+    // The leader's decline asks the worker for the premise of its last fix; a delivery without it is refused.
+    const decline = POLICY_VERBS.find((verb) => verb.name === "decline")!;
+    const ctx = { db: f.db, now: () => NOW + 20, caller: { role: "leader" } } as unknown as HandlerCtx;
+    tx(f.db, () => decline.apply!(ctx, { task: "t1", body: "Look again." } as Args, undefined));
+    expect(stageNote(f.db)).toContain("This is a repeat: `bun test` failed again after a fix.");
+    expect(premiseOwed(f.db, f.run().id)).toBe("`bun test`");
   });
 
   test("a different step failing at a new head is sent back again, up to MAX_VERIFY_SEND_BACKS, then escalates", async () => {

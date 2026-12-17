@@ -581,7 +581,7 @@ const deliver: VerbSpec = {
     if (run.state !== "ready" && pipelineNeedsLastStage(ctx.db, run)) requireLastStageStarted(ctx.db, run);
     const finished = run.state === "ready" ? [] : deliveryStages(ctx.db, run, outcome.small);
     if (outcome.ship) {
-      const handoff = deliveryHandoff(ctx, run, outcome.handoffKept ? undefined : stringArg(args, "handoff"));
+      const handoff = deliveryHandoff(ctx, run, outcome.handoffKept ? undefined : stringArg(args, "handoff"), now);
       const previous = deliveredOf(ctx.db, run.task_id);
       const data = recordDelivery(ctx.db, run, outcome.ship, ctx.via, now, outcome.carry ?? null);
       // Runs stacked on this task are told to take its new head (src/lifecycle/stacks.ts).

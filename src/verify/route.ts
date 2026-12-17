@@ -6,6 +6,7 @@ import { appendEvent } from "../db/events.ts";
 import { deliveredOf } from "../lifecycle/delivery.ts";
 import { getRunWithPolicy, isTerminal, openRunForTask, openRunItemOnce, taskTitle, type RunRow } from "../lifecycle/runs.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
+import { repeatLine } from "../lifecycle/premise.ts";
 import { createSteer } from "../lifecycle/steers.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
@@ -35,7 +36,10 @@ import { getVerification, interruptedByStop, parseVerification, type Verificatio
  * - The same head failing after a send-back, the same step failing after a
  *   send-back at an earlier head, or a fourth send-back in one run goes to the
  *   leader (`verify.escalated`), as does an error, a review with no verdict,
- *   and a failure with no failing step.
+ *   and a failure with no failing step. The same step failing after its
+ *   send-back is a repeat (`repeat: true`): its reason opens with the premise
+ *   question, and a decline of it asks the worker for the premise
+ *   (src/lifecycle/premise.ts).
  *
  * Plain rules over the verifications table and events; no model.
  */
@@ -62,7 +66,7 @@ export type VerifyRoute =
   | { route: "none"; why: string }
   | { route: "rerun"; step: VerifyStep }
   | { route: "send_back"; step: VerifyStep }
-  | { route: "escalate"; code: EscalateCode; detail: string; step: VerifyStep | null };
+  | { route: "escalate"; code: EscalateCode; detail: string; step: VerifyStep | null; repeat?: true };
 
 /** How a finished verify that did not pass ends, judged on the verification alone. */
 export type VerifyVerdict = { sendBack: VerifyStep } | { rerun: VerifyStep } | { hold: EscalateCode; detail: string };
@@ -167,9 +171,14 @@ export function routeVerifyOutcome(db: Db, v: Verification, run: Pick<RunRow, "i
   const failed = `verify ${v.id} failed at ${v.head_sha.slice(0, 8)} (\`${step.name}\` exited ${step.exit})`;
   if (!run || isTerminal(run.state as RunRow["state"])) return { route: "escalate", code: "verify_failed", detail: `${failed}, and its run is ${run ? run.state : "gone"}`, step };
   const prior = verifySendBacks(db, run.id);
-  if (prior.some((p) => p.head === v.head_sha) || legacySentBackAt(db, run.id, v.head_sha)) return { route: "escalate", code: "verify_failed", detail: `verify ${v.id} failed again at ${v.head_sha.slice(0, 8)} (\`${step.name}\` exited ${step.exit}) after a send-back`, step };
+  // The same step failing after its send-back is a repeat: the reason opens with the premise question, before any cut.
   const same = prior.find((p) => p.step === step.name);
-  if (same) return { route: "escalate", code: "verify_failed", detail: `${failed}: the same step failed after its send-back at ${same.head.slice(0, 8)} (verify ${same.verification})`, step };
+  const repeat = (detail: string): VerifyRoute => ({ route: "escalate", code: "verify_failed", detail: `${repeatLine(`\`${step.name}\``)} ${detail}`, step, repeat: true });
+  if (prior.some((p) => p.head === v.head_sha) || legacySentBackAt(db, run.id, v.head_sha)) {
+    const again = `verify ${v.id} failed again at ${v.head_sha.slice(0, 8)} (\`${step.name}\` exited ${step.exit}) after a send-back`;
+    return same ? repeat(again) : { route: "escalate", code: "verify_failed", detail: again, step };
+  }
+  if (same) return repeat(`${failed}: the same step failed after its send-back at ${same.head.slice(0, 8)} (verify ${same.verification})`);
   if (prior.length >= MAX_VERIFY_SEND_BACKS) return { route: "escalate", code: "verify_failed", detail: `${failed} after ${prior.length} verify send-backs in this run`, step };
   return { route: "send_back", step };
 }
@@ -238,7 +247,7 @@ export function recordEscalation(db: Db, v: Verification, route: Extract<VerifyR
     kind: ESCALATED_KIND,
     runId,
     taskId: v.task_id,
-    payload: { verification: v.id, code: route.code, step: route.step?.name ?? null, head: v.head_sha, detail: route.detail, path, ...extra },
+    payload: { verification: v.id, code: route.code, step: route.step?.name ?? null, head: v.head_sha, detail: route.detail, path, ...(route.repeat ? { repeat: true } : {}), ...extra },
     ts: now,
   }).seq;
 }

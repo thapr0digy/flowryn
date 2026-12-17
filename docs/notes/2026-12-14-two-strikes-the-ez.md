@@ -31,7 +31,7 @@ The previous head is judged by its last read, which may have had checks still pe
 
 Consecutive means the PR's previous red head however the worker got there: a decline, a steer, or its own push.
 
-`holdTwice` appends `pr.checks_twice` (`pr`, `heads`, `failures`), holds the run with `holdRun` by `two-strikes` (a worker still in its slot is steered to stop; a retired one gets nothing), and opens one `failed_twice` item: `PR checks failed the same way twice (at 1111aaaa, then 2222bbbb): <title> (<project>): unit: fail web/src/login.test.ts > signs in; held, not sent back again: flowryn decline <task> --body-file - with a different approach (lifts the hold), or flowryn cancel <task>`. While held, later red reads raise nothing (the existing held guard). `failed_twice` is a P1 action item and in the away wake list.
+`holdTwice` appends `pr.checks_twice` (`pr`, `heads`, `failures`), holds the run with `holdRun` by `two-strikes` (a worker still in its slot is steered to stop; a retired one gets nothing), and opens one `failed_twice` item: `PR checks failed the same way twice (at 1111aaaa, then 2222bbbb; what assumption did both fixes share?): <title> (<project>): unit: fail web/src/login.test.ts > signs in; held: flowryn decline <task> --body-file - with a different approach (lifts the hold), or flowryn cancel <task>`. While held, later red reads raise nothing (the existing held guard). `failed_twice` is a P1 action item and in the away wake list.
 
 The way on:
 
