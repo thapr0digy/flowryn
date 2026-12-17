@@ -21,7 +21,7 @@ Without a skill the stage text is exactly as before. The rule is written once, i
 
 `verifySkillPass` (`src/leader/verify-skill.ts`) has no timer of its own: the upkeep loop runs it right after the maintainability scouts, whenever the weekly corrections pass ran (one helper, `Upkeep.weeklyFiling`, runs both). Its week starts at the previous `corrections.pass` event; the first weekly pass ever files nothing.
 
-A project gets a refresh when it is a code project, not removed; its primary checkout has a verify skill; a ship of it landed in the week (no landed code, no drifted guide); and no refresh of it is still open (skipped with the reason, as the maintainability scout is). Each pass appends one `verify_skill.pass` event (`since`, `until`, `filed`, `skipped`).
+A project gets a refresh when it is a code project, not removed; its primary checkout has a verify skill; a ship of it other than a refresh landed in the week (no landed code, no drifted guide; a refresh's own index commit does not count, or each would file the next); and no refresh of it is still open (skipped with the reason, as the maintainability scout is). Each pass appends one `verify_skill.pass` event (`since`, `until`, `filed`, `skipped`).
 
 The refresh is a one-phase approved plan filed by `daemon (weekly verify-skill refresh)` on the built-in `fix` workflow. It is a ship, not a scout, because its edits must reach the default branch through the project's merge gate: a scout's commits land only in a local-only project and are kept on a branch everywhere else ([a scout's commits](2026-12-01-a-scout-s-w2.md)). `fix` is the built-in ship with no design stage; its one-lens review is passed for a small change. Its brief:
 
@@ -33,7 +33,7 @@ The refresh is a one-phase approved plan filed by `daemon (weekly verify-skill r
 
 ## Scope is enforced at delivery
 
-`requireVerifySkillOnly` runs in `deliver` next to the approved-draft check. For a task the refresh filed, it lists what the branch changes against its base (`git diff --name-only --no-renames -z <base>...HEAD`) and refuses any path outside `.claude/skills/verify-<name>/` with `verify_skill_scope`, naming up to 5 paths. A diff git cannot list refuses too. The project's merge gate and the PR review then see the same diff.
+`requireVerifySkillOnly` runs in `deliver` next to the approved-draft check. For a task the refresh filed, it lists what the branch changes since it forked from its base (`changedSinceFork`, `src/verify/changed.ts`: the newer of its merge bases with origin's and the local base branch, so a catch-up merge of origin past a stale local branch does not count main's work as the branch's) and refuses any path outside `.claude/skills/verify-<name>/` with `verify_skill_scope`, naming up to 5 paths. A diff git cannot list refuses too. The project's merge gate and the PR review then see the same diff.
 
 ## Opting out
 
@@ -47,6 +47,6 @@ No new setting. Under autonomy `manual` the refresh waits for `flowryn dispatch`
 ## Tests
 
 - `test/unit/workflows.test.ts`: the QA and verifier stage text names the skill when the worktree has one and adds nothing else; neither does without one; a build stage never; a skill folder symlinked out of the worktree is ignored.
-- `test/unit/maintainability.test.ts`: one refresh (`fix` ship, approved, filed by the refresh) for a code project with a skill that landed a ship; none without a skill, for a quiet or a notes project, while one is open, or on the first weekly pass. Delivery: a skill-only branch passes, one that also changes product code or another skill is refused naming them, another task is never checked.
+- `test/unit/maintainability.test.ts`: one refresh (`fix` ship, approved, filed by the refresh) for a code project with a skill that landed a ship; none without a skill, for a quiet or a notes project, for a week whose only landed ship is the last refresh, while one is open, or on the first weekly pass. Delivery: a skill-only branch passes, one that also changes product code or another skill is refused naming them, another task is never checked; a branch that merged origin's main past a stale local main still passes.
 - `test/unit/upkeep.test.ts`: on the corrections pass's weekly timer, one refresh per eligible project, never twice in the week.
 - `test/unit/prompts-that-keep.test.ts`: no stage skill body carries the rule.

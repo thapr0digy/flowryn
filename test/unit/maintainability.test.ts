@@ -278,6 +278,22 @@ describe("the weekly pass files a verify-skill refresh per project with a verify
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(VERIFY_SKILL_PASS_KIND)).toEqual({ n: 1 });
   });
 
+  test("a week whose only landed ship is the last refresh files nothing: a refresh's own commit is not landed work", () => {
+    giveVerifySkill("web");
+    landShip("web-a-a1", "web", NOW - DAY);
+    const first = refreshWeek(NOW).filed[0]!.task;
+    tx(db, () => {
+      db.query(
+        `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+         VALUES (?1, ?2, 'claude', '2.1.281', 'cleaned', 'gone', 'fix', 'build', '/tmp/wt', 'fm/x', 'abc123', 'h', ?3, ?3)`,
+      ).run(`r-${first}`, first, NOW + DAY);
+      appendEvent(db, { source: "daemon", kind: "run.landed", runId: `r-${first}`, taskId: first, payload: { how: "merge" }, ts: NOW + 2 * DAY });
+    });
+    expect(refreshWeek(NOW + WEEK)).toMatchObject({ filed: [], skipped: [] });
+    landShip("web-b-b2", "web", NOW + WEEK + DAY);
+    expect(refreshWeek(NOW + 2 * WEEK).filed.map((f) => f.project)).toEqual(["web"]);
+  });
+
   test("never two open at once; the first weekly pass ever files nothing", () => {
     giveVerifySkill("web");
     landShip("web-a-a1", "web", NOW - 2 * WEEK - DAY);
@@ -311,6 +327,25 @@ function refreshRun(paths: string[], task: string): RunWithPolicy {
 
 describe("a refresh's delivery changes only its skill", () => {
   const git = gitRunner("git", 10_000, GIT_ENV);
+
+  test("a branch that merged origin's main past a stale local main still passes: main's own work is not the branch's", async () => {
+    giveVerifySkill("web");
+    landShip("web-a-a1", "web", NOW - DAY);
+    const task = refreshWeek(NOW).filed[0]!.task;
+    const run = refreshRun([".claude/skills/verify-web/features/inventory.md"], task);
+    const repo = run.worktree_path;
+    sh(repo, ["checkout", "-q", "-b", "upstream", "main"]);
+    writeFileSync(join(repo, "product.ts"), "landed on origin\n");
+    sh(repo, ["add", "."]);
+    sh(repo, ["commit", "-q", "-m", "product"]);
+    sh(repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    sh(repo, ["checkout", "-q", "refresh"]);
+    sh(repo, ["merge", "-q", "--no-edit", "origin/main"]);
+    await expect(requireVerifySkillOnly(db, git, run, "main")).resolves.toBeUndefined();
+    sh(repo, ["update-ref", "refs/heads/main", "refs/remotes/origin/main"]);
+    sh(repo, ["update-ref", "-d", "refs/remotes/origin/main"]);
+    await expect(requireVerifySkillOnly(db, git, run, "main")).resolves.toBeUndefined();
+  });
 
   test("a branch changing only .claude/skills/verify-<name>/ passes; one also changing product code is refused, naming it; any other task is never checked", async () => {
     giveVerifySkill("web");

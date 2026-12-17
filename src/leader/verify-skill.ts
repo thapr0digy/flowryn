@@ -5,6 +5,7 @@ import { recordPlan, type PlanPhase } from "../lifecycle/plans.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
 import type { RunWithPolicy } from "../lifecycle/runs.ts";
 import type { GitRunner } from "../policy/landed.ts";
+import { changedSinceFork } from "../verify/changed.ts";
 import { inVerifySkill, projectVerifySkills } from "../skills/project-verify.ts";
 import { openScout } from "./corrections.ts";
 import { day, landedShips, previousWeeklyPass } from "./maintainability.ts";
@@ -68,7 +69,7 @@ export function verifySkillPass(db: Db, projects: readonly ProjectRow[], now: nu
     const landed = since === null ? new Map<string, string[]>() : landedShips(db, since, now);
     for (const project of projects) {
       if (since === null || project.removed_at != null || project.kind === "notes") continue;
-      const ships = landed.get(project.id) ?? [];
+      const ships = (landed.get(project.id) ?? []).filter((task) => !isVerifySkillRefresh(db, task));
       if (ships.length === 0) continue;
       const skills = projectVerifySkills(project.path);
       if (skills.length === 0) continue;
@@ -95,9 +96,9 @@ export function isVerifySkillRefresh(db: Db, taskId: string): boolean {
 /** A refresh's delivery changes only files under `.claude/skills/verify-<name>/` against its base; any other task passes. */
 export async function requireVerifySkillOnly(db: Db, git: GitRunner, run: RunWithPolicy, base: string): Promise<void> {
   if (!isVerifySkillRefresh(db, run.task_id)) return;
-  const diff = await git(["diff", "--name-only", "--no-renames", "-z", `refs/heads/${base}...HEAD`], run.worktree_path);
-  if (diff.code !== 0) throw new FlowrynError("verify_skill_scope", `cannot list what your branch changes against ${base}: ${diff.stderr.trim() || `exit ${diff.code}`}`);
-  const outside = diff.stdout.split("\0").filter((path) => path !== "" && !inVerifySkill(path));
+  const changed = await changedSinceFork(git, run.worktree_path, base);
+  if ("error" in changed) throw new FlowrynError("verify_skill_scope", `cannot list what your branch changes against ${base}: ${changed.error}`);
+  const outside = changed.files.filter((path) => !inVerifySkill(path));
   if (outside.length === 0) return;
   const more = outside.length > SHOWN_PATHS ? ` (+${outside.length - SHOWN_PATHS} more)` : "";
   throw new FlowrynError(

@@ -6,6 +6,7 @@ import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
+import { changedSinceFork } from "../verify/changed.ts";
 import { sha256Hex } from "../util/hash.ts";
 import { escapeHtml } from "../util/sanitize.ts";
 import { isUnder } from "../runtime/paths.ts";
@@ -229,9 +230,9 @@ export async function requireApprovedDraft(db: Db, git: GitRunner, run: RunWithP
 }
 
 async function requireOnlyDraftChanged(git: GitRunner, run: RunWithPolicy, defaultBranch: string, approved: { gate: string; path: string }): Promise<void> {
-  const diff = await git(["diff", "--name-only", "--no-renames", "-z", `refs/heads/${defaultBranch}...HEAD`], run.worktree_path);
-  if (diff.code !== 0) throw new FlowrynError("draft_changed", `cannot list what your branch changes against ${defaultBranch}: ${diff.stderr.trim() || `exit ${diff.code}`}`);
-  const others = diff.stdout.split("\0").filter((path) => path !== "" && path !== approved.path);
+  const changed = await changedSinceFork(git, run.worktree_path, defaultBranch);
+  if ("error" in changed) throw new FlowrynError("draft_changed", `cannot list what your branch changes against ${defaultBranch}: ${changed.error}`);
+  const others = changed.files.filter((path) => path !== approved.path);
   if (others.length === 0) return;
   throw new FlowrynError(
     "draft_changed",
