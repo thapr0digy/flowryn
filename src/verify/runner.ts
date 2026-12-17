@@ -511,17 +511,9 @@ function runStep(job: Job, a: Attempt, handle: StepHandle): Promise<StepResult> 
  * its deadline a step timeout, so the auto-merge holds it for the leader instead of sending it back.
  */
 async function reviewStep(deps: VerifyDeps, job: Job, v: Verification, plan: VerifyPlan, logPath: string, runDeadline: number): Promise<StepResult> {
-  const write = (text: string) => {
-    const fd = openSync(logPath, LOG_FLAGS, 0o600);
-    try {
-      appendFileSync(fd, text);
-    } finally {
-      closeSync(fd);
-    }
-  };
   if (!plan.review || !deps.config) {
     const note = plan.review ? "this verify has no daemon config to run it with" : "the plan carries no review settings";
-    write(`flowryn review: no verdict: ${note}\n`);
+    writeLog(logPath, `flowryn review: no verdict: ${note}\n`);
     return { exit: REVIEW_NO_VERDICT, timedOut: null, stopped: false, note };
   }
   const left = runDeadline - Date.now();
@@ -530,12 +522,22 @@ async function reviewStep(deps: VerifyDeps, job: Job, v: Verification, plan: Ver
   job.calls.add(controller);
   try {
     const result = await runReview({ db: deps.db, git: deps.git, config: deps.config(), review: plan.review, projectId: v.project_id, taskId: v.task_id, worktree: v.worktree_path, dir: v.dir, timeoutMs, signal: controller.signal, call: deps.reviewCall });
-    write(reviewLog(result, plan.review));
+    writeLog(logPath, reviewLog(result, plan.review));
     if (result.verdict !== null) return { exit: result.verdict === "pass" ? 0 : 1, timedOut: null, stopped: false };
     const which = !result.timedOut ? null : timeoutMs < plan.review.timeout_ms ? "run" : "step";
     return { exit: REVIEW_NO_VERDICT, timedOut: which, stopped: false, note: result.reason };
   } finally {
     job.calls.delete(controller);
+  }
+}
+
+/** Write an in-process step's whole log (the review's reply, a built-in step's report), owner-only. */
+function writeLog(logPath: string, text: string): void {
+  const fd = openSync(logPath, LOG_FLAGS, 0o600);
+  try {
+    appendFileSync(fd, text);
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -560,12 +562,7 @@ async function lawsStep(deps: VerifyDeps, job: Job, v: Verification, plan: Verif
       now: Date.now,
       signal: controller.signal,
     });
-    const fd = openSync(logPath, LOG_FLAGS, 0o600);
-    try {
-      appendFileSync(fd, outcome.log);
-    } finally {
-      closeSync(fd);
-    }
+    writeLog(logPath, outcome.log);
     const step = lawsStepResult(outcome);
     const timedOut = step.exit !== 0 && !outcome.aborted && Date.now() >= runDeadline ? "run" : null;
     return { ...step, timedOut, stopped: false };
@@ -601,12 +598,7 @@ async function failsBeforeStep(deps: VerifyDeps, job: Job, v: Verification, plan
       now: Date.now,
       signal: controller.signal,
     });
-    const fd = openSync(logPath, LOG_FLAGS, 0o600);
-    try {
-      appendFileSync(fd, outcome.log);
-    } finally {
-      closeSync(fd);
-    }
+    writeLog(logPath, outcome.log);
     const exit = outcome.state === "refused" ? 1 : 0;
     const timedOut = exit !== 0 && !controller.signal.aborted && Date.now() >= runDeadline ? "run" : null;
     return { exit, timedOut, stopped: false, results: outcome.results, summary: outcome.detail, skipped: outcome.state === "skipped" };

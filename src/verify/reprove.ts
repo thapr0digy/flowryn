@@ -79,7 +79,7 @@ export type TestCommand = { argv: string[]; what: string };
 type Runnable = TestCommand & { overlay: string };
 
 /** What running one test command needs: also the fails-before step's (src/verify/fails-before.ts). */
-export type RunDeps = Pick<ReproveDeps, "run" | "env" | "timeoutMs" | "signal">;
+type RunDeps = Pick<ReproveDeps, "run" | "env" | "timeoutMs" | "signal">;
 
 /** One run's outcome: passed; failed with a test failing; compile-only (no test failed: the files did not load); or void, proving nothing either way. */
 export type RunOutcome = { result: "passed" } | { result: "failed" | "compile-only"; tail: string } | { result: "void"; why: string };
