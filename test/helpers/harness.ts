@@ -63,6 +63,8 @@ export async function reapOwned(h: Pick<TestHome, "stateDir">): Promise<void> {
  * The test homes' no-mistakes: `axi status` prints $FLOWRYN_HOME/nm-status (a
  * test writes the run it wants the watcher to see), `axi abort` is logged to
  * $FLOWRYN_HOME/nm-abort.log, and every call to $FLOWRYN_HOME/nm-calls.log.
+ * Once an abort is logged, `axi status` prints $FLOWRYN_HOME/nm-status-aborted
+ * instead, when a test wrote one (the run as it reads after the abort).
  * With $FLOWRYN_HOME/nm-silent present it never answers: it starts a sleeper
  * that holds its stdout (its pid in nm-silent.pid) and waits on it, as a hung
  * CLI with a forked helper would. Nothing reaches the shared no-mistakes daemon.
@@ -75,7 +77,10 @@ if [ -f "$FLOWRYN_HOME/nm-silent" ]; then
   wait
 fi
 case "$1 $2" in
-  "axi status") [ -f "$FLOWRYN_HOME/nm-status" ] && cat "$FLOWRYN_HOME/nm-status"; exit 0 ;;
+  "axi status")
+    if [ -f "$FLOWRYN_HOME/nm-abort.log" ] && [ -f "$FLOWRYN_HOME/nm-status-aborted" ]; then cat "$FLOWRYN_HOME/nm-status-aborted"
+    elif [ -f "$FLOWRYN_HOME/nm-status" ]; then cat "$FLOWRYN_HOME/nm-status"; fi
+    exit 0 ;;
   "axi abort") echo "$*" >> "$FLOWRYN_HOME/nm-abort.log"; exit 0 ;;
 esac
 exit 0
