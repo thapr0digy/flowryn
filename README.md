@@ -2,7 +2,7 @@
 
 Flowryn coordinates a fleet of coding agents. You talk to one leader agent (Claude Code or Pi). It dispatches workers into isolated git worktrees in Herdr panes. Workers report to one daemon, `flowrynd`, which keeps state in SQLite, ranks each update and hands it to the leader at a natural pause, so your conversation is not flooded.
 
-v1 is built; [`docs/v1-status.md`](docs/v1-status.md) lists every item and its PR.
+Each feature since v1 has its own note in [`docs/notes/`](docs/notes/README.md); `bun run notes` lists them.
 
 ## Install
 
@@ -10,8 +10,10 @@ Requirements:
 
 - macOS, `git`, Node, and [Bun](https://bun.sh) 1.4.4.
 - `tasks-axi` 0.2.5 on PATH: `npm install -g tasks-axi@0.2.5`.
-- Herdr 0.7.5 or newer, and Claude Code and/or Pi.
-- Optional: `no-mistakes` (that delivery mode), Docker (visual QA), `lavish-axi` (review pages), `gh` signed in (GitHub PRs).
+- Herdr 0.7.5 or newer, and Claude Code and/or Pi. Herdr.app is optional: it names each worker's space after its task. Workers can run on herdr-core instead ([`[workers] terminal`](docs/notes/2026-12-14-hc-backend-s5.md)).
+- For GitHub PRs: `gh` signed in (`gh auth login`) and `gh-axi`, which every GitHub job uses (workers are refused plain `gh`). `flowryn init` offers to install `gh-axi` and the other axi tools.
+- `no-mistakes` for the default delivery mode; without it, add projects with `--mode direct-PR` (plain PRs) or `--mode local-only`.
+- Optional: Docker (visual QA), `lavish-axi` (review pages).
 
 Build and link the binary (it is both `flowryn` and `flowrynd`):
 
@@ -25,10 +27,11 @@ ln -sf "$PWD/dist/flowryn" ~/.local/bin/flowryn
 
 ```bash
 flowryn init                 # interactive: tools (one y/N installs the missing axi tools, acli, treehouse),
-                             # data and state dirs, tasks-axi files, launchd agent, [policy] mode, notifications
+                             # data and state dirs, tasks-axi files, launchd agent, [policy] mode,
+                             # briefing hour, notifications, then your projects
 flowryn doctor               # checks config, tools (with install commands), database, daemon, service
 flowryn doctor --contracts   # run the harness contract suites; strict mode needs a pass to dispatch
-flowryn project add ~/code/web   # reads origin and the default branch
+flowryn project add ~/code/web   # reads origin and the default branch; --mode direct-PR without no-mistakes
 ```
 
 - zsh tab completion: add `source <(flowryn completion zsh)` to `~/.zshrc` after `compinit` ([docs/notes/2026-10-29-zsh-completions-for-49.md](docs/notes/2026-10-29-zsh-completions-for-49.md)).
@@ -46,7 +49,7 @@ Start a leader and talk to it:
 flowryn lead                 # Claude Code leader here; --pi for Pi; harness args after --
 ```
 
-Start it in a Herdr.app (herdr-core) terminal or a Herdr pane: from either, Flowryn can wake an idle leader by typing to it. The leader runs with its own settings under `~/.flowryn/leader/`; your harness settings are never edited. It gets a briefing at session start, a digest of updates on your next message, and P0s as they happen.
+Start it in a Herdr.app (herdr-core) terminal or a Herdr pane: from either, Flowryn can wake an idle leader by typing to it. The leader runs with its own settings under `~/.flowryn/leader/`; your harness settings are never edited. It gets a briefing at session start, a digest of updates on your next message, and P0s as they happen. A Claude leader keeps working between your messages through `/loop`; when work is in flight and no loop is armed, Flowryn asks it to start one ([docs/notes/2026-12-03-the-leader-s-yg.md](docs/notes/2026-12-03-the-leader-s-yg.md)).
 
 With work and personal accounts in one home, start one leader per scope: `flowryn lead --account claude-work` leads work only, and a leader on your personal login leads personal only (docs/notes/2026-10-24-leader-scoping-and-vj.md).
 
@@ -84,10 +87,11 @@ flowryn laws web             # the laws verify checks for a project, with their 
 flowryn help                 # every verb; `flowryn <verb> --help` for one
 ```
 
-- Merges and review gates need your word: Claude's prompt, Pi's confirm, `flowryn approve` or the board. `flowryn away --autonomous` gives that word once for a night ([unattended mode](docs/notes/2026-11-05-unattended-mode-one-9e.md)).
+- Workflows: a project's ships run `fix` by default (build, a maintainability review, ship). `--workflow feature` adds a design you review first, `feature-ui` adds a fresh review and visual QA, and `auto` writes the design without a gate; scouts run `scout` or `deep-scout`. `flowryn dispatch --help` lists them; `flowryn project add --workflow` sets a project's default.
+- Merges and review gates need your word: Claude's prompt, Pi's confirm, `flowryn approve` or the board. Review pages open in Lavish; while you are away (`flowryn away`), a Claude worker sends a private claude.ai link instead. `flowryn away --autonomous` gives that word once for a night ([unattended mode](docs/notes/2026-11-05-unattended-mode-one-9e.md)); `flowryn back` ends it.
 - Every `flowryn verify` checks the project's laws: the `## Rules and their checks` table in its AGENTS.md and the global laws, built in or in `~/.flowryn/laws.md` ([laws](docs/notes/2026-11-27-phase-the-laws-ib.md), [global laws](docs/notes/2026-11-27-phase-global-laws-iq.md)). [`flowryn timings`](docs/notes/2026-11-28-a-flowryn-verb-at.md) reads its numbers from the event log.
 - Output is TOON; `--json` for JSON. Exit codes: 0 ok, 2 policy refusal, 3 validation, 4 not found, 69 daemon down, 75 spooled, 76 protocol mismatch, 77 role refused.
-- Config: `~/.flowryn/config.toml` (`FLOWRYN_HOME` moves the home). `SIGHUP` reloads it. Each key is explained in the milestone notes and [`docs/notes/`](docs/notes/README.md); `bun run notes` lists them.
+- Config: `~/.flowryn/config.toml` (`FLOWRYN_HOME` moves the home). `SIGHUP` reloads it; a Claude session's edit of it reloads by itself. `flowryn config` shows the effective values and whether the daemon runs what the file says. Each key is explained in the milestone notes and [`docs/notes/`](docs/notes/README.md); `bun run notes` lists them.
 
 ## Design and notes
 
@@ -101,7 +105,7 @@ flowryn help                 # every verb; `flowryn <verb> --help` for one
 ```bash
 bun install
 bun run typecheck            # tsc --noEmit
-bunx oxlint                  # lint
+npx oxlint                   # lint (not npm run lint)
 bun run test                 # unit, then integration, in parallel (bun test alone runs one file at a time)
 bun test --changed=origin/main   # only the tests your change affects
 bun run build                # dist/flowryn plus the dist/flowrynd link
@@ -117,14 +121,14 @@ fixtures/cleanup-order/run.sh --impl "bun $PWD/scripts/guard/cleanup-impl.ts"  #
 
 ## Running the live runs
 
-Live runs drive real Herdr, Claude Code and Pi in a lab session. Run them outside any command sandbox. Each prints PASS/FAIL lines and writes `spikes/.runs/<name>-results.json`.
+Live runs drive real Herdr, Claude Code and Pi in a lab session. Run them outside any command sandbox. Each prints PASS/FAIL lines and writes `spikes/.runs/<name>-live-results.json`.
 
 - `flowryn doctor --contracts`: the harness contract suites.
 - `scripts/lab/m2-live.sh` to `m5-live.sh`, `v1-live.sh`, `cutover-live.sh`: each milestone's exit test. Claude phases need `--claude-project <a checkout Claude already trusts>`. Details and latest results: the matching `docs/m*-notes.md`, `docs/m5-notes.md` (v1) and `docs/cutover-notes.md`.
 
 ## Running the M0 spikes
 
-Throwaway scripts under [`spikes/`](spikes), grouped as `claude/`, `herdr/`, `tasks-axi/`, `no-mistakes/` and `pi/`. Each prints a `VERDICT <id>: <verdict>` line and writes `spikes/.runs/results/<id>.json`.
+Throwaway scripts under [`spikes/`](spikes), grouped as `claude/`, `herdr/`, `tasks-axi/`, `no-mistakes/` and `pi/`, plus `hc/` (herdr-core, in a scratch core, run by `spikes/hc/run.sh`). Each prints a `VERDICT <id>: <verdict>` line and writes `spikes/.runs/results/<id>.json`.
 
 ```bash
 spikes/run-all.sh                        # every group, one lab session
