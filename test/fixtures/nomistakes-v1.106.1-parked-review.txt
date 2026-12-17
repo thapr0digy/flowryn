@@ -1,0 +1,60 @@
+run:
+  id: "01M8210ZE20PGY7QFDRR0V0AB5"
+  branch: flowryn/flowryn-project-rm-74
+  status: running
+  awaiting_agent: parked 0s
+  head: 689f28f1
+  head_sha: 689f28f132d664b241dfbf1f20d1440bb938046f
+  verification_plan: none
+  findings: 2 auto-fix
+  steps[9]{step,status,findings,duration_ms}:
+    intent,completed,0,9
+    rebase,completed,0,694
+    review,awaiting_approval,2,66245
+    test,pending,0,0
+    document,pending,0,0
+    lint,pending,0,0
+    push,pending,0,0
+    pr,pending,0,0
+    ci,pending,0,0
+branch_sync:
+  state: pipeline_owned
+  changed: false
+  local:
+    branch: flowryn/flowryn-project-rm-74
+    head: 689f28f132d664b241dfbf1f20d1440bb938046f
+    clean: true
+  pipeline:
+    run: "01M8210ZE20PGY7QFDRR0V0AB5"
+    status: running
+    phase: pre_push
+    submitted_head: 689f28f132d664b241dfbf1f20d1440bb938046f
+    current_head: 689f28f132d664b241dfbf1f20d1440bb938046f
+    pushed_head: ""
+    pushed_at: 0
+    push_generation: 0
+  target:
+    kind: ""
+    remote: origin
+    url: "https://github.com/thapr0digy/flowryn"
+    ref: ""
+  remote:
+    observed_head: ""
+    freshness: pipeline_push
+    observed_at: 0
+  relation: equal
+  safety: blocked_pipeline_owned
+  pr_state: none
+  note: a validation run is active on this branch; do not make local follow-up commits until it finishes
+  next_action:
+    code: continue_active_run
+    command: no-mistakes axi status
+gate:
+  step: review
+  status: awaiting_approval
+  risk: low
+  note: "Review auto-fix is disabled by default (`auto_fix.review: 0`; a repo or global `auto_fix.review > 0` override re-enables it), so blocking and ask-user review findings park for your decision rather than being silently self-fixed."
+  findings[2]{id,severity,file,action,description}:
+    home-adopt-resurrects-removed,warning,src/lifecycle/home-adopt.ts,auto-fix,"Adopting an old home brings a removed project back as active. `readOldHome` copies every `projects` row (line 143, including ones with `removed_at` set), and `insertAdoptedProject` (line 301) inserts only an explicit column list that leaves out `removed_at` and `removed_reason`. Example: the user runs `project rm security-triage` in the old home and then runs `flowryn home adopt`. security-triage is registered as active in the new home, so upkeep goes back to its failing git fetch every round, which is the exact problem this change fixes. A related gap: `adoptProjects` (line 270) now uses `listProjects(db)`, which skips removed rows, for its same-path clash check, while `getProject` (line 289) still matches removed ids and silently skips them. Fix: copy `removed_at` and `removed_reason` in `insertAdoptedProject`."
+    autonomy-double-lookup,info,src/policy/autonomy.ts,auto-fix,"`checkTerms` calls `getProject(db, id)` twice in one condition and uses a non-null assertion to read `removed_at`. Look the project up once, for example `const p = getProject(db, id); if (!PROJECT_ID.test(id) || !p || p.removed_at != null) ...`. This keeps the `bad_args` code and avoids the duplicate query."
+help[6]: Run `no-mistakes axi respond --action approve` to accept this step and continue,"Run `no-mistakes axi respond --action fix --findings <ids> [--ignore <ids>]` to have the pipeline fix the selected findings (do not edit files yourself); list every finding below in `--findings` or `--ignore`, unless an earlier round of this step already decided it, and a finding that round chose to fix cannot be declined by a later response",Run `no-mistakes axi respond --action skip` to skip this step,Run `no-mistakes axi logs --step review --full` to read the complete step summary and log,"A long-running call is working, not stalled - background it if your harness needs to, but the run never advances past a gate on its own. Read every return; on a `gate:`, respond; loop until an `outcome:`.","Commit post-pipeline follow-up work on top of the existing branch so every pipeline fix commit remains present. Never abort-and-restart, reset, or replace the branch in a way that drops prior gate-fix commits."

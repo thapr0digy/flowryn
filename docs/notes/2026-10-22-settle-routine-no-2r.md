@@ -12,7 +12,7 @@ Plain code, no model: a table lookup over fields no-mistakes itself prints.
 
 1. The worker asks as today, with one new flag: `$FLOWRYN_BIN ask --nomistakes --options approve,fix,skip --blocks … --body-file -`.
 2. The ask's `prepare` (async, before the transaction) reads the facts itself, never from the worker's text:
-   - `no-mistakes axi status` in the run's worktree (`readNmStatus`, `parseNmStatus`), which must be the worktree's own parked run (`ownParkedRun`): the gate step and the findings table `{id,severity,file,line,action,description}`;
+   - `no-mistakes axi status` in the run's worktree (`readNmStatus`, `parseNmStatus`), which must be the worktree's own parked run (`ownParkedRun`; parked means an `awaiting_agent` line or a `gate:` block, whatever the run's status, since no-mistakes v1.106.1 keeps `status: running` while parked: `test/fixtures/nomistakes-v1.106.1-parked-review.txt`): the gate step and the findings table `{id,severity,file,line,action,description}`;
    - the branch's diff from its merge base with `origin/<default branch>` to the parked run's head: `git diff --name-status -M <base> <head>` and the new-side hunk ranges of `git diff -U0 --src-prefix=a/ --dst-prefix=b/ <base> <head>` (prefixes pinned, so a user's `diff.noprefix` cannot hide them).
 3. Each `ask-user` finding gets a file class:
 
@@ -55,7 +55,7 @@ The briefing gets a section "Settled by rule since the last briefing" listing ea
 
 ## Tests
 
-- `test/unit/nomistakes-rules.test.ts`: file classes, name-status and `-U0` hunk parsing, every match and floor reason, the config's defaults and refusals, the v1.84.0 status shape (severity, file, line), and the facts read from a real git repository.
+- `test/unit/nomistakes-rules.test.ts`: file classes, name-status and `-U0` hunk parsing, every match and floor reason, the config's defaults and refusals, the v1.84.0 status shape (severity, file, line), the facts read from a real git repository, and a verbatim v1.106.1 parked review gate (`status: running`) that reads as parked for both the facts and cleanup's abort.
 - `test/integration/nomistakes-rules.test.ts`: through the daemon and CLI, a settled lint gate (policy answer, steer, no item, briefing, leader refused, user's undo, refusal once the run is over), a review gate outside the diff, a ci gate, missing options, no parked gate, and an ask without the flag.
 - `test/integration/decisions-confirm.test.ts`: the Claude leader's undo prompt.
 

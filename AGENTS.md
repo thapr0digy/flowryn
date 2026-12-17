@@ -114,6 +114,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | A direct PR on a main moved since its last green run merges only after its `merge_verify` check passed on the merge with today's main | test/unit/merge-check.test.ts | fails at 86f9765, passes at HEAD |
 | A task without a mode override delivers by its project's mode now: `deliver --local` is refused in a direct-PR project | test/integration/dispatch-mode.test.ts | fails at a28b7d2, passes at HEAD |
 | A Claude leader's known-safe Bash call (reads and ff-only git in known folders) is answered allow by its hook, never left to a prompt; a read-only line that cds outside them is denied with its fix | hook: leader-prompt; test/unit/leader-prompt.test.ts | fails at a28b7d2, passes at HEAD |
+| A no-mistakes gate parked in no-mistakes' real status shape (`status: running` with `awaiting_agent` and a `gate:` block) reads as parked, so rules and the finding table judge it | test/unit/nomistakes-rules.test.ts | fails at 06e3ff3f, passes at HEAD |
 | While away, a Claude leader's lone reasoned `flowryn gate pass <task> --gate-id g<N> --rationale` is answered allow by its hook once the daemon did not ask; at the Mac, without a grant or in any other shape it still asks | test/unit/leader-prompt.test.ts; test/integration/design-gate-away.test.ts | fails at 4ae709b, passes at HEAD |
 
 ## Maintaining this file

@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_NM_RULES, decisionsConfig, type NmRule } from "../../src/attention/decisions-policy.ts";
 import { parseConfig } from "../../src/config/config.ts";
+import { FAKE_NO_MISTAKES } from "../helpers/harness.ts";
 import { gitRunner } from "../../src/policy/git.ts";
-import { parseNmStatus, type NmFinding } from "../../src/policy/nomistakes.ts";
+import type { GitRunner } from "../../src/policy/landed.ts";
+import { concludeParkedRun, parseNmStatus, type NmFinding } from "../../src/policy/nomistakes.ts";
 import { fileClass, findingPath, matchRules, parseHunks, parseNameStatus, readRuleFacts, type BranchDiff } from "../../src/policy/nomistakes-rules.ts";
 
 /**
@@ -198,7 +200,7 @@ describe("assumption: no-mistakes v1.84.0 prints severity, file and line in a pa
 });
 
 function status(head: string, step: string, rows: string[], branch = "fm/x"): string {
-  return ["run:", '  id: "01NMRULES"', `  branch: ${branch}`, "  status: awaiting_approval", `  head: ${head.slice(0, 8)}`, `  head_sha: ${head}`, "gate:", `  step: ${step}`, "  status: awaiting_approval", `  findings[${rows.length}]{id,severity,file,line,action,description}:`, ...rows.map((r) => `    ${r}`), ""].join("\n");
+  return ["run:", '  id: "01NMRULES"', `  branch: ${branch}`, "  status: running", "  awaiting_agent: parked 0s", `  head: ${head.slice(0, 8)}`, `  head_sha: ${head}`, "gate:", `  step: ${step}`, "  status: awaiting_approval", `  findings[${rows.length}]{id,severity,file,line,action,description}:`, ...rows.map((r) => `    ${r}`), ""].join("\n");
 }
 
 describe("the facts, from a real git repository and a stand-in no-mistakes", () => {
@@ -273,5 +275,73 @@ describe("the facts, from a real git repository and a stand-in no-mistakes", () 
     writeFileSync(failing, "#!/bin/sh\nexit 2\n");
     chmodSync(failing, 0o755);
     expect(await readRuleFacts({ noMistakes: failing, git, timeoutMs: 5_000 }, r.wt, "main")).toEqual({ ok: false, reason: "no-mistakes status unreadable" });
+  });
+});
+
+/** A real `no-mistakes axi status` (v1.106.1) parked at its review gate: the run's own status stays `running`. */
+const PARKED_REVIEW = readFileSync(join(import.meta.dir, "../fixtures/nomistakes-v1.106.1-parked-review.txt"), "utf8");
+const PARKED_HEAD = "689f28f132d664b241dfbf1f20d1440bb938046f";
+const PARKED_RUN = "01M8210ZE20PGY7QFDRR0V0AB5";
+const parkedDirs: string[] = [];
+
+const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+
+/** git as it answers in that run's worktree: its branch checked out at the pipeline head, which is in the object store. */
+const parkedWorktreeGit: GitRunner = async (args) => {
+  const line = args.join(" ");
+  if (line === "symbolic-ref --quiet --short HEAD") return ok("flowryn/flowryn-project-rm-74\n");
+  if (line === "rev-parse HEAD" || line === "rev-parse --verify --quiet 689f28f1^{commit}") return ok(`${PARKED_HEAD}\n`);
+  if (args[0] === "merge-base") return ok("1111111111111111111111111111111111111111\n");
+  if (args[0] === "diff" && args.includes("--name-status")) return ok("M\tsrc/lifecycle/home-adopt.ts\nM\tsrc/policy/autonomy.ts\n");
+  if (args[0] === "diff") return ok("diff --git a/src/lifecycle/home-adopt.ts b/src/lifecycle/home-adopt.ts\n--- a/src/lifecycle/home-adopt.ts\n+++ b/src/lifecycle/home-adopt.ts\n@@ -301 +301,2 @@\n");
+  return { code: 128, stdout: "", stderr: `unexpected git ${line}` };
+};
+
+/** The same worktree, but the pipeline head is not in its object store. */
+const headMissingGit: GitRunner = async (args, cwd) => (args[0] === "rev-parse" && args[1] === "--verify" ? { code: 1, stdout: "", stderr: "" } : parkedWorktreeGit(args, cwd));
+
+/** The test homes' no-mistakes in a fresh home: it prints the fixture until `axi abort`, then the cancelled run. */
+function parkedNoMistakes(): { wt: string; nm: string; aborts: string } {
+  const root = mkdtempSync(join(tmpdir(), "nm-parked-"));
+  parkedDirs.push(root);
+  process.env.FLOWRYN_HOME = root;
+  writeFileSync(join(root, "nm-status"), PARKED_REVIEW);
+  writeFileSync(join(root, "nm-status-aborted"), `run:\n  id: "${PARKED_RUN}"\n  branch: flowryn/flowryn-project-rm-74\n  status: cancelled\noutcome: cancelled\n`);
+  const nm = join(root, "no-mistakes");
+  writeFileSync(nm, FAKE_NO_MISTAKES);
+  chmodSync(nm, 0o755);
+  return { wt: root, nm, aborts: join(root, "nm-abort.log") };
+}
+
+describe("A no-mistakes gate parked in no-mistakes' real status shape (`status: running` with `awaiting_agent` and a `gate:` block) reads as parked, so rules and the finding table judge it", () => {
+  const home = process.env.FLOWRYN_HOME;
+  afterEach(() => {
+    if (home === undefined) delete process.env.FLOWRYN_HOME;
+    else process.env.FLOWRYN_HOME = home;
+    for (const d of parkedDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  test("readRuleFacts reads the v1.106.1 review gate and its findings", async () => {
+    const { wt, nm } = parkedNoMistakes();
+    const facts = await readRuleFacts({ noMistakes: nm, git: parkedWorktreeGit, timeoutMs: 5_000 }, wt, "main");
+    if (!facts.ok) throw new Error(facts.reason);
+    expect(facts.step).toBe("review");
+    expect(facts.findings.map((f) => [f.id, f.severity, f.file, f.action])).toEqual([
+      ["home-adopt-resurrects-removed", "warning", "src/lifecycle/home-adopt.ts", "auto-fix"],
+      ["autonomy-double-lookup", "info", "src/policy/autonomy.ts", "auto-fix"],
+    ]);
+    expect(facts.diff.changed.get("src/lifecycle/home-adopt.ts")).toEqual([[301, 302]]);
+  });
+
+  test("cleanup aborts the v1.106.1 parked run before its worker goes", async () => {
+    const { wt, nm, aborts } = parkedNoMistakes();
+    const concluded = await concludeParkedRun({ noMistakes: nm, git: parkedWorktreeGit, timeoutMs: 5_000, log: () => undefined }, wt);
+    expect(concluded).toEqual({ ok: true, aborted: PARKED_RUN });
+    expect(readFileSync(aborts, "utf8").trim()).toBe(`axi abort --run ${PARKED_RUN}`);
+  });
+
+  test("a pipeline head missing from the local object store still fails closed", async () => {
+    const { wt, nm } = parkedNoMistakes();
+    expect(await readRuleFacts({ noMistakes: nm, git: headMissingGit, timeoutMs: 5_000 }, wt, "main")).toEqual({ ok: false, reason: "no parked gate of this worktree's run" });
   });
 });
