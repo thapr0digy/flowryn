@@ -171,8 +171,8 @@ const POSTED_FILE_MAX_BYTES = 1024 * 1024;
 
 /**
  * The texts of the body files a post names, for the em-dash rule (src/policy/toolkit.ts postedFiles), by path.
- * Only a regular file named directly and at most POSTED_FILE_MAX_BYTES is read: a link is not followed, and a
- * pipe or device is opened without blocking and never read, so the hook cannot hang. Any other file, or one
+ * Only a regular file (a link's target included) of at most POSTED_FILE_MAX_BYTES is read: a pipe or device
+ * is opened without blocking and never read, so the hook cannot hang. Any other file, or one
  * that fails to read, is left out and goes unchecked, as before the rule.
  */
 export function readPostedFiles(files: readonly string[]): Map<string, string> {
@@ -187,7 +187,7 @@ export function readPostedFiles(files: readonly string[]): Map<string, string> {
 function readPostedFile(file: string): string | null {
   let fd: number | null = null;
   try {
-    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
     const stat = fstatSync(fd);
     return stat.isFile() && stat.size <= POSTED_FILE_MAX_BYTES ? readFileSync(fd, "utf8") : null;
   } catch {

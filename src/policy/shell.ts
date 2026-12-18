@@ -29,6 +29,8 @@ export interface RawCommand {
   globs: string[];
   /** Words and redirect targets the shell would change by expansion: a `$` or backtick outside single quotes. */
   expanding: string[];
+  /** The text inside each `$(…)`, backtick or process substitution in its own words (also read as commands of their own). */
+  substitutions: string[];
 }
 
 /** A command after its assignments and wrappers are peeled off. */
@@ -43,6 +45,7 @@ export interface Command {
   pipedOpaque: boolean;
   /** As in RawCommand. */
   globs: string[];
+  substitutions: string[];
 }
 
 const MAX_DEPTH = 4;
@@ -51,7 +54,7 @@ const MAX_DEPTH = 4;
 const LITERAL_SOURCES = new Set(["echo", "printf"]);
 const KEYWORDS = new Set(["{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "case", "esac", "in", "for", "select", "function"]);
 
-type Token = { kind: "word"; text: string; glob: boolean; expand: boolean } | { kind: "op"; text: string } | { kind: "redir"; text: string } | { kind: "heredoc"; text: string; expand: boolean };
+type Token = { kind: "word"; text: string; glob: boolean; expand: boolean; substitutions: string[] } | { kind: "op"; text: string } | { kind: "redir"; text: string } | { kind: "heredoc"; text: string; expand: boolean };
 
 interface Scan {
   tokens: Token[];
@@ -81,7 +84,7 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
   const { tokens, nested } = scan(line.replace(/\\\r?\n/g, ""));
   const raw: RawCommand[] = [];
   const operators: string[] = [];
-  let current: RawCommand = { words: [], redirects: [], stdin: "", pipedOpaque: false, globs: [], expanding: [] };
+  let current: RawCommand = { words: [], redirects: [], stdin: "", pipedOpaque: false, globs: [], expanding: [], substitutions: [] };
   let hereText = false;
   let pipedText = "";
   let pipedOpaque = false;
@@ -95,7 +98,7 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
       pipedText = "";
       pipedOpaque = false;
     }
-    current = { words: [], redirects: [], stdin: pipedText, pipedOpaque, globs: [], expanding: [] };
+    current = { words: [], redirects: [], stdin: pipedText, pipedOpaque, globs: [], expanding: [], substitutions: [] };
     hereText = false;
   };
   for (let i = 0; i < tokens.length; i++) {
@@ -129,6 +132,7 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
     current.words.push(token.text);
     if (token.glob) current.globs.push(token.text);
     if (token.expand) current.expanding.push(token.text);
+    current.substitutions.push(...token.substitutions);
   }
   finish(null);
   return { raw, nested, operators };
@@ -144,8 +148,10 @@ function scan(src: string): Scan {
   let expand = false;
   /** Inside a `${…}` parameter: its text is never a glob, but its substitutions are still read. */
   let paramDepth = 0;
+  let wordNested = 0;
   const pushWord = () => {
-    if (word !== null) tokens.push({ kind: "word", text: word, glob, expand });
+    if (word !== null) tokens.push({ kind: "word", text: word, glob, expand, substitutions: nested.slice(wordNested) });
+    wordNested = nested.length;
     word = null;
     glob = false;
     expand = false;
@@ -161,6 +167,7 @@ function scan(src: string): Scan {
       i++;
       // Heredoc bodies belong to the command before the newline.
       if (pendingHeredocs.length > 0) i = readHeredocs(src, i, pendingHeredocs.splice(0), tokens, nested);
+      wordNested = nested.length;
       tokens.push({ kind: "op", text: "\n" });
       continue;
     }
@@ -481,7 +488,7 @@ function peelWords(words: string[], assignments: Record<string, string>, raw: Ra
   if (rest.length === 0) return [];
   // A scoped package run by npx keeps its scope: `@playwright/mcp`, not `mcp`.
   const name = rest[0]!.startsWith("@") ? rest[0]!.toLowerCase() : basename(rest[0]!);
-  const command: Command = { argv: rest, name, assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, globs: raw.globs };
+  const command: Command = { argv: rest, name, assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, globs: raw.globs, substitutions: raw.substitutions };
 
   if (name === "command" && rest.slice(1).some((w) => w === "-v" || w === "-V")) return [command];
   if (name === "env") return peelEnv(rest, env, raw, depth);
@@ -528,7 +535,7 @@ function peelEnv(words: string[], assignments: Record<string, string>, raw: RawC
     }
     break;
   }
-  if (i >= words.length) return [{ argv: words, name: "env", assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, globs: raw.globs }];
+  if (i >= words.length) return [{ argv: words, name: "env", assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, globs: raw.globs, substitutions: raw.substitutions }];
   return peelWords(words.slice(i), env, raw, depth);
 }
 

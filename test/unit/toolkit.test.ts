@@ -672,6 +672,10 @@ describe("rule: em-dash (a gh-axi or jira-axi post holds no em dash; docs/notes/
     [`gh-axi pr comment 1 --body-file - <<'EOF'\nLooks good ${EM} merging.\nEOF`, "the text --body-file - reads on stdin"],
     [`echo "a ${EM} b" | gh-axi pr comment 1 --body-file -`, "the text --body-file - reads on stdin"],
     [`cd /work/repo && gh-axi issue comment 2 --body "x${EM}y"`, "`gh-axi issue comment`'s --body"],
+    [`gh-axi pr create --title T --body "$(cat <<'EOF'\nFixed ${EM} see the test.\nEOF\n)"`, "a substitution in `gh-axi pr create`"],
+    [`gh-axi pr comment 1 --body "$(printf 'a ${EM} b')"`, "a substitution in `gh-axi pr comment`"],
+    [`gh-axi pr comment 1 --body "\`echo a ${EM} b\`"`, "a substitution in `gh-axi pr comment`"],
+    [`jira-axi workitem comment SEC-1 --body "$(cat <<< 'a ${EM} b')"`, "a substitution in `jira-axi workitem comment`"],
   ])("denies %s", (command, where) => {
     const v = posted(command);
     expect(v?.rule).toBe("em-dash");
@@ -687,6 +691,8 @@ describe("rule: em-dash (a gh-axi or jira-axi post holds no em dash; docs/notes/
     expect(posted("gh-axi release create v1.2.0 -F body.md", dashed)?.rule).toBe("em-dash");
     expect(posted("jira-axi workitem comment SEC-1 --body-file - < body.md", dashed)?.reason).toContain("an em dash in the --body-file - file body.md");
     expect(posted("gh-axi pr create --title T --body-file ~/notes/body.md", { "/Users/u/notes/body.md": `a ${EM} b` })?.rule).toBe("em-dash");
+    expect(posted(`gh-axi pr create --title T --body "$(cat body.md)"`, dashed)?.reason).toContain("an em dash in the file body.md read by a substitution in `gh-axi pr create`");
+    expect(posted(`gh-axi pr comment 1 --body "$(cat < body.md)"`, dashed)?.rule).toBe("em-dash");
   });
 
   test("leaders and Pi are held to it too", () => {
@@ -702,6 +708,10 @@ describe("rule: em-dash (a gh-axi or jira-axi post holds no em dash; docs/notes/
     `gh-axi pr create --title "Fix the race" --body-file body.md`,
     `gh-axi pr comment 1 --body-file /tmp/unread.md`,
     `cat body.md | gh-axi pr comment 1 --body-file -`,
+    `gh-axi pr create --title T --body "$(cat <<'EOF'\nFixed the race: see the test.\nEOF\n)"`,
+    `gh-axi pr create --title T --body "$(cat body.md)"`,
+    `gh-axi pr comment 1 --body "$(git log -1 --format=%B)"`,
+    `echo "a ${EM} b" > notes.txt && gh-axi pr comment 1 --body "$(date)"`,
     `gh-axi pr view 1 --comments`,
     `gh-axi pr list --search "a ${EM} b"`,
     `jira-axi workitem search "summary ~ 'a ${EM} b'"`,
@@ -720,6 +730,8 @@ describe("rule: em-dash (a gh-axi or jira-axi post holds no em dash; docs/notes/
     expect(files("gh-axi release create v1.0.0 -F notes.md --notes-file /abs/n.md")).toEqual(["/work/repo/notes.md", "/abs/n.md"]);
     expect(files("gh-axi pr comment 1 --body-file - < reply.md")).toEqual(["/work/repo/reply.md"]);
     expect(files("gh-axi pr comment 1 --body-file - <<'EOF'\nhi\nEOF")).toEqual([]);
+    expect(files(`gh-axi pr create --title T --body "$(cat -n body.md)"`)).toEqual(["/work/repo/body.md"]);
+    expect(files(`cat other.md; gh-axi pr comment 1 --body "$(cat < reply.md)"`)).toEqual(["/work/repo/reply.md"]);
     expect(files("gh-axi pr view 1 --body-file body.md")).toEqual([]);
     expect(files("cat --body-file body.md")).toEqual([]);
   });

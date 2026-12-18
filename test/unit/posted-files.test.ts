@@ -26,12 +26,16 @@ describe("readPostedFiles: what the em-dash rule gets to check", () => {
     expect(texts.has(join(dir, "missing.md"))).toBe(false);
   });
 
-  test("a link is not followed, a folder is not read, and a file over 1 MiB is left out", () => {
+  test("a link is read through to its file", () => {
     const body = join(dir, "body.md");
-    writeFileSync(body, "x");
+    writeFileSync(body, "a \u2014 b");
     symlinkSync(body, join(dir, "link.md"));
+    expect(readPostedFiles([join(dir, "link.md")]).get(join(dir, "link.md"))).toBe("a \u2014 b");
+  });
+
+  test("a folder is not read, and a file over 1 MiB is left out", () => {
     writeFileSync(join(dir, "big.md"), "a".repeat(1024 * 1024 + 1));
-    expect(readPostedFiles([join(dir, "link.md"), dir, join(dir, "big.md")]).size).toBe(0);
+    expect(readPostedFiles([dir, join(dir, "big.md")]).size).toBe(0);
   });
 
   test("a named pipe nobody writes to is left out without blocking the hook", () => {

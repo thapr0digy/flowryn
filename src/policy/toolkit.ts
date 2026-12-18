@@ -1533,7 +1533,7 @@ function leaderCdVerdict(command: string, call: ToolCall, paths: ToolkitPaths, f
   if (here !== null && within(target, [here])) return null;
   const contextOf = contextFor(resolved, [...facts.roots, target], facts, paths);
   if (!line.commands.every((c) => safeCommand(c, contextOf(c), paths))) return null;
-  const cd: RawCommand = { words: ["cd", line.cdWord], redirects: [], stdin: "", pipedOpaque: false, globs: [], expanding: [] };
+  const cd: RawCommand = { words: ["cd", line.cdWord], redirects: [], stdin: "", pipedOpaque: false, globs: [], expanding: [], substitutions: [] };
   if (userAllowsLine([cd, ...line.commands], facts.userAllows)) return null;
   return deny("leader-prompt", call, `\`cd ${line.cdWord}\` (${target}, outside Flowryn's known folders)`);
 }
@@ -1558,6 +1558,7 @@ type PostedPart = { where: string; text: string } | { where: string; file: strin
  * the flag it belongs to, and each body file. Every word, not a list of text flags, so a new text flag
  * cannot slip through. A body-file value `-` is stdin: the line's own heredoc, here-string or echo when it
  * shows one, else a file redirected in with `<`, else (piped from another program) nothing to check.
+ * A `$(…)` or backtick in its words is checked by what it shows (substitutionParts).
  */
 function postedParts(c: Command, cwd: string | null, home: string): PostedPart[] {
   const reads = Object.hasOwn(POSTING_TOOLS, c.name) ? POSTING_TOOLS[c.name] : undefined;
@@ -1578,7 +1579,25 @@ function postedParts(c: Command, cwd: string | null, home: string): PostedPart[]
     const owner = eq > 0 ? flag : before?.startsWith("-") ? before : null;
     parts.push({ where: owner ? `${shown}'s ${owner}` : `an argument of ${shown}`, text: eq > 0 ? word.slice(eq + 1) : word });
   }
-  return parts;
+  return [...parts, ...substitutionParts(c, shown, cwd, home)];
+}
+
+/**
+ * The text a posting call's own substitutions show on the line: echo/printf words, heredoc or here-string
+ * text, and the files `cat` or `<` reads in. Output of any other program is not checked (as piped stdin).
+ */
+function substitutionParts(c: Command, shown: string, cwd: string | null, home: string): PostedPart[] {
+  const where = `a substitution in ${shown}`;
+  return c.substitutions.flatMap((text) => shellCommands(text)).flatMap((inner): PostedPart[] => {
+    const parts: PostedPart[] = [];
+    if (inner.name === "echo" || inner.name === "printf") parts.push({ where, text: inner.argv.slice(1).join(" ") });
+    if (!inner.pipedOpaque && inner.stdin.length > 0) parts.push({ where, text: inner.stdin });
+    const read = inner.name === "cat" ? inner.argv.slice(1).filter((w) => !w.startsWith("-")) : [];
+    for (const file of [...read, ...inner.redirects.filter((r) => r.op === "<").map((r) => r.target)]) {
+      parts.push({ where: `the file ${file} read by a substitution in ${shown}`, file: resolvePath(file, cwd, home) });
+    }
+    return parts;
+  });
 }
 
 function bodyFileParts(c: Command, flag: string, value: string, cwd: string | null, home: string): PostedPart[] {
