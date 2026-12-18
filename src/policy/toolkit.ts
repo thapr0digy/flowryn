@@ -529,12 +529,28 @@ function expandBraces(pattern: string): string[] {
  * checked as a recursive root.
  */
 function wildcardRoot(pattern: string, base: string, listed: readonly string[], paths: ScopedPaths): string | null {
-  for (const alternative of expandBraces(pattern)) {
-    const literal = alternative.split(WILDCARD)[0]!;
-    const folder = literal.slice(0, literal.lastIndexOf("/") + 1);
-    if (reaches(folder ? spellPath(folder, base, paths.home) : base, listed, true, paths.folderReader)) return folder ? resolvePath(folder, base, paths.home) : base;
+  for (const { spelled, folder } of wildcardFolders(pattern, base, paths)) {
+    if (reaches(spelled, listed, true, paths.folderReader)) return folder;
   }
   return null;
+}
+
+/**
+ * Each `{a,b}` alternative of a wildcard pattern split at its folder before the first wildcard (the base
+ * itself when it names none): that folder spelled and resolved against `base`, and the rest after it.
+ */
+function wildcardFolders(pattern: string, base: string, paths: ScopedPaths): { alternative: string; spelled: string; folder: string; rest: string }[] {
+  return expandBraces(pattern).map((alternative) => {
+    const literal = alternative.split(WILDCARD)[0]!;
+    const cut = literal.lastIndexOf("/") + 1;
+    const prefix = literal.slice(0, cut);
+    return {
+      alternative,
+      spelled: prefix ? spellPath(prefix, base, paths.home) : base,
+      folder: prefix ? resolvePath(prefix, base, paths.home) : base,
+      rest: alternative.slice(cut),
+    };
+  });
 }
 
 /**
@@ -545,15 +561,10 @@ function wildcardRoot(pattern: string, base: string, listed: readonly string[], 
  */
 function globLinkRoot(pattern: string, base: string, paths: ScopedPaths): string | null {
   const { folderReader: reader, scopeDenied: denied } = paths;
-  for (const alternative of expandBraces(pattern)) {
-    const literal = alternative.split(WILDCARD)[0]!;
-    const cut = literal.lastIndexOf("/") + 1;
-    const spelled = cut > 0 ? spellPath(literal.slice(0, cut), base, paths.home) : base;
-    const folder = cut > 0 ? resolvePath(literal.slice(0, cut), base, paths.home) : base;
-    const last = alternative.slice(cut);
-    if (!WILDCARD.test(last)) {
+  for (const { alternative, spelled, folder, rest } of wildcardFolders(pattern, base, paths)) {
+    if (!WILDCARD.test(rest)) {
       if (reaches(spellPath(alternative, base, paths.home), denied, true, reader)) return folder;
-    } else if (last.includes("/") || (reader?.names(spelled) ?? []).some((name) => reaches(join(spelled, name), denied, true, reader))) return folder;
+    } else if (rest.includes("/") || (reader?.names(spelled) ?? []).some((name) => reaches(join(spelled, name), denied, true, reader))) return folder;
   }
   return null;
 }
@@ -658,7 +669,7 @@ type SafeCommandName = keyof typeof SAFE_COMMANDS;
 
 /**
  * The known-safe commands that only read files: the commands a line on read-only code may run (the type
- * keeps each in SAFE_COMMANDS). Each one's check places any glob it holds (globsOnlyAsFiles).
+ * keeps each in SAFE_COMMANDS). A glob stands only where its check names a file (withFiles).
  */
 const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set<SafeCommandName>(["cat", "head", "tail", "wc", "cut", "sort", "uniq", "tr", "sed", "jq", "rg", "grep", "ls", "find", "fd", "file", "stat", "git"]);
 
@@ -792,7 +803,7 @@ interface SafeContext {
   piped: boolean;
   /**
    * The command's flag-free globs, allowed only where it reads files (the plain-read path); empty for a
-   * leader's known-safe line, whose words must all be literal. Each check refuses one anywhere else.
+   * leader's known-safe line, whose words must all be literal. safeCommand refuses one anywhere else.
    */
   fileGlobs: ReadonlySet<string>;
 }
@@ -802,8 +813,8 @@ interface SafeContext {
  * more files are read; anywhere else they could shift a later word's role (`sed -l 1* …` makes a file
  * name the script, `git -C a* log` the subcommand).
  */
-function globsOnlyAsFiles(args: readonly string[], ctx: SafeContext, files: ReadonlySet<number>): boolean {
-  return args.every((a, i) => !ctx.fileGlobs.has(a) || files.has(i));
+function globsOnlyAsFiles(args: readonly string[], fileGlobs: ReadonlySet<string>, files: ReadonlySet<number>): boolean {
+  return args.every((a, i) => !fileGlobs.has(a) || files.has(i));
 }
 
 function claudeLeaderBash(call: ToolCall): boolean {
@@ -847,7 +858,17 @@ function safeCommand(c: RawCommand, ctx: SafeContext, paths: ToolkitPaths): bool
   }
   // Own keys only: `toString` or `constructor` is no command of the table.
   const check: SafeCheck | undefined = Object.hasOwn(SAFE_COMMANDS, argv0) ? SAFE_COMMANDS[argv0 as SafeCommandName] : undefined;
-  return check !== undefined && check(c.words.slice(1), ctx, paths);
+  if (check === undefined) return false;
+  const args = c.words.slice(1);
+  // A check that names no file positions takes no glob.
+  return globsOnlyAsFiles(args, ctx.fileGlobs, check.files?.(args) ?? NO_FILES) && check(args, ctx, paths);
+}
+
+const NO_FILES: ReadonlySet<number> = new Set();
+
+/** A check that also names the indices of the arguments it reads as files: the only places safeCommand lets a glob stand. */
+function withFiles(check: SafeCheck, files: (args: readonly string[]) => ReadonlySet<number>): SafeCheck {
+  return Object.assign(check, { files });
 }
 
 const WRITE_REDIRECTS = new Set([">", ">>", ">|", "&>", "&>>"]);
@@ -861,7 +882,10 @@ function axiRead(reads: ReadonlySet<string>) {
   return (args: string[]): boolean => args.length === 0 || HELP_WORDS.has(args[0]!) || (!args[0]!.startsWith("-") && reads.has(args[1] ?? ""));
 }
 
-type SafeCheck = (args: string[], ctx: SafeContext, paths: ToolkitPaths) => boolean;
+type SafeCheck = ((args: string[], ctx: SafeContext, paths: ToolkitPaths) => boolean) & {
+  /** The indices of the arguments read as files (withFiles); absent, the command takes no glob. */
+  files?: (args: readonly string[]) => ReadonlySet<number>;
+};
 
 /** The flags parseArgv (src/cli/argv.ts) accepts anywhere, before or between the verb words. */
 const FLOWRYN_GLOBAL_FLAGS = new Set(["--json", "--help", "-h"]);
@@ -906,7 +930,7 @@ const SEARCH_FILTERS: Record<string, FilterSpec> = { rg: RG_FILTER, grep: GREP_F
 
 const SAFE_COMMANDS = {
   flowryn: flowrynSafe,
-  git: gitSafe,
+  git: withFiles(gitSafe, gitRestAt),
   "tasks-axi": tasksAxiSafe,
   "gh-axi": axiRead(GH_AXI_READS),
   "jira-axi": axiRead(JIRA_AXI_READS),
@@ -947,8 +971,8 @@ const SAFE_COMMANDS = {
   sort: filterSafe({ valued: ["-t", "-k", "-S", "--field-separator", "--key", "--buffer-size", "--parallel"], never: ["-o", "--output", "--files0-from", "--compress-program", "-T", "--temporary-directory"], abbreviates: true }),
   // A second operand is uniq's output file.
   uniq: filterSafe({ valued: ["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"], maxFiles: 1 }),
-  // tr's operands are character sets; it reads stdin only, so no glob.
-  tr: (args, ctx) => globsOnlyAsFiles(args, ctx, new Set()),
+  // tr's operands are character sets; it reads stdin only.
+  tr: () => true,
   ls: filterSafe({ cwdDefault: () => true }),
   // -C/--compile writes a magic file; -m/-M/--magic-file and -f/--files-from read files that are no operand;
   // -p/--preserve-date sets file times; -z/-Z/--uncompress may run a decompressor.
@@ -963,7 +987,7 @@ const SAFE_COMMANDS = {
     valued: ["-f", "-t", "-c", "--format", "--printf"],
     bare: ["--dereference", "--file-system", "--terse", "--help", "--version"],
   }),
-  find: findSafe,
+  find: withFiles(findSafe, (args) => new Set(findParts(args).startAt)),
   fd: filterSafe({
     valued: ["--and", "-d", "--max-depth", "--min-depth", "--exact-depth", "-E", "--exclude", "-t", "--type", "-e", "--extension", "-S", "--size", "--changed-within", "--change-newer-than", "--newer", "--changed-after", "--changed-before", "--change-older-than", "--older", "-o", "--owner", "--format", "--batch-size", "-c", "--color", "--ignore-contain", "-j", "--threads", "--max-results", "--path-separator"],
     // -x/-X run a program per match; --ignore-file reads one; -C, --base-directory and --search-path name folders the operands do not.
@@ -984,22 +1008,24 @@ const FIND_PRIMARIES: Record<string, number> = {
 
 /** `find [-H|-L|-P|-E|-X|-s|-x] [path...] [listed primaries]`: start paths and a -newer file in known folders. */
 function findSafe(args: string[], ctx: SafeContext): boolean {
-  let i = 0;
-  while (i < args.length && /^-[HLPEXsx]$/.test(args[i]!)) i++;
-  const starts: string[] = [];
-  const startAt = new Set<number>();
-  for (; i < args.length && !args[i]!.startsWith("-") && args[i] !== "!" && args[i] !== "("; i++) {
-    starts.push(args[i]!);
-    startAt.add(i);
-  }
-  if (!globsOnlyAsFiles(args, ctx, startAt)) return false;
-  for (; i < args.length; i++) {
+  const { startAt, primariesAt } = findParts(args);
+  const starts = startAt.map((k) => args[k]!);
+  for (let i = primariesAt; i < args.length; i++) {
     const takes = FIND_PRIMARIES[args[i]!];
     if (takes === undefined || args[i + takes] === undefined) return false;
     if (args[i] === "-newer" && !ctx.inRoot(args[i + 1]!)) return false;
     i += takes;
   }
   return starts.length === 0 ? ctx.inRoot(".") : starts.every((s) => ctx.inRoot(s));
+}
+
+/** find's start paths (their indices) and where its primaries begin, past its leading options. */
+function findParts(args: readonly string[]): { startAt: number[]; primariesAt: number } {
+  let i = 0;
+  while (i < args.length && /^-[HLPEXsx]$/.test(args[i]!)) i++;
+  const startAt: number[] = [];
+  for (; i < args.length && !args[i]!.startsWith("-") && args[i] !== "!" && args[i] !== "("; i++) startAt.push(i);
+  return { startAt, primariesAt: i };
 }
 
 interface FilterSpec {
@@ -1102,7 +1128,7 @@ function parseFilterArgs(spec: FilterSpec, args: readonly string[]): FilterArgs 
  * folder. A value of a flag the spec does not know counts as a file, so an unknown shape is never allowed.
  */
 function filterSafe(spec: FilterSpec): SafeCheck {
-  return (args, ctx) => {
+  return withFiles((args, ctx) => {
     const parsed = parseFilterArgs(spec, args);
     if (!parsed || parsed.unsure) return false;
     const { flags, patternValues, flagFiles, patternCount } = parsed;
@@ -1113,13 +1139,16 @@ function filterSafe(spec: FilterSpec): SafeCheck {
     if (spec.scriptsSafe && !spec.scriptsSafe(scripts)) return false;
     const files = operands.slice(patternCount).filter((f) => f !== "-");
     if (spec.maxFiles !== undefined && files.length > spec.maxFiles) return false;
-    // With a file limit, a glob's extra words would pass it (uniq's second operand is its output).
-    const fileAt = spec.maxFiles === undefined ? parsed.operandAt.slice(patternCount) : [];
-    if (!globsOnlyAsFiles(args, ctx, new Set(fileAt))) return false;
     if (!flagFiles.every((f) => ctx.inRoot(f))) return false;
     if (files.length === 0 && !ctx.piped && spec.cwdDefault?.(flags)) return ctx.inRoot(".");
     return files.every((f) => ctx.inRoot(f));
-  };
+  }, (args) => filterFileAt(spec, args));
+}
+
+/** The indices of a filter's file operands; none with a file limit, which a glob's extra words would pass (uniq's second operand is its output). */
+function filterFileAt(spec: FilterSpec, args: readonly string[]): ReadonlySet<number> {
+  const parsed = spec.maxFiles === undefined ? parseFilterArgs(spec, args) : null;
+  return parsed ? new Set(parsed.operandAt.slice(parsed.patternCount)) : NO_FILES;
 }
 
 /** sed commands that only read and print; `w`, `W`, `e`, `r`, `R`, labels, branches and anything unknown are refused. */
@@ -1240,14 +1269,17 @@ const GIT_SAFE_SUBS: Record<string, (rest: string[]) => boolean> = {
 function gitSafe(args: string[], ctx: SafeContext): boolean {
   const git = gitSubcommand(args);
   if (git?.sub === undefined || !ctx.inRoot(git.dir ?? ".") || git.rest.some(gitNeverFlag)) return false;
-  // A glob only after the subcommand, among its revisions and paths: in `-C`'s value its extra words would become the subcommand.
-  const restAt = new Set(git.rest.map((_, k) => args.length - git.rest.length + k));
-  if (!globsOnlyAsFiles(args, ctx, restAt)) return false;
   return GIT_READS.has(git.sub) || (GIT_SAFE_SUBS[git.sub]?.(git.rest) ?? false);
 }
 
+/** The indices of git's words after its subcommand (revisions and paths): in `-C`'s value a glob's extra words would become the subcommand. */
+function gitRestAt(args: readonly string[]): ReadonlySet<number> {
+  const git = gitSubcommand(args);
+  return git ? new Set(git.rest.map((_, k) => args.length - git.rest.length + k)) : NO_FILES;
+}
+
 /** git's subcommand, its arguments and its `-C` folder, past `--no-pager` and one `-C <dir>`; null for any other global flag. */
-function gitSubcommand(args: string[]): { dir: string | null; sub: string | undefined; rest: string[] } | null {
+function gitSubcommand(args: readonly string[]): { dir: string | null; sub: string | undefined; rest: string[] } | null {
   let dir: string | null = null;
   let i = 0;
   for (; i < args.length && args[i]!.startsWith("-"); i++) {
