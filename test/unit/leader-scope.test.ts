@@ -691,8 +691,11 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
     test("reads, searches, listings and git history of the readable code pass", () => {
       expect(verdict("Read", { file_path: join(CLOUD, "README.md") })).toBeNull();
       expect(verdict("Grep", { pattern: "x", path: CLOUD })).toBeNull();
-      expect(verdict("Glob", { pattern: "**/*.ts", path: CLOUD })).toBeNull();
-      expect(verdict("Glob", { pattern: `${CLOUD}/**/*.ts` })).toBeNull();
+      expect(verdict("Glob", { pattern: "src/**/*.ts", path: CLOUD })).toBeNull();
+      expect(verdict("Glob", { pattern: `${CLOUD}/src/**/*.ts` })).toBeNull();
+      // cloud/notes links to a task folder, and a `**` read as `*` matches it.
+      expect(verdict("Glob", { pattern: "**/*.ts", path: CLOUD })).toBe("scope-paths");
+      expect(verdict("Glob", { pattern: `${CLOUD}/**/*.ts` })).toBe("scope-paths");
       expect(verdict("LS", { path: CLOUD })).toBeNull();
       expect(verdict("Grep", { pattern: "x" }, CLOUD)).toBeNull();
       for (const command of [
@@ -761,9 +764,11 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
         expect([command, bash(command, CLOUD)]).toEqual([command, "scope-paths"]);
       }
       // cloud/notes links to a task folder: a glob whose matches could pass that link is refused.
-      for (const command of ["cat cloud/*", "cat cloud/n*", "cat cloud/*/report.md", "cat cloud/s*/x", "cat cloud/{src,notes}", "rg x cloud/{src,notes}/*.md"]) {
+      for (const command of ["cat cloud/*", "cat cloud/n*", "cat cloud/*/report.md", "cat cloud/d*/x", "cat cloud/{src,notes}", "rg x cloud/{src,notes}/*.md"]) {
         expect([command, bash(command, shared)]).toEqual([command, "scope-paths"]);
       }
+      // A wildcard before a `/` is walked: one that matches no link passes.
+      expect(bash("cat cloud/s*/x", shared)).toBeNull();
       expect(bash("cat n*", CLOUD)).toBe("scope-paths");
       expect(bash(`cat ${OWN}/cloud-link/*/report.md`)).toBe("scope-paths");
     });
@@ -846,6 +851,74 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
       expect(bash(`cat ${DATA}/backlog.md`)).toBe("scope-paths");
       expect(bash(`ls ${HOME}/flowryn/state/runs/r1`)).toBe("scope-paths");
       expect(bash(`rg x ${DATA}`)).toBe("scope-paths");
+    });
+
+    describe("a glob in the leader's own tree is walked for a link into a denied folder", () => {
+      const MINE = join(CODE, "mine");
+      for (const dir of ["src/a", "src/b", "docs/x", "proj", "two/real"]) mkdirSync(join(MINE, dir), { recursive: true });
+      for (const file of ["src/a/index.ts", "src/b/index.ts", "docs/x/y.md"]) writeFileSync(join(MINE, file), "x\n");
+      symlinkSync(TASK, join(MINE, "proj", "x"));
+      symlinkSync(TASK, join(MINE, "two", "real", "y"));
+      mkdirSync(join(MINE, "proj2"), { recursive: true });
+      symlinkSync(TASK, join(MINE, "proj2", "node_modules"));
+      const ENDLESS = join(MINE, "endless");
+      const reasonAt = (toolName: string, toolInput: Record<string, unknown>, paths = PATHS) =>
+        toolkitVerdict({ harness: "claude", role: "leader", toolName, toolInput, cwd: MINE }, paths)?.reason ?? null;
+
+      test("a glob whose match passes a link into another scope's task folder is refused, in the shell and by Glob", () => {
+        for (const command of ["cat proj/*/report.md", `cat ${MINE}/proj/*/report.md`, "cat two/*/*/report.md", "cat two/r*/y/report.md", "cat two/**/y/report.md", "cat {src,two/*}/*/report.md", "ls proj/*"]) {
+          expect([command, bash(command, MINE)]).toEqual([command, "scope-paths"]);
+        }
+        expect(verdict("Glob", { pattern: "*/report.md", path: join(MINE, "proj") }, MINE)).toBe("scope-paths");
+        expect(verdict("Glob", { pattern: "two/*/*/report.md" }, MINE)).toBe("scope-paths");
+        // zsh reads a `**` not followed by `/` as `*`, bash without globstar every `**`: both match proj/x.
+        for (const command of ["rg x proj/**", "cat proj/**/report.md", "cat proj2/*/report.md", "cat proj2/node_*/report.md", "rg x proj2/*", "rg x proj2/**"]) {
+          expect([command, bash(command, MINE)]).toEqual([command, "scope-paths"]);
+        }
+        expect(verdict("Glob", { pattern: "**/*.md", path: MINE }, MINE)).toBe("scope-paths");
+        expect(reasonAt("Bash", { command: "cat proj/*/report.md" })).toContain("is not allowed");
+      });
+
+      test("multi-level globs with no such link pass", () => {
+        for (const command of ["cat src/*/index.ts", "cat docs/*/*.md", `cat ${MINE}/src/*/index.ts`, "ls src/**/index.ts", "cat {src,docs}/*/*", "cat two/*/x/report.md"]) {
+          expect([command, bash(command, MINE)]).toEqual([command, null]);
+        }
+        expect(verdict("Glob", { pattern: "src/*/index.ts" }, MINE)).toBeNull();
+        expect(verdict("Glob", { pattern: "src/**/*.ts", path: MINE }, MINE)).toBeNull();
+      });
+
+      test("a `**` skips node_modules, so its size does not refuse a root-wide glob", () => {
+        const many = Array.from({ length: 5000 }, (_, i) => `f${i}`);
+        const modules = join(MINE, "src", "node_modules");
+        const withModules = {
+          names: (dir: string) => {
+            const at = dir.replace(/\/$/, "");
+            if (at === modules) return many;
+            const names = folderReader.names(dir);
+            return at === join(MINE, "src") && names ? [...names, "node_modules"] : names;
+          },
+          realPath: (path: string) => (path.startsWith(modules) ? path : folderReader.realPath(path)),
+        };
+        expect(verdict("Glob", { pattern: "**/*.ts", path: join(MINE, "src") }, MINE, { ...PATHS, folderReader: withModules })).toBeNull();
+        expect(verdict("Glob", { pattern: "**/*.ts", path: join(MINE, "src") }, MINE, { ...PATHS, folderReader: { ...withModules, names: (dir: string) => (dir.replace(/\/$/, "") === join(MINE, "src") ? [...(folderReader.names(dir) ?? []), ...many] : withModules.names(dir)) } })).toBe("scope-paths");
+      });
+
+      test("a glob too big to walk is refused with the advice to name its folder", () => {
+        const many = Array.from({ length: 5000 }, (_, i) => `f${i}`);
+        const huge = { ...folderReader, names: (dir: string) => (dir.replace(/\/$/, "") === join(MINE, "src") ? many : folderReader.names(dir)) };
+        const endless = {
+          names: (dir: string) => (dir.startsWith(ENDLESS) ? ["d"] : folderReader.names(dir)),
+          realPath: (path: string) => (path.startsWith(ENDLESS) ? path : folderReader.realPath(path)),
+        };
+        for (const [what, input, paths] of [
+          ["too many entries", { command: "cat src/*/index.ts" }, { ...PATHS, folderReader: huge }],
+          ["too many parts", { command: `cat ${"*/".repeat(17)}x` }, PATHS],
+          ["too deep a **", { command: "cat endless/**/x" }, { ...PATHS, folderReader: endless }],
+        ] as const) {
+          expect([what, reasonAt("Bash", input, paths)]).toEqual([what, expect.stringContaining("name the folder it should search")]);
+        }
+        expect(reasonAt("Glob", { pattern: "src/*/index.ts" }, { ...PATHS, folderReader: huge })).toContain("name the folder it should search");
+      });
     });
 
     test("a write through a link from the leader's own folder into the readable code is refused", () => {
