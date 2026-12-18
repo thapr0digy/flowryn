@@ -711,6 +711,8 @@ describe("rule: em-dash (a gh-axi or jira-axi post holds no em dash; docs/notes/
     `gh-axi pr create --title T --body "$(cat <<'EOF'\nFixed the race: see the test.\nEOF\n)"`,
     `gh-axi pr create --title T --body "$(cat body.md)"`,
     `gh-axi pr comment 1 --body "$(git log -1 --format=%B)"`,
+    `gh-axi pr comment 1 --body "$(cat <<'EOF' | tr '${EM}' ':'\na ${EM} b\nEOF\n)"`,
+    `gh-axi pr comment 1 --body "$(echo 'a ${EM} b' | sed 's/${EM}/:/')"`,
     `echo "a ${EM} b" > notes.txt && gh-axi pr comment 1 --body "$(date)"`,
     `gh-axi pr view 1 --comments`,
     `gh-axi pr list --search "a ${EM} b"`,
@@ -721,6 +723,13 @@ describe("rule: em-dash (a gh-axi or jira-axi post holds no em dash; docs/notes/
     `git commit -m "a ${EM} b"`,
   ])("allows %s", (command) => {
     expect(posted(command, { "/work/repo/body.md": "Clean body: no dash." })).toBeNull();
+  });
+
+  test("a substitution's text piped through another program is what it posts, so it is not judged", () => {
+    const dashed = { "/work/repo/body.md": `a ${EM} b` };
+    expect(posted(`gh-axi pr comment 1 --body "$(cat body.md | sed 's/ ${EM} /: /g')"`, dashed)).toBeNull();
+    expect(posted(`gh-axi pr comment 1 --body "$(cat body.md)"`, dashed)?.rule).toBe("em-dash");
+    expect(postedFiles(shellCommands(`gh-axi pr comment 1 --body "$(cat body.md | sed 's/x/y/')"`), "/work/repo", "/Users/u")).toEqual([]);
   });
 
   test("postedFiles lists the files a post's text comes from, resolved against the cwd, and nothing for a read", () => {

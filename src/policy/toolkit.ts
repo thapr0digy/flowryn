@@ -1533,7 +1533,7 @@ function leaderCdVerdict(command: string, call: ToolCall, paths: ToolkitPaths, f
   if (here !== null && within(target, [here])) return null;
   const contextOf = contextFor(resolved, [...facts.roots, target], facts, paths);
   if (!line.commands.every((c) => safeCommand(c, contextOf(c), paths))) return null;
-  const cd: RawCommand = { words: ["cd", line.cdWord], redirects: [], stdin: "", pipedOpaque: false, globs: [], expanding: [], substitutions: [] };
+  const cd: RawCommand = { words: ["cd", line.cdWord], redirects: [], stdin: "", pipedOpaque: false, pipedOut: false, globs: [], expanding: [], substitutions: [] };
   if (userAllowsLine([cd, ...line.commands], facts.userAllows)) return null;
   return deny("leader-prompt", call, `\`cd ${line.cdWord}\` (${target}, outside Flowryn's known folders)`);
 }
@@ -1583,16 +1583,18 @@ function postedParts(c: Command, cwd: string | null, home: string): PostedPart[]
 }
 
 /**
- * The text a posting call's own substitutions show on the line: echo/printf words, heredoc or here-string
- * text, and the files `cat` or `<` reads in. Output of any other program is not checked (as piped stdin).
+ * The text a posting call's own substitutions show on the line, from each command whose output is not piped on:
+ * echo/printf words, and the stdin (heredoc, here-string or echo piped in) or files `cat` passes through.
+ * Output of any other program, or text piped through one, is not checked (as piped stdin).
  */
 function substitutionParts(c: Command, shown: string, cwd: string | null, home: string): PostedPart[] {
   const where = `a substitution in ${shown}`;
   return c.substitutions.flatMap((text) => shellCommands(text)).flatMap((inner): PostedPart[] => {
-    const parts: PostedPart[] = [];
-    if (inner.name === "echo" || inner.name === "printf") parts.push({ where, text: inner.argv.slice(1).join(" ") });
-    if (!inner.pipedOpaque && inner.stdin.length > 0) parts.push({ where, text: inner.stdin });
-    const read = inner.name === "cat" ? inner.argv.slice(1).filter((w) => !w.startsWith("-")) : [];
+    if (inner.pipedOut) return [];
+    if (inner.name === "echo" || inner.name === "printf") return [{ where, text: inner.argv.slice(1).join(" ") }];
+    if (inner.name !== "cat") return [];
+    const parts: PostedPart[] = inner.pipedOpaque || inner.stdin.length === 0 ? [] : [{ where, text: inner.stdin }];
+    const read = inner.argv.slice(1).filter((w) => !w.startsWith("-"));
     for (const file of [...read, ...inner.redirects.filter((r) => r.op === "<").map((r) => r.target)]) {
       parts.push({ where: `the file ${file} read by a substitution in ${shown}`, file: resolvePath(file, cwd, home) });
     }

@@ -25,6 +25,8 @@ export interface RawCommand {
   stdin: string;
   /** Piped from a command whose output the line does not show: anything but echo/printf, or a heredoc/here-string. */
   pipedOpaque: boolean;
+  /** Its output is piped into the next command (`|` or `|&`). */
+  pipedOut: boolean;
   /** Words and redirect targets the shell would expand as a glob: an unquoted `*`, `?`, `[` or `{a,b}`. */
   globs: string[];
   /** Words and redirect targets the shell would change by expansion: a `$` or backtick outside single quotes. */
@@ -44,6 +46,7 @@ export interface Command {
   stdin: string;
   pipedOpaque: boolean;
   /** As in RawCommand. */
+  pipedOut: boolean;
   globs: string[];
   substitutions: string[];
 }
@@ -84,13 +87,14 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
   const { tokens, nested } = scan(line.replace(/\\\r?\n/g, ""));
   const raw: RawCommand[] = [];
   const operators: string[] = [];
-  let current: RawCommand = { words: [], redirects: [], stdin: "", pipedOpaque: false, globs: [], expanding: [], substitutions: [] };
+  let current: RawCommand = { words: [], redirects: [], stdin: "", pipedOpaque: false, pipedOut: false, globs: [], expanding: [], substitutions: [] };
   let hereText = false;
   let pipedText = "";
   let pipedOpaque = false;
   const finish = (op: string | null) => {
     const piped = op === "|" || op === "|&";
     if (current.words.length > 0 || current.redirects.length > 0) {
+      current.pipedOut = piped;
       raw.push(current);
       pipedText = piped ? current.words.join(" ") + (current.stdin ? `\n${current.stdin}` : "") : "";
       pipedOpaque = piped && !hereText && !LITERAL_SOURCES.has(peel(current, MAX_DEPTH)[0]?.name ?? "");
@@ -98,7 +102,7 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
       pipedText = "";
       pipedOpaque = false;
     }
-    current = { words: [], redirects: [], stdin: pipedText, pipedOpaque, globs: [], expanding: [], substitutions: [] };
+    current = { words: [], redirects: [], stdin: pipedText, pipedOpaque, pipedOut: false, globs: [], expanding: [], substitutions: [] };
     hereText = false;
   };
   for (let i = 0; i < tokens.length; i++) {
@@ -488,7 +492,7 @@ function peelWords(words: string[], assignments: Record<string, string>, raw: Ra
   if (rest.length === 0) return [];
   // A scoped package run by npx keeps its scope: `@playwright/mcp`, not `mcp`.
   const name = rest[0]!.startsWith("@") ? rest[0]!.toLowerCase() : basename(rest[0]!);
-  const command: Command = { argv: rest, name, assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, globs: raw.globs, substitutions: raw.substitutions };
+  const command: Command = { argv: rest, name, assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, substitutions: raw.substitutions };
 
   if (name === "command" && rest.slice(1).some((w) => w === "-v" || w === "-V")) return [command];
   if (name === "env") return peelEnv(rest, env, raw, depth);
@@ -535,7 +539,7 @@ function peelEnv(words: string[], assignments: Record<string, string>, raw: RawC
     }
     break;
   }
-  if (i >= words.length) return [{ argv: words, name: "env", assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, globs: raw.globs, substitutions: raw.substitutions }];
+  if (i >= words.length) return [{ argv: words, name: "env", assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, substitutions: raw.substitutions }];
   return peelWords(words.slice(i), env, raw, depth);
 }
 
