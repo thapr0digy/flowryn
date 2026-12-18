@@ -89,6 +89,8 @@ export interface LeaderHookInput {
   item?: string;
   mode?: string;
   ok?: boolean;
+  /** Pi `delivered`: the extension found Pi idle when it declined. */
+  idle?: boolean;
   /** Claude PreToolUse: the tool, its input, its call id and the session's permission mode (M0 c09). */
   tool_name?: string;
   tool_input?: { command?: unknown; delaySeconds?: unknown; stop?: unknown } | null;
@@ -1250,8 +1252,10 @@ export function delivered(ctx: HandlerCtx, input: LeaderHookInput): HandlerResul
   const now = ctx.now();
   const item = String(input.item ?? "");
   if (input.ok === false) {
-    releaseOffer(ctx.db, item, s.session_id);
+    const offered = releaseOffer(ctx.db, item, s.session_id);
     appendEvent(ctx.db, { source: "hook", kind: "leader.p0_declined", payload: { session: s.session_id, item }, ts: now });
+    const runningTurnEnded = input.idle === true && offered?.path === "continuation" && offered.turn === s.turn_no;
+    if (runningTurnEnded && busyNow(s, now)) markIdle(ctx, s, now, "pi reported idle at a decline");
     return { data: { item, declined: true } };
   }
   // The extension reports before it sends, in order with its other hooks, so the session's turn is Pi's turn now:

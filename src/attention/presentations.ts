@@ -83,9 +83,17 @@ export function acceptOffer(db: Db, itemId: string, session: string, path: Prese
   return batch;
 }
 
-/** A push path declined the item (a Pi leader went idle, or you started typing); the lease is free again, for every item of the same push. */
-export function releaseOffer(db: Db, itemId: string, session: string): void {
+/**
+ * A push path declined the item (a Pi leader went idle, or you started typing); the lease is free again, for every
+ * item of the same push. Returns the path and turn it was offered for, or null when it held no offer.
+ */
+export function releaseOffer(db: Db, itemId: string, session: string): { path: PresentationPath; turn: number } | null {
+  const offered = db.query("SELECT path, turn_no AS turn FROM presentations WHERE item_id = ?1 AND session_id = ?2 AND state = 'offered'").get(itemId, session) as {
+    path: PresentationPath;
+    turn: number;
+  } | null;
   for (const id of offeredWith(db, itemId, session)) db.query("DELETE FROM presentations WHERE item_id = ?1 AND session_id = ?2 AND state = 'offered'").run(id, session);
+  return offered;
 }
 
 /** The items offered to `session` in the same push as `itemId` (itself first), or none when it holds no offer. */

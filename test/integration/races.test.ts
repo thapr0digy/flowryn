@@ -302,6 +302,39 @@ describe("design section 9 races", () => {
   );
 
   test(
+    "8d. Pi's turn end lost on the way: the decline that finds Pi idle ends the stale busy lease, and the P0 triggers a turn at once",
+    async () => {
+      env = await makeLeaderEnv();
+      const lead = await env.pi();
+      await lead.start();
+      await lead.prompt("first");
+      await lead.goInactive();
+      const pi = { harness: "pi" };
+      await hook(env, lead.token(), "prompt", { source: "run" }, pi);
+      const leaseEnd = session(env, lead.session()).busy_until!;
+      const item = await env.openP0("FLOWRYN-MARK-R8d now");
+      await waitFor("the triggered turn", 10_000, async () => (await lead.saw("FLOWRYN-MARK-R8d")) > 0);
+      expect(lead.seen.find((s) => s.text.includes("FLOWRYN-MARK-R8d"))?.via).toBe("trigger");
+      const events = env.withDb(
+        (db) =>
+          db
+            .query("SELECT kind, ts, payload FROM events WHERE kind IN ('leader.p0_declined', 'leader.p0_delivered', 'leader.turn_ended', 'leader.busy_expired') ORDER BY seq")
+            .all() as { kind: string; ts: number; payload: string }[],
+      ).map((e) => ({ kind: e.kind, ts: e.ts, payload: JSON.parse(e.payload) as { item?: string; path?: string; signal?: string } }));
+      const declined = events.findIndex((e) => e.kind === "leader.p0_declined" && e.payload.item === item);
+      const ended = events.findIndex((e) => e.kind === "leader.turn_ended" && e.payload.signal === "pi reported idle at a decline");
+      const delivered = events.findIndex((e) => e.kind === "leader.p0_delivered" && e.payload.item === item && e.payload.path === "trigger");
+      expect(declined).toBeGreaterThanOrEqual(0);
+      expect(ended).toBeGreaterThan(declined);
+      expect(delivered).toBeGreaterThan(ended);
+      expect(events[delivered]!.ts).toBeLessThan(leaseEnd);
+      expect(events.some((e) => e.kind === "leader.busy_expired")).toBe(false);
+      await waitFor("presented", 10_000, () => presentations(env!, item).some((p) => p.state === "presented"));
+    },
+    T,
+  );
+
+  test(
     "8c. a daemon stalled past the worker CLI's wait: the P0 goes through the spool and still triggers the idle Pi leader's turn",
     async () => {
       env = await makeLeaderEnv();

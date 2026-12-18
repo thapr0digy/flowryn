@@ -470,7 +470,7 @@ export default function flowrynLeader(pi: any): void {
     // Only a push the daemon offered as a trigger may start a turn: a continuation offered while Pi's turn end was
     // still on its way finds Pi idle and is declined, so a batch not yet due for a wake waits for your next prompt.
     const mode = !idle() ? "continuation" : push.mode === "trigger" && inactiveNow() ? "trigger" : null;
-    await enqueue("delivered", { item, mode: mode ?? "declined", ok: mode !== null });
+    await enqueue("delivered", mode === null ? { item, mode: "declined", ok: false, idle: true } : { item, mode, ok: true });
     if (mode === "trigger") send("flowryn-p0", line, { deliverAs: "followUp", triggerTurn: true });
     else if (mode === "continuation") {
       // The run may have ended while the report was on its way: then it rides with your next prompt instead.
