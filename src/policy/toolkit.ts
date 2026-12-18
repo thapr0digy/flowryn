@@ -209,8 +209,11 @@ export function writesConfig(call: ToolCall, paths: Pick<ToolkitPaths, "home" | 
 
 function deny(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall, what: string, extra?: string): ToolkitVerdict {
   const tool = TOOL_FOR[rule];
-  const reason = `Blocked by Flowryn's toolkit rule (${rule}): ${what} is not allowed; ${guidance(rule, call)}${extra ? ` ${extra}` : ""}`;
-  return { rule, tool, reason };
+  return { rule, tool, reason: blocked(rule, `${what} is not allowed; ${guidance(rule, call)}${extra ? ` ${extra}` : ""}`) };
+}
+
+function blocked(rule: ToolkitRule, text: string): string {
+  return `Blocked by Flowryn's toolkit rule (${rule}): ${text}`;
 }
 
 function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): string {
@@ -445,9 +448,15 @@ function globVerdict(base: string, call: ToolCall, paths: ToolkitPaths): Toolkit
 const READ_ONLY_HINT =
   "This leader may read that scope's code, never change it: use Read, Grep or Glob, or a line made only of plain reads (cat, head, tail, rg, grep, find, fd, ls, file, stat, git -C <dir> log/show/diff/status) with no redirect into a file, no $(...) and no link-following search.";
 
-/** A refusal on another scope's read-only code: a write, or a shell line whose `offender` is not a plain read. */
-function readOnlyDeny(call: ToolCall, what: string, offender?: string): ToolkitVerdict {
-  return deny("scope-paths", call, what, offender === undefined ? READ_ONLY_HINT : `${offender} is not a plain read. ${READ_ONLY_HINT}`);
+/** A write refused on another scope's read-only code. */
+function readOnlyDeny(call: ToolCall, what: string): ToolkitVerdict {
+  return deny("scope-paths", call, what, READ_ONLY_HINT);
+}
+
+/** A shell line refused on another scope's read-only code (at `path`): it opens with the `offender`, the part that is not a plain read. */
+function notPlainReadDeny(path: string, offender: string): ToolkitVerdict {
+  const rule = "scope-paths";
+  return { rule, tool: TOOL_FOR[rule], reason: blocked(rule, `${offender} is not a plain read. The line reaches another scope's read-only code at ${path}. ${READ_ONLY_HINT}`) };
 }
 
 /** A scope-paths refusal; for a search from `root` (null: not a search), with the paths it may search instead. */
@@ -582,7 +591,7 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
   const spell = (path: string) => spellPath(path, cwd, paths.home);
   let readOnlyHit: string | null = null;
   for (const c of commands) {
-    if (cwd !== null && reaches(cwd, readOnly, false, reader)) readOnlyHit ??= `\`${c.argv[0]}\` in ${at(".")}`;
+    if (cwd !== null && reaches(cwd, readOnly, false, reader)) readOnlyHit ??= at(".");
     const patterns = searchPatterns(c);
     const words = [...c.argv.filter((w, i) => (i > 0 || w.includes("/")) && !patterns.has(i)), ...c.redirects.map((r) => r.target), ...Object.values(c.assignments)];
     for (const word of words) {
@@ -593,7 +602,7 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
       const glob = c.globs.includes(word);
       const root = glob ? wildcardRoot(path, cwd ?? ".", denied, paths) : null;
       if (root !== null) return searchDeny(call, what, root, paths);
-      if (reaches(spell(path), readOnly, false, reader) || (glob && wildcardRoot(path, cwd ?? ".", readOnly, paths) !== null)) readOnlyHit ??= what;
+      if (reaches(spell(path), readOnly, false, reader) || (glob && wildcardRoot(path, cwd ?? ".", readOnly, paths) !== null)) readOnlyHit ??= at(path);
     }
     if (recursiveCommand(c)) {
       const operands = c.argv.filter((a, i) => i > 0 && !a.startsWith("-") && !patterns.has(i));
@@ -601,7 +610,7 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
       const root = roots.find((r) => reaches(spell(r), denied, true, reader));
       if (root !== undefined) return searchDeny(call, `\`${c.argv[0]}\` under ${at(root)}`, at(root), paths);
       const readable = roots.find((r) => reaches(spell(r), readOnly, true, reader));
-      if (readable !== undefined) readOnlyHit ??= `\`${c.argv[0]}\` under ${at(readable)}`;
+      if (readable !== undefined) readOnlyHit ??= at(readable);
     }
     // tasks-axi reads backlog.md in its cwd (or TASKS_AXI_FILE) without naming it.
     if (c.name === "tasks-axi") {
@@ -617,7 +626,7 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
   }
   if (readOnlyHit === null) return null;
   const offender = notPlainRead(line, paths);
-  return offender === null ? null : readOnlyDeny(call, readOnlyHit, offender);
+  return offender === null ? null : notPlainReadDeny(readOnlyHit, offender);
 }
 
 type SafeCommandName = keyof typeof SAFE_COMMANDS;

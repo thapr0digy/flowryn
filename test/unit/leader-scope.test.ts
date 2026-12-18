@@ -732,6 +732,9 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
       expect(reason(`cat ${CLOUD}/README.md &`)).toContain("the `&` operator is not a plain read.");
       expect(reason(`cat $(echo ${CLOUD}/README.md)`)).toContain(`a substitution or subshell (\`echo ${CLOUD}/README.md\`) is not a plain read.`);
       expect(reason(`ls ${CLOUD} && touch ${CLOUD}/x`)).toContain("This leader may read that scope's code");
+      // The refusal opens with the offender, never the plain read that first reached the code.
+      expect(reason(`ls -la ${CLOUD} && file ${CLOUD} && touch ${CLOUD}/x`)).toStartWith(`Blocked by Flowryn's toolkit rule (scope-paths): \`touch ${CLOUD}/x\` is not a plain read`);
+      expect(reason(`ls -la ${CLOUD} && touch ${CLOUD}/x`)).not.toContain("is not allowed");
     });
 
     test("edits, writes and any line that is not only plain reads are refused on the readable code", () => {
