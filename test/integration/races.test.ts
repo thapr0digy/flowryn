@@ -280,8 +280,8 @@ describe("design section 9 races", () => {
       await lead.prompt("first");
       await lead.goInactive();
       // A run Pi already finished, whose turn end the daemon has not read yet: the session reads busy while Pi is idle.
-      const piHook = (name: string, input: Record<string, unknown>) => env!.call(`hook.${name}`, { harness: "pi", input: JSON.stringify(input) }, lead.token());
-      await piHook("prompt", { source: "run" });
+      const pi = { harness: "pi" };
+      await hook(env, lead.token(), "prompt", { source: "run" }, pi);
       const p1 = await env.openP1("FLOWRYN-MARK-R8b later is fine");
       // A running turn takes a question at once, so the daemon offers it as a continuation; Pi, idle, must not start a turn for it.
       const answer = () =>
@@ -292,7 +292,7 @@ describe("design section 9 races", () => {
         );
       await waitFor("the extension to answer the offer", 10_000, () => answer() !== undefined);
       expect(answer()!.kind).toBe("leader.p0_declined");
-      await piHook("stop", {});
+      await hook(env, lead.token(), "stop", {}, pi);
       expect(await lead.saw("FLOWRYN-MARK-R8b")).toBe(0);
       await lead.prompt("back");
       expect(await lead.saw("FLOWRYN-MARK-R8b")).toBe(1);
