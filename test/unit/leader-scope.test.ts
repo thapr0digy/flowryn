@@ -859,6 +859,8 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
       for (const file of ["src/a/index.ts", "src/b/index.ts", "docs/x/y.md"]) writeFileSync(join(MINE, file), "x\n");
       symlinkSync(TASK, join(MINE, "proj", "x"));
       symlinkSync(TASK, join(MINE, "two", "real", "y"));
+      mkdirSync(join(MINE, "proj2"), { recursive: true });
+      symlinkSync(TASK, join(MINE, "proj2", "node_modules"));
       const ENDLESS = join(MINE, "endless");
       const reasonAt = (toolName: string, toolInput: Record<string, unknown>, paths = PATHS) =>
         toolkitVerdict({ harness: "claude", role: "leader", toolName, toolInput, cwd: MINE }, paths)?.reason ?? null;
@@ -870,7 +872,7 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
         expect(verdict("Glob", { pattern: "*/report.md", path: join(MINE, "proj") }, MINE)).toBe("scope-paths");
         expect(verdict("Glob", { pattern: "two/*/*/report.md" }, MINE)).toBe("scope-paths");
         // zsh reads a `**` not followed by `/` as `*`, bash without globstar every `**`: both match proj/x.
-        for (const command of ["rg x proj/**", "cat proj/**/report.md"]) {
+        for (const command of ["rg x proj/**", "cat proj/**/report.md", "cat proj2/*/report.md", "cat proj2/node_*/report.md", "rg x proj2/*", "rg x proj2/**"]) {
           expect([command, bash(command, MINE)]).toEqual([command, "scope-paths"]);
         }
         expect(verdict("Glob", { pattern: "**/*.md", path: MINE }, MINE)).toBe("scope-paths");

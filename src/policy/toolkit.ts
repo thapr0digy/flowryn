@@ -564,8 +564,8 @@ class GlobTooBig extends Error {}
  * before the first wildcard (wildcardFolders) are expanded through the folder reader one level at a time:
  * a literal part names its path, a wildcard part the entries it matches, and `**` the folder and every
  * entry below it (a `**` the shell reads as `*` matches links too), descending into folders that are neither
- * links nor dot folders. Every walk skips `node_modules` and `.git` (GLOB_WALK_SKIPPED). A match that is,
- * holds or sits under a denied path by its spelled or real path (`own/*` + `/notes/report.md` with `own/x`
+ * links, dot folders, `node_modules` nor `.git` (GLOB_WALK_SKIPPED), and continuing later parts in neither of
+ * the last two. A match that is, holds or sits under a denied path by its spelled or real path (`own/*` + `/notes/report.md` with `own/x`
  * linking to a task folder) names the folder it was matched in. Without a reader, null: the spelling
  * alone was checked (wildcardRoot).
  */
@@ -582,7 +582,7 @@ function globLinkRoot(pattern: string, base: string, paths: ScopedPaths): string
       for (const folder of folders) {
         for (const match of globPartMatches(folder, part, walk)) {
           if (reaches(match, denied, true, reader)) return folder;
-          next.push(match);
+          if (part !== "**" || match === folder || !GLOB_WALK_SKIPPED.has(pathBase(match))) next.push(match);
         }
       }
       folders = next;
@@ -612,24 +612,26 @@ function entryPath(folder: string, name: string): string {
 }
 
 /**
- * `folder` and every entry below it, links and dot entries included, as `**` matches them; it descends
- * only into folders that are neither a link nor named with a leading dot.
+ * `folder` and every entry below it, links, dot entries and skipped ones included, as `**` matches them; it
+ * descends only into folders that are neither a link, named with a leading dot nor skipped.
  */
 function foldersBelow(folder: string, walk: GlobWalk, level: number): string[] {
   if (level > GLOB_WALK_LEVELS) throw new GlobTooBig();
   const real = walk.reader.realPath(folder);
   if (real === null) return [];
   const entries = listGlobFolder(folder, walk).map((name) => ({ name, path: entryPath(folder, name) }));
-  const descended = entries.filter(({ name, path }) => !name.startsWith(".") && walk.reader.realPath(path) === join(real, name));
+  const descended = entries.filter(
+    ({ name, path }) => !name.startsWith(".") && !GLOB_WALK_SKIPPED.has(name) && walk.reader.realPath(path) === join(real, name),
+  );
   return [folder, ...entries.map(({ path }) => path), ...descended.flatMap(({ path }) => foldersBelow(path, walk, level + 1).slice(1))];
 }
 
-/** Folders every glob walk skips: neither listed, counted nor checked. */
+/** Folders `**` neither descends into nor continues a glob's later parts in; the entry itself is still checked. */
 const GLOB_WALK_SKIPPED = new Set(["node_modules", ".git"]);
 
-/** A folder's entry names but the skipped ones, counted against the walk's bound; none when it is not a folder or cannot be read. */
+/** A folder's entry names, counted against the walk's bound; none when it is not a folder or cannot be read. */
 function listGlobFolder(folder: string, walk: GlobWalk): string[] {
-  const names = (walk.reader.names(folder) ?? []).filter((name) => !GLOB_WALK_SKIPPED.has(name));
+  const names = walk.reader.names(folder) ?? [];
   walk.entries += names.length;
   if (walk.entries > GLOB_WALK_ENTRIES) throw new GlobTooBig();
   return names;
