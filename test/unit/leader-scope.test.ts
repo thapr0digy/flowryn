@@ -724,6 +724,50 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
       expect(bash("ls -la cloud cloud/src | head -60 && file cloud", shared)).toBeNull();
     });
 
+    test("a plain read may name the readable code's files by a glob whose expansions cannot be flags", () => {
+      // The offsec leader's lines of 2026-12-18, from the parent folder that holds the readable code.
+      for (const command of [
+        'rg -n "unchanged since the last send" cloud/src/*.go | rg -v _test | cut -c1-200',
+        "cat cloud/src/*.go",
+        "head -n 20 cloud/src/a*.go cloud/src/[ab].go",
+        "find cloud/src/* -name '*.go'",
+        "git -C cloud log --oneline -- src/*.go",
+        "sed -n 1,20p cloud/src/*.go",
+        "jq . cloud/src/*.json",
+      ]) {
+        expect([command, bash(command, shared)]).toEqual([command, null]);
+      }
+      expect(bash("cat src/*.go ./src/a*", CLOUD)).toBeNull();
+    });
+
+    test("a glob that could expand into a flag, or stands anywhere but a file read, is refused on the readable code", () => {
+      for (const command of [
+        // Its first character is a wildcard, a brace or `-`: a file named `--pre=x` would become rg's flag.
+        "rg x *",
+        "rg x -*",
+        "rg x ?",
+        "cat [a-z]*",
+        "cat {a,b}*",
+        // Its extra words would shift a later word's role: a file name as sed's or jq's script, git's subcommand, uniq's output.
+        "sed s* README.md",
+        "sed -l 1* README.md",
+        "jq .* README.md",
+        "git -C s* log",
+        "uniq src/a*",
+        "find . -newer R*",
+        "tr a* b",
+        "rg -g s* x README.md",
+      ]) {
+        expect([command, bash(command, CLOUD)]).toEqual([command, "scope-paths"]);
+      }
+      // cloud/notes links to a task folder: a glob whose matches could pass that link is refused.
+      for (const command of ["cat cloud/*", "cat cloud/n*", "cat cloud/*/report.md", "cat cloud/s*/x", "cat cloud/{src,notes}", "rg x cloud/{src,notes}/*.md"]) {
+        expect([command, bash(command, shared)]).toEqual([command, "scope-paths"]);
+      }
+      expect(bash("cat n*", CLOUD)).toBe("scope-paths");
+      expect(bash(`cat ${OWN}/cloud-link/*/report.md`)).toBe("scope-paths");
+    });
+
     test("a refusal names the first part of the line that is not a plain read", () => {
       const reason = (command: string) => toolkitVerdict({ harness: "claude", role: "leader", toolName: "Bash", toolInput: { command }, cwd: OWN }, PATHS)?.reason ?? "";
       expect(reason(`ls ${CLOUD} && touch ${CLOUD}/x`)).toContain(`\`touch ${CLOUD}/x\` is not a plain read.`);

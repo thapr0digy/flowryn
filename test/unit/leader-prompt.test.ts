@@ -314,6 +314,9 @@ describe("leader-prompt: never allowed", () => {
     ["a variable word", "cat $FILE"],
     ["a double-quoted variable", 'git log "$REF"'],
     ["a glob", "cat *.md"],
+    // A scoped leader's plain read on read-only code may take one; the known-safe check never does.
+    ["a glob under a known folder", `rg x ${SIGNAL}/src/*.ts`],
+    ["a glob after cd into a known folder", `cd ${SIGNAL} && cat src/*.ts`],
     ["a background job", "git status &"],
     ["a subshell", "(git status)"],
     ["sudo", "sudo head /etc/passwd"],
