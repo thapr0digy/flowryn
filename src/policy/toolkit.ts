@@ -442,10 +442,7 @@ function scopeVerdict(target: string, call: ToolCall, paths: ToolkitPaths, what:
 function globVerdict(base: string, call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
   if (!scopeActive(call, paths)) return null;
   const pattern = typeof call.toolInput.pattern === "string" ? call.toolInput.pattern : "";
-  const folder = resolvePath(base, call.cwd, paths.home);
-  const what = `${call.toolName} on ${pattern}`;
-  const root = wildcardRoot(pattern, folder, paths.scopeDenied, paths);
-  return root === null ? globLinkVerdict(pattern, folder, call, paths, what) : searchDeny(call, what, root, paths);
+  return globDenyVerdict(pattern, resolvePath(base, call.cwd, paths.home), call, paths, `${call.toolName} on ${pattern}`);
 }
 
 const READ_ONLY_HINT =
@@ -562,8 +559,8 @@ const GLOB_WALK_LEVELS = 16;
 class GlobTooBig extends Error {}
 
 /**
- * The folder through which a glob's matches could pass a link into a denied path, null when none can, or
- * "too-big" past the walk's bound (the rule then fails closed). Each alternative's parts after its folder
+ * The folder through which a glob's matches could pass a link into a denied path, or null when none can;
+ * throws GlobTooBig past the walk's bound (the rule then fails closed). Each alternative's parts after its folder
  * before the first wildcard (wildcardFolders) are expanded through the folder reader one level at a time:
  * a literal part names its path, a wildcard part the entries it matches, and `**` the folder and every
  * folder below it but links and dot folders (the shell's and rg's `**` follow neither). A match that is,
@@ -571,29 +568,24 @@ class GlobTooBig extends Error {}
  * linking to a task folder) names the folder it was matched in. Without a reader, null: the spelling
  * alone was checked (wildcardRoot).
  */
-function globLinkRoot(pattern: string, base: string, paths: ScopedPaths): string | "too-big" | null {
+function globLinkRoot(pattern: string, base: string, paths: ScopedPaths): string | null {
   const { folderReader: reader, scopeDenied: denied } = paths;
   if (!reader) return null;
   const walk = { reader, entries: 0 };
-  try {
-    for (const { spelled, rest } of wildcardFolders(pattern, base, paths)) {
-      const parts = rest.split("/").filter((part) => part !== "");
-      if (parts.length > GLOB_WALK_LEVELS) return "too-big";
-      let folders = [spelled];
-      for (const part of parts) {
-        const next: string[] = [];
-        for (const folder of folders) {
-          for (const match of globPartMatches(folder, part, walk)) {
-            if (reaches(match, denied, true, reader)) return folder;
-            next.push(match);
-          }
+  for (const { spelled, rest } of wildcardFolders(pattern, base, paths)) {
+    const parts = rest.split("/").filter((part) => part !== "");
+    if (parts.length > GLOB_WALK_LEVELS) throw new GlobTooBig();
+    let folders = [spelled];
+    for (const part of parts) {
+      const next: string[] = [];
+      for (const folder of folders) {
+        for (const match of globPartMatches(folder, part, walk)) {
+          if (reaches(match, denied, true, reader)) return folder;
+          next.push(match);
         }
-        folders = next;
       }
+      folders = next;
     }
-  } catch (error) {
-    if (error instanceof GlobTooBig) return "too-big";
-    throw error;
   }
   return null;
 }
@@ -657,11 +649,20 @@ function globTooBigDeny(call: ToolCall, what: string): ToolkitVerdict {
   );
 }
 
-/** A glob refused when its matches could pass a link into a denied path (globLinkRoot), or null. */
-function globLinkVerdict(pattern: string, base: string, call: ToolCall, paths: ScopedPaths, what: string): ToolkitVerdict | null {
-  const root = globLinkRoot(pattern, base, paths);
-  if (root === null) return null;
-  return root === "too-big" ? globTooBigDeny(call, what) : searchDeny(call, what, root, paths);
+/**
+ * A wildcard pattern refused for a denied path, or null: when the folder before an alternative's first
+ * wildcard reaches one (wildcardRoot), or when its matches could pass a link into one (globLinkRoot).
+ */
+function globDenyVerdict(pattern: string, base: string, call: ToolCall, paths: ScopedPaths, what: string): ToolkitVerdict | null {
+  const root = wildcardRoot(pattern, base, paths.scopeDenied, paths);
+  if (root !== null) return searchDeny(call, what, root, paths);
+  try {
+    const linkRoot = globLinkRoot(pattern, base, paths);
+    return linkRoot === null ? null : searchDeny(call, what, linkRoot, paths);
+  } catch (error) {
+    if (error instanceof GlobTooBig) return globTooBigDeny(call, what);
+    throw error;
+  }
 }
 
 /** A shell word as a path: anything but a flag, with a `--flag=` or `VAR=` prefix dropped. */
@@ -727,10 +728,8 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
       const what = `\`${c.argv[0]}\` on ${path}`;
       if (reaches(spell(path), denied, false, reader)) return searchDeny(call, what, null, paths);
       const glob = c.globs.includes(word);
-      const root = glob ? wildcardRoot(path, cwd ?? ".", denied, paths) : null;
-      if (root !== null) return searchDeny(call, what, root, paths);
-      const linkVerdict = glob ? globLinkVerdict(path, cwd ?? ".", call, paths, what) : null;
-      if (linkVerdict !== null) return linkVerdict;
+      const globDeny = glob ? globDenyVerdict(path, cwd ?? ".", call, paths, what) : null;
+      if (globDeny !== null) return globDeny;
       const onReadOnly = reaches(spell(path), readOnly, false, reader) || (glob && wildcardRoot(path, cwd ?? ".", readOnly, paths) !== null);
       if (!onReadOnly) continue;
       readOnlyHit ??= at(path);
