@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { openItem } from "../../src/attention/items.ts";
+import { loadConfig } from "../../src/config/config.ts";
+import { spoolDir } from "../../src/config/paths.ts";
 import { tx } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
@@ -263,6 +267,62 @@ describe("design section 9 races", () => {
       await lead.prompt("back");
       expect(await lead.saw("FLOWRYN-MARK-R8p1")).toBe(1);
       await waitFor("both presented", 10_000, () => presentations(env!, p0).some((p) => p.state === "presented") && presentations(env!, p1).some((p) => p.state === "presented"));
+    },
+    T,
+  );
+
+  test(
+    "8b. a continuation offered after Pi's run ended (its turn end still on the way) is declined, never a turn of its own",
+    async () => {
+      env = await makeLeaderEnv();
+      const lead = await env.pi();
+      await lead.start();
+      await lead.prompt("first");
+      await lead.goInactive();
+      // A run Pi already finished, whose turn end the daemon has not read yet: the session reads busy while Pi is idle.
+      const piHook = (name: string, input: Record<string, unknown>) => env!.call(`hook.${name}`, { harness: "pi", input: JSON.stringify(input) }, lead.token());
+      await piHook("prompt", { source: "run" });
+      const p1 = await env.openP1("FLOWRYN-MARK-R8b later is fine");
+      // A running turn takes a question at once, so the daemon offers it as a continuation; Pi, idle, must not start a turn for it.
+      const answer = () =>
+        env!.withDb((db) =>
+          (db.query("SELECT kind, payload FROM events WHERE kind IN ('leader.p0_declined', 'leader.p0_delivered') ORDER BY seq").all() as { kind: string; payload: string }[]).find(
+            (e) => (JSON.parse(e.payload) as { item: string }).item === p1,
+          ),
+        );
+      await waitFor("the extension to answer the offer", 10_000, () => answer() !== undefined);
+      expect(answer()!.kind).toBe("leader.p0_declined");
+      await piHook("stop", {});
+      expect(await lead.saw("FLOWRYN-MARK-R8b")).toBe(0);
+      await lead.prompt("back");
+      expect(await lead.saw("FLOWRYN-MARK-R8b")).toBe(1);
+      await waitFor("presented", 10_000, () => presentations(env!, p1).some((p) => p.state === "presented"));
+    },
+    T,
+  );
+
+  test(
+    "8c. a daemon stalled past the worker CLI's wait: the P0 goes through the spool and still triggers the idle Pi leader's turn",
+    async () => {
+      env = await makeLeaderEnv();
+      const lead = await env.pi();
+      await lead.start();
+      await lead.prompt("first");
+      await lead.goInactive();
+      // What a loaded machine does to the daemon: it answers nothing for longer than a worker call waits (2 s).
+      const spooled = join(spoolDir(loadConfig(env.h.home).config.data_dir), env.worker.runId);
+      process.kill(env.daemon.pid, "SIGSTOP");
+      let p0: Promise<string>;
+      try {
+        p0 = env.openP0("FLOWRYN-MARK-R8c now");
+        await waitFor("the call spooled", 15_000, () => existsSync(spooled) && readdirSync(spooled).some((f) => f.endsWith(".json")));
+      } finally {
+        process.kill(env.daemon.pid, "SIGCONT");
+      }
+      const item = await p0;
+      await waitFor("the triggered turn", 10_000, async () => (await lead.saw("FLOWRYN-MARK-R8c")) > 0);
+      expect(lead.seen.find((s) => s.text.includes("FLOWRYN-MARK-R8c"))?.via).toBe("trigger");
+      await waitFor("presented", 10_000, () => presentations(env!, item).some((p) => p.state === "presented"));
     },
     T,
   );

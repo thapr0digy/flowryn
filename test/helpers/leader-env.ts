@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Reply } from "../../src/api/envelope.ts";
+import { EXIT } from "../../src/api/errors.ts";
 import { STYLE_BLOCK } from "../../src/harness/contract-text.ts";
 import { writeLeaderFiles, type LeaderFiles } from "../../src/bridges/files.ts";
 import { leaderEnv } from "../../src/cli/commands/lead.ts";
@@ -157,8 +158,17 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
 
   const workerCall = async (args: string[], body: string): Promise<Record<string, unknown>> => {
     const result = await cliJson(h, args, { env: { FLOWRYN_TOKEN: worker.token, FLOWRYN_RUN: worker.runId }, stdin: body });
+    // A daemon too slow to answer within a worker call's 2 s (a loaded machine, src/cli/client.ts WORKER_TIMEOUTS) makes
+    // the CLI spool the call. The request it sent still applies once the daemon reads it, and stores its reply.
+    if (result.code === EXIT.spooled) return lateReply(args, String(result.reply.spooled));
     if (result.code !== 0) throw new Error(`${args.join(" ")} failed: ${JSON.stringify(result.reply)}`);
     return (result.reply.data ?? {}) as Record<string, unknown>;
+  };
+
+  const lateReply = async (args: string[], spooled: string): Promise<Record<string, unknown>> => {
+    // Only an applied call stores a reply (src/api/gateway.ts): a refused one times out here.
+    const stored = await waitFor(`the late ${args[0]} applied`, 15_000, () => withDb((db) => db.query("SELECT reply FROM idempotency WHERE ulid = ?1").get(spooled) as { reply: string } | null));
+    return ((JSON.parse(stored.reply) as Reply).data ?? {}) as Record<string, unknown>;
   };
 
   const env: LeaderEnv = {
