@@ -116,6 +116,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | A Claude leader's known-safe Bash call (reads and ff-only git in known folders) is answered allow by its hook, never left to a prompt; a read-only line that cds outside them is denied with its fix | hook: leader-prompt; test/unit/leader-prompt.test.ts | fails at a28b7d2, passes at HEAD |
 | A no-mistakes gate parked in no-mistakes' real status shape (`status: running` with `awaiting_agent` and a `gate:` block) reads as parked, so rules and the finding table judge it | test/unit/nomistakes-rules.test.ts | fails at 06e3ff3f, passes at HEAD |
 | While away, a Claude leader's lone reasoned `flowryn gate pass <task> --gate-id g<N> --rationale` is answered allow by its hook once the daemon did not ask; at the Mac, without a grant or in any other shape it still asks | test/unit/leader-prompt.test.ts; test/integration/design-gate-away.test.ts | fails at 4ae709b, passes at HEAD |
+| A gh-axi or jira-axi post whose text (any flag value, or a body file the hook can read) holds an em dash or a spaced en dash is refused, for leaders and workers | hook: em-dash; test/unit/toolkit.test.ts; test/integration/toolkit.test.ts | fails at 0fe7a0b4, passes at HEAD |
 
 ## Maintaining this file
 

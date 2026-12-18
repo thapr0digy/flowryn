@@ -18,6 +18,8 @@ import { KILL_BY_NAME } from "./toolkit.ts";
  * a symlink resolved), which a Claude settings prefix cannot check, and its away gate pass needs the
  * away flag and the daemon's answer. No static `Bash(flowryn gate pass *)` rule either way: an ask
  * would prompt while the user is away (M0 c08), an allow would skip them at the Mac.
+ * Nor does em-dash: half of what it checks is the text of a body file the hook reads, which a
+ * settings rule cannot see, and the hook's denial already holds with the daemon down.
  */
 
 /** MCP servers the browser, jira, github and sqlite rules deny, by their known names; the hook's patterns catch the rest. */

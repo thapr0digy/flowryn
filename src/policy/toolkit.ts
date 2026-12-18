@@ -19,7 +19,7 @@ import { basename, rawCommands, shellCommands, type Command, type RawCommand } f
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "leader-prompt", "hc", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "leader-prompt", "hc", "em-dash", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 /** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
 export const POST_TOOL_RULES = ["config-reload"] as const;
@@ -83,6 +83,8 @@ export interface HookFacts {
   userAway?: boolean;
   /** A Claude leader's Bash call: what the leader-prompt rule reads (leaderAllow). */
   leader?: LeaderFacts;
+  /** The texts of the body files a gh-axi or jira-axi post names (postedFiles), by absolute path; a file absent here is not checked. */
+  postedText?: ReadonlyMap<string, string>;
 }
 
 /** Pi leader only: shell calls that need the user or belong to the harness (moved here from the Pi leader bridge). */
@@ -125,6 +127,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   "script-edit": "the Edit or Write tool",
   "leader-prompt": "git -C <dir>, an absolute path or the Read tool",
   hc: "$FLOWRYN_BIN ask",
+  "em-dash": "a colon, comma, semicolon, parentheses or a new sentence",
   rebase: "git merge origin/<base>",
   "force-push": "a plain git push",
   tags: "a new vMAJOR.MINOR.PATCH tag",
@@ -253,6 +256,8 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
       return LEADER_PROMPT_GUIDANCE;
     case "hc":
       return HC_GUIDANCE;
+    case "em-dash":
+      return EM_DASH_GUIDANCE;
     default:
       return GUIDANCE[rule satisfies LawRule];
   }
@@ -1533,6 +1538,64 @@ function leaderCdVerdict(command: string, call: ToolCall, paths: ToolkitPaths, f
   return deny("leader-prompt", call, `\`cd ${line.cdWord}\` (${target}, outside Flowryn's known folders)`);
 }
 
+// --- text posted to GitHub or Jira (docs/notes/2026-12-18-a-post-to-3b.md) -------------------------
+
+const EM_DASH_GUIDANCE =
+  "text posted to GitHub or Jira in the user's name must not hold an em dash or a spaced en dash (it reads as machine-written). Use a colon, comma, semicolon, parentheses or a new sentence instead, then post again.";
+
+/** An em dash anywhere, or an en dash with whitespace on both sides; a range such as 1-3 with an en dash passes. */
+const DASH = /\u2014|\s\u2013\s/;
+/** The posting tools, and the verbs of each that only read (axiRead): a read is never checked. */
+const POSTING_TOOLS: Record<string, ReadonlySet<string>> = { "gh-axi": GH_AXI_READS, "jira-axi": JIRA_AXI_READS };
+/** Flags whose value names a file of text to post, or `-` for stdin (gh-axi's release takes -F and --notes-file). */
+const BODY_FILE_FLAGS = new Set(["--body-file", "--notes-file", "-F"]);
+
+/** One piece of a post: a word of its command line, or a file the hook reads (postedFiles) before the verdict. */
+type PostedPart = { where: string; text: string } | { where: string; file: string };
+
+/**
+ * The em-dash rule's view of a gh-axi or jira-axi call that is not a read: every word of it, each named by
+ * the flag it belongs to, and each body file. Every word, not a list of text flags, so a new text flag
+ * cannot slip through. A body-file value `-` is stdin: the line's own heredoc, here-string or echo when it
+ * shows one, else a file redirected in with `<`, else (piped from another program) nothing to check.
+ */
+function postedParts(c: Command, cwd: string | null, home: string): PostedPart[] {
+  const reads = Object.hasOwn(POSTING_TOOLS, c.name) ? POSTING_TOOLS[c.name] : undefined;
+  const args = c.argv.slice(1);
+  if (reads === undefined || axiRead(reads)(args)) return [];
+  const shown = `\`${c.argv.slice(0, 3).join(" ")}\``;
+  const parts: PostedPart[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!;
+    const eq = word.startsWith("--") ? word.indexOf("=") : -1;
+    const flag = eq > 0 ? word.slice(0, eq) : word;
+    if (BODY_FILE_FLAGS.has(flag)) {
+      const value = eq > 0 ? word.slice(eq + 1) : args[++i];
+      if (value !== undefined) parts.push(...bodyFileParts(c, flag, value, cwd, home));
+      continue;
+    }
+    const before = args[i - 1];
+    const owner = eq > 0 ? flag : before?.startsWith("-") ? before : null;
+    parts.push({ where: owner ? `${shown}'s ${owner}` : `an argument of ${shown}`, text: eq > 0 ? word.slice(eq + 1) : word });
+  }
+  return parts;
+}
+
+function bodyFileParts(c: Command, flag: string, value: string, cwd: string | null, home: string): PostedPart[] {
+  if (value !== "-") return [{ where: `the ${flag} ${value}`, file: resolvePath(value, cwd, home) }];
+  if (!c.pipedOpaque && c.stdin.length > 0) return [{ where: `the text ${flag} - reads on stdin`, text: c.stdin }];
+  const from = c.redirects.filter((r) => r.op === "<").at(-1);
+  return from ? [{ where: `the ${flag} - file ${from.target}`, file: resolvePath(from.target, cwd, home) }] : [];
+}
+
+/**
+ * The absolute paths of the body files a line's gh-axi and jira-axi posts name: the hook reads them
+ * (src/cli/commands/hook.ts) and passes their texts as `HookFacts.postedText`, so this module stays pure.
+ */
+export function postedFiles(commands: Command[], cwd: string | null, home: string): string[] {
+  return commands.flatMap((c) => postedParts(c, cwd, home).flatMap((part) => ("file" in part ? [part.file] : [])));
+}
+
 // --- shell commands ----------------------------------------------------------------------------
 
 const HTTP_CLIENTS = new Set(["curl", "wget", "http", "https", "httpie", "xh", "xhs", "curlie"]);
@@ -1587,6 +1650,8 @@ function commandVerdict(c: Command, call: ToolCall, paths: ToolkitPaths, facts: 
   if (c.name === "jira" || c.name === "jira-cli") return deny("jira", call, `\`${shown}\``);
   const browser = browserHit(c, args);
   if (browser) return deny("browser", call, browser);
+  const dash = postedParts(c, call.cwd, paths.home).find((part) => DASH.test("text" in part ? part.text : (facts.postedText?.get(part.file) ?? "")));
+  if (dash) return deny("em-dash", call, `an em dash in ${dash.where}`);
   if (c.name === "tasks-axi") {
     const hit = tasksAxiVerdict(c, call, paths);
     if (hit) return hit;
