@@ -1,6 +1,7 @@
 import { basename as pathBase, dirname, isAbsolute, join, resolve } from "node:path";
 import { isAtOrUnder, isUnder } from "../runtime/paths.ts";
 import type { FolderReader } from "./scope-paths.ts";
+import { compileGlob } from "../verify/changed.ts";
 import { PIPELINE_DRIVE, PIPELINE_TIMEOUT } from "../harness/claude/wait.ts";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
 import { basename, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
@@ -441,8 +442,7 @@ function scopeVerdict(target: string, call: ToolCall, paths: ToolkitPaths, what:
 function globVerdict(base: string, call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
   if (!scopeActive(call, paths)) return null;
   const pattern = typeof call.toolInput.pattern === "string" ? call.toolInput.pattern : "";
-  const root = wildcardRoot(pattern, resolvePath(base, call.cwd, paths.home), paths.scopeDenied, paths);
-  return root === null ? null : searchDeny(call, `${call.toolName} on ${pattern}`, root, paths);
+  return globDenyVerdict(pattern, resolvePath(base, call.cwd, paths.home), call, paths, `${call.toolName} on ${pattern}`);
 }
 
 const READ_ONLY_HINT =
@@ -539,13 +539,12 @@ function wildcardRoot(pattern: string, base: string, listed: readonly string[], 
  * Each `{a,b}` alternative of a wildcard pattern split at its folder before the first wildcard (the base
  * itself when it names none): that folder spelled and resolved against `base`, and the rest after it.
  */
-function wildcardFolders(pattern: string, base: string, paths: ScopedPaths): { alternative: string; spelled: string; folder: string; rest: string }[] {
+function wildcardFolders(pattern: string, base: string, paths: ScopedPaths): { spelled: string; folder: string; rest: string }[] {
   return expandBraces(pattern).map((alternative) => {
     const literal = alternative.split(WILDCARD)[0]!;
     const cut = literal.lastIndexOf("/") + 1;
     const prefix = literal.slice(0, cut);
     return {
-      alternative,
       spelled: prefix ? spellPath(prefix, base, paths.home) : base,
       folder: prefix ? resolvePath(prefix, base, paths.home) : base,
       rest: alternative.slice(cut),
@@ -553,20 +552,125 @@ function wildcardFolders(pattern: string, base: string, paths: ScopedPaths): { a
   });
 }
 
+/** How far globLinkRoot walks a glob's folders: names read, and levels below the folder before its first wildcard. */
+const GLOB_WALK_ENTRIES = 4096;
+const GLOB_WALK_LEVELS = 16;
+
+class GlobTooBig extends Error {}
+
 /**
- * For a glob on read-only code, the folder through which its matches could pass a link into a denied
- * path, or null. Each alternative's wildcards must all sit in its last part, and no entry of the folder
- * before them may reach a denied path by its spelled or real path (`cloud/*` with `cloud/notes` linking to
- * a task folder); a wildcard before a `/` (`n*`+`/report.md`) walks folders this rule does not read.
+ * The folder through which a glob's matches could pass a link into a denied path, or null when none can;
+ * throws GlobTooBig past the walk's bound (the rule then fails closed). Each alternative's parts after its folder
+ * before the first wildcard (wildcardFolders) are expanded through the folder reader one level at a time:
+ * a literal part names its path, a wildcard part the entries it matches, and `**` the folder and every
+ * entry below it (a `**` the shell reads as `*` matches links too), descending into folders that are neither
+ * links, dot folders, `node_modules` nor `.git` (GLOB_WALK_SKIPPED), and continuing later parts in neither of
+ * the last two. A match that is, holds or sits under a denied path by its spelled or real path (`own/*` + `/notes/report.md` with `own/x`
+ * linking to a task folder) names the folder it was matched in. Without a reader, null: the spelling
+ * alone was checked (wildcardRoot).
  */
 function globLinkRoot(pattern: string, base: string, paths: ScopedPaths): string | null {
   const { folderReader: reader, scopeDenied: denied } = paths;
-  for (const { alternative, spelled, folder, rest } of wildcardFolders(pattern, base, paths)) {
-    if (!WILDCARD.test(rest)) {
-      if (reaches(spellPath(alternative, base, paths.home), denied, true, reader)) return folder;
-    } else if (rest.includes("/") || (reader?.names(spelled) ?? []).some((name) => reaches(join(spelled, name), denied, true, reader))) return folder;
+  if (!reader) return null;
+  const walk = { reader, entries: 0 };
+  for (const { spelled, rest } of wildcardFolders(pattern, base, paths)) {
+    const parts = rest.split("/").filter((part) => part !== "");
+    if (parts.length > GLOB_WALK_LEVELS) throw new GlobTooBig();
+    let folders = [spelled];
+    for (const part of parts) {
+      const next: string[] = [];
+      for (const folder of folders) {
+        for (const match of globPartMatches(folder, part, walk)) {
+          if (reaches(match, denied, true, reader)) return folder;
+          if (part !== "**" || match === folder || !GLOB_WALK_SKIPPED.has(pathBase(match))) next.push(match);
+        }
+      }
+      folders = next;
+    }
   }
   return null;
+}
+
+/** The paths one glob part matches in `folder`, as globLinkRoot walks them; throws GlobTooBig past the bound. */
+function globPartMatches(folder: string, part: string, walk: GlobWalk): string[] {
+  if (!WILDCARD.test(part)) {
+    const path = entryPath(folder, part);
+    return walk.reader.realPath(path) === null ? [] : [path];
+  }
+  if (part === "**") return foldersBelow(folder, walk, 0);
+  const matcher = partMatcher(part);
+  return listGlobFolder(folder, walk)
+    .filter((name) => matcher(name))
+    .map((name) => entryPath(folder, name));
+}
+
+type GlobWalk = { reader: FolderReader; entries: number };
+
+/** An entry of a folder as spelled: no `..` resolved by name (a `..` after a link leaves the link's target). */
+function entryPath(folder: string, name: string): string {
+  return folder.endsWith("/") ? `${folder}${name}` : `${folder}/${name}`;
+}
+
+/**
+ * `folder` and every entry below it, links, dot entries and skipped ones included, as `**` matches them; it
+ * descends only into folders that are neither a link, named with a leading dot nor skipped.
+ */
+function foldersBelow(folder: string, walk: GlobWalk, level: number): string[] {
+  if (level > GLOB_WALK_LEVELS) throw new GlobTooBig();
+  const real = walk.reader.realPath(folder);
+  if (real === null) return [];
+  const entries = listGlobFolder(folder, walk).map((name) => ({ name, path: entryPath(folder, name) }));
+  const descended = entries.filter(
+    ({ name, path }) => !name.startsWith(".") && !GLOB_WALK_SKIPPED.has(name) && walk.reader.realPath(path) === join(real, name),
+  );
+  return [folder, ...entries.map(({ path }) => path), ...descended.flatMap(({ path }) => foldersBelow(path, walk, level + 1).slice(1))];
+}
+
+/** Folders `**` neither descends into nor continues a glob's later parts in; the entry itself is still checked. */
+const GLOB_WALK_SKIPPED = new Set(["node_modules", ".git"]);
+
+/** A folder's entry names, counted against the walk's bound; none when it is not a folder or cannot be read. */
+function listGlobFolder(folder: string, walk: GlobWalk): string[] {
+  const names = walk.reader.names(folder) ?? [];
+  walk.entries += names.length;
+  if (walk.entries > GLOB_WALK_ENTRIES) throw new GlobTooBig();
+  return names;
+}
+
+/** Whether a name matches one glob part; a part the glob compiler refuses matches every name, so its matches are all checked. */
+function partMatcher(part: string): (name: string) => boolean {
+  try {
+    const re = compileGlob(part);
+    return (name) => re.test(name);
+  } catch {
+    return () => true;
+  }
+}
+
+/** A glob refused because its walk passed the bound: it is not checked, so it is not run. */
+function globTooBigDeny(call: ToolCall, what: string): ToolkitVerdict {
+  return deny(
+    "scope-paths",
+    call,
+    what,
+    `The glob matches more than ${GLOB_WALK_ENTRIES} entries or ${GLOB_WALK_LEVELS} folder levels, too many to check for a link into another scope's folder: name the folder it should search.`,
+  );
+}
+
+/**
+ * A wildcard pattern refused for a denied path, or null: when the folder before an alternative's first
+ * wildcard reaches one (wildcardRoot), or when its matches could pass a link into one (globLinkRoot).
+ */
+function globDenyVerdict(pattern: string, base: string, call: ToolCall, paths: ScopedPaths, what: string): ToolkitVerdict | null {
+  const root = wildcardRoot(pattern, base, paths.scopeDenied, paths);
+  if (root !== null) return searchDeny(call, what, root, paths);
+  try {
+    const linkRoot = globLinkRoot(pattern, base, paths);
+    return linkRoot === null ? null : searchDeny(call, what, linkRoot, paths);
+  } catch (error) {
+    if (error instanceof GlobTooBig) return globTooBigDeny(call, what);
+    throw error;
+  }
 }
 
 /** A shell word as a path: anything but a flag, with a `--flag=` or `VAR=` prefix dropped. */
@@ -632,12 +736,10 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
       const what = `\`${c.argv[0]}\` on ${path}`;
       if (reaches(spell(path), denied, false, reader)) return searchDeny(call, what, null, paths);
       const glob = c.globs.includes(word);
-      const root = glob ? wildcardRoot(path, cwd ?? ".", denied, paths) : null;
-      if (root !== null) return searchDeny(call, what, root, paths);
+      const globDeny = glob ? globDenyVerdict(path, cwd ?? ".", call, paths, what) : null;
+      if (globDeny !== null) return globDeny;
       const onReadOnly = reaches(spell(path), readOnly, false, reader) || (glob && wildcardRoot(path, cwd ?? ".", readOnly, paths) !== null);
       if (!onReadOnly) continue;
-      const linkRoot = glob ? globLinkRoot(path, cwd ?? ".", paths) : null;
-      if (linkRoot !== null) return searchDeny(call, what, linkRoot, paths);
       readOnlyHit ??= at(path);
     }
     if (recursiveCommand(c)) {
