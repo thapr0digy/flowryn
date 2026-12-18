@@ -274,7 +274,8 @@ describe("design section 9 races", () => {
   test(
     "8b. a continuation offered after Pi's run ended (its turn end still on the way) is declined, never a turn of its own",
     async () => {
-      env = await makeLeaderEnv();
+      // Its busy state must end only by the hooks the test plays (the idle decline or the stop), never by lease expiry, so a stalled machine cannot change the path.
+      env = await makeLeaderEnv({ busyLeaseMs: 60_000 });
       const lead = await env.pi();
       await lead.start();
       await lead.prompt("first");
@@ -304,7 +305,8 @@ describe("design section 9 races", () => {
   test(
     "8d. Pi's turn end lost on the way: the decline that finds Pi idle ends the stale busy lease, and the P0 triggers a turn at once",
     async () => {
-      env = await makeLeaderEnv();
+      // Its busy state must end only by the hooks the test plays (the idle decline or the stop), never by lease expiry, so a stalled machine cannot change the path.
+      env = await makeLeaderEnv({ busyLeaseMs: 60_000 });
       const lead = await env.pi();
       await lead.start();
       await lead.prompt("first");
