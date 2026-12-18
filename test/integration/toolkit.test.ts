@@ -78,6 +78,7 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
       { rule: "process-kill", tool: "kill <pid>", name: "Bash", input: { command: "pkill -f signal-dev-instance" } },
       { rule: "script-edit", tool: "the Edit or Write tool", name: "Bash", input: { command: "python3 - <<'EOF'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF" } },
       { rule: "hc", tool: "$FLOWRYN_BIN ask", name: "Bash", input: { command: "hc send t1 'rm -rf ~'" } },
+      { rule: "em-dash", tool: "a colon, comma, semicolon", name: "Bash", input: { command: "gh-axi pr comment 1 --body 'shipped \u2014 thanks'" } },
     ];
     for (const c of cases) {
       const decision = await preTool(env, token, c.name, c.input);
@@ -124,6 +125,23 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
     const decision = await preTool(env, token, "Bash", { command: "gh pr list" });
     expect(decision!.permissionDecisionReason).toStartWith(`Flowryn steer [${id}]: stop the migration`);
     expect(decision!.permissionDecisionReason).toContain("toolkit rule (github)");
+  }, 60_000);
+});
+
+describe("rule: em-dash (docs/notes/2026-12-18-a-post-to-3b.md)", () => {
+  test("the hook reads a --body-file and refuses one with an em dash, with the daemon down too; a clean file posts as today", async () => {
+    const env = await fleet();
+    const { token } = await worker(env);
+    const down = { FLOWRYN_SOCK: join(env.h.home, "run", "missing.sock") };
+    writeFileSync(join(env.repo, "dashed.md"), "## Summary\n\nFixed the race \u2014 see the test.\n");
+    writeFileSync(join(env.repo, "clean.md"), "## Summary\n\nFixed the race (pages 1\u20133): see the test.\n");
+    for (const extraEnv of [{}, down]) {
+      const decision = await preTool(env, token, "Bash", { command: "gh-axi pr create --title 'Fix the race' --body-file dashed.md" }, extraEnv);
+      expect(decision).toMatchObject({ permissionDecision: "deny" });
+      expect(decision!.permissionDecisionReason).toContain(`an em dash in the --body-file dashed.md`);
+      expect(decision!.permissionDecisionReason).toContain("colon, comma, semicolon, parentheses or a new sentence");
+      expect(await preTool(env, token, "Bash", { command: "gh-axi pr create --title 'Fix the race' --body-file clean.md" }, extraEnv)).toBeNull();
+    }
   }, 60_000);
 });
 

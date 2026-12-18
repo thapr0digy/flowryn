@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { shellCommands } from "../../src/policy/shell.ts";
-import { opensLavishPageIn, toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths } from "../../src/policy/toolkit.ts";
+import { opensLavishPageIn, postedFiles, toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths } from "../../src/policy/toolkit.ts";
 import { skillMarkdown, STAGE_SKILLS } from "../../src/skills/stages.ts";
 
 const PATHS: ToolkitPaths = {
@@ -648,5 +648,100 @@ describe("rule: config-reload (writesConfig: the PostToolUse hook reloads the da
     expect(writes("Bash", { command: "cp ~/.flowryn/config.toml /tmp/backup.toml" })).toBe(false);
     expect(writes("Edit", { file_path: "/work/repo/config.toml", old_string: "a", new_string: "b" })).toBe(false);
     expect(writesConfig(call("Edit", { file_path: "/Users/u/.flowryn/config.toml" }), PATHS)).toBe(false);
+  });
+});
+
+describe("rule: em-dash (a gh-axi or jira-axi post holds no em dash; docs/notes/2026-12-18-a-post-to-3b.md)", () => {
+  const EM = "\u2014";
+  const EN = "\u2013";
+  const posted = (command: string, texts: Record<string, string> = {}, over: Partial<ToolCall> = {}) =>
+    toolkitVerdict(call("Bash", { command }, over), PATHS, { postedText: new Map(Object.entries(texts)) });
+
+  test.each([
+    [`gh-axi pr comment 1 --body "shipped ${EM} thanks"`, "`gh-axi pr comment`'s --body"],
+    [`gh-axi pr comment 1 --body="a${EM}b"`, "`gh-axi pr comment`'s --body"],
+    [`gh-axi pr create --title "Fix ${EM} race" --body ok`, "`gh-axi pr create`'s --title"],
+    [`gh-axi pr review 4 --comment --body "nit ${EM} rename"`, "`gh-axi pr review`'s --body"],
+    [`gh-axi issue close 3 --comment "dup ${EM} see 2"`, "`gh-axi issue close`'s --comment"],
+    [`gh-axi pr merge 4 --squash --subject "Fix ${EM} race"`, "`gh-axi pr merge`'s --subject"],
+    [`gh-axi pr comment 1 --attach "./a.png#Before ${EM} after"`, "`gh-axi pr comment`'s --attach"],
+    [`gh-axi -R o/r pr comment 1 --body "a ${EM} b"`, "`gh-axi -R o/r`'s --body"],
+    [`jira-axi workitem comment SEC-1 --body "done ${EM} closing"`, "`jira-axi workitem comment`'s --body"],
+    [`jira-axi workitem create --project SEC --type Task --summary "a ${EM} b"`, "`jira-axi workitem create`'s --summary"],
+    [`gh-axi pr comment 1 --body "spaced ${EN} en dash"`, "`gh-axi pr comment`'s --body"],
+    [`gh-axi pr comment 1 --body-file - <<'EOF'\nLooks good ${EM} merging.\nEOF`, "the text --body-file - reads on stdin"],
+    [`echo "a ${EM} b" | gh-axi pr comment 1 --body-file -`, "the text --body-file - reads on stdin"],
+    [`cd /work/repo && gh-axi issue comment 2 --body "x${EM}y"`, "`gh-axi issue comment`'s --body"],
+    [`gh-axi pr create --title T --body "$(cat <<'EOF'\nFixed ${EM} see the test.\nEOF\n)"`, "a substitution in `gh-axi pr create`"],
+    [`gh-axi pr comment 1 --body "$(printf 'a ${EM} b')"`, "a substitution in `gh-axi pr comment`"],
+    [`gh-axi pr comment 1 --body "\`echo a ${EM} b\`"`, "a substitution in `gh-axi pr comment`"],
+    [`jira-axi workitem comment SEC-1 --body "$(cat <<< 'a ${EM} b')"`, "a substitution in `jira-axi workitem comment`"],
+  ])("denies %s", (command, where) => {
+    const v = posted(command);
+    expect(v?.rule).toBe("em-dash");
+    expect(v?.reason).toContain(`an em dash in ${where}`);
+    expect(v?.reason).toContain("Use a colon, comma, semicolon, parentheses or a new sentence instead");
+  });
+
+  test("a body file the hook read: refused when it holds one, named by the path as written", () => {
+    const dashed = { "/work/repo/body.md": `Summary\n\nFixed ${EM} see test.\n` };
+    expect(posted("gh-axi pr create --title T --body-file body.md", dashed)?.reason).toContain("an em dash in the --body-file body.md");
+    expect(posted("gh-axi pr edit 4 --body-file=/work/repo/body.md", dashed)?.rule).toBe("em-dash");
+    expect(posted("gh-axi release create v1.2.0 --notes-file body.md", dashed)?.rule).toBe("em-dash");
+    expect(posted("gh-axi release create v1.2.0 -F body.md", dashed)?.rule).toBe("em-dash");
+    expect(posted("jira-axi workitem comment SEC-1 --body-file - < body.md", dashed)?.reason).toContain("an em dash in the --body-file - file body.md");
+    expect(posted("gh-axi pr create --title T --body-file ~/notes/body.md", { "/Users/u/notes/body.md": `a ${EM} b` })?.rule).toBe("em-dash");
+    expect(posted(`gh-axi pr create --title T --body "$(cat body.md)"`, dashed)?.reason).toContain("an em dash in the file body.md read by a substitution in `gh-axi pr create`");
+    expect(posted(`gh-axi pr comment 1 --body "$(cat < body.md)"`, dashed)?.rule).toBe("em-dash");
+  });
+
+  test("leaders and Pi are held to it too", () => {
+    const command = `gh-axi pr comment 1 --body "a ${EM} b"`;
+    expect(posted(command, {}, { role: "leader" })?.rule).toBe("em-dash");
+    expect(posted(command, {}, { harness: "pi", toolName: "bash" })?.rule).toBe("em-dash");
+    expect(posted(command, {}, { harness: "pi", role: "leader", toolName: "bash" })?.rule).toBe("em-dash");
+  });
+
+  test.each([
+    `gh-axi pr comment 1 --body "Fixed the race: see the test."`,
+    `gh-axi pr comment 1 --body "pages 1${EN}3, steps 4-6 (and a hyphen-word)"`,
+    `gh-axi pr create --title "Fix the race" --body-file body.md`,
+    `gh-axi pr comment 1 --body-file /tmp/unread.md`,
+    `cat body.md | gh-axi pr comment 1 --body-file -`,
+    `gh-axi pr create --title T --body "$(cat <<'EOF'\nFixed the race: see the test.\nEOF\n)"`,
+    `gh-axi pr create --title T --body "$(cat body.md)"`,
+    `gh-axi pr comment 1 --body "$(git log -1 --format=%B)"`,
+    `gh-axi pr comment 1 --body "$(cat <<'EOF' | tr '${EM}' ':'\na ${EM} b\nEOF\n)"`,
+    `gh-axi pr comment 1 --body "$(echo 'a ${EM} b' | sed 's/${EM}/:/')"`,
+    `echo "a ${EM} b" > notes.txt && gh-axi pr comment 1 --body "$(date)"`,
+    `gh-axi pr view 1 --comments`,
+    `gh-axi pr list --search "a ${EM} b"`,
+    `jira-axi workitem search "summary ~ 'a ${EM} b'"`,
+    `jira-axi workitem view SEC-1`,
+    `gh-axi --help`,
+    `echo "a ${EM} b"`,
+    `git commit -m "a ${EM} b"`,
+  ])("allows %s", (command) => {
+    expect(posted(command, { "/work/repo/body.md": "Clean body: no dash." })).toBeNull();
+  });
+
+  test("a substitution's text piped through another program is what it posts, so it is not judged", () => {
+    const dashed = { "/work/repo/body.md": `a ${EM} b` };
+    expect(posted(`gh-axi pr comment 1 --body "$(cat body.md | sed 's/ ${EM} /: /g')"`, dashed)).toBeNull();
+    expect(posted(`gh-axi pr comment 1 --body "$(cat body.md)"`, dashed)?.rule).toBe("em-dash");
+    expect(postedFiles(shellCommands(`gh-axi pr comment 1 --body "$(cat body.md | sed 's/x/y/')"`), "/work/repo", "/Users/u")).toEqual([]);
+  });
+
+  test("postedFiles lists the files a post's text comes from, resolved against the cwd, and nothing for a read", () => {
+    const files = (line: string) => postedFiles(shellCommands(line), "/work/repo", "/Users/u");
+    expect(files("gh-axi pr create --title T --body-file body.md")).toEqual(["/work/repo/body.md"]);
+    expect(files("gh-axi pr edit 1 --body-file=../b.md && jira-axi workitem comment X-1 --body-file ~/c.md")).toEqual(["/work/b.md", "/Users/u/c.md"]);
+    expect(files("gh-axi release create v1.0.0 -F notes.md --notes-file /abs/n.md")).toEqual(["/work/repo/notes.md", "/abs/n.md"]);
+    expect(files("gh-axi pr comment 1 --body-file - < reply.md")).toEqual(["/work/repo/reply.md"]);
+    expect(files("gh-axi pr comment 1 --body-file - <<'EOF'\nhi\nEOF")).toEqual([]);
+    expect(files(`gh-axi pr create --title T --body "$(cat -n body.md)"`)).toEqual(["/work/repo/body.md"]);
+    expect(files(`cat other.md; gh-axi pr comment 1 --body "$(cat < reply.md)"`)).toEqual(["/work/repo/reply.md"]);
+    expect(files("gh-axi pr view 1 --body-file body.md")).toEqual([]);
+    expect(files("cat --body-file body.md")).toEqual([]);
   });
 });

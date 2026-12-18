@@ -7,8 +7,8 @@ import { pushedPathsArgv, pushSources, type PushFacts } from "../../policy/globa
 import { shellCommands } from "../../policy/shell.ts";
 import { runBounded } from "../../runtime/bounded.ts";
 import { pidExists } from "../../runtime/proc.ts";
-import { leaderAllow, opensLavishPageIn, toolkitVerdict, writesConfig, type LeaderAllowance, type LeaderFacts, type ToolCall, type ToolkitPaths, type ToolkitVerdict, type UserAllows } from "../../policy/toolkit.ts";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { leaderAllow, opensLavishPageIn, postedFiles, toolkitVerdict, writesConfig, type LeaderAllowance, type LeaderFacts, type ToolCall, type ToolkitPaths, type ToolkitVerdict, type UserAllows } from "../../policy/toolkit.ts";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { openDb, type Db } from "../../db/db.ts";
 import { listProjects } from "../../lifecycle/projects.ts";
@@ -161,8 +161,40 @@ async function localVerdict(io: CliIo, harness: Harness, raw: string): Promise<{
   if (command === null) return { verdict: toolkitVerdict(toolCall, paths), allow: null };
   const pushed = await pushFacts(command, toolCall.cwd!, paths.home);
   const leader = toolCall.role === "leader" && harness === "claude" ? leaderFacts(io, paths, toolCall.cwd) : undefined;
-  const verdict = toolkitVerdict(toolCall, paths, { ...pushed, userAway: opensLavishPageIn(command) && userAway(paths.flowrynDb), leader });
+  const postedText = readPostedFiles(postedFiles(shellCommands(command), toolCall.cwd, paths.home));
+  const verdict = toolkitVerdict(toolCall, paths, { ...pushed, postedText, userAway: opensLavishPageIn(command) && userAway(paths.flowrynDb), leader });
   return { verdict, allow: verdict === null && leader ? leaderAllow(toolCall, paths, leader) : null };
+}
+
+/** The largest body file the em-dash rule reads; a bigger one goes unchecked. */
+const POSTED_FILE_MAX_BYTES = 1024 * 1024;
+
+/**
+ * The texts of the body files a post names, for the em-dash rule (src/policy/toolkit.ts postedFiles), by path.
+ * Only a regular file (a link's target included) of at most POSTED_FILE_MAX_BYTES is read: a pipe or device
+ * is opened without blocking and never read, so the hook cannot hang. Any other file, or one
+ * that fails to read, is left out and goes unchecked, as before the rule.
+ */
+export function readPostedFiles(files: readonly string[]): Map<string, string> {
+  const texts = new Map<string, string>();
+  for (const file of files) {
+    const text = readPostedFile(file);
+    if (text !== null) texts.set(file, text);
+  }
+  return texts;
+}
+
+function readPostedFile(file: string): string | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    return stat.isFile() && stat.size <= POSTED_FILE_MAX_BYTES ? readFileSync(fd, "utf8") : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
 }
 
 function realpathOrNull(path: string): string | null {
