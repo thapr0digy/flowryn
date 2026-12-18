@@ -570,7 +570,7 @@ function looksLikePath(word: string): boolean {
  * The scope-paths rule for a shell line: any argument, redirect or tasks-axi file a command names,
  * each resolved against the folder the line's `cd`s have reached, and a recursive command's roots.
  * A line that reaches another scope's read-only code (by those, or by running in it) passes only when
- * it is made of plain reads (plainReadLine).
+ * it is made of plain reads (notPlainRead).
  */
 function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
   if (!scopeActive(call, paths)) return null;
