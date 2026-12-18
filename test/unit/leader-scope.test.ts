@@ -713,9 +713,28 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
         `git -C ${CLOUD} status`,
         `cd ${CLOUD} && rg billing`,
         `cd ${CLOUD} && git log -3 && ls src`,
+        `file ${CLOUD}/README.md`,
+        `ls ${CLOUD} && file ${CLOUD}`,
+        `stat ${CLOUD}`,
+        `stat -f '%z %Sm' ${CLOUD}/README.md`,
       ]) {
         expect([command, bash(command)]).toEqual([command, null]);
       }
+      // The offsec leader's line of 2026-12-18, from the parent folder that holds the readable code.
+      expect(bash("ls -la cloud cloud/src | head -60 && file cloud", shared)).toBeNull();
+    });
+
+    test("a refusal names the first part of the line that is not a plain read", () => {
+      const reason = (command: string) => toolkitVerdict({ harness: "claude", role: "leader", toolName: "Bash", toolInput: { command }, cwd: OWN }, PATHS)?.reason ?? "";
+      expect(reason(`ls ${CLOUD} && touch ${CLOUD}/x`)).toContain(`\`touch ${CLOUD}/x\` is not a plain read.`);
+      expect(reason(`file -C x ${CLOUD}`)).toContain(`\`file -C x ${CLOUD}\` is not a plain read.`);
+      expect(reason(`cat ${CLOUD}/README.md > ${OWN}/out`)).toContain(`\`cat ${CLOUD}/README.md > ${OWN}/out\` is not a plain read.`);
+      expect(reason(`cat ${CLOUD}/README.md &`)).toContain("the `&` operator is not a plain read.");
+      expect(reason(`cat $(echo ${CLOUD}/README.md)`)).toContain(`a substitution or subshell (\`echo ${CLOUD}/README.md\`) is not a plain read.`);
+      expect(reason(`ls ${CLOUD} && touch ${CLOUD}/x`)).toContain("This leader may read that scope's code");
+      // The refusal opens with the offender, never the plain read that first reached the code.
+      expect(reason(`ls -la ${CLOUD} && file ${CLOUD} && touch ${CLOUD}/x`)).toStartWith(`Blocked by Flowryn's toolkit rule (scope-paths): \`touch ${CLOUD}/x\` is not a plain read`);
+      expect(reason(`ls -la ${CLOUD} && touch ${CLOUD}/x`)).not.toContain("is not allowed");
     });
 
     test("edits, writes and any line that is not only plain reads are refused on the readable code", () => {
@@ -757,6 +776,13 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
         `fd -L x ${CLOUD}`,
         `cat ${CLOUD}/*.md > ${OWN}/out`,
         `python3 ${CLOUD}/script.py`,
+        `file -C x ${CLOUD}`,
+        `file -C -m ${CLOUD}/magic`,
+        `file --compi -m ${CLOUD}/magic`,
+        `file -m ${OWN}/magic ${CLOUD}/README.md`,
+        `ls ${CLOUD} && file -f ${OWN}/list`,
+        `file -p ${CLOUD}/README.md`,
+        `ls ${CLOUD} && touch ${CLOUD}/x`,
       ]) {
         expect([command, bash(command)]).toEqual([command, "scope-paths"]);
       }

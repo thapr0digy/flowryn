@@ -56,6 +56,8 @@ function scenario(base: Record<string, string>, head: Record<string, string>): {
   };
   const baseSha = commit({ "bunfig.toml": "", "README.md": "fixture\n", ...base });
   git(repo, ["update-ref", "refs/remotes/origin/main", baseSha]);
+  // A task's branch, as a worker's worktree is: on `main` the local branch would be HEAD, the newer merge base.
+  git(repo, ["checkout", "-q", "-b", "task"]);
   return { repo, base: baseSha, head: commit(head) };
 }
 
