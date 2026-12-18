@@ -443,11 +443,11 @@ function globVerdict(base: string, call: ToolCall, paths: ToolkitPaths): Toolkit
 }
 
 const READ_ONLY_HINT =
-  "This leader may read that scope's code, never change it: use Read, Grep or Glob, or a line made only of plain reads (cat, head, tail, rg, grep, find, fd, ls, git -C <dir> log/show/diff/status) with no redirect into a file, no $(...) and no link-following search.";
+  "This leader may read that scope's code, never change it: use Read, Grep or Glob, or a line made only of plain reads (cat, head, tail, rg, grep, find, fd, ls, file, stat, git -C <dir> log/show/diff/status) with no redirect into a file, no $(...) and no link-following search.";
 
-/** A refusal on another scope's read-only code: a write, or a shell line that is not only plain reads. */
-function readOnlyDeny(call: ToolCall, what: string): ToolkitVerdict {
-  return deny("scope-paths", call, what, READ_ONLY_HINT);
+/** A refusal on another scope's read-only code: a write, or a shell line whose `offender` is not a plain read. */
+function readOnlyDeny(call: ToolCall, what: string, offender?: string): ToolkitVerdict {
+  return deny("scope-paths", call, what, offender === undefined ? READ_ONLY_HINT : `${offender} is not a plain read. ${READ_ONLY_HINT}`);
 }
 
 /** A scope-paths refusal; for a search from `root` (null: not a search), with the paths it may search instead. */
@@ -615,25 +615,39 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
       cwd = dest ? spell(dest) : paths.home;
     }
   }
-  return readOnlyHit !== null && !plainReadLine(line, paths) ? readOnlyDeny(call, readOnlyHit) : null;
+  if (readOnlyHit === null) return null;
+  const offender = notPlainRead(line, paths);
+  return offender === null ? null : readOnlyDeny(call, readOnlyHit, offender);
 }
 
 type SafeCommandName = keyof typeof SAFE_COMMANDS;
 
 /** The known-safe commands that only read files: the commands a line on read-only code may run (the type keeps each in SAFE_COMMANDS). */
-const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set<SafeCommandName>(["cat", "head", "tail", "wc", "cut", "sort", "uniq", "tr", "sed", "jq", "rg", "grep", "ls", "find", "fd", "git"]);
+const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set<SafeCommandName>(["cat", "head", "tail", "wc", "cut", "sort", "uniq", "tr", "sed", "jq", "rg", "grep", "ls", "find", "fd", "file", "stat", "git"]);
+
+/** Enough for a command with two absolute paths; a heredoc or a long script is cut. */
+const OFFENDER_CHARS = 200;
 
 /**
- * A line made only of plain reads: `cd`s, and READ_ONLY_COMMANDS in the shapes the leader-prompt rule's
- * own check (safeCommand) accepts, with any folder allowed (where a path lies is the scope check's
- * job), git only for its reads, and no search that follows links; joined by `&&`, `||`, `;`, `|` or a
- * newline, with no substitution, background job or subshell. Anything else (a write redirect, xargs, a
- * build, an unknown flag) refuses the whole line, so a read cannot feed a write.
+ * The first part of a line that is not a plain read, named for the refusal; null when the line is made
+ * only of plain reads: `cd`s, and READ_ONLY_COMMANDS in the shapes the leader-prompt rule's own check
+ * (safeCommand) accepts, with any folder allowed (where a path lies is the scope check's job), git only
+ * for its reads, and no search that follows links; joined by `&&`, `||`, `;`, `|` or a newline, with no
+ * substitution, background job or subshell. Anything else (a write redirect, xargs, a build, an unknown
+ * flag) refuses the whole line, so a read cannot feed a write.
  */
-function plainReadLine(line: string, paths: ToolkitPaths): boolean {
+function notPlainRead(line: string, paths: ToolkitPaths): string | null {
   const { raw, nested, operators } = rawCommands(line);
-  if (nested.length > 0 || operators.some((op) => !SAFE_OPERATORS.has(op))) return false;
-  return raw.every((c) => plainCd(c) || plainRead(c, paths));
+  if (nested.length > 0) return `a substitution or subshell (${quoteOffender(nested[0]!)})`;
+  const operator = operators.find((op) => !SAFE_OPERATORS.has(op));
+  if (operator !== undefined) return `the ${quoteOffender(operator)} operator`;
+  const command = raw.find((c) => !plainCd(c) && !plainRead(c, paths));
+  return command === undefined ? null : quoteOffender([...command.words, ...command.redirects.map((r) => `${r.op} ${r.target}`)].join(" "));
+}
+
+function quoteOffender(text: string): string {
+  const short = text.length > OFFENDER_CHARS ? `${text.slice(0, OFFENDER_CHARS)}…` : text;
+  return `\`${short.trim()}\``;
 }
 
 function plainRead(c: RawCommand, paths: ToolkitPaths): boolean {
@@ -871,6 +885,19 @@ const SAFE_COMMANDS = {
   // tr's operands are character sets; it reads stdin only.
   tr: () => true,
   ls: filterSafe({ cwdDefault: () => true }),
+  // -C/--compile writes a magic file; -m/-M/--magic-file and -f/--files-from read files that are no operand;
+  // -p/--preserve-date sets file times; -z/-Z/--uncompress may run a decompressor.
+  file: filterSafe({
+    valued: ["-e", "-F", "-P", "--exclude", "--exclude-quiet", "--separator", "--parameter"],
+    never: ["-C", "--compile", "-m", "-M", "--magic-file", "-f", "--files-from", "-p", "--preserve-date", "-z", "-Z", "--uncompress", "--uncompress-noreport"],
+    bare: ["--brief", "--checking-printout", "--debug", "--extension", "--mime", "--mime-type", "--mime-encoding", "--keep-going", "--list", "--dereference", "--no-dereference", "--no-buffer", "--no-pad", "--print0", "--raw", "--special-files", "--apple", "--help", "--version"],
+    abbreviates: true,
+  }),
+  // BSD stat's -f and -t take a format; GNU's -c, --format and --printf do.
+  stat: filterSafe({
+    valued: ["-f", "-t", "-c", "--format", "--printf"],
+    bare: ["--dereference", "--file-system", "--terse", "--help", "--version"],
+  }),
   find: findSafe,
   fd: filterSafe({
     valued: ["--and", "-d", "--max-depth", "--min-depth", "--exact-depth", "-E", "--exclude", "-t", "--type", "-e", "--extension", "-S", "--size", "--changed-within", "--change-newer-than", "--newer", "--changed-after", "--changed-before", "--change-older-than", "--older", "-o", "--owner", "--format", "--batch-size", "-c", "--color", "--ignore-contain", "-j", "--threads", "--max-results", "--path-separator"],
