@@ -691,8 +691,11 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
     test("reads, searches, listings and git history of the readable code pass", () => {
       expect(verdict("Read", { file_path: join(CLOUD, "README.md") })).toBeNull();
       expect(verdict("Grep", { pattern: "x", path: CLOUD })).toBeNull();
-      expect(verdict("Glob", { pattern: "**/*.ts", path: CLOUD })).toBeNull();
-      expect(verdict("Glob", { pattern: `${CLOUD}/**/*.ts` })).toBeNull();
+      expect(verdict("Glob", { pattern: "src/**/*.ts", path: CLOUD })).toBeNull();
+      expect(verdict("Glob", { pattern: `${CLOUD}/src/**/*.ts` })).toBeNull();
+      // cloud/notes links to a task folder, and a `**` read as `*` matches it.
+      expect(verdict("Glob", { pattern: "**/*.ts", path: CLOUD })).toBe("scope-paths");
+      expect(verdict("Glob", { pattern: `${CLOUD}/**/*.ts` })).toBe("scope-paths");
       expect(verdict("LS", { path: CLOUD })).toBeNull();
       expect(verdict("Grep", { pattern: "x" }, CLOUD)).toBeNull();
       for (const command of [
@@ -866,6 +869,11 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
         }
         expect(verdict("Glob", { pattern: "*/report.md", path: join(MINE, "proj") }, MINE)).toBe("scope-paths");
         expect(verdict("Glob", { pattern: "two/*/*/report.md" }, MINE)).toBe("scope-paths");
+        // zsh reads a `**` not followed by `/` as `*`, bash without globstar every `**`: both match proj/x.
+        for (const command of ["rg x proj/**", "cat proj/**/report.md"]) {
+          expect([command, bash(command, MINE)]).toEqual([command, "scope-paths"]);
+        }
+        expect(verdict("Glob", { pattern: "**/*.md", path: MINE }, MINE)).toBe("scope-paths");
         expect(reasonAt("Bash", { command: "cat proj/*/report.md" })).toContain("is not allowed");
       });
 
@@ -874,7 +882,23 @@ describe("a scope that reads another's code (`[scopes.<id>] reads`)", () => {
           expect([command, bash(command, MINE)]).toEqual([command, null]);
         }
         expect(verdict("Glob", { pattern: "src/*/index.ts" }, MINE)).toBeNull();
-        expect(verdict("Glob", { pattern: "**/*.md", path: MINE }, MINE)).toBeNull();
+        expect(verdict("Glob", { pattern: "src/**/*.ts", path: MINE }, MINE)).toBeNull();
+      });
+
+      test("a `**` skips node_modules, so its size does not refuse a root-wide glob", () => {
+        const many = Array.from({ length: 5000 }, (_, i) => `f${i}`);
+        const modules = join(MINE, "src", "node_modules");
+        const withModules = {
+          names: (dir: string) => {
+            const at = dir.replace(/\/$/, "");
+            if (at === modules) return many;
+            const names = folderReader.names(dir);
+            return at === join(MINE, "src") && names ? [...names, "node_modules"] : names;
+          },
+          realPath: (path: string) => (path.startsWith(modules) ? path : folderReader.realPath(path)),
+        };
+        expect(verdict("Glob", { pattern: "**/*.ts", path: join(MINE, "src") }, MINE, { ...PATHS, folderReader: withModules })).toBeNull();
+        expect(verdict("Glob", { pattern: "**/*.ts", path: join(MINE, "src") }, MINE, { ...PATHS, folderReader: { ...withModules, names: (dir: string) => (dir.replace(/\/$/, "") === join(MINE, "src") ? [...(folderReader.names(dir) ?? []), ...many] : withModules.names(dir)) } })).toBe("scope-paths");
       });
 
       test("a glob too big to walk is refused with the advice to name its folder", () => {
