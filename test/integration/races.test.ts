@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { openItem } from "../../src/attention/items.ts";
+import { loadConfig } from "../../src/config/config.ts";
+import { spoolDir } from "../../src/config/paths.ts";
 import { tx } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
@@ -263,6 +267,97 @@ describe("design section 9 races", () => {
       await lead.prompt("back");
       expect(await lead.saw("FLOWRYN-MARK-R8p1")).toBe(1);
       await waitFor("both presented", 10_000, () => presentations(env!, p0).some((p) => p.state === "presented") && presentations(env!, p1).some((p) => p.state === "presented"));
+    },
+    T,
+  );
+
+  test(
+    "8b. a continuation offered after Pi's run ended (its turn end still on the way) is declined, never a turn of its own",
+    async () => {
+      // Its busy state must end only by the hooks the test plays (the idle decline or the stop), never by lease expiry, so a stalled machine cannot change the path.
+      env = await makeLeaderEnv({ busyLeaseMs: 60_000 });
+      const lead = await env.pi();
+      await lead.start();
+      await lead.prompt("first");
+      await lead.goInactive();
+      // A run Pi already finished, whose turn end the daemon has not read yet: the session reads busy while Pi is idle.
+      const pi = { harness: "pi" };
+      await hook(env, lead.token(), "prompt", { source: "run" }, pi);
+      const p1 = await env.openP1("FLOWRYN-MARK-R8b later is fine");
+      // A running turn takes a question at once, so the daemon offers it as a continuation; Pi, idle, must not start a turn for it.
+      const answer = () =>
+        env!.withDb((db) =>
+          (db.query("SELECT kind, payload FROM events WHERE kind IN ('leader.p0_declined', 'leader.p0_delivered') ORDER BY seq").all() as { kind: string; payload: string }[]).find(
+            (e) => (JSON.parse(e.payload) as { item: string }).item === p1,
+          ),
+        );
+      await waitFor("the extension to answer the offer", 10_000, () => answer() !== undefined);
+      expect(answer()!.kind).toBe("leader.p0_declined");
+      await hook(env, lead.token(), "stop", {}, pi);
+      expect(await lead.saw("FLOWRYN-MARK-R8b")).toBe(0);
+      await lead.prompt("back");
+      expect(await lead.saw("FLOWRYN-MARK-R8b")).toBe(1);
+      await waitFor("presented", 10_000, () => presentations(env!, p1).some((p) => p.state === "presented"));
+    },
+    T,
+  );
+
+  test(
+    "8d. Pi's turn end lost on the way: the decline that finds Pi idle ends the stale busy lease, and the P0 triggers a turn at once",
+    async () => {
+      // Its busy state must end only by the hooks the test plays (the idle decline or the stop), never by lease expiry, so a stalled machine cannot change the path.
+      env = await makeLeaderEnv({ busyLeaseMs: 60_000 });
+      const lead = await env.pi();
+      await lead.start();
+      await lead.prompt("first");
+      await lead.goInactive();
+      const pi = { harness: "pi" };
+      await hook(env, lead.token(), "prompt", { source: "run" }, pi);
+      const leaseEnd = session(env, lead.session()).busy_until!;
+      const item = await env.openP0("FLOWRYN-MARK-R8d now");
+      await waitFor("the triggered turn", 10_000, async () => (await lead.saw("FLOWRYN-MARK-R8d")) > 0);
+      expect(lead.seen.find((s) => s.text.includes("FLOWRYN-MARK-R8d"))?.via).toBe("trigger");
+      const events = env.withDb(
+        (db) =>
+          db
+            .query("SELECT kind, ts, payload FROM events WHERE kind IN ('leader.p0_declined', 'leader.p0_delivered', 'leader.turn_ended', 'leader.busy_expired') ORDER BY seq")
+            .all() as { kind: string; ts: number; payload: string }[],
+      ).map((e) => ({ kind: e.kind, ts: e.ts, payload: JSON.parse(e.payload) as { item?: string; path?: string; signal?: string } }));
+      const declined = events.findIndex((e) => e.kind === "leader.p0_declined" && e.payload.item === item);
+      const ended = events.findIndex((e) => e.kind === "leader.turn_ended" && e.payload.signal === "pi reported idle at a decline");
+      const delivered = events.findIndex((e) => e.kind === "leader.p0_delivered" && e.payload.item === item && e.payload.path === "trigger");
+      expect(declined).toBeGreaterThanOrEqual(0);
+      expect(ended).toBeGreaterThan(declined);
+      expect(delivered).toBeGreaterThan(ended);
+      expect(events[delivered]!.ts).toBeLessThan(leaseEnd);
+      expect(events.some((e) => e.kind === "leader.busy_expired")).toBe(false);
+      await waitFor("presented", 10_000, () => presentations(env!, item).some((p) => p.state === "presented"));
+    },
+    T,
+  );
+
+  test(
+    "8c. a daemon stalled past the worker CLI's wait: the P0 goes through the spool and still triggers the idle Pi leader's turn",
+    async () => {
+      env = await makeLeaderEnv();
+      const lead = await env.pi();
+      await lead.start();
+      await lead.prompt("first");
+      await lead.goInactive();
+      // What a loaded machine does to the daemon: it answers nothing for longer than a worker call waits (2 s).
+      const spooled = join(spoolDir(loadConfig(env.h.home).config.data_dir), env.worker.runId);
+      process.kill(env.daemon.pid, "SIGSTOP");
+      let p0: Promise<string>;
+      try {
+        p0 = env.openP0("FLOWRYN-MARK-R8c now");
+        await waitFor("the call spooled", 15_000, () => existsSync(spooled) && readdirSync(spooled).some((f) => f.endsWith(".json")));
+      } finally {
+        process.kill(env.daemon.pid, "SIGCONT");
+      }
+      const item = await p0;
+      await waitFor("the triggered turn", 10_000, async () => (await lead.saw("FLOWRYN-MARK-R8c")) > 0);
+      expect(lead.seen.find((s) => s.text.includes("FLOWRYN-MARK-R8c"))?.via).toBe("trigger");
+      await waitFor("presented", 10_000, () => presentations(env!, item).some((p) => p.state === "presented"));
     },
     T,
   );

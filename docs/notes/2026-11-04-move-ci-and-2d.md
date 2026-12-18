@@ -15,7 +15,7 @@ Flowryn's own writers never emit a repeat: `flowryn init` and the contract runne
 
 ## Tests
 
-- `test/helpers/harness.ts`: a test home's config is fragments (the harness's own lines, a helper's such as `SHIP_TEST_CONFIG` or `LEADER_TEST_CONFIG`, then a test's own `extraConfig`), so `[leader]` came twice in leader-relay, question-wake and gate-questions. `makeHome` now writes the text through `mergeDuplicateTables`, so every test home has each table once and never leans on the fallback.
+- `test/helpers/harness.ts`: a test home's config is fragments (the harness's own lines, a helper's such as `SHIP_TEST_CONFIG` or `leaderTestConfig`, then a test's own `extraConfig`), so `[leader]` came twice in leader-relay, question-wake and gate-questions. `makeHome` now writes the text through `mergeDuplicateTables`, so every test home has each table once and never leans on the fallback.
 - `test/unit/toml-parse.test.ts`: the 1.4 refusal (an assumption test), eight documents read the same as Bun 1.3.8 read them (the expected values are 1.3.8's output), a repeated key still refused, a header it cannot read leaving the refusal in place, unchanged text left alone, a `config.toml` with `[notify]` twice loading with keys from both, and a test home written with each table once.
 - `test/unit/verify-steps.test.ts`: the assumption test for a one-line list ending in `]]` now expects Bun 1.4 to read it (1.3 refused it; the sharp edge in `2026-10-22-verify-reliability-per-xe.md` says so).
 

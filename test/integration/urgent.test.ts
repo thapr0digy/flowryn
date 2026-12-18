@@ -168,7 +168,10 @@ describe("urgent steers to a claude worker", () => {
       env.herdr.setStatus(pane, "blocked");
       await waitUntil(() => items(env, run).some((i) => i.kind === "blocked_prompt" && i.state !== "resolved"), 15_000, "the dialog");
       const id = await steer(env, task, "stop the migration", true);
-      await Bun.sleep(AFTER_MS * 3);
+      // The tool reaches the threshold by the daemon's clock: a loaded machine can stall the daemon past any fixed wait.
+      await waitUntil(() => payloads(env, run, "steer.preempt_deferred").length > 0, 15_000, "the cut deferred");
+      // It rechecks every second meanwhile: still no key, and the deferral recorded once.
+      await Bun.sleep(AFTER_MS * 2);
       expect(keysSent(env)).toBe(0);
       expect(payloads(env, run, "steer.preempt_deferred")).toHaveLength(1);
       expect(steerRow(env, id)).toMatchObject({ preempted_at: null, acked_at: null });

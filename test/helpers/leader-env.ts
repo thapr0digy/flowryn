@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Reply } from "../../src/api/envelope.ts";
+import { EXIT } from "../../src/api/errors.ts";
 import { STYLE_BLOCK } from "../../src/harness/contract-text.ts";
 import { writeLeaderFiles, type LeaderFiles } from "../../src/bridges/files.ts";
 import { leaderEnv } from "../../src/cli/commands/lead.ts";
@@ -20,19 +21,20 @@ import { leaderTiming } from "../../src/config/leader.ts";
 import { configStaticLayers } from "../../src/policy/static.ts";
 
 /** Leader clocks short enough for tests: an interrupt's busy lease, your inactivity, the P0 coalescing window. */
-export const LEADER_TEST_CONFIG = [
-  "[leader]",
-  "busy_lease_ms = 3000",
-  "inactive_ms = 400",
-  // The CLI runs under bun from source here, whose start alone can take a second; the budget test sets its own.
-  "digest_budget_ms = 30000",
-  "[notify]",
-  "macos = false",
-  "p0_coalesce_s = 1",
-  "min_interval_min = 1",
-  "[reconcile]",
-  "wait_poll_ms = 2000",
-].join("\n");
+export const leaderTestConfig = (busyLeaseMs = 3000): string =>
+  [
+    "[leader]",
+    `busy_lease_ms = ${busyLeaseMs}`,
+    "inactive_ms = 400",
+    // The CLI runs under bun from source here, whose start alone can take a second; the budget test sets its own.
+    "digest_budget_ms = 30000",
+    "[notify]",
+    "macos = false",
+    "p0_coalesce_s = 1",
+    "min_interval_min = 1",
+    "[reconcile]",
+    "wait_poll_ms = 2000",
+  ].join("\n");
 
 export interface OpenedSession {
   session: string;
@@ -106,6 +108,8 @@ export interface LeaderEnvOptions {
   herdr?: boolean;
   /** Run a fake herdr-core on `[hc] socket` (`env.hc`), for a leader in an hc terminal. */
   hc?: boolean;
+  /** The leader's busy lease. A test whose busy state must end only by a hook, never by expiry, sets it long. */
+  busyLeaseMs?: number;
 }
 
 /** A daemon, the leader files `flowryn lead` writes, and a worker run to raise items with. */
@@ -114,7 +118,7 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
   const extra = options.extraConfig ?? "";
   const h = makeHome({
     extraConfig: (home) =>
-      `${LEADER_TEST_CONFIG}\n${extra}${options.herdr ? `\n[herdr]\nsocket = ${JSON.stringify(join(home, "herdr.sock"))}` : ""}${options.hc ? `\n[hc]\nsocket = ${JSON.stringify(join(home, "hc.sock"))}` : ""}`,
+      `${leaderTestConfig(options.busyLeaseMs)}\n${extra}${options.herdr ? `\n[herdr]\nsocket = ${JSON.stringify(join(home, "herdr.sock"))}` : ""}${options.hc ? `\n[hc]\nsocket = ${JSON.stringify(join(home, "hc.sock"))}` : ""}`,
   });
   const herdr = options.herdr ? await FakeHerdr.start(join(h.home, "herdr.sock"), { env: h.env, logDir: h.home }) : null;
   const hc = options.hc ? await FakeHerdr.start(join(h.home, "hc.sock"), { env: h.env, logDir: h.home, dialect: "hc" }) : null;
@@ -157,8 +161,17 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
 
   const workerCall = async (args: string[], body: string): Promise<Record<string, unknown>> => {
     const result = await cliJson(h, args, { env: { FLOWRYN_TOKEN: worker.token, FLOWRYN_RUN: worker.runId }, stdin: body });
+    // A daemon too slow to answer within a worker call's 2 s (a loaded machine, src/cli/client.ts WORKER_TIMEOUTS) makes
+    // the CLI spool the call. The request it sent still applies once the daemon reads it, and stores its reply.
+    if (result.code === EXIT.spooled) return lateReply(args, String(result.reply.spooled));
     if (result.code !== 0) throw new Error(`${args.join(" ")} failed: ${JSON.stringify(result.reply)}`);
     return (result.reply.data ?? {}) as Record<string, unknown>;
+  };
+
+  const lateReply = async (args: string[], spooled: string): Promise<Record<string, unknown>> => {
+    // Only an applied call stores a reply (src/api/gateway.ts): a refused one times out here.
+    const stored = await waitFor(`the late ${args[0]} applied`, 15_000, () => withDb((db) => db.query("SELECT reply FROM idempotency WHERE ulid = ?1").get(spooled) as { reply: string } | null));
+    return ((JSON.parse(stored.reply) as Reply).data ?? {}) as Record<string, unknown>;
   };
 
   const env: LeaderEnv = {

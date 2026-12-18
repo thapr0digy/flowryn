@@ -20,9 +20,10 @@
 //   - watches the composer and your keystrokes (M0 p09) and reports when you
 //     go inactive (idle, empty composer, no input for inactive_ms) or come back;
 //   - holds one `hook wait-p0` long poll: a P0 while busy is sent as a
-//     followUp, while idle and you inactive as a followUp with triggerTurn
-//     (a half-typed draft stays untouched, M0 p03); it re-checks what it sees
-//     first and declines otherwise, and always passes deliverAs (M0 finding 14);
+//     followUp, while idle and you inactive (and offered as a trigger) as a
+//     followUp with triggerTurn (a half-typed draft stays untouched, M0
+//     p03); it re-checks what it sees first and declines otherwise, and
+//     always passes deliverAs (M0 finding 14);
 //   - asks `hook tool-check` before every tool call and blocks what it denies
 //     (M0 p08): shell calls to flowryn merge, gate pass, approve, decide --by
 //     captain and hook, and the toolkit rules (src/policy/toolkit.ts);
@@ -466,8 +467,10 @@ export default function flowrynLeader(pi: any): void {
     const item = String(push.id ?? "");
     const line = String(push.line ?? "");
     if (!item || !line) return;
-    const mode = !idle() ? "continuation" : inactiveNow() ? "trigger" : null;
-    await enqueue("delivered", { item, mode: mode ?? "declined", ok: mode !== null });
+    // Only a push the daemon offered as a trigger may start a turn: a continuation offered while Pi's turn end was
+    // still on its way finds Pi idle and is declined, so a batch not yet due for a wake waits for your next prompt.
+    const mode = !idle() ? "continuation" : push.mode === "trigger" && inactiveNow() ? "trigger" : null;
+    await enqueue("delivered", mode === null ? { item, mode: "declined", ok: false, idle: true } : { item, mode, ok: true });
     if (mode === "trigger") send("flowryn-p0", line, { deliverAs: "followUp", triggerTurn: true });
     else if (mode === "continuation") {
       // The run may have ended while the report was on its way: then it rides with your next prompt instead.

@@ -34,6 +34,11 @@ export class FakePiLeader implements BridgeDriver {
     return this.opts.env.FLOWRYN_LEADER_SESSION ?? "";
   }
 
+  /** The session's token, for a test that plays one of the extension's own hook reports. */
+  token(): string {
+    return this.opts.env.FLOWRYN_TOKEN ?? "";
+  }
+
   private boot(): Promise<void> {
     if (this.ready) return this.ready;
     const proc = Bun.spawn(["bun", HOST, this.opts.extensionPath], { env: this.opts.env, cwd: this.opts.cwd, stdin: "pipe", stdout: "pipe", stderr: "inherit" });
