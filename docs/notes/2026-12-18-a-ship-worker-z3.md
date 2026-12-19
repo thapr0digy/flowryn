@@ -26,15 +26,16 @@ After `deliver` the worker's slot is freed and the scheduler retires it. A send-
 | Review or comment | the review steer (src/reconcile/reviews.ts) | `[upkeep] steer_reviews` |
 | Merge gate sent back (`gate changes`, `decline`) | the leader's or user's words | none |
 
-A pending check, a pending check beside a red one, a green read and a green PR not yet merged send nothing.
+A pending check, a pending check beside a red one, a green read and a green PR not yet merged send nothing back.
 
 ## The red send-back
 
 `sendRedBack` (`src/reconcile/delivery.ts`) runs in `applyPrObservation` after the rules that already own a red read: main's shared failure holds the PR, two strikes holds it, and a held run waits for its release. Then, with `send_back_red` on:
 
-- If any check is still pending, nothing is raised: no send-back and no `checks_red` item. The worker hears once, with the whole result. The watcher reads a red summary with a pending check again on its next poll instead of treating it as settled for 5 polls (`checksOf`, `src/watch/delivery.ts`), so the send-back follows the last check within one poll.
+- If any check is still pending, the worker is not sent back: it hears once, with the whole result. The red read is the leader's `checks_red` item meanwhile, so a check that never finishes (an environment approval, a workflow that never reports) does not silence the PR. The watcher reads a red summary with a pending check again on its next poll instead of treating it as settled for 5 polls (`checksOf`, `src/watch/delivery.ts`), so the send-back follows the last check within one poll.
 - If a red check GitHub never started (billing) is among them, there is nothing for the worker to fix: the `checks_red` item goes to the leader as before.
-- Otherwise the ship is sent back with a `run.red_sent_back` event (`pr`, `head`, `red`) and a `checks_sent_back` P1 info line. The text names the checks and links the PR, never log lines, so no secret in a log reaches the steer.
+- If the PR's head is not the delivered head (someone else pushed and it was not carried) or the PR is a draft, the worker is not sent back to a head it does not have: the red read is the leader's `checks_red` item.
+- Otherwise the ship is sent back with a `run.red_sent_back` event (`pr`, `head`, `red`) and a `checks_sent_back` P1 info line, and the leader's open `checks_red` item, if any, is resolved. The text names the checks and links the PR, never log lines, so no secret in a log reaches the steer.
 - Once per head. If the worker delivers the same head again (it reported the failure as not its change's, as the text tells it), the red read goes to the leader as a `checks_red` item, so a waiver (`merge --allow-red`) still works. A second head failing the same way is held by two strikes as before.
 
 With `send_back_red = false` a red read is the leader's `checks_red` item, as before this change. The tests of the waiver flows (`test/integration/allow-red.test.ts`, `chat-approvals.test.ts`) run with it off, because a waived PR must stay delivered.
@@ -45,7 +46,7 @@ The background hold (docs/notes/2026-11-27-a-worker-cannot-w5.md) keeps a turn o
 
 ## Tests
 
-- `test/unit/shared-failures.test.ts` "the red send-back": a red check with another pending sends nothing and raises nothing, then one send-back once all have finished; pending-only and green send nothing; the same head delivered again goes to the leader; a second head failing the same way is held by two strikes; a held run is not sent back; switched off, a red read is `checks_red`. Through the watcher and the fake GitHub: a red read with a pending check is read again one poll later and sends the ship back once.
+- `test/unit/shared-failures.test.ts` "the red send-back": a red check with another pending sends nothing back but raises `checks_red`, then one send-back once all have finished resolves it; a moved head or a draft is the leader's `checks_red`; pending-only and green send nothing; the same head delivered again goes to the leader; a second head failing the same way is held by two strikes; a held run is not sent back; switched off, a red read is `checks_red`. Through the watcher and the fake GitHub: a red read with a pending check is read again one poll later and sends the ship back once.
 - `test/unit/harness.test.ts`: both PR modes end with `AFTER_PR_DELIVERY_LINE`; direct-PR delivers once the PR is open; local-only and scouts do not carry it.
 - `test/unit/background-hold.test.ts`: a delivered ship's background `gh-axi pr checks --watch` does not hold its turn end.
 - `test/unit/upkeep-sync.test.ts`: the new key's default and switch.

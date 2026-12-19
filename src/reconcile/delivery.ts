@@ -207,6 +207,7 @@ function sendRedBack(db: Db, run: RunWithPolicy, pr: PullRequest, red: readonly 
     `Your PR ${pr.url} has failing checks at ${head}: ${red.join(", ")}. Read their logs (gh-axi pr checks ${pr.number}), fix the cause in new commits, run the tests, ` +
     "then ship it again and deliver. A failure your change did not cause (a flaky test, the runner, one main fails too): $FLOWRYN_BIN report finding with the evidence, then deliver the same head again (it goes to your leader). Never rebase or force-push.";
   const { seq } = sendBack(db, run, { text, feedback: "red checks", why: "the PR's checks failed", event: { source: "github", kind: RED_SENT_BACK_KIND, payload: { pr: pr.url, head: pr.headSha, red } } }, now);
+  resolveRunItems(db, run.id, ["checks_red"], "sent back", now);
   openItem(db, {
     kind: "checks_sent_back",
     eventSeq: seq,
@@ -401,9 +402,9 @@ export function applyPrObservation(
       holdTwice(db, run, pr.url, twice, title, now);
       return carried ? { landed: false, carried: true } : { landed: false };
     }
-    if (opts.sendBackRed && !isHeld(run)) {
-      // The worker hears of its red checks once they have all finished, in one send-back: never while one still runs.
-      if (pending.length > 0) return carried ? { landed: false, carried: true } : { landed: false };
+    // The worker hears of its red checks once they have all finished, in one send-back at the head it delivered;
+    // until then, or at a head it does not have, the red read is the leader's checks_red.
+    if (opts.sendBackRed && !isHeld(run) && pending.length === 0 && pr.headSha === current.head && !pr.draft) {
       const neverStarted = checks.checks.some((c) => c.state === "red" && c.id !== undefined && (obs.notStarted ?? []).includes(c.id));
       if (!neverStarted && sendRedBack(db, run, pr, red, title, now)) return carried ? { landed: false, nudged: true, carried: true } : { landed: false, nudged: true };
     }
