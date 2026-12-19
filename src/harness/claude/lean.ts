@@ -5,9 +5,11 @@ import { join } from "node:path";
  * A worker's lean start (docs/notes/2026-12-14-leaner-worker-starting-ve.md): the per-run
  * settings switch off every plugin, personal skill and MCP server the user's own Claude config
  * turns on that is not kept here, and every claude.ai connector and synced claude.ai skill.
- * Their listings were re-read on every worker response. The worker's stage plugin, the
- * project's own .claude/ and .mcp.json, and Claude Code's built-in tools, agents and bundled
- * skills are never touched. A worker that calls something left out gets Claude's own error.
+ * Their listings were re-read on every worker response. It also switches off the Claude Code
+ * bundled skills and built-in plugins no stage or brief uses, the Artifact tools and auto-memory
+ * (same note, "Claude Code's own"). The worker's stage plugin and the project's
+ * own .claude/ and .mcp.json are never touched. A worker that calls something left out gets
+ * Claude's own error.
  */
 export interface WorkerKeep {
   kind: "plugin" | "skill" | "mcp";
@@ -28,13 +30,62 @@ export const WORKER_KEEPS: readonly WorkerKeep[] = [
   { kind: "mcp", name: "context", reason: "read-only company lookups (Jira, Slack, GitHub, SQL) appsec-signal and console workers call" },
 ];
 
-/** The settings keys a lean start adds to a worker's per-run settings file (Claude Code 2.1.346). */
+/**
+ * Claude Code's bundled skills no stage skill, worker contract or brief uses (checked against 2.1.353).
+ * Not here, so kept: code-review, security-review and claude-api (briefs name them), and
+ * workflow-authoring (switched off, Claude Code inlines its 21k-char reference into the Workflow tool).
+ * A name a later Claude Code drops is an ignored override key.
+ */
+export const BUNDLED_SKILLS_OFF: readonly { name: string; reason: string }[] = [
+  { name: "dataviz", reason: "charts for the user's own sessions; workers report, they do not chart" },
+  { name: "update-config", reason: "edits Claude Code settings; a worker's settings are Flowryn's" },
+  { name: "keybindings-help", reason: "interactive keybindings" },
+  { name: "simplify", reason: "a user slash command; the ship stage reviews through no-mistakes" },
+  { name: "ship-local", reason: "user-typed only; Flowryn's ship stage ships" },
+  { name: "steward", reason: "user-typed only; Flowryn watches the PR" },
+  { name: "fewer-permission-prompts", reason: "edits the user's allowlist" },
+  { name: "claude-approvals", reason: "GitHub approvals policy setup" },
+  { name: "loop", reason: "a leader's loop, never a worker's" },
+  { name: "schedule", reason: "cloud scheduled tasks" },
+  { name: "eval-builder", reason: "code-review evals" },
+  { name: "run", reason: "stage skills say how to run the app" },
+  { name: "init", reason: "writes a CLAUDE.md; projects keep their own" },
+  { name: "claude-in-chrome", reason: "workers drive the browser with chrome-devtools-axi" },
+  { name: "computer-use", reason: "desktop control" },
+  { name: "artifact-design", reason: "claude.ai artifacts are off for workers" },
+  { name: "artifact-diagramming", reason: "claude.ai artifacts are off for workers" },
+  { name: "artifact-capabilities", reason: "claude.ai artifacts are off for workers" },
+  { name: "deep-research", reason: "multi-agent research the user starts" },
+  { name: "design-sync", reason: "design-tool sync the user starts" },
+  { name: "verify", reason: "Flowryn's verify and verifier stages check work" },
+  { name: "debug", reason: "Claude Code session debugging" },
+  { name: "batch", reason: "parallel worktree fan-out; Flowryn dispatches workers" },
+  { name: "run-skill-generator", reason: "writes run skills for the user" },
+];
+
+/** Claude Code's built-in plugins workers never use; the others (sec-default, telemetry, privacy, ...) are not named. */
+export const BUILT_IN_PLUGINS_OFF: readonly { id: string; reason: string }[] = [
+  { id: "cc-plugin-easel@builtin", reason: "the easel chart MCP server and its instructions" },
+  { id: "cc-plugin-plugin-authoring@builtin", reason: "the plugin-authoring skill" },
+];
+
+/**
+ * Tools denied to workers. `Artifact` drops both the claude-artifacts MCP server (its tool schemas,
+ * instructions and deferred names) and the built-in Artifact tool; denying the server alone brings
+ * the tool back, larger. A worker's page reaches the user away through its leader.
+ */
+export const WORKER_DENIED_TOOLS: readonly string[] = ["Artifact"];
+
+/** The settings keys a lean start adds to a worker's per-run settings file (Claude Code 2.1.353). */
 export interface LeanSettings {
   disableClaudeAiConnectors: true;
   syncClaudeAiSkills: false;
+  autoMemoryEnabled: false;
   enabledPlugins?: Record<string, false>;
   skillOverrides?: Record<string, "off">;
   deniedMcpServers?: { serverName: string }[];
+  /** Merged into `permissions.deny` by workerSettings, never written as a key of its own. */
+  deniedTools: readonly string[];
 }
 
 export interface LeanSources {
@@ -127,17 +178,22 @@ export function leanSettings(sources: LeanSources, keeps: readonly WorkerKeep[] 
   }
 
   const plugins = kept("plugin");
-  const pluginIds = enabledPluginIds(join(sources.settingsDir, "settings.json")).filter(
+  const userPluginIds = enabledPluginIds(join(sources.settingsDir, "settings.json")).filter(
     (id) => !plugins.has(pluginName(id)) && !id.endsWith("@inline") && !projectPlugins.has(id),
   );
+  const pluginIds = [...userPluginIds, ...BUILT_IN_PLUGINS_OFF.map((p) => p.id)];
   const skills = kept("skill");
-  const skillsOff = skillNames(join(sources.settingsDir, "skills")).filter((name) => !skills.has(name) && !projectSkills.has(name));
+  const skillOn = (name: string) => skills.has(name) || projectSkills.has(name);
+  const userSkills = skillNames(join(sources.settingsDir, "skills"));
+  const skillsOff = [...new Set([...userSkills, ...BUNDLED_SKILLS_OFF.map((s) => s.name)])].filter((name) => !skillOn(name));
   const servers = kept("mcp");
   const serversOff = mcpServerNames(join(sources.storeDir, ".claude.json")).filter((name) => !servers.has(name) && !projectServers.has(name));
 
   return {
     disableClaudeAiConnectors: true,
     syncClaudeAiSkills: false,
+    autoMemoryEnabled: false,
+    deniedTools: [...WORKER_DENIED_TOOLS],
     ...(pluginIds.length > 0 ? { enabledPlugins: pluginsOff(pluginIds) } : {}),
     ...(skillsOff.length > 0 ? { skillOverrides: Object.fromEntries(skillsOff.map((name) => [name, "off" as const])) } : {}),
     ...(serversOff.length > 0 ? { deniedMcpServers: serversOff.map((serverName) => ({ serverName })) } : {}),

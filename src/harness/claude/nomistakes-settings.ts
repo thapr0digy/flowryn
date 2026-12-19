@@ -27,7 +27,9 @@ export function noMistakesSettingsPath(stateDir: string): string {
  * default never pays back its doubled write price.
  */
 export function noMistakesClaudeSettings(sources: LeanSources): Record<string, unknown> {
-  return { ...leanSettings(sources), ...promptCacheTtl("5m"), attribution: { ...NO_ATTRIBUTION } };
+  // deniedTools is a worker permission, merged by workerSettings; it is no settings key, and no-mistakes' file carries no permissions.
+  const { deniedTools: _deniedTools, ...lean } = leanSettings(sources);
+  return { ...lean, ...promptCacheTtl("5m"), attribution: { ...NO_ATTRIBUTION } };
 }
 
 /**

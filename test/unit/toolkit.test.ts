@@ -390,11 +390,19 @@ describe("rule: review-page-away: no Lavish page opens while the user is away", 
       expect(away("lavish-axi .lavish/mockups.html", { role })?.rule).toBe("review-page-away");
       expect(away("cd /r && lavish-axi /r/page.html --reopen", { role })?.rule).toBe("review-page-away");
     }
-    expect(away("lavish-axi mockups.html")!.reason).toContain("the user is away: publish the page as a private claude.ai artifact (Artifact tool) and send the link; Lavish opens only when they're back");
   });
 
-  test("a Pi session, which has no Artifact tool, is told to send the page's words in chat", () => {
-    expect(away("lavish-axi page.html", { harness: "pi", toolName: "bash" })!.reason).toContain("send what the page says in chat instead");
+  test("a Claude leader is told to publish an artifact; a worker, which has no Artifact tool, to hand the page to its leader", () => {
+    expect(away("lavish-axi mockups.html", { role: "leader" })!.reason).toContain("the user is away: publish the page as a private claude.ai artifact (Artifact tool) and send the link; Lavish opens only when they're back");
+    for (const harness of ["claude", "pi"] as const) {
+      const reason = away("lavish-axi mockups.html", { role: "worker", harness, toolName: harness === "pi" ? "bash" : "Bash" })!.reason;
+      expect(reason).toContain("a stage page still goes through stage done with lavish-axi --no-open; send any other page's path to your leader ($FLOWRYN_BIN report finding)");
+      expect(reason).not.toContain("Artifact tool");
+    }
+  });
+
+  test("a Pi leader, which has no Artifact tool, is told to send the page's words in chat", () => {
+    expect(away("lavish-axi page.html", { role: "leader", harness: "pi", toolName: "bash" })!.reason).toContain("send what the page says in chat instead");
   });
 
   test("assumption: at the Mac (or with the away flag unreadable, which the hook passes as not away) it works as today", () => {

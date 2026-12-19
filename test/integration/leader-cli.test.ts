@@ -8,7 +8,7 @@ import { DEFAULT_LEADER_TIMING } from "../../src/config/leader.ts";
 import { SKILL_DESCRIPTION } from "../../src/bridges/skill.ts";
 import { claudeLeaderArgs, leaderEnv, piLeaderArgs } from "../../src/cli/commands/lead.ts";
 import { STYLE_BLOCK } from "../../src/harness/contract-text.ts";
-import { TOOL_MAP } from "../../src/policy/toolkit.ts";
+import { toolMap } from "../../src/policy/toolkit.ts";
 import { localDate } from "../../src/lifecycle/dates.ts";
 import { cli, cliJson, readText, REPO_ROOT } from "../helpers/harness.ts";
 import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
@@ -17,6 +17,8 @@ import { configStaticLayers } from "../../src/policy/static.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
+
+const TOOL_MAP = toolMap("leader");
 
 const WAKE = DEFAULT_LEADER_TIMING.wake_seconds;
 const RULES = leaderRules(WAKE);

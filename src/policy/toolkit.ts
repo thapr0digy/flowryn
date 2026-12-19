@@ -66,15 +66,26 @@ export interface ToolkitPaths {
   folderReader?: FolderReader;
 }
 
-/** The fixed instruction block for workers and leaders, after [style] (scout section 2, L1). Fixed text, so the prompt cache holds. */
-export const TOOL_MAP = [
-  "Tools (Flowryn blocks the other ways):",
-  "- GitHub: gh-axi (not gh or curl api.github.com).",
-  "- Jira: jira-axi (acli jira for what it lacks). Browser: chrome-devtools-axi (a project's playwright test is fine).",
-  "- SQLite reads: sqlite-axi. Git worktrees: treehouse.",
-  "- backlog.md and todos.md: tasks-axi (Flowryn's own: flowryn verbs).",
-  "- Visuals: lavish-axi; user away: a private claude.ai artifact.",
-].join("\n");
+/** Where a page goes while the user is away: a leader publishes an artifact; a worker has no Artifact tool (src/harness/claude/lean.ts). */
+const AWAY_PAGE = {
+  leader: "a private claude.ai artifact",
+  worker: "report finding: the page's path",
+} as const;
+
+const WORKER_PAGE_AWAY =
+  "the user is away: a stage page still goes through stage done with lavish-axi --no-open; send any other page's path to your leader ($FLOWRYN_BIN report finding). Lavish opens only when they're back.";
+
+/** The fixed instruction block for workers or leaders, after [style] (scout section 2, L1). Fixed text per role, so the prompt cache holds. */
+export function toolMap(role: "worker" | "leader"): string {
+  return [
+    "Tools (Flowryn blocks the other ways):",
+    "- GitHub: gh-axi (not gh or curl api.github.com).",
+    "- Jira: jira-axi (acli jira for what it lacks). Browser: chrome-devtools-axi (a project's playwright test is fine).",
+    "- SQLite reads: sqlite-axi. Git worktrees: treehouse.",
+    "- backlog.md and todos.md: tasks-axi (Flowryn's own: flowryn verbs).",
+    `- Visuals: lavish-axi; user away: ${AWAY_PAGE[role]}.`,
+  ].join("\n");
+}
 
 /** What the hook read beyond the call itself: the paths a line's pushes carry, and whether `flowryn away` is on. */
 export interface HookFacts {
@@ -122,7 +133,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   pipeline: "no-mistakes axi run --wait",
   "scope-paths": "flowryn",
   "review-page": "$FLOWRYN_BIN review reply",
-  "review-page-away": "the Artifact tool",
+  "review-page-away": "a private claude.ai artifact or your leader",
   "process-kill": "kill <pid>",
   "script-edit": "the Edit or Write tool",
   "leader-prompt": "git -C <dir>, an absolute path or the Read tool",
@@ -245,6 +256,7 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
     case "review-page":
       return "Flowryn listens on your review page and hands you the user's words as a steer; answer them with $FLOWRYN_BIN review reply --body-file -.";
     case "review-page-away":
+      if (call.role === "worker") return WORKER_PAGE_AWAY;
       return call.harness === "claude"
         ? "the user is away: publish the page as a private claude.ai artifact (Artifact tool) and send the link; Lavish opens only when they're back."
         : "the user is away: send what the page says in chat instead; Lavish opens only when they're back.";
