@@ -5,7 +5,8 @@ import { resolveTool, type FlowrynConfig } from "../config/config.ts";
 import { stateFiles } from "../config/paths.ts";
 import { upkeepConfig } from "../config/upkeep.ts";
 import { openDb } from "../db/db.ts";
-import { NO_ATTRIBUTION } from "../harness/claude/adapter.ts";
+import { noMistakesSettingsPath } from "../harness/claude/nomistakes-settings.ts";
+import { noMistakesProjects, type NmProject } from "../lifecycle/projects.ts";
 import { gitRunner } from "../policy/git.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import type { Check } from "./doctor.ts";
@@ -18,7 +19,8 @@ import type { Check } from "./doctor.ts";
  * `.no-mistakes.yaml` on the default branch over `$NM_HOME/config.yaml`
  * (default `~/.no-mistakes/config.yaml`) over no-mistakes' own default.
  * It also checks that no-mistakes' claude agent hides PR attribution
- * (`attributionCheck`). Read-only: it never edits either file.
+ * (`attributionCheck`) and starts with Flowryn's lean settings file
+ * (`leanSettingsCheck`). Read-only: it never edits either file.
  */
 
 /** no-mistakes' default `auto_fix.ci` (its config sample, v1.84.0), when neither file sets it. */
@@ -43,12 +45,6 @@ export function readAutoFixCi(where: string, text: string | null): AutoFixLayer 
   if (ci === undefined || ci === null) return { where, state: "absent" };
   if (typeof ci !== "number" || !Number.isInteger(ci) || ci < 0) return { where, state: "invalid", detail: `auto_fix.ci is ${JSON.stringify(ci)}, not a whole number` };
   return { where, state: "set", value: ci };
-}
-
-export interface NmProject {
-  id: string;
-  path: string;
-  default_branch: string;
 }
 
 /** The check for one project: the repo layer over the global one over the default. */
@@ -110,14 +106,20 @@ export async function autoFixChecks(nudgeConflicts: boolean, projects: readonly 
 }
 
 /**
- * The Claude flags no-mistakes' claude agent can be given so the PR bodies it
- * writes carry no "Generated with Claude Code" line (docs/notes/2026-11-08-never-commit-claude-ks.md).
- * no-mistakes runs `claude -p` with only the operator's own settings, never
- * Flowryn's worker settings, so its PR step writes Claude Code's default PR
- * attribution unless the user's Claude settings or this flag hide it. A
- * --settings flag outranks every other settings source.
+ * The one line the doctor advises for no-mistakes' global config: its claude
+ * agent starts with Flowryn's settings file (src/harness/claude/nomistakes-settings.ts),
+ * which hides PR attribution (docs/notes/2026-11-08-never-commit-claude-ks.md),
+ * switches off unused plugins and takes the 5-minute cache
+ * (docs/notes/2026-12-02-cheaper-models-where-5y.md). no-mistakes runs
+ * `claude -p` with only the operator's own settings otherwise; a --settings
+ * flag outranks every other settings source.
  */
-export const NM_CLAUDE_SETTINGS_ARGS = ["--settings", JSON.stringify({ attribution: NO_ATTRIBUTION })] as const;
+export function nmSettingsLine(settingsPath: string): string {
+  return `agent_args_override: { claude: ["--settings", ${JSON.stringify(settingsPath)}] }`;
+}
+
+/** `agent_args_override` is global, so the advised line reaches repos Flowryn does not manage, which it cannot exempt. */
+export const NM_SETTINGS_SCOPE = "it applies to every repo no-mistakes runs: one Flowryn does not manage also loses the user's plugins and skills, and any of its MCP servers named like one of the user's";
 
 /** The user's Claude settings, which no-mistakes' `claude -p` loads: `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`. */
 export function userClaudeSettingsPath(env: NodeJS.ProcessEnv): string {
@@ -152,36 +154,56 @@ function parseJson(text: string | null): unknown {
   }
 }
 
+export function readOptional(path: string): ReadFile {
+  try {
+    return { where: path, text: existsSync(path) ? readFileSync(path, "utf8") : null };
+  } catch {
+    return { where: path, text: null };
+  }
+}
+
+const firstLine = (error: unknown) => (error as Error).message.split("\n")[0];
+
+/** The value after the last `--settings` in no-mistakes' `agent_args_override.claude` (global-only, so no repo layer); null when none. */
+function nmClaudeSettingsValue(nmConfig: ReadFile): { value: string | null } | { error: string } {
+  let doc: unknown;
+  try {
+    doc = nmConfig.text === null ? undefined : Bun.YAML.parse(nmConfig.text);
+  } catch (error) {
+    return { error: `${nmConfig.where} does not parse as YAML (${firstLine(error)})` };
+  }
+  const overrides = doc !== null && typeof doc === "object" ? (doc as Record<string, unknown>).agent_args_override : undefined;
+  const claudeArgs = overrides !== null && typeof overrides === "object" ? (overrides as Record<string, unknown>).claude : undefined;
+  const args = Array.isArray(claudeArgs) && claudeArgs.every((arg) => typeof arg === "string") ? (claudeArgs as string[]) : [];
+  return { value: settingsArg(args) };
+}
+
 /**
  * Doctor's word on no-mistakes' PR attribution: ok when the PR attribution
- * no-mistakes' `claude -p` ends up with is "". An inline `--settings` JSON in
- * `agent_args_override.claude` (global-only, so no repo layer) decides when it
- * sets `attribution.pr`; otherwise the user's Claude settings do.
+ * no-mistakes' `claude -p` ends up with is "". A `--settings` value in
+ * `agent_args_override.claude`, inline JSON or a file's path (Claude takes
+ * either), decides when it sets `attribution.pr`; otherwise the user's Claude
+ * settings do. `settingsPath` is Flowryn's file, the advised fix.
  */
-export function attributionCheck(nmConfig: ReadFile, userSettings: ReadFile): Check {
+export function attributionCheck(nmConfig: ReadFile, userSettings: ReadFile, settingsPath: string, read: (path: string) => ReadFile = readOptional): Check {
   const check = "no-mistakes PR attribution";
-  const fix = `set "attribution": {"commit": "", "pr": ""} in ${userSettings.where}, or add \`agent_args_override: { claude: ["--settings", '${NM_CLAUDE_SETTINGS_ARGS[1]}'] }\` to ${nmConfig.where}`;
+  const fix = `set "attribution": {"commit": "", "pr": ""} in ${userSettings.where}, or add \`${nmSettingsLine(settingsPath)}\` to ${nmConfig.where} (${NM_SETTINGS_SCOPE})`;
   const warn = (why: string): Check => ({
     check,
     status: "warn",
     detail: `${why}, so its PR step writes "Generated with Claude Code" into PR bodies and merge refuses them (ai_attribution); ${fix}`,
   });
-  let doc: unknown;
-  try {
-    doc = nmConfig.text === null ? undefined : Bun.YAML.parse(nmConfig.text);
-  } catch (error) {
-    return warn(`${nmConfig.where} does not parse as YAML (${(error as Error).message.split("\n")[0]})`);
-  }
-  const overrides = doc !== null && typeof doc === "object" ? (doc as Record<string, unknown>).agent_args_override : undefined;
-  const claudeArgs = overrides !== null && typeof overrides === "object" ? (overrides as Record<string, unknown>).claude : undefined;
-  const args = Array.isArray(claudeArgs) && claudeArgs.every((arg) => typeof arg === "string") ? (claudeArgs as string[]) : [];
-  const value = settingsArg(args);
+  const arg = nmClaudeSettingsValue(nmConfig);
+  if ("error" in arg) return warn(arg.error);
   let overridePr: string | undefined;
-  if (value !== null) {
+  if (arg.value !== null) {
+    const inline = arg.value.trimStart().startsWith("{");
+    const named = inline ? null : read(arg.value);
+    if (named && named.text === null) return warn(`the claude --settings file ${arg.value} named in ${nmConfig.where} does not exist`);
     try {
-      overridePr = prAttribution(JSON.parse(value));
+      overridePr = prAttribution(JSON.parse(named ? named.text! : arg.value));
     } catch (error) {
-      return warn(`the claude --settings value in ${nmConfig.where} is not inline JSON (${(error as Error).message.split("\n")[0]})`);
+      return warn(`the claude --settings ${inline ? "value in" : `file ${arg.value} named in`} ${nmConfig.where} is not valid JSON (${firstLine(error)})`);
     }
   }
   if (overridePr !== undefined) {
@@ -192,18 +214,31 @@ export function attributionCheck(nmConfig: ReadFile, userSettings: ReadFile): Ch
   return warn(userPr === undefined ? `neither ${userSettings.where} nor a claude --settings in ${nmConfig.where} sets attribution.pr` : `${userSettings.where} sets attribution.pr to ${JSON.stringify(userPr)}`);
 }
 
-function readOptional(path: string): ReadFile {
-  try {
-    return { where: path, text: existsSync(path) ? readFileSync(path, "utf8") : null };
-  } catch {
-    return { where: path, text: null };
+/**
+ * Doctor's word on no-mistakes' lean start: ok when the last claude
+ * `--settings` in no-mistakes' config is Flowryn's file and the file is there.
+ * Without it each `claude -p` loads every plugin, skill and MCP server the user
+ * turned on, and a subscription writes the 1-hour cache its short sessions never use.
+ */
+export function leanSettingsCheck(nmConfig: ReadFile, settingsPath: string, read: (path: string) => ReadFile = readOptional): Check {
+  const check = "no-mistakes lean settings";
+  const fix = `add \`${nmSettingsLine(settingsPath)}\` to ${nmConfig.where} (${NM_SETTINGS_SCOPE})`;
+  const arg = nmClaudeSettingsValue(nmConfig);
+  if ("error" in arg) return { check, status: "warn", detail: `${arg.error}; ${fix}` };
+  if (arg.value !== settingsPath) {
+    return { check, status: "warn", detail: `no-mistakes' claude agent starts with every plugin the user turned on and the 1-hour cache; ${fix}` };
   }
+  if (read(settingsPath).text === null) {
+    return { check, status: "warn", detail: `${nmConfig.where} names ${settingsPath}, which does not exist, so no-mistakes' claude runs fail; flowryn daemon restart writes it` };
+  }
+  return { check, status: "ok", detail: `${nmConfig.where} passes ${settingsPath}: unused plugins off, 5-minute cache` };
 }
 
-/** One attribution check when any project delivers through no-mistakes; none otherwise. */
-export function attributionChecks(projects: readonly NmProject[], globalPath: string, userSettingsPath: string): Check[] {
+/** The attribution and lean-settings checks when any project delivers through no-mistakes; none otherwise. */
+export function settingsChecks(projects: readonly NmProject[], globalPath: string, userSettingsPath: string, settingsPath: string): Check[] {
   if (projects.length === 0) return [];
-  return [attributionCheck(readOptional(globalPath), readOptional(userSettingsPath))];
+  const nmConfig = readOptional(globalPath);
+  return [attributionCheck(nmConfig, readOptional(userSettingsPath), settingsPath), leanSettingsCheck(nmConfig, settingsPath)];
 }
 
 /** The projects that deliver through no-mistakes, from the database read-only; none when it does not exist or cannot say. */
@@ -212,7 +247,7 @@ function nmProjects(config: FlowrynConfig): NmProject[] {
   if (!existsSync(dbPath)) return [];
   const db = openDb(dbPath, { readonly: true });
   try {
-    return db.query("SELECT id, path, default_branch FROM projects WHERE delivery_mode = 'no-mistakes' AND removed_at IS NULL ORDER BY id").all() as NmProject[];
+    return noMistakesProjects(db);
   } catch {
     return [];
   } finally {
@@ -220,11 +255,11 @@ function nmProjects(config: FlowrynConfig): NmProject[] {
   }
 }
 
-/** The doctor's entry: PR attribution, then auto_fix.ci by the config's switch, from the database's projects and this machine's git. */
+/** The doctor's entry: PR attribution and lean settings, then auto_fix.ci by the config's switch, from the database's projects and this machine's git. */
 export async function nmChecks(config: FlowrynConfig, env: NodeJS.ProcessEnv): Promise<Check[]> {
   const projects = nmProjects(config);
   const globalPath = globalConfigPath(env);
-  const checks = attributionChecks(projects, globalPath, userClaudeSettingsPath(env));
+  const checks = settingsChecks(projects, globalPath, userClaudeSettingsPath(env), noMistakesSettingsPath(config.state_dir));
   let nudge: boolean;
   try {
     nudge = upkeepConfig(config).nudge_conflicts;

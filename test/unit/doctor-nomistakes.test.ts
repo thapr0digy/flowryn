@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attributionCheck, attributionChecks, autoFixChecks, globalConfigPath, NM_CLAUDE_SETTINGS_ARGS, readAutoFixCi, userClaudeSettingsPath, type NmProject } from "../../src/doctor/nomistakes.ts";
+import { attributionCheck, autoFixChecks, globalConfigPath, leanSettingsCheck, nmSettingsLine, readAutoFixCi, settingsChecks, userClaudeSettingsPath } from "../../src/doctor/nomistakes.ts";
+import { noMistakesClaudeSettings } from "../../src/harness/claude/nomistakes-settings.ts";
+import type { NmProject } from "../../src/lifecycle/projects.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { GIT_ENV, scratchRepos, sh } from "../helpers/scratch-git.ts";
 
@@ -107,21 +109,25 @@ describe("no-mistakes' auto_fix.ci in doctor", () => {
 
 /**
  * no-mistakes' PR step runs `claude -p` with the operator's settings only, so
- * doctor warns until the user's Claude settings or an inline --settings in
- * no-mistakes' global config hide PR attribution
+ * doctor warns until the user's Claude settings or a --settings (inline or
+ * Flowryn's file) in no-mistakes' global config hide PR attribution
  * (docs/notes/2026-11-08-never-commit-claude-ks.md).
  */
 const OFF = JSON.stringify({ attribution: { commit: "", pr: "" } });
 const ON = JSON.stringify({ attribution: { pr: "made by a bot" } });
 const NM = "/nm/config.yaml";
 const USER = "/home/u/.claude/settings.json";
-const check = (nm: string | null, user: string | null) => attributionCheck({ where: NM, text: nm }, { where: USER, text: user });
+const FLOWRYN = "/h/state/no-mistakes/claude-settings.json";
+const FLOWRYN_FILE = JSON.stringify(noMistakesClaudeSettings({ settingsDir: "/nowhere/.claude", storeDir: "/nowhere", projects: [] }));
+/** A fake file reader: Flowryn's settings file exists, any other path does not. */
+const read = (path: string) => ({ where: path, text: path === FLOWRYN ? FLOWRYN_FILE : null });
+const check = (nm: string | null, user: string | null) => attributionCheck({ where: NM, text: nm }, { where: USER, text: user }, FLOWRYN, read);
 const override = (json: string) => `agent_args_override:\n  claude: ['--settings', '${json}']\n`;
 
 describe("no-mistakes' PR attribution in doctor", () => {
-
-  test("the advised args are --settings with Flowryn's empty attribution", () => {
-    expect([...NM_CLAUDE_SETTINGS_ARGS]).toEqual(["--settings", OFF]);
+  test("the advised line passes Flowryn's settings file, which hides attribution", () => {
+    expect(nmSettingsLine(FLOWRYN)).toBe(`agent_args_override: { claude: ["--settings", "${FLOWRYN}"] }`);
+    expect(JSON.parse(FLOWRYN_FILE).attribution).toEqual({ commit: "", pr: "" });
   });
 
   test("the user's settings with attribution.pr \"\" pass with no override (this machine's setup)", () => {
@@ -139,7 +145,7 @@ describe("no-mistakes' PR attribution in doctor", () => {
     expect(absent.detail).toStartWith(`neither ${USER} nor a claude --settings in ${NM} sets attribution.pr`);
     expect(absent.detail).toContain('writes "Generated with Claude Code" into PR bodies and merge refuses them');
     expect(absent.detail).toContain(`set "attribution": {"commit": "", "pr": ""} in ${USER}`);
-    expect(absent.detail).toContain(`agent_args_override: { claude: ["--settings", '${OFF}'] }`);
+    expect(absent.detail).toContain(`add \`${nmSettingsLine(FLOWRYN)}\` to ${NM}`);
     expect(check(GLOBAL_SAMPLE, ON).detail).toStartWith(`${USER} sets attribution.pr to "made by a bot"`);
     expect(check(GLOBAL_SAMPLE, "{not json").status).toBe("warn");
   });
@@ -160,24 +166,60 @@ describe("no-mistakes' PR attribution in doctor", () => {
     expect(check(override(JSON.stringify({ model: "sonnet" })), OFF).status).toBe("ok");
   });
 
-  test("a settings file path, bad JSON or bad YAML in the config warns", () => {
-    expect(check("agent_args_override:\n  claude: [--settings, /nm/claude.json]\n", OFF).detail).toStartWith(`the claude --settings value in ${NM} is not inline JSON`);
-    expect(check(override("{nope"), OFF).detail).toStartWith(`the claude --settings value in ${NM} is not inline JSON`);
+  test("a settings file path is read as a file: a missing or non-JSON one warns; bad inline JSON or bad YAML warns", () => {
+    expect(check(`agent_args_override:\n  claude: [--settings, ${FLOWRYN}]\n`, ON).status).toBe("ok");
+    expect(check("agent_args_override:\n  claude: [--settings, /nm/claude.json]\n", OFF).detail).toStartWith(`the claude --settings file /nm/claude.json named in ${NM} does not exist`);
+    const notJson = attributionCheck({ where: NM, text: `agent_args_override:\n  claude: [--settings, ${FLOWRYN}]\n` }, { where: USER, text: OFF }, FLOWRYN, (p) => ({ where: p, text: "{nope" }));
+    expect(notJson.detail).toStartWith(`the claude --settings file ${FLOWRYN} named in ${NM} is not valid JSON`);
+    expect(check(override("{nope"), OFF).detail).toStartWith(`the claude --settings value in ${NM} is not valid JSON`);
     expect(check("agent_args_override: [unclosed\n", OFF).detail).toStartWith(`${NM} does not parse as YAML`);
   });
 
-  test("one check only when a project delivers through no-mistakes; it never writes either file", () => {
+  test("two checks only when a project delivers through no-mistakes; they never write any file", () => {
     const userPath = join(dir, "settings.json");
     writeFileSync(globalPath, GLOBAL_SAMPLE);
     writeFileSync(userPath, OFF);
-    expect(attributionChecks([], globalPath, userPath)).toEqual([]);
-    expect(attributionChecks([project], globalPath, userPath)).toMatchObject([{ status: "ok" }]);
+    const settingsPath = join(dir, "claude-settings.json");
+    expect(settingsChecks([], globalPath, userPath, settingsPath)).toEqual([]);
+    expect(settingsChecks([project], globalPath, userPath, settingsPath)).toMatchObject([
+      { check: "no-mistakes PR attribution", status: "ok" },
+      { check: "no-mistakes lean settings", status: "warn" },
+    ]);
     expect(readFileSync(globalPath, "utf8")).toBe(GLOBAL_SAMPLE);
     expect(readFileSync(userPath, "utf8")).toBe(OFF);
+    expect(existsSync(settingsPath)).toBe(false);
   });
 
   test("the user's Claude settings are $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json", () => {
     expect(userClaudeSettingsPath({ CLAUDE_CONFIG_DIR: "/x/cc", HOME: "/home/u" })).toBe("/x/cc/settings.json");
     expect(userClaudeSettingsPath({ HOME: "/home/u" })).toBe("/home/u/.claude/settings.json");
+  });
+});
+
+/**
+ * no-mistakes' claude agent starts lean, on the 5-minute cache, only when its
+ * global config passes Flowryn's settings file (docs/notes/2026-12-02-cheaper-models-where-5y.md).
+ */
+describe("no-mistakes' lean settings in doctor", () => {
+  const lean = (nm: string | null, reader = read) => leanSettingsCheck({ where: NM, text: nm }, FLOWRYN, reader);
+  const advised = `add \`${nmSettingsLine(FLOWRYN)}\` to ${NM} (it applies to every repo no-mistakes runs: one Flowryn does not manage also loses the user's plugins and skills, and any of its MCP servers named like one of the user's)`;
+
+  test("the advised line, pasted into the config, passes while the file exists", () => {
+    const line = lean(null).detail.match(/`(agent_args_override: .*?)`/)![1]!;
+    expect(lean(`${GLOBAL_SAMPLE}${line}\n`)).toEqual({ check: "no-mistakes lean settings", status: "ok", detail: `${NM} passes ${FLOWRYN}: unused plugins off, 5-minute cache` });
+    expect(lean(`agent_args_override:\n  claude:\n    - --model\n    - sonnet\n    - --settings\n    - ${FLOWRYN}\n`).status).toBe("ok");
+  });
+
+  test("no override, inline JSON or another file warns with the advised line", () => {
+    for (const nm of [null, GLOBAL_SAMPLE, override(OFF), "agent_args_override:\n  claude: [--settings, /nm/claude.json]\n"]) {
+      expect(lean(nm)).toEqual({ check: "no-mistakes lean settings", status: "warn", detail: `no-mistakes' claude agent starts with every plugin the user turned on and the 1-hour cache; ${advised}` });
+    }
+    expect(lean("agent_args_override: [unclosed\n").detail).toEndWith(advised);
+  });
+
+  test("the override naming a file that is missing warns that its claude runs fail", () => {
+    const missing = lean(`agent_args_override:\n  claude: [--settings, ${FLOWRYN}]\n`, (p) => ({ where: p, text: null }));
+    expect(missing.status).toBe("warn");
+    expect(missing.detail).toBe(`${NM} names ${FLOWRYN}, which does not exist, so no-mistakes' claude runs fail; flowryn daemon restart writes it`);
   });
 });

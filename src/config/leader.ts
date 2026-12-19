@@ -3,6 +3,7 @@ import { parseWorkHours, type WorkHours } from "../attention/work-hours.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { FlowrynConfig } from "./config.ts";
+import { subagentModel } from "./workers.ts";
 
 /**
  * Typed views of the config sections M3 owns: [leader] (the leader clocks) and
@@ -120,7 +121,7 @@ function positiveInts<T extends object>(raw: Record<string, unknown>, defaults: 
 /** The manifest name of Flowryn's own leader plugin (src/bridges/files.ts), loaded with --plugin-dir as `flowryn-leader@inline`. */
 export const LEADER_PLUGIN_NAME = "flowryn-leader";
 
-const LEADER_OTHER_KEYS = new Set(["disable_plugins", "loop_prompt"]);
+const LEADER_OTHER_KEYS = new Set(["disable_plugins", "loop_prompt", "subagent_model"]);
 
 function leaderTable(config: FlowrynConfig): Record<string, unknown> {
   const raw = table(config.extra.leader, "[leader]");
@@ -170,6 +171,15 @@ export function leaderDisabledPlugins(config: FlowrynConfig): string[] {
     throw new FlowrynError("config_invalid", `[leader] disable_plugins cannot name ${LEADER_PLUGIN_NAME}: it carries the leader's own skills`);
   }
   return [...new Set(ids)];
+}
+
+/**
+ * [leader] subagent_model (docs/notes/2026-12-02-cheaper-models-where-5y.md): the model a
+ * Claude leader's subagents run on when the Agent call and the agent's definition name none.
+ * Default `sonnet`, like [workers.claude] subagent_model; `inherit` keeps the leader's own.
+ */
+export function leaderSubagentModel(config: FlowrynConfig): string {
+  return subagentModel(leaderTable(config).subagent_model, "[leader] subagent_model");
 }
 
 export function notifyConfig(config: FlowrynConfig): NotifyConfig {

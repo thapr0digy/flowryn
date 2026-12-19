@@ -150,7 +150,7 @@ export function loginEnv(claude: WorkersConfig["claude"]): Record<string, string
  * (`config_dir`, or an inherited CLAUDE_CONFIG_DIR when the login is not pinned) holds both;
  * Claude's default login keeps them in HOME and HOME/.claude.
  */
-export function claudeUserDirs(claude: WorkersConfig["claude"], env: NodeJS.ProcessEnv = process.env): { storeDir: string; settingsDir: string } {
+export function claudeUserDirs(claude: Pick<WorkersConfig["claude"], "config_dir" | "pin_login">, env: NodeJS.ProcessEnv = process.env): { storeDir: string; settingsDir: string } {
   const configDir = claude.config_dir ?? (claude.pin_login ? null : env.CLAUDE_CONFIG_DIR || null);
   if (configDir) return { storeDir: configDir, settingsDir: configDir };
   const home = claude.pin_login ? homedir() : claudeConfigDir(env);
@@ -163,7 +163,7 @@ function plan(run: RunContext, config: WorkersConfig, sessionArgs: string[], pro
   // No tool call blocks past WORKER_WAIT_MS: a longer one moves to the background (src/harness/claude/wait.ts).
   const env: Record<string, string> = { ...workerTmpEnv("claude", run.tmpDir), ...loginEnv(config.claude), [AUTO_BACKGROUND_ENV]: String(WORKER_WAIT_MS) };
   const subagentModel = config.claude.subagent_model;
-  const lean = leanSettings({ ...claudeUserDirs(config.claude), worktree: run.worktree });
+  const lean = leanSettings({ ...claudeUserDirs(config.claude), projects: [run.worktree] });
   const settings = workerSettings(run.flowrynBin, { socket: run.daemonSocket, writable: run.writable, readOnly: run.readOnly, deny: run.permissionsDeny, subagentModel, lean });
   return {
     kind: "claude",

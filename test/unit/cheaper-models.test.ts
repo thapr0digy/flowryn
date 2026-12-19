@@ -1,4 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FlowrynError } from "../../src/api/errors.ts";
+import { leaderSettings } from "../../src/bridges/claude/settings.ts";
+import { writeLeaderFiles } from "../../src/bridges/files.ts";
+import { leaderSubagentModel } from "../../src/config/leader.ts";
 import { accountsConfig } from "../../src/config/accounts.ts";
 import { parseConfig } from "../../src/config/config.ts";
 import { NO_PINS, resolveModelChoice, type ModelPins } from "../../src/config/model-choice.ts";
@@ -85,6 +92,48 @@ describe("a worker's subagents run on [workers.claude] subagent_model", () => {
 
   test("settings written without a subagent model (a caller of its own) carry no env at all", () => {
     expect(workerSettings("/bin/flowryn")).not.toHaveProperty("env");
+  });
+});
+
+function leaderEnv(text: string): unknown {
+  return leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: { permissionsDeny: [], denyWrite: [] }, subagentModel: leaderSubagentModel(config(text)) }).env;
+}
+
+describe("a Claude leader's subagents run on [leader] subagent_model", () => {
+  test("assumption: with no key, the leader's settings name Sonnet, and never the _FORCE that would beat an Agent call's own model", () => {
+    expect(leaderEnv("")).toEqual({ [SUBAGENT_MODEL_ENV]: DEFAULT_SUBAGENT_MODEL });
+    expect(JSON.stringify(leaderEnv(""))).not.toContain("_FORCE");
+  });
+
+  test("the key takes Haiku, a full id, or inherit (the leader's own model), apart from the workers' key", () => {
+    expect(leaderEnv('[leader]\nsubagent_model = "haiku"')).toEqual({ [SUBAGENT_MODEL_ENV]: "haiku" });
+    expect(leaderEnv('[leader]\nsubagent_model = "claude-opus-5-5"')).toEqual({ [SUBAGENT_MODEL_ENV]: "claude-opus-5-5" });
+    expect(leaderEnv('[leader]\nsubagent_model = "inherit"\n[workers.claude]\nsubagent_model = "haiku"')).toEqual({ [SUBAGENT_MODEL_ENV]: "inherit" });
+    expect(settingsEnv('[leader]\nsubagent_model = "inherit"')).toEqual({ [SUBAGENT_MODEL_ENV]: "sonnet" });
+  });
+
+  test("a bad value is config_invalid, naming the leader's key, before any session starts", () => {
+    for (const bad of ['""', '"a b"', "3"]) {
+      let thrown: unknown;
+      try {
+        leaderSubagentModel(config(`[leader]\nsubagent_model = ${bad}`));
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(FlowrynError);
+      expect((thrown as FlowrynError).code).toBe("config_invalid");
+      expect((thrown as FlowrynError).message).toContain("[leader] subagent_model");
+    }
+  });
+
+  test("flowryn lead's settings file carries it", async () => {
+    const home = mkdtempSync(join(tmpdir(), "fw-leader-subagent-"));
+    try {
+      const files = await writeLeaderFiles({ home, command: ["flowryn"], socket: join(home, "s"), style: null, toolkit: { permissionsDeny: [], denyWrite: [] }, subagentModel: "haiku", wakeSeconds: 270 });
+      expect(JSON.parse(readFileSync(files.claudeSettings, "utf8")).env).toEqual({ [SUBAGENT_MODEL_ENV]: "haiku" });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 
