@@ -12,7 +12,7 @@ import { recordDelivery } from "../../src/lifecycle/delivery.ts";
 import { holdRun, releaseRun } from "../../src/lifecycle/hold.ts";
 import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { POLICY_VERBS } from "../../src/policy/verbs.ts";
-import { applyPrObservation } from "../../src/reconcile/delivery.ts";
+import { applyPrObservation, RED_SENT_BACK_KIND, type Applied } from "../../src/reconcile/delivery.ts";
 import { linkFix, settleSharedFailures, sharedFailureLines, type RedCheckFailure } from "../../src/reconcile/shared-failures.ts";
 import { DeliveryWatcher } from "../../src/watch/delivery.ts";
 import { recordMainCi } from "../../src/watch/main-ci.ts";
@@ -41,15 +41,17 @@ function head(task: string, n = 1): string {
   return `${task}${String(n)}`.padEnd(40, "a").replace(/[^0-9a-f]/g, "b");
 }
 
-/** One poll of a delivered PR: red on `red`, with the signatures its logs gave. */
-function observe(task: string, red: string[], failures: RedCheckFailure[], sha = head(task), carriedFrom?: string, pending: string[] = []): void {
+/** One poll of a delivered PR: red on `red`, with the signatures its logs gave; `sendBackRed` as `[upkeep] send_back_red` (off unless asked). */
+function observe(task: string, red: string[], failures: RedCheckFailure[], sha = head(task), carriedFrom?: string, pending: string[] = [], sendBackRed = false, onGitHub: Partial<PullRequest> = {}): Applied {
   const run = getRunWithPolicy(db, `r-${task}`)!;
   const url = `https://github.com/acme/web/pull/${task}`;
-  const pr: PullRequest = { number: 1, url, title: `work ${task}`, state: "open", draft: false, headSha: sha, headRef: task, headRepo: "acme/web", baseRef: "main", mergeSha: null, mergedAt: null, mergeable: true };
-  const checks: ChecksSummary = { state: red.length > 0 ? "red" : "green", checks: [...red.map((name) => ({ name, state: "red" as const, detail: "failure" })), ...pending.map((name) => ({ name, state: "pending" as const, detail: "in_progress" })), { name: "lint", state: "green", detail: "success" }] };
+  const pr: PullRequest = { number: 1, url, title: `work ${task}`, state: "open", draft: false, headSha: sha, headRef: task, headRepo: "acme/web", baseRef: "main", mergeSha: null, mergedAt: null, mergeable: true, ...onGitHub };
+  const state = red.length > 0 ? "red" : pending.length > 0 ? "pending" : "green";
+  const checks: ChecksSummary = { state, checks: [...red.map((name) => ({ name, state: "red" as const, detail: "failure" })), ...pending.map((name) => ({ name, state: "pending" as const, detail: "in_progress" })), { name: "lint", state: "green", detail: "success" }] };
   const delivered = { kind: "pr" as const, ref: url, head: sha, at: clock - 60_000, ...(carriedFrom ? { carriedFrom } : {}) };
-  tx(db, () => applyPrObservation(db, run, delivered, { pr, checks, failures }, new Set(), clock, { nudgeConflicts: false }));
+  const applied = tx(db, () => applyPrObservation(db, run, delivered, { pr, checks, failures }, new Set(), clock, { nudgeConflicts: false, sendBackRed }));
   clock += 1_000;
+  return applied;
 }
 
 function openItems(kind: string): { task_id: string | null; line: string }[] {
@@ -325,8 +327,9 @@ describe("through the delivery watcher and a fake GitHub", () => {
     await fake.stop();
   });
 
-  function watcher(): DeliveryWatcher {
+  function watcher(sendBackRed = false): DeliveryWatcher {
     return new DeliveryWatcher({
+      sendBackRed: () => sendBackRed,
       db,
       forge: () => forge,
       webUrl: () => fake.webUrl,
@@ -373,6 +376,31 @@ describe("through the delivery watcher and a fake GitHub", () => {
     }
     // Holding and releasing never merged anything.
     expect(fake.count("PUT", "/merge")).toBe(0);
+  });
+
+  test("send_back_red: a pass while a check runs sends nothing back but tells the leader; the next pass after it finishes sends the ship back once", async () => {
+    for (const task of ["a1", "b2"]) fake.setChecks("acme/web", head(task), [{ name: "lint", state: "green" }]);
+    const running = [{ name: "unit", state: "red" as const, log: OWN_LOG }, { name: "e2e", state: "pending" as const }];
+    fake.setChecks("acme/web", head("c3"), running);
+    const w = watcher(true);
+    await w.pass();
+    expect(getRun(db, "r-c3")!.state).toBe("ready");
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(0);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["c3"]);
+
+    // One poll later, not five: a red read with a check still running is read again.
+    fake.setChecks("acme/web", head("c3"), [running[0]!, { name: "e2e", state: "green" }]);
+    clock += MIN;
+    await w.pass();
+    expect(getRun(db, "r-c3")!.state).toBe("running");
+    expect(getRun(db, "r-c3")!.stage_note).toContain("has failing checks at");
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(1);
+    for (const task of ["a1", "b2"]) expect(getRun(db, `r-${task}`)!.state).toBe("ready");
+    expect(openItems("checks_red")).toEqual([]);
+
+    clock += MIN;
+    await w.pass();
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(1);
   });
 });
 
@@ -680,5 +708,81 @@ describe("two strikes on a PR's own red checks", () => {
     observe("a1", ["unit"], own(), head("a1", 2));
     expect(heldBy("a1")).toBe("leader");
     expect(openItems("failed_twice")).toEqual([]);
+  });
+});
+
+/**
+ * The red send-back (docs/notes/2026-12-18-a-ship-worker-z3.md): with `[upkeep] send_back_red`, a delivered PR whose
+ * checks all finished with a red one of its own sends its ship back with the failing checks' names, once per head;
+ * a pending check or a green read sends nothing back, so the worker that ended its turn after deliver is woken only by a result.
+ */
+function runState(task: string): { state: string; stage_state: string; stage_note: string | null } {
+  return db.query("SELECT state, stage_state, stage_note FROM runs WHERE id = ?1").get(`r-${task}`) as { state: string; stage_state: string; stage_note: string | null };
+}
+
+describe("the red send-back", () => {
+  test("a red check with another still pending sends nothing back but tells the leader; once all finished, one send-back names the check and the PR and resolves the leader's item", () => {
+    expect(observe("a1", ["unit"], own(), head("a1"), undefined, ["e2e"], true)).toEqual({ landed: false });
+    expect(runState("a1").state).toBe("ready");
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(0);
+    expect(eventCount("run.stage_requested")).toBe(0);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["a1"]);
+
+    expect(observe("a1", ["unit"], own(), head("a1"), undefined, [], true)).toEqual({ landed: false, nudged: true });
+    const run = runState("a1");
+    expect(run).toMatchObject({ state: "running", stage_state: "waiting" });
+    expect(run.stage_note).toContain(`Your PR https://github.com/acme/web/pull/a1 has failing checks at ${head("a1").slice(0, 8)}: unit.`);
+    expect(run.stage_note).toContain("then ship it again and deliver");
+    // Names and the link only: no log line reaches the worker through the steer.
+    expect(run.stage_note).not.toContain("login.test.ts");
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(1);
+    expect(openItems("checks_red")).toEqual([]);
+    expect(openItems("checks_sent_back").map((i) => i.line)).toEqual([`PR checks failed at ${head("a1").slice(0, 8)}: a1 (web): unit; sent back to fix them and deliver again`]);
+  });
+
+  test("a check still pending with none red, or all green, sends nothing", () => {
+    expect(observe("a1", [], [], head("a1"), undefined, ["unit"], true)).toEqual({ landed: false });
+    expect(observe("a1", [], [], head("a1"), undefined, [], true)).toEqual({ landed: false });
+    expect(runState("a1").state).toBe("ready");
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(0);
+    expect(openItems("checks_red")).toEqual([]);
+    expect(openItems("checks_sent_back")).toEqual([]);
+  });
+
+  test("the same head delivered again still red is the leader's: a checks_red item, no second send-back", () => {
+    observe("a1", ["unit"], own(), head("a1"), undefined, [], true);
+    redelivered("a1");
+    expect(observe("a1", ["unit"], own(), head("a1"), undefined, [], true)).toEqual({ landed: false });
+    expect(runState("a1").state).toBe("ready");
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(1);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["a1"]);
+  });
+
+  test("a second head failing the same way is held by two strikes, not sent back again", () => {
+    observe("a1", ["unit"], own(), head("a1"), undefined, [], true);
+    redelivered("a1");
+    observe("a1", ["unit"], own(), head("a1", 2), undefined, [], true);
+    expect(heldBy("a1")).toBe("two-strikes");
+    expect(runState("a1").state).toBe("ready");
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(1);
+  });
+
+  test("a head the worker did not deliver, or a draft, is not sent back: the red read is the leader's checks_red", () => {
+    expect(observe("a1", ["unit"], own(), head("a1"), undefined, [], true, { headSha: head("a1", 2) })).toEqual({ landed: false });
+    expect(observe("b2", ["unit"], own(OTHER_LOG), head("b2"), undefined, [], true, { draft: true })).toEqual({ landed: false });
+    for (const task of ["a1", "b2"]) expect(runState(task).state).toBe("ready");
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(0);
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["a1", "b2"]);
+  });
+
+  test("a held run is not sent back; off, a red read is the leader's checks_red as before", () => {
+    hold("a1");
+    observe("a1", ["unit"], own(), head("a1"), undefined, [], true);
+    expect(runState("a1").state).toBe("ready");
+    // Another failure than a1's, or the two would make one shared failure.
+    observe("b2", ["unit"], own(OTHER_LOG));
+    expect(runState("b2").state).toBe("ready");
+    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["b2"]);
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(0);
   });
 });

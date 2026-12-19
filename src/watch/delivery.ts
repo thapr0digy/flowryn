@@ -80,6 +80,8 @@ export interface DeliveryWatcherDeps {
   cleanup(runId: string): void;
   /** `[upkeep] nudge_conflicts`: a delivered PR that conflicts with its base sends its ship back. */
   nudgeConflicts(): boolean;
+  /** `[upkeep] send_back_red`: a delivered PR whose checks finished red sends its ship back; off when absent. */
+  sendBackRed?(): boolean;
   /** A nudged ship's last stage waits for a grant, or a carried head's verify was queued: the scheduler looks now. */
   kickScheduler(): void;
   /** The project's verify policy identity under today's config, or null when it has no verify steps (src/verify/policy.ts); absent: none. */
@@ -253,7 +255,9 @@ export class DeliveryWatcher {
    */
   private async checksOf(forge: Forge, ref: PrRef, pr: PullRequest, run: RunWithPolicy, url: string): Promise<{ checks: ChecksSummary; notStarted: number[]; failures: RedCheckFailure[] }> {
     const last = this.lastChecks.get(url);
-    const settled = last && last.headSha === pr.headSha && (last.checks.state === "green" || last.checks.state === "red") && this.deps.now() - last.at < this.quietGapMs();
+    // A red summary with a check still running is not settled: its end is what sends the ship back (sendRedBack).
+    const finished = last && (last.checks.state === "green" || (last.checks.state === "red" && !last.checks.checks.some((c) => c.state === "pending")));
+    const settled = last && finished && last.headSha === pr.headSha && this.deps.now() - last.at < this.quietGapMs();
     if (settled) return { ...last, failures: last.failures ?? [] };
     const checks = await forge.checks(ref, pr.headSha);
     const notStarted = checks.state === "red" ? await this.notStartedOf(forge, ref, checks, run.project_id, url) : [];
@@ -337,7 +341,7 @@ export class DeliveryWatcher {
         tx(db, () => noteForgeUp(db, "github", now()));
         const mergeSha = pr.state === "merged" ? pr.mergeSha : null;
         const observed = deliveryTransition(db, seen, mergeSha ? MERGED_PARTS : PR_PARTS, "pr_observation", "github", now(), (current) =>
-          applyPrObservation(db, current, delivered, { pr, checks, notStarted, failures }, this.deps.inFlight, now(), { nudgeConflicts: this.deps.nudgeConflicts(), history, ...(carry ? { carry } : {}) }),
+          applyPrObservation(db, current, delivered, { pr, checks, notStarted, failures }, this.deps.inFlight, now(), { nudgeConflicts: this.deps.nudgeConflicts(), sendBackRed: this.deps.sendBackRed?.() ?? false, history, ...(carry ? { carry } : {}) }),
         );
         if (!observed.applied && mergeSha && !observed.changed.delivered) this.keepLateMerge(run.id, delivered, mergeSha, "github");
         const applied = observed.applied ? observed.value : { landed: false, nudged: false };

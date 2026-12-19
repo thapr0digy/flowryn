@@ -55,6 +55,8 @@ const STEPS = [
 
 // These tests drive `flowryn verify` by hand: the daemon's own verify of a delivery is off (docs/notes/2026-11-06-auto-verify-every-t8.md).
 const VERIFY_CONFIG = `[projects.web]\nverify = ${JSON.stringify(STEPS)}\nverify_binary = "dist/flowryn"\nauto_verify = false\n`;
+/** A red PR that stays delivered, so the merge's red_checks rule is what is tested: the red send-back would take it back to work. */
+const LEADER_KEEPS_RED = "[upkeep]\nsend_back_red = false\n";
 
 async function unstartedShip(e: ShipEnv, title: string, checks: FakeCheck[] = [{ name: CI, state: "red", notStarted: true }]): Promise<{ task: string; run: string }> {
   e.github.repo("acme/web").defaultChecks = checks;
@@ -246,7 +248,7 @@ describe("flowryn verify", () => {
   test(
     "annotations GitHub cannot serve: the merge is not blocked on them; red_checks without a waiver, and --allow-red merges once the head is verified",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR", extraConfig: VERIFY_CONFIG });
+      env = await makeShipEnv({ mode: "direct-PR", extraConfig: `${VERIFY_CONFIG}${LEADER_KEEPS_RED}` });
       const e = env;
       const { task } = await unstartedShip(e, "annotations-down");
       e.github.annotationsDown = true;
@@ -270,7 +272,7 @@ describe("flowryn verify", () => {
   test(
     "the watcher names the checks GitHub never started for the merge explanation, and annotations it cannot read only leave them unnamed",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR", extraConfig: `${VERIFY_CONFIG}[sched]\npass_ms = 300\n` });
+      env = await makeShipEnv({ mode: "direct-PR", extraConfig: `${VERIFY_CONFIG}${LEADER_KEEPS_RED}[sched]\npass_ms = 300\n` });
       const e = env;
       const { run } = await unstartedShip(e, "explained");
       const mergeRule = () => query<{ rule: string }>(e, "SELECT rule FROM explanations WHERE run_id = ?1 AND kind = 'merge' AND closed_at IS NULL", run)[0]?.rule;
