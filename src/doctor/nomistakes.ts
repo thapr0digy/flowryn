@@ -118,6 +118,9 @@ export function nmSettingsLine(settingsPath: string): string {
   return `agent_args_override: { claude: ["--settings", ${JSON.stringify(settingsPath)}] }`;
 }
 
+/** `agent_args_override` is global, so the advised line reaches repos Flowryn does not manage, which it cannot exempt. */
+export const NM_SETTINGS_SCOPE = "it applies to every repo no-mistakes runs: one Flowryn does not manage also loses the user's plugins and skills, and any of its MCP servers named like one of the user's";
+
 /** The user's Claude settings, which no-mistakes' `claude -p` loads: `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`. */
 export function userClaudeSettingsPath(env: NodeJS.ProcessEnv): string {
   return env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, "settings.json") : join(env.HOME || homedir(), ".claude", "settings.json");
@@ -184,7 +187,7 @@ function nmClaudeSettingsValue(nmConfig: ReadFile): { value: string | null } | {
  */
 export function attributionCheck(nmConfig: ReadFile, userSettings: ReadFile, settingsPath: string, read: (path: string) => ReadFile = readOptional): Check {
   const check = "no-mistakes PR attribution";
-  const fix = `set "attribution": {"commit": "", "pr": ""} in ${userSettings.where}, or add \`${nmSettingsLine(settingsPath)}\` to ${nmConfig.where}`;
+  const fix = `set "attribution": {"commit": "", "pr": ""} in ${userSettings.where}, or add \`${nmSettingsLine(settingsPath)}\` to ${nmConfig.where} (${NM_SETTINGS_SCOPE})`;
   const warn = (why: string): Check => ({
     check,
     status: "warn",
@@ -219,7 +222,7 @@ export function attributionCheck(nmConfig: ReadFile, userSettings: ReadFile, set
  */
 export function leanSettingsCheck(nmConfig: ReadFile, settingsPath: string, read: (path: string) => ReadFile = readOptional): Check {
   const check = "no-mistakes lean settings";
-  const fix = `add \`${nmSettingsLine(settingsPath)}\` to ${nmConfig.where}`;
+  const fix = `add \`${nmSettingsLine(settingsPath)}\` to ${nmConfig.where} (${NM_SETTINGS_SCOPE})`;
   const arg = nmClaudeSettingsValue(nmConfig);
   if ("error" in arg) return { check, status: "warn", detail: `${arg.error}; ${fix}` };
   if (arg.value !== settingsPath) {

@@ -276,7 +276,8 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     const projectProblems = configSectionProblems(config, env, deliveryModes(database));
     if (projectProblems.length > 0) throw new StartupRefused(`config.toml: ${projectProblems.join("; ")}`);
     // Before any pipeline: a config.yaml that names the file makes no-mistakes' claude fail while it is missing.
-    refreshNoMistakesSettings(config, database, log, env);
+    const refreshNmSettings = (): void => refreshNoMistakesSettings(config, database, log, env);
+    refreshNmSettings();
     const build = pinOwnBuild(config.state_dir, selfCommand(), log);
     const commit = BUILD_STAMP?.commit ?? null;
     const startedAt = Date.now();
@@ -361,6 +362,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       flowrynBin: async () => workerBinary(config.state_dir),
       socketPath: sock,
       home,
+      refreshNoMistakesSettings: refreshNmSettings,
       onSettled: (runId) => {
         bus.notify(runId);
         reconciler?.schedule(runId);

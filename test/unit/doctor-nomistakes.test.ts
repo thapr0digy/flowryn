@@ -202,7 +202,7 @@ describe("no-mistakes' PR attribution in doctor", () => {
  */
 describe("no-mistakes' lean settings in doctor", () => {
   const lean = (nm: string | null, reader = read) => leanSettingsCheck({ where: NM, text: nm }, FLOWRYN, reader);
-  const advised = `add \`${nmSettingsLine(FLOWRYN)}\` to ${NM}`;
+  const advised = `add \`${nmSettingsLine(FLOWRYN)}\` to ${NM} (it applies to every repo no-mistakes runs: one Flowryn does not manage also loses the user's plugins and skills, and any of its MCP servers named like one of the user's)`;
 
   test("the advised line, pasted into the config, passes while the file exists", () => {
     const line = lean(null).detail.match(/`(agent_args_override: .*?)`/)![1]!;

@@ -38,13 +38,13 @@ no-mistakes runs `claude -p` for each pipeline step: 309 sessions in 8 days, wit
 
 Flowryn now writes one settings file for those sessions, `<state>/no-mistakes/claude-settings.json` (0600, in a 0700 directory, rewritten only when its content changes). It holds:
 
-- the worker's lean keys (`leanSettings`, src/harness/claude/lean.ts; docs/notes/2026-12-14-leaner-worker-starting-ve.md), from the user's default Claude dirs (`CLAUDE_CONFIG_DIR`, else `~/.claude` and `~/.claude.json`). `WORKER_KEEPS` is unchanged, so security-guidance and remember stay on. Every project that delivers by no-mistakes (by its own mode, or by a live task's override) is exempt: its own `.claude/` plugins and skills and its `.mcp.json` servers are never switched off.
+- the worker's lean keys (`leanSettings`, src/harness/claude/lean.ts; docs/notes/2026-12-14-leaner-worker-starting-ve.md), from the user's default Claude dirs (`CLAUDE_CONFIG_DIR`, else `~/.claude` and `~/.claude.json`). `WORKER_KEEPS` is unchanged, so security-guidance and remember stay on. Every Flowryn project that delivers by no-mistakes (by its own mode, or by a live task's override) is exempt: its own `.claude/` plugins and skills and its `.mcp.json` servers are never switched off. A repo Flowryn does not manage is not exempt (see the config line below).
 - `promptCacheTtl: "5m"` and `subagentPromptCacheTtl: "5m"`. Claude Code 2.1.353 describes `promptCacheTtl` as the "prompt cache TTL for the main conversation (interactive, -p and SDK turns ...)", with "Unset = automatic: 1 hour on a Claude subscription".
 - `attribution: { commit: "", pr: "" }`, so it also covers the PR attribution check (docs/notes/2026-11-08-never-commit-claude-ks.md).
 
 There are no hooks, permissions, sandbox or env in the file, so it cannot widen what no-mistakes' sessions may do. The daemon writes it at start, and the launcher rewrites it before each no-mistakes ship's launch, so a plugin turned on since then is off again. If the user's Claude config is malformed, the last file stays and the daemon log says why; a stale file can only load extra plugins, never fewer.
 
-Flowryn never edits no-mistakes' config. Pass the file once in `~/.no-mistakes/config.yaml` (`agent_args_override` is global-only), with the absolute state path:
+Flowryn never edits no-mistakes' config. Pass the file once in `~/.no-mistakes/config.yaml` (`agent_args_override` is global-only), with the absolute state path. Because it is global, the file reaches every repo no-mistakes runs on this machine, including ones Flowryn does not manage. Those repos also lose the user's plugins and skills, and any of their own MCP servers named like one of the user's is denied (Claude denies a server by name in every scope). The doctor's advice says so. Leave the line out if that matters for such a repo:
 
 ```yaml
 agent_args_override:
@@ -90,9 +90,9 @@ The line is the task's own model. It applies to **every** stage of the phase, no
 
 ## Tests
 
-- `test/unit/cheaper-models.test.ts`: the default and its alternatives reach the settings file at launch and resume, without `_FORCE`; bad values are refused. The leader's key does the same in `flowryn lead`'s settings file, apart from the workers' key, and a bad value is `config_invalid`.
+- `test/unit/cheaper-models.test.ts`: the default and its alternatives reach the settings file at launch and resume, without `_FORCE`; bad values are refused. The leader's key does the same in `flowryn lead`'s settings file, apart from the workers' key, and a bad value is `config_invalid`. Scout and deep-scout resolve to Sonnet and Opus over an Opus account; task and stage models still win; a Pi scout is unaffected; a config table that sets only effort keeps the built-in model; ship workflows gain no default.
 - `test/unit/lean-worker.test.ts`: lean with several projects exempts each one; the no-mistakes file has the lean keys, the 5-minute cache and no attribution, keeps security-guidance, exempts no-mistakes projects and live overrides (not a landed one), is 0600, is rewritten only on change, and keeps the last file when the user's config is malformed. `test/unit/the-right-cache.test.ts`: its cache is 5 minutes.
-- `test/unit/doctor-nomistakes.test.ts`: the lean-settings check (ok, missing line, another file, missing file) and attribution through a settings file path. Scout and deep-scout resolve to Sonnet and Opus over an Opus account; task and stage models still win; a Pi scout is unaffected; a config table that sets only effort keeps the built-in model; ship workflows gain no default.
+- `test/unit/doctor-nomistakes.test.ts`: the lean-settings check (ok, missing line, another file, missing file) and attribution through a settings file path.
 - `test/integration/model-choice.test.ts`: through the real daemon, a launched worker's settings file and `run.launched` event carry the subagent model, and `show` names it. A home with no config launches a scout with `--model sonnet` and a deep-scout with `--model opus`.
 
 The contract suite does not cover subagents, the leader's settings or no-mistakes' sessions, so `CONTRACT_REVISIONS` is unchanged.

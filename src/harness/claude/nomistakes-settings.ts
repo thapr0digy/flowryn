@@ -36,7 +36,7 @@ export function noMistakesClaudeSettings(sources: LeanSources): Record<string, u
  * a worker account's. A malformed user config keeps the last file and logs why:
  * a stale file loads extra plugins, never fewer, and the next launch retries.
  */
-export function refreshNoMistakesSettings(config: FlowrynConfig, db: Db, log: (message: string) => void, env: NodeJS.ProcessEnv = process.env): void {
+export function refreshNoMistakesSettings(config: FlowrynConfig, db: Db, log: (message: string) => void, env: NodeJS.ProcessEnv): void {
   const path = noMistakesSettingsPath(config.state_dir);
   try {
     const sources = { ...claudeUserDirs({ config_dir: null, pin_login: false }, env), projects: noMistakesProjects(db).map((p) => p.path) };
