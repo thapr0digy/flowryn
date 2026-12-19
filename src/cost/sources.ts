@@ -33,7 +33,22 @@ export interface RunSource {
   sessions: SessionRef[];
   /** Stage starts, oldest first; a response counts to the last stage started at or before it. */
   stages: { stage: string; at: number }[];
+  /** Its sessions' resumes and compactions (a `run.worker_started` of source resume or compact), oldest first. */
+  restarts: Restart[];
 }
+
+/** A session started again: Flowryn resumed it (a stage relaunch, a death), or Claude compacted it. */
+export interface Restart {
+  session: string;
+  at: number;
+  why: "relaunch" | "compaction";
+}
+
+/** A worker-start hook's `source` that restarts a session: resume (Flowryn resumed it) or compact. */
+const RESTART_SOURCES = new Map<string, Restart["why"]>([
+  ["resume", "relaunch"],
+  ["compact", "compaction"],
+]);
 
 /** One Claude conversation of a leader session: a /clear starts another under the same L<n>. */
 export interface LeaderSource {
@@ -107,13 +122,14 @@ function folderOf(config: FlowrynConfig, recorded: string | null, account: strin
   return join(sessionProjectsDir(config, account, grantsConfig(config).claude_projects_dir), claudeProjectSlug(cwd));
 }
 
-function sessionsOf(db: Db, config: FlowrynConfig, r: RunRow): SessionRef[] {
+/** A run's sessions and their restarts, from its worker-start events. */
+function sessionsOf(db: Db, config: FlowrynConfig, r: RunRow): { sessions: SessionRef[]; restarts: Restart[] } {
   const started = db
     .query(
-      `SELECT json_extract(payload, '$.session') AS session, json_extract(payload, '$.cwd') AS cwd
+      `SELECT json_extract(payload, '$.session') AS session, json_extract(payload, '$.cwd') AS cwd, json_extract(payload, '$.source') AS source, ts AS at
        FROM events WHERE run_id = ?1 AND kind = 'run.worker_started' ORDER BY seq`,
     )
-    .all(r.run) as { session: string | null; cwd: string | null }[];
+    .all(r.run) as { session: string | null; cwd: string | null; source: string | null; at: number }[];
   const out = new Map<string, SessionRef>();
   const cwd = started.findLast((s) => s.cwd)?.cwd ?? null;
   for (const s of [...started, { session: r.agent_session, cwd }]) {
@@ -121,7 +137,11 @@ function sessionsOf(db: Db, config: FlowrynConfig, r: RunRow): SessionRef[] {
     const dir = folderOf(config, r.transcript_path, r.account, s.cwd ?? cwd);
     if (dir) out.set(s.session, { session: s.session, dir });
   }
-  return [...out.values()];
+  const restarts = started.flatMap((s): Restart[] => {
+    const why = s.source ? RESTART_SOURCES.get(s.source) : undefined;
+    return s.session && why ? [{ session: s.session, at: s.at, why }] : [];
+  });
+  return { sessions: [...out.values()], restarts };
 }
 
 function stagesOf(db: Db, run: string): { stage: string; at: number }[] {
@@ -204,7 +224,7 @@ export function costSources(db: Db, config: FlowrynConfig, q: SourceQuery): Cost
       pi++;
       continue;
     }
-    runs.push({ run: r.run, task: r.task, project: r.project, first: r.earlier === 0, sessions: sessionsOf(db, config, r), stages: stagesOf(db, r.run) });
+    runs.push({ run: r.run, task: r.task, project: r.project, first: r.earlier === 0, ...sessionsOf(db, config, r), stages: stagesOf(db, r.run) });
   }
   if (pi > 0) gaps.push(`${pi} run${pi === 1 ? "" : "s"} on a harness other than Claude not counted (no Claude transcript)`);
   const leaders = q.project == null && !q.tasks ? leadersOf(db, config, q) : [];
