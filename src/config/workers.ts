@@ -234,9 +234,10 @@ export function configuredTerminals(workers: Pick<WorkersConfig, "terminal" | "p
   return new Set([workers.terminal, ...Object.values(workers.project_terminals)]);
 }
 
-function subagentModel(value: unknown): string {
-  const model = optString(value, "[workers.claude] subagent_model");
-  return model === null ? DEFAULT_SUBAGENT_MODEL : checkModelName(model, "[workers.claude] subagent_model", "config_invalid");
+/** A `subagent_model` key ([workers.claude] or [leader]): unset is DEFAULT_SUBAGENT_MODEL; `where` names the key in errors. */
+export function subagentModel(value: unknown, where: string): string {
+  const model = optString(value, where);
+  return model === null ? DEFAULT_SUBAGENT_MODEL : checkModelName(model, where, "config_invalid");
 }
 
 export function workersConfig(config: FlowrynConfig): WorkersConfig {
@@ -257,7 +258,7 @@ export function workersConfig(config: FlowrynConfig): WorkersConfig {
     claude: {
       model: optString(claude.model, "[workers.claude] model"),
       effort: optString(claude.effort, "[workers.claude] effort"),
-      subagent_model: subagentModel(claude.subagent_model),
+      subagent_model: subagentModel(claude.subagent_model, "[workers.claude] subagent_model"),
       permission_mode: oneOf(claude.permission_mode, CLAUDE_PERMISSION_MODES, "[workers.claude] permission_mode", "bypassPermissions"),
       pretrust: oneOf(claude.pretrust, PRETRUST_MODES, "[workers.claude] pretrust", "register"),
       config_dir: configDir,

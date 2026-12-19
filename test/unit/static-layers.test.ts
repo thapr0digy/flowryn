@@ -115,7 +115,7 @@ describe("the toolkit's static layers", () => {
   });
 
   test("the leader settings append them to the leader's own denies and add the sandbox denyWrite", () => {
-    const settings = leaderSettings({ bin: "/bin/flowryn", socket: "/h/run/s.sock", toolkit: layers }) as {
+    const settings = leaderSettings({ bin: "/bin/flowryn", socket: "/h/run/s.sock", toolkit: layers, subagentModel: "sonnet" }) as {
       permissions: { ask: string[]; deny: string[] };
       sandbox: { network: { allowUnixSockets: string[] }; filesystem: { denyWrite: string[] } };
     };
@@ -129,14 +129,14 @@ describe("the toolkit's static layers", () => {
   test("[leader] disable_plugins turns those plugins off in the leader settings only; an empty list adds no enabledPlugins", () => {
     const config = parseConfig(`[leader]\ndisable_plugins = ["superpowers@anthropic-plugin-directory", "hookify@anthropic-plugin-directory"]\n`, tempDir());
     const disabledPlugins = leaderDisabledPlugins(config);
-    const settings = leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: layers, disabledPlugins });
+    const settings = leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: layers, subagentModel: "sonnet", disabledPlugins });
     expect(settings.enabledPlugins).toEqual({ "superpowers@anthropic-plugin-directory": false, "hookify@anthropic-plugin-directory": false });
     expect(leaderTiming(config)).toEqual(DEFAULT_LEADER_TIMING);
     expect(workerSettings("/bin/flowryn", { socket: "/s", writable: [], readOnly: [], deny: [] })).not.toHaveProperty("enabledPlugins");
 
-    const none = leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: layers, disabledPlugins: leaderDisabledPlugins(parseConfig("[leader]\n", tempDir())) });
+    const none = leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: layers, subagentModel: "sonnet", disabledPlugins: leaderDisabledPlugins(parseConfig("[leader]\n", tempDir())) });
     expect(none).not.toHaveProperty("enabledPlugins");
-    expect(none).toEqual(leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: layers }));
+    expect(none).toEqual(leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: layers, subagentModel: "sonnet" }));
   });
 
   test("[leader] disable_plugins refuses Flowryn's own leader plugin and anything but a list of ids, with config_invalid", () => {

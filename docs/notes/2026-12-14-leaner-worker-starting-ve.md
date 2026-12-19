@@ -40,6 +40,8 @@ The first pass left about 13k tokens of Claude Code's own listings in every work
 - **Auto-memory**: `autoMemoryEnabled: false` (the setting name in 2.1.353's settings schema; `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is the env form, not used) drops the user's MEMORY.md index and the memory instructions: leader facts no worker needs.
 - **Remember plugin: unchanged.** remember 0.43.1 has no switch that skips only its SessionStart injection: its one per-session guard, `REMEMBER_NESTED_SUMMARIZER`, also stops the PostToolUse, UserPromptSubmit and SessionEnd capture that writes the user's history. Its injection is about 5.2k chars (~1.3k tokens) a worker. Options: (a) keep it (chosen); (b) the user lowers `thresholds.session_start_max_bytes` in the plugin store's `config.json`, which trims the user's own sessions too; (c) ask upstream for an injection-only env switch; (d) switch the plugin off for workers and lose their history.
 
+no-mistakes' settings file (`noMistakesClaudeSettings`) spreads `leanSettings`, so its sessions also get the bundled skills, built-in plugins and auto-memory switched off; it drops `deniedTools` (a worker permission, not a settings key) and keeps the Artifact tools.
+
 Live (2026-12-18, haiku, interactive session in this repo, this run's settings without Flowryn's hooks, same prompt, first request input incl. cache, two runs each):
 
 | | before | after |

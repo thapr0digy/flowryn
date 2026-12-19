@@ -66,9 +66,9 @@ describe("flowryn lead", () => {
     mkdirSync(join(home, "leader"), { recursive: true });
     const preferences = "# Your preferences\n- Decide autonomously.\n";
     writeFileSync(join(home, "leader", "preferences.md"), preferences);
-    const on = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: "Be terse.", toolkit: configStaticLayers(defaultConfig(home)), wakeSeconds: WAKE });
+    const on = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: "Be terse.", toolkit: configStaticLayers(defaultConfig(home)), subagentModel: "sonnet", wakeSeconds: WAKE });
     expect(readFileSync(on.appendPrompt, "utf8")).toBe(`Be terse.\n\n${RULES}\n\n# Your preferences\n- Decide autonomously.\n\n${TOOL_MAP}\n`);
-    const off = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: null, toolkit: configStaticLayers(defaultConfig(home)), wakeSeconds: WAKE });
+    const off = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: null, toolkit: configStaticLayers(defaultConfig(home)), subagentModel: "sonnet", wakeSeconds: WAKE });
     expect(readFileSync(off.appendPrompt, "utf8")).toBe(`${RULES}\n\n# Your preferences\n- Decide autonomously.\n\n${TOOL_MAP}\n`);
     // The rules are shipped text only: preferences.md stays the user's, byte for byte.
     expect(readFileSync(join(home, "leader", "preferences.md"), "utf8")).toBe(preferences);
@@ -91,7 +91,7 @@ describe("flowryn lead", () => {
     ];
     const preferences = [kept[0], `- Answer reserved questions while away (until ${yesterday})`, ...kept.slice(1)].join("\n") + "\n";
     writeFileSync(join(home, "leader", "preferences.md"), preferences);
-    const files = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: null, toolkit: configStaticLayers(defaultConfig(home)), wakeSeconds: WAKE });
+    const files = await writeLeaderFiles({ home, command: ["flowryn"], socket: "/tmp/s", style: null, toolkit: configStaticLayers(defaultConfig(home)), subagentModel: "sonnet", wakeSeconds: WAKE });
     expect(readFileSync(files.appendPrompt, "utf8")).toBe(`${RULES}\n\n${kept.join("\n")}\n\n${TOOL_MAP}\n`);
     expect(readFileSync(join(home, "leader", "preferences.md"), "utf8")).toBe(preferences);
   });

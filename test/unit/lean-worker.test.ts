@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig } from "../../src/config/config.ts";
 import { workersConfig } from "../../src/config/workers.ts";
+import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { claudeAdapter, claudeUserDirs } from "../../src/harness/claude/adapter.ts";
 import { BUILT_IN_PLUGINS_OFF, BUNDLED_SKILLS_OFF, leanSettings, pluginsOff, WORKER_KEEPS } from "../../src/harness/claude/lean.ts";
 import { STYLE_BLOCK, workerContract } from "../../src/harness/contract-text.ts";
+import { noMistakesSettingsPath, refreshNoMistakesSettings } from "../../src/harness/claude/nomistakes-settings.ts";
+import { noMistakesProjects } from "../../src/lifecycle/projects.ts";
 import type { RunContext } from "../../src/harness/types.ts";
 import { skillMarkdown, STAGE_SKILLS } from "../../src/skills/stages.ts";
 
@@ -14,7 +17,9 @@ import { skillMarkdown, STAGE_SKILLS } from "../../src/skills/stages.ts";
 // (docs/notes/2026-12-14-leaner-worker-starting-ve.md). Every case builds its own user config in a temp dir.
 
 const roots: string[] = [];
+const dbs: Db[] = [];
 afterEach(() => {
+  for (const db of dbs.splice(0)) db.close();
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -48,7 +53,47 @@ function userConfig(files: { settings?: unknown; store?: unknown; skills?: strin
   }
   for (const name of files.project?.skills ?? []) mkdirSync(join(worktree, ".claude", "skills", name), { recursive: true });
   if (files.project?.mcp !== undefined) json(join(worktree, ".mcp.json"), files.project.mcp);
-  return { settingsDir, storeDir, worktree };
+  return { settingsDir, storeDir, worktree, projects: [worktree] };
+}
+
+/**
+ * A user config plus three projects: one delivering by no-mistakes, one direct-PR with a live
+ * task that overrides to no-mistakes, and one direct-PR whose only no-mistakes task has landed.
+ * Each project's .mcp.json names a server the user's own config names too.
+ */
+function nmFixture() {
+  const sources = userConfig({
+    settings: { enabledPlugins: { "security-guidance@anthropic-plugin-directory": true, "superpowers@anthropic-plugin-directory": true } },
+    store: { mcpServers: { "nm-own": {}, "override-own": {}, "direct-only": {} } },
+    project: { mcp: { mcpServers: { "nm-own": {} } } },
+  });
+  const root = join(sources.worktree, "..");
+  const overrideProject = join(root, "override");
+  const directProject = join(root, "direct");
+  for (const [dir, server] of [[overrideProject, "override-own"], [directProject, "direct-only"]] as const) {
+    mkdirSync(dir, { recursive: true });
+    json(join(dir, ".mcp.json"), { mcpServers: { [server]: {} } });
+  }
+  const db = openDb(join(root, "flowryn.db"));
+  dbs.push(db);
+  migrate(db);
+  const project = db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES (?1, 'https://example.test/r.git', ?2, 'main', ?3)");
+  const task = db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, ?2, 'ship', 'no-mistakes', 0, 'fix', 1)");
+  const run = db.query(
+    `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+     VALUES (?1, ?2, 'claude', '2.1.353', ?3, 'busy', 'fix', 'build', '/tmp/wt', ?1, 'abc', ?1, 1, 1)`,
+  );
+  tx(db, () => {
+    project.run("a-nm", sources.worktree, "no-mistakes");
+    project.run("b-override", overrideProject, "direct-PR");
+    project.run("c-direct", directProject, "direct-PR");
+    task.run("live-override", "b-override");
+    run.run("r01LIVE", "live-override", "running");
+    task.run("landed-override", "c-direct");
+    run.run("r01LANDED", "landed-override", "landed");
+  });
+  const config = { ...defaultConfig(root), state_dir: join(root, "state") };
+  return { db, config, sources, env: { HOME: sources.storeDir }, nmProject: sources.worktree, overrideProject };
 }
 
 describe("lean worker settings", () => {
@@ -130,6 +175,25 @@ describe("lean worker settings", () => {
     for (const { name } of BUNDLED_SKILLS_OFF) expect({ name, named: texts.some((t) => namesSkill(name).test(t)) }).toEqual({ name, named: false });
   });
 
+  test("with several projects (no-mistakes' file), each one's own plugins, skills and MCP servers stay on", () => {
+    const sources = userConfig({
+      settings: { enabledPlugins: { "superpowers@anthropic-plugin-directory": true, "hookify@anthropic-plugin-directory": true, "other@x": true } },
+      store: { mcpServers: { easel: {}, gitlab: {}, stray: {} } },
+      skills: ["first-skill", "second-skill", "stray-skill"],
+      project: { settings: { enabledPlugins: { "superpowers@anthropic-plugin-directory": true } }, skills: ["first-skill"], mcp: { mcpServers: { easel: {} } } },
+    });
+    const second = join(sources.worktree, "..", "second");
+    mkdirSync(join(second, ".claude", "skills", "second-skill"), { recursive: true });
+    json(join(second, ".claude", "settings.local.json"), { enabledPlugins: { "hookify@anthropic-plugin-directory": true } });
+    json(join(second, ".mcp.json"), { mcpServers: { gitlab: {} } });
+    const missing = join(sources.worktree, "..", "removed-checkout");
+    const lean = leanSettings({ ...sources, projects: [sources.worktree, second, missing] });
+    expect(lean.enabledPlugins).toEqual({ ...BUILT_IN_OFF, "other@x": false });
+    expect(lean.skillOverrides).toEqual({ ...BUNDLED_OFF, "stray-skill": "off" });
+    expect(lean.deniedMcpServers).toEqual([{ serverName: "stray" }]);
+    expect(leanSettings({ ...sources, projects: [] }).deniedMcpServers).toEqual([{ serverName: "easel" }, { serverName: "gitlab" }, { serverName: "stray" }]);
+  });
+
   test("claude.ai connectors and synced claude.ai skills are always off, and no keep names a connector", () => {
     const { disableClaudeAiConnectors, syncClaudeAiSkills } = leanSettings(userConfig());
     expect({ disableClaudeAiConnectors, syncClaudeAiSkills }).toEqual({ disableClaudeAiConnectors: true, syncClaudeAiSkills: false });
@@ -151,6 +215,47 @@ describe("lean worker settings", () => {
     expect(claudeUserDirs({ ...base, config_dir: "/acct" }, { HOME: "/home/u" })).toEqual({ storeDir: "/acct", settingsDir: "/acct" });
     expect(claudeUserDirs(base, { HOME: "/home/u", CLAUDE_CONFIG_DIR: "/inherited" })).toEqual({ storeDir: "/inherited", settingsDir: "/inherited" });
     expect(claudeUserDirs({ ...base, pin_login: false }, { HOME: "/home/u" })).toEqual({ storeDir: "/home/u", settingsDir: "/home/u/.claude" });
+  });
+
+  test("no-mistakes' settings file: lean keys, 5-minute cache, no attribution, nothing that widens its sessions", () => {
+    const { db, config, sources, env, nmProject, overrideProject } = nmFixture();
+    const logs: string[] = [];
+    refreshNoMistakesSettings(config, db, (m) => logs.push(m), env);
+    const path = noMistakesSettingsPath(config.state_dir);
+    expect(logs).toEqual([]);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(statSync(join(config.state_dir, "no-mistakes")).mode & 0o777).toBe(0o700);
+    const settings = JSON.parse(readFileSync(path, "utf8"));
+    expect(Object.keys(settings).toSorted()).toEqual([
+      "attribution", "autoMemoryEnabled", "deniedMcpServers", "disableClaudeAiConnectors", "enabledPlugins", "promptCacheTtl", "skillOverrides", "subagentPromptCacheTtl", "syncClaudeAiSkills",
+    ]);
+    // security-guidance is kept; the no-mistakes project's and a live override's own servers are never denied; a direct-PR project's are.
+    expect(settings.enabledPlugins).toEqual({ ...BUILT_IN_OFF, "superpowers@anthropic-plugin-directory": false });
+    expect(settings.deniedMcpServers).toEqual([{ serverName: "direct-only" }]);
+    expect(settings.attribution).toEqual({ commit: "", pr: "" });
+    expect(settings.promptCacheTtl).toBe("5m");
+    expect(noMistakesProjects(db).map((p) => p.path)).toEqual([nmProject, overrideProject]);
+    expect(sources.settingsDir).toBe(join(env.HOME!, ".claude"));
+  });
+
+  test("no-mistakes' settings file is rewritten only when it changes, and a malformed user config keeps the last one", () => {
+    const { db, config, sources, env } = nmFixture();
+    const path = noMistakesSettingsPath(config.state_dir);
+    const logs: string[] = [];
+    refreshNoMistakesSettings(config, db, (m) => logs.push(m), env);
+    const first = statSync(path).ino;
+    refreshNoMistakesSettings(config, db, (m) => logs.push(m), env);
+    expect(statSync(path).ino).toBe(first);
+    mkdirSync(join(sources.settingsDir, "skills", "new-skill"), { recursive: true });
+    refreshNoMistakesSettings(config, db, (m) => logs.push(m), env);
+    const before = readFileSync(path, "utf8");
+    expect(JSON.parse(before).skillOverrides).toEqual({ ...BUNDLED_OFF, "new-skill": "off" });
+    json(join(sources.settingsDir, "settings.json"), "{ not json");
+    refreshNoMistakesSettings(config, db, (m) => logs.push(m), env);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain(`${path} was not refreshed`);
+    expect(logs[0]).toContain(join(sources.settingsDir, "settings.json"));
   });
 
   test("the worker's per-run settings file carries the lean keys at launch and at resume", () => {

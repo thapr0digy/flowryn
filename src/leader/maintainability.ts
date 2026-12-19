@@ -73,7 +73,7 @@ export function toolRuns(project: Pick<ProjectRow, "id" | "path">, since: number
     `\`${base}\`: the head a week ago.`,
     "`git diff --numstat $BASE HEAD`: each file's growth this week.",
     "`git ls-files -z | xargs -0 wc -l | sort -rn | head -40`: the largest files (leave out generated, vendored and fixture files).",
-    `\`$FLOWRYN_BIN cost --project ${project.id} --since ${day(since)} --top 10\`: the 10 costliest tasks this week at API list prices and each one's main driver (long context, cache churn, fan-out, retries).`,
+    `\`$FLOWRYN_BIN cost --project ${project.id} --since ${day(since)} --top 10\`: the 10 costliest tasks this week at API list prices and each one's main driver (long context, carried context, an idle, relaunch, compaction or other cache miss, fan-out, retries).`,
   ];
   if (existsSync(join(project.path, "go.mod"))) runs.push("`golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ./...` (with the repo's own config, when it has one): duplication, cognitive complexity and unused code in this week's changes.");
   if (existsSync(join(project.path, "package.json"))) runs.push("`npx oxlint`: unused code and suspicious patterns.");

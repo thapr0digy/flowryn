@@ -69,6 +69,8 @@ export interface LauncherDeps {
   flowrynBin(): Promise<string>;
   socketPath: string;
   home: string;
+  /** Rewrite no-mistakes' Claude settings file from the daemon's environment (src/harness/claude/nomistakes-settings.ts). */
+  refreshNoMistakesSettings(): void;
   /** After a launch settles either way, so the reconciler and waiters look again. */
   onSettled?(runId: string): void;
 }
@@ -328,6 +330,8 @@ export class Launcher {
     writeFileAtomic(instructionsFile, taskFileText(this.deps.db, run, config, delivery, mode !== "resume"), 0o600);
     writeFileAtomic(contractFile, workerContract(run.harness, styleBlock(config), delivery), 0o600);
     const skills = writeStageSkills(config.state_dir);
+    // A plugin the user turned on since the last write is off again for this ship's pipeline.
+    if (run.kind === "ship" && run.delivery_mode === "no-mistakes") this.deps.refreshNoMistakesSettings();
     if (run.harness === "pi") await loadExtensionSource();
 
     const flowrynBin = await this.deps.flowrynBin();

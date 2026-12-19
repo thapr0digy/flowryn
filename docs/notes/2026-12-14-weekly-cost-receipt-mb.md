@@ -11,7 +11,7 @@ Up to three lines, after the brief's Spend line:
 
 ```
 Cost last week (Dec 7–Dec 13): $412.30 at API list prices: workers $350.10, leader $62.20; cache 74% (reads and writes). flowryn cost
-Top tasks: Faster builds (web-1) $90.00 (cache churn) · web-2 $61.50 (long context) · web-3 $40.25 (retries)
+Top tasks: Faster builds (web-1) $90.00 (carried context) · web-2 $61.50 (long context) · web-3 $40.25 (retries)
 Leader: 212 wakes, 140 quiet ($9.30).
 ```
 
