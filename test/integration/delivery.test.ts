@@ -240,7 +240,8 @@ describe("the merge gate", () => {
   test(
     "red: refused; one failing check waived in your shell merges; two cannot be waived",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR" });
+      // The waiver is for a red PR that stays delivered: the red send-back would take it back to work first.
+      env = await makeShipEnv({ mode: "direct-PR", extraConfig: "[upkeep]\nsend_back_red = false\n" });
       const e = env;
       e.github.repo("acme/web").defaultChecks = [
         { name: "ci/test", state: "green" },
