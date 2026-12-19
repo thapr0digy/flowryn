@@ -178,6 +178,18 @@ describe("the background hold", () => {
     expect(stop()).toBeNull();
   });
 
+  test("a delivered ship's background CI watcher never traps it: the turn ends, and the red send-back wakes it (docs/notes/2026-12-18-a-ship-worker-z3.md)", () => {
+    started({
+      tool_name: "Bash",
+      tool_use_id: "toolu_ci",
+      tool_input: { command: "gh-axi pr checks 41 --watch --interval 30", run_in_background: true },
+      tool_response: { stdout: "", stderr: "", interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: "bci1" },
+    });
+    update("UPDATE runs SET state = 'ready', stage_state = 'done' WHERE id = 'r1'");
+    expect(stop(12 * 60_000)).toBeNull();
+    expect(payloads(HOLD_KIND)).toEqual([]);
+  });
+
   test("a rightful wait wins: the run past running, a stage at its gate, or a steer that said end the turn", () => {
     started(UI_CHECK("toolu_1", "bui1"));
     update("UPDATE runs SET state = 'validating' WHERE id = 'r1'");

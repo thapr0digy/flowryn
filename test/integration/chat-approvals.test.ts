@@ -22,6 +22,8 @@ afterEach(async () => {
 type Question = { question: string; header: string; options: { label: string; description: string }[]; multiSelect: boolean };
 
 const RED = "CI / build (ubuntu-latest, 20)";
+/** A waiver is the leader's path for a red PR that stays delivered: the red send-back would take it back to work first. */
+const LEADER_KEEPS_RED = "[upkeep]\nsend_back_red = false";
 
 function token(e: ShipEnv) {
   return { env: { FLOWRYN_TOKEN: e.leaderToken() } };
@@ -103,7 +105,7 @@ describe("discard by chat answer", () => {
   test(
     "tap Discard, grant use, and the worktree goes, recorded as claude-chat with the grant",
     async () => {
-      ship = await makeShipEnv({ mode: "direct-PR" });
+      ship = await makeShipEnv({ mode: "direct-PR", extraConfig: LEADER_KEEPS_RED });
       const e = ship;
       const { task, worktree, leader } = await abandoned(e);
       const q = await chatQuestion(e, `discard:${task}`);
@@ -131,7 +133,7 @@ describe("discard by chat answer", () => {
   test(
     "a new commit or a new uncommitted file after the tap refuses it, naming why",
     async () => {
-      ship = await makeShipEnv({ mode: "direct-PR" });
+      ship = await makeShipEnv({ mode: "direct-PR", extraConfig: LEADER_KEEPS_RED });
       const e = ship;
       const { task, worktree, leader } = await abandoned(e);
 
@@ -164,7 +166,7 @@ describe("discard by chat answer", () => {
   test(
     "the uncommitted files changing while the user answers, at the same head and count, grant nothing",
     async () => {
-      ship = await makeShipEnv({ mode: "direct-PR" });
+      ship = await makeShipEnv({ mode: "direct-PR", extraConfig: LEADER_KEEPS_RED });
       const e = ship;
       const { task, worktree, leader } = await abandoned(e);
       writeFileSync(join(worktree, "a.txt"), "first");
@@ -192,7 +194,7 @@ describe("discard by chat answer", () => {
   test(
     "a question that brings its own answer is denied and grants nothing",
     async () => {
-      ship = await makeShipEnv({ mode: "direct-PR" });
+      ship = await makeShipEnv({ mode: "direct-PR", extraConfig: LEADER_KEEPS_RED });
       const e = ship;
       const { task, worktree, leader } = await abandoned(e);
       const q = await chatQuestion(e, `discard:${task}`);
@@ -233,7 +235,7 @@ describe("allow-red by chat answer", () => {
   test(
     "tap Waive and merge: the wrong check refuses, the named one merges as claude-chat; a plain merge grant never waives",
     async () => {
-      ship = await makeShipEnv({ mode: "direct-PR" });
+      ship = await makeShipEnv({ mode: "direct-PR", extraConfig: LEADER_KEEPS_RED });
       const e = ship;
       const { task } = await redShip(e);
       const leader = await claudeLeader(e);
@@ -263,7 +265,7 @@ describe("allow-red by chat answer", () => {
   test(
     "a tap for one head used on another is refused",
     async () => {
-      ship = await makeShipEnv({ mode: "direct-PR" });
+      ship = await makeShipEnv({ mode: "direct-PR", extraConfig: LEADER_KEEPS_RED });
       const e = ship;
       const { task } = await redShip(e);
       const leader = await claudeLeader(e);

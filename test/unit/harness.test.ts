@@ -8,7 +8,7 @@ import { DEFAULT_TIMING, timingConfig, workersConfig } from "../../src/config/wo
 import { claudeAdapter, workerSettings } from "../../src/harness/claude/adapter.ts";
 import { canonicalProject, checkOrRegisterTrust } from "../../src/harness/claude/trust.ts";
 import { PIPELINE_WAIT_MINUTES, WORKER_WAIT_MS } from "../../src/harness/claude/wait.ts";
-import { type ContractDelivery, deliveryLines, NO_AI_ATTRIBUTION_LINE, promptLine, steerLine, steerPointer, STYLE_BLOCK, workerContract } from "../../src/harness/contract-text.ts";
+import { AFTER_PR_DELIVERY_LINE, type ContractDelivery, deliveryLines, NO_AI_ATTRIBUTION_LINE, promptLine, steerLine, steerPointer, STYLE_BLOCK, workerContract } from "../../src/harness/contract-text.ts";
 import { TOOL_MAP } from "../../src/policy/toolkit.ts";
 import { shipGitAccess } from "../../src/harness/git-access.ts";
 import { loadExtensionSource, piAdapter } from "../../src/harness/pi/adapter.ts";
@@ -298,6 +298,19 @@ describe("worker contract text", () => {
     const lines = deliveryLines(nm);
     expect(lines.findIndex((l) => l.includes("Drive it with ONE"))).toBeGreaterThan(lines.findIndex((l) => l.includes("stage begin ship")));
     for (const mode of ["direct-PR", "local-only"] as const) expect(deliveryLines({ kind: "ship", mode, defaultBranch: "main" }).join("\n")).not.toContain("--wait");
+  });
+
+  test("a PR ship ends its turn after deliver and never waits on CI; direct-PR delivers before its checks finish (docs/notes/2026-12-18-a-ship-worker-z3.md)", () => {
+    for (const mode of ["no-mistakes", "direct-PR"] as const) {
+      const lines = deliveryLines({ kind: "ship", mode, defaultBranch: "main", harness: "claude" });
+      expect(lines.at(-1)).toBe(AFTER_PR_DELIVERY_LINE);
+      expect(lines.at(-2)).toContain("deliver --pr <url>");
+    }
+    expect(AFTER_PR_DELIVERY_LINE).toContain("Then end your turn. Never wait on its checks, reviews or merge (no gh-axi checks polls, sleep or background watcher)");
+    expect(AFTER_PR_DELIVERY_LINE).toContain("sends you back on a red check, review feedback or a conflict");
+    expect(deliveryLines({ kind: "ship", mode: "direct-PR", defaultBranch: "main" }).join("\n")).toContain("Finished, once the PR is open (not when its checks finish): $FLOWRYN_BIN deliver --pr <url>");
+    expect(deliveryLines({ kind: "ship", mode: "local-only", defaultBranch: "main" })).not.toContain(AFTER_PR_DELIVERY_LINE);
+    expect(deliveryLines({ kind: "scout", mode: "direct-PR", defaultBranch: "main" })).not.toContain(AFTER_PR_DELIVERY_LINE);
   });
 
   test("the prompt line is one short line that points at the full task", () => {

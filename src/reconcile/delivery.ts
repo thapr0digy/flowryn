@@ -35,7 +35,9 @@ import { holdTwice, liftTwice, sameRedTwice, TWO_STRIKES_BY } from "./two-strike
  * here are the lifecycle's own transitions: a PR that reads merged lands the
  * run (a merge Flowryn asked for, or one you made on GitHub), a closed PR is a
  * P1, a head that moved after delivery or a PR turned draft is a divergence,
- * red checks are a P1 until they turn green, an active no-mistakes run
+ * checks that finished red send the ship back once per head (`[upkeep]
+ * send_back_red`, which raises nothing while a check still runs; off, or a head
+ * sent back already, they are a P1 until they turn green), an active no-mistakes run
  * makes the run `validating`, and a validation slot held with no progress
  * is a P1.
  */
@@ -61,6 +63,8 @@ export interface Applied {
 export interface ObservationOptions {
   /** `[upkeep] nudge_conflicts`: a delivered PR that conflicts with its base sends its ship back. */
   nudgeConflicts: boolean;
+  /** `[upkeep] send_back_red`: a delivered PR whose checks finished red sends its ship back (sendRedBack); absent: off. */
+  sendBackRed?: boolean;
   /** How the PR head moved from the delivered head (headHistory), when the watcher asked git; absent reads as unknown. */
   history?: HeadHistory;
   /** Whether the moved head is the delivered one plus only clean merges of main (cleanMainMerge), asked when it descends. */
@@ -181,6 +185,34 @@ export function sendConflictBack(db: Db, run: RunWithPolicy, delivered: Delivere
     taskId: run.task_id,
     runId: run.id,
     line: `${local ? "Branch" : "PR"} conflicts with ${base}: ${title} (${run.project_id}); sent back to merge ${local ? "" : "origin/"}${base} and deliver again (nudge ${nudges.length + 1} of ${MAX_CONFLICT_NUDGES})`,
+    now,
+  });
+  return true;
+}
+
+/** Appended by sendRedBack: the ship was sent back to fix the red checks at `head`. */
+export const RED_SENT_BACK_KIND = "run.red_sent_back";
+
+/**
+ * A delivered PR whose checks all finished with some red (docs/notes/2026-12-18-a-ship-worker-z3.md): the
+ * ship goes back to work as `decline` sends it, told which checks failed at which head, so its worker is woken
+ * by the result instead of polling CI. Once per head: a head already sent back (delivered again unchanged)
+ * is left to the checks_red item and the leader. The text names checks and the PR only, never their logs.
+ * Returns whether it was sent back. Call inside a transaction, on a ready run that is not held.
+ */
+function sendRedBack(db: Db, run: RunWithPolicy, pr: PullRequest, red: readonly string[], title: string, now: number): boolean {
+  if (db.query(`SELECT 1 FROM events WHERE run_id = ?1 AND kind = '${RED_SENT_BACK_KIND}' AND json_extract(payload, '$.head') = ?2`).get(run.id, pr.headSha)) return false;
+  const head = pr.headSha.slice(0, 8);
+  const text =
+    `Your PR ${pr.url} has failing checks at ${head}: ${red.join(", ")}. Read their logs (gh-axi pr checks ${pr.number}), fix the cause in new commits, run the tests, ` +
+    "then ship it again and deliver. A failure your change did not cause (a flaky test, the runner, one main fails too): $FLOWRYN_BIN report finding with the evidence, then deliver the same head again (it goes to your leader). Never rebase or force-push.";
+  const { seq } = sendBack(db, run, { text, feedback: "red checks", why: "the PR's checks failed", event: { source: "github", kind: RED_SENT_BACK_KIND, payload: { pr: pr.url, head: pr.headSha, red } } }, now);
+  openItem(db, {
+    kind: "checks_sent_back",
+    eventSeq: seq,
+    taskId: run.task_id,
+    runId: run.id,
+    line: `PR checks failed at ${head}: ${title} (${run.project_id}): ${red.join(", ")}; sent back to fix them and deliver again`,
     now,
   });
   return true;
@@ -368,6 +400,12 @@ export function applyPrObservation(
     if (twice) {
       holdTwice(db, run, pr.url, twice, title, now);
       return carried ? { landed: false, carried: true } : { landed: false };
+    }
+    if (opts.sendBackRed && !isHeld(run)) {
+      // The worker hears of its red checks once they have all finished, in one send-back: never while one still runs.
+      if (pending.length > 0) return carried ? { landed: false, carried: true } : { landed: false };
+      const neverStarted = checks.checks.some((c) => c.state === "red" && c.id !== undefined && (obs.notStarted ?? []).includes(c.id));
+      if (!neverStarted && sendRedBack(db, run, pr, red, title, now)) return carried ? { landed: false, nudged: true, carried: true } : { landed: false, nudged: true };
     }
     const last = lastChecksRed(db, run.id);
     const mains = [...shared.entries()].map(([check, s]) => `${check} as main's ${sharedName(s.id)}`);

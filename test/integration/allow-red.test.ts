@@ -21,6 +21,8 @@ afterEach(async () => {
 }, 30_000);
 
 const RED = "CI / build (ubuntu-latest, 20)";
+/** A waiver is the leader's path for a red PR that stays delivered: the red send-back would take it back to work first. */
+const LEADER_KEEPS_RED = "[upkeep]\nsend_back_red = false";
 const QUOTED = `'${RED}'`;
 
 async function redShip(e: ShipEnv, title: string, flags: string[] = []): Promise<{ task: string; run: string }> {
@@ -76,7 +78,7 @@ describe("merge --allow-red through the leader's approval channels", () => {
   test(
     "Claude: the prompt shows the PR, the head and the exact check; a no runs nothing, a yes merges with a claude-ask waiver",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR" });
+      env = await makeShipEnv({ mode: "direct-PR", extraConfig: LEADER_KEEPS_RED });
       const e = env;
       const leader = await e.claude();
       await leader.start();
@@ -113,7 +115,7 @@ describe("merge --allow-red through the leader's approval channels", () => {
   test(
     "Claude on a yolo project: a waiver is never routine, so it is asked; bypassPermissions never counts",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR", yolo: true });
+      env = await makeShipEnv({ mode: "direct-PR", yolo: true, extraConfig: LEADER_KEEPS_RED });
       const e = env;
       const leader = await e.claude();
       await leader.start();
@@ -141,7 +143,7 @@ describe("merge --allow-red through the leader's approval channels", () => {
   test(
     "Claude fail-open: the hook's ask is lost after flowrynd recorded the attempt, and Claude's own ask rule still prompts",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR", yolo: true });
+      env = await makeShipEnv({ mode: "direct-PR", yolo: true, extraConfig: LEADER_KEEPS_RED });
       const e = env;
       const leader = await e.claude();
       await leader.start();
@@ -164,7 +166,7 @@ describe("merge --allow-red through the leader's approval channels", () => {
   test(
     "Pi: flowryn_merge with allow_red shows the waived check in its confirm; yes merges with a pi-confirm waiver",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR" });
+      env = await makeShipEnv({ mode: "direct-PR", extraConfig: LEADER_KEEPS_RED });
       const e = env;
       const leader = await e.pi();
       await leader.start();
