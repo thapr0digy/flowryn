@@ -35,9 +35,10 @@ import { holdTwice, liftTwice, sameRedTwice, TWO_STRIKES_BY } from "./two-strike
  * here are the lifecycle's own transitions: a PR that reads merged lands the
  * run (a merge Flowryn asked for, or one you made on GitHub), a closed PR is a
  * P1, a head that moved after delivery or a PR turned draft is a divergence,
- * checks that finished red send the ship back once per head (`[upkeep]
- * send_back_red`, which raises nothing while a check still runs; off, or a head
- * sent back already, they are a P1 until they turn green), an active no-mistakes run
+ * checks that all finished red at the delivered head send the ship back once
+ * per head (`[upkeep] send_back_red`); otherwise (off, a check still running, a
+ * moved head or draft, a head sent back already) red checks are a P1 until they
+ * turn green, an active no-mistakes run
  * makes the run `validating`, and a validation slot held with no progress
  * is a P1.
  */
