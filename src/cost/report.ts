@@ -9,19 +9,42 @@ import { contextOf, mtimeOf, type ModelResponse, type TranscriptReader } from ".
  * the session transcripts that src/cost/sources.ts names. Plain arithmetic, the
  * November usage analysis's method: responses deduplicated by message id,
  * subagents counted to their parent session, a leader wake a run of responses
- * with no gap over 4 minutes, and each task's main driver the largest of four
- * shares it can be pinned on.
+ * with no gap over 4 minutes, and each task's main driver the largest of the
+ * DRIVERS shares it can be pinned on.
  */
 
-/** A response that read more than this much context counts its cache reads as "long context". */
-export const LONG_CONTEXT_TOKENS = 300_000;
+/**
+ * A response that read more than this much context counts its cache reads as "long context": half the workers'
+ * 300k compaction window (WORKER_COMPACT_WINDOW), so the driver can fire for a worker at all.
+ */
+export const LONG_CONTEXT_TOKENS = 150_000;
+/** A response that wrote more than this to the cache while reading under half its context missed the cache. */
+export const MISS_WRITE_TOKENS = 50_000;
+/** A stage whose session's first response read more than this started carrying the last stage's context. */
+export const CARRIED_CONTEXT_TOKENS = 100_000;
+export const CACHE_TTL_5M_MS = 5 * 60_000;
+export const CACHE_TTL_1H_MS = 60 * 60_000;
 /** A gap longer than this between a leader's responses ends a wake (the November analysis's split). */
 export const WAKE_GAP_MS = 4 * 60_000;
 /** A wake with this many responses or fewer looked and slept: a quiet wake. */
 export const QUIET_WAKE_RESPONSES = 3;
 
-export const DRIVERS = ["long context", "cache churn", "fan-out", "retries"] as const;
+export const DRIVERS = ["long context", "carried context", "idle cache miss", "relaunch cache miss", "compaction cache miss", "other cache miss", "fan-out", "retries"] as const;
 export type Driver = (typeof DRIVERS)[number];
+
+export const zeroDrivers = (): Record<Driver, number> => Object.fromEntries(DRIVERS.map((d) => [d, 0])) as Record<Driver, number>;
+
+/** Why a response missed the cache: its first response after a relaunch or compaction, a gap past the cache lifetime, or none of these. */
+export type MissReason = "relaunch" | "compaction" | "idle" | "other";
+
+const MISS_DRIVER: Record<MissReason, Driver> = { relaunch: "relaunch cache miss", compaction: "compaction cache miss", idle: "idle cache miss", other: "other cache miss" };
+
+/** What one main-thread response adds to its task's miss and carried-context shares. */
+export interface ResponseShare {
+  miss?: MissReason;
+  /** The context its stage started with in this session, when over CARRIED_CONTEXT_TOKENS. */
+  carried?: number;
+}
 
 /** What one transcript read returned, by `sessionKey`. Null: the transcript is not there. */
 export type SessionUsage = Map<string, ModelResponse[] | null>;
@@ -105,19 +128,76 @@ export interface CostReport {
   gaps: string[];
 }
 
-/** The stage a response counts to: the last one started at or before it, else the first one. */
-export function stageAt(stages: readonly { stage: string; at: number }[], ts: number): string {
-  let stage = stages[0]?.stage ?? "-";
-  for (const s of stages) {
+/** The index of the stage a time counts to: the last one started at or before it, else the first; -1 with no stage starts. */
+function stageIndexAt(stages: readonly { at: number }[], ts: number): number {
+  let index = stages.length > 0 ? 0 : -1;
+  for (const [i, s] of stages.entries()) {
     if (s.at > ts) break;
-    stage = s.stage;
+    index = i;
   }
-  return stage;
+  return index;
 }
 
-/** A response whose context passed LONG_CONTEXT_TOKENS: its cache reads' dollars, the November analysis's "over 300k" share. */
+/** The stage a response counts to (stageIndexAt's rule), or "-" for a run with no stage starts. */
+export function stageAt(stages: readonly { stage: string; at: number }[], ts: number): string {
+  return stages[stageIndexAt(stages, ts)]?.stage ?? "-";
+}
+
+/** A response whose context passed LONG_CONTEXT_TOKENS: its cache reads' dollars. */
 function longContextUsd(r: ModelResponse, byKind: Tokens): number {
   return contextOf(r) > LONG_CONTEXT_TOKENS ? byKind.cache_read : 0;
+}
+
+const written = (r: ModelResponse): number => r.tokens.cache_write_5m + r.tokens.cache_write_1h;
+
+/** A response that is not its session's first, wrote over MISS_WRITE_TOKENS and read under half its context rebuilt a cache it lost. */
+function missed(r: ModelResponse, prev: ModelResponse | undefined): boolean {
+  return prev !== undefined && written(r) > MISS_WRITE_TOKENS && r.tokens.cache_read < contextOf(r) / 2;
+}
+
+/** The cache lifetime a response wrote for: 1 h when it wrote more 1h than 5m tokens. */
+const cacheTtl = (r: ModelResponse): number => (r.tokens.cache_write_1h > r.tokens.cache_write_5m ? CACHE_TTL_1H_MS : CACHE_TTL_5M_MS);
+
+/**
+ * One session's cache misses and carried context, by response id, over its whole transcript (the window's first
+ * response needs the one before it). Main-thread responses only; a subagent's are its fan-out.
+ * - A miss's reason, first match wins: the first response at or after a relaunch restart, then a compaction one,
+ *   then a gap since the previous response over the cache lifetime, else other.
+ * - Carried: each stage's first response in this session; when its context is over CARRIED_CONTEXT_TOKENS, every
+ *   response of that stage in this session carries it.
+ */
+export function sessionShares(
+  responses: readonly ModelResponse[],
+  restarts: readonly { at: number; why: "relaunch" | "compaction" }[],
+  stages: readonly { at: number }[],
+): Map<string, ResponseShare> {
+  const main = responses.filter((r) => !r.sub).toSorted((a, b) => a.ts - b.ts);
+  const firstAfter = new Map<string, "relaunch" | "compaction">();
+  for (const why of ["relaunch", "compaction"] as const) {
+    for (const restart of restarts.filter((x) => x.why === why)) {
+      const first = main.find((r) => r.ts >= restart.at);
+      if (first && !firstAfter.has(first.id)) firstAfter.set(first.id, why);
+    }
+  }
+  const out = new Map<string, ResponseShare>();
+  const stageContext = new Map<number, number>();
+  main.forEach((r, i) => {
+    const share: ResponseShare = {};
+    const prev = main[i - 1];
+    if (missed(r, prev)) share.miss = firstAfter.get(r.id) ?? (r.ts - prev!.ts > cacheTtl(r) ? "idle" : "other");
+    const stage = stageIndexAt(stages, r.ts);
+    if (!stageContext.has(stage)) stageContext.set(stage, contextOf(r));
+    const carried = stageContext.get(stage)!;
+    if (stage >= 0 && carried > CARRIED_CONTEXT_TOKENS) share.carried = carried;
+    if (share.miss || share.carried) out.set(r.id, share);
+  });
+  return out;
+}
+
+/** The dollars of a carried stage's reads that re-read the carried prefix: the cache-read dollars of min(carried, read) tokens. */
+function carriedUsd(r: ModelResponse, byKind: Tokens, carried: number): number {
+  const read = r.tokens.cache_read;
+  return read > 0 ? (byKind.cache_read * Math.min(carried, read)) / read : 0;
 }
 
 /** The largest of a task's driver shares, or "-" when none has any. */
@@ -179,7 +259,7 @@ export function buildReport(sources: CostSources, usage: SessionUsage, top: numb
   const taskOf = (task: string, project: string): TaskTally => {
     let t = tasks.get(task);
     if (!t) {
-      t = { ...tally(), project, stages: new Map(), drivers: { "long context": 0, "cache churn": 0, "fan-out": 0, retries: 0 }, sessions: new Set() };
+      t = { ...tally(), project, stages: new Map(), drivers: zeroDrivers(), sessions: new Set() };
       tasks.set(task, t);
     }
     return t;
@@ -198,6 +278,9 @@ export function buildReport(sources: CostSources, usage: SessionUsage, top: numb
         continue;
       }
       const task = taskOf(run.task, run.project);
+      // An older daemon's sources have no restarts: its misses then read as idle or other.
+      const restarts = (run.restarts ?? []).filter((x) => x.session === ref.session);
+      const shares = sessionShares(responses, restarts, run.stages);
       for (const r of responses) {
         if (!inWindow(r)) continue;
         const byKind = ledger.add(r);
@@ -209,7 +292,9 @@ export function buildReport(sources: CostSources, usage: SessionUsage, top: numb
         task.stages.set(stage, (task.stages.get(stage) ?? 0) + usd);
         stages.set(stage, (stages.get(stage) ?? 0) + usd);
         task.drivers["long context"] += longContextUsd(r, byKind);
-        task.drivers["cache churn"] += byKind.cache_write_5m + byKind.cache_write_1h;
+        const share = shares.get(r.id);
+        if (share?.miss) task.drivers[MISS_DRIVER[share.miss]] += byKind.cache_write_5m + byKind.cache_write_1h;
+        if (share?.carried) task.drivers["carried context"] += carriedUsd(r, byKind, share.carried);
         if (r.sub) task.drivers["fan-out"] += usd;
         if (!run.first) task.drivers.retries += usd;
         workers += usd;
