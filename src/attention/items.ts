@@ -90,6 +90,8 @@ export type ItemClass = "actionable" | "info";
  * failures, held until the fix lands instead of sent back (informational).
  * failed_twice: a delivered PR whose checks failed the same way at two heads in a row, held instead of sent back
  * again (src/reconcile/two-strikes.ts).
+ * checks_sent_back: a delivered PR whose checks finished red sent its ship back to fix them (informational;
+ * src/reconcile/delivery.ts sendRedBack).
  * review_channel: a review page's Lavish poll has failed for a while, so answers
  * sent on the page are not reaching Flowryn (src/lavish/channel.ts).
  * lavish_broken: the shared Lavish server broke again within ten minutes of
@@ -208,6 +210,7 @@ export const LANE_TABLE = {
   build_held: { lane: "P1", class: "info" },
   checkout_unsynced: { lane: "P1", class: "info" },
   conflict_nudged: { lane: "P1", class: "info" },
+  checks_sent_back: { lane: "P1", class: "info" },
   review_steered: { lane: "P1", class: "info" },
   policy_sent_back: { lane: "P1", class: "info" },
   checks_held: { lane: "P1", class: "info" },
@@ -350,6 +353,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   build_held: "info",
   checkout_unsynced: "info",
   conflict_nudged: "info",
+  checks_sent_back: "info",
   review_steered: "info",
   policy_sent_back: "info",
   checks_held: "info",

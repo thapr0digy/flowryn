@@ -34,6 +34,9 @@ function autoConfig(steps: string[]): string {
   return `[projects.web]\nverify = ${JSON.stringify(steps)}\nauto_merge = true\n`;
 }
 
+/** A red PR that stays delivered, so the merge gate's own red_checks hold is what is tested: the red send-back would take it back to work. */
+const LEADER_KEEPS_RED = "[upkeep]\nsend_back_red = false\n";
+
 function query<T>(e: ShipEnv, sql: string, ...params: string[]): T[] {
   const db = e.fleet.h.db();
   try {
@@ -173,7 +176,7 @@ describe("yolo auto-merge", () => {
   test(
     "a red check holds it at the gate with red_checks",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR", yolo: true, extraConfig: autoConfig(PASSING) });
+      env = await makeShipEnv({ mode: "direct-PR", yolo: true, extraConfig: `${autoConfig(PASSING)}${LEADER_KEEPS_RED}` });
       const e = env;
       e.github.repo("acme/web").defaultChecks = [{ name: "ci/test", state: "red" }];
       const { task, run } = await ship(e, "Red", prSteps(e));
@@ -306,7 +309,7 @@ describe("a yolo direct-PR project with no verify steps (docs/notes/2026-12-02-a
   test(
     "no checks reported yet is waited on, never merged; a red check then holds it with red_checks",
     async () => {
-      env = await makeShipEnv({ mode: "direct-PR", yolo: true });
+      env = await makeShipEnv({ mode: "direct-PR", yolo: true, extraConfig: LEADER_KEEPS_RED });
       const e = env;
       e.github.repo("acme/web").defaultChecks = [];
       const { task, run } = await ship(e, "No CI yet", prSteps(e));

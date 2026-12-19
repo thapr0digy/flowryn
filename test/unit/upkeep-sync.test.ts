@@ -191,15 +191,16 @@ function upkeepTable(extra: Record<string, unknown>): FlowrynConfig {
 describe("[upkeep]", () => {
   test("defaults: every chosen hook on, 24 h before an ended worktree is cleaned", () => {
     expect(upkeepConfig(defaultConfig("/h"))).toEqual(DEFAULT_UPKEEP);
-    expect(DEFAULT_UPKEEP).toEqual({ build_after_merge: true, sync_primary: true, clean_ended_hours: 24, nudge_conflicts: true, steer_reviews: true, review_reraise_hours: 24, explanations_keep_days: 30, explanations_keep_per_run: 200, task_cost_alert_usd: 100, interval_ms: 600_000 });
+    expect(DEFAULT_UPKEEP).toEqual({ build_after_merge: true, sync_primary: true, clean_ended_hours: 24, nudge_conflicts: true, send_back_red: true, steer_reviews: true, review_reraise_hours: 24, explanations_keep_days: 30, explanations_keep_per_run: 200, task_cost_alert_usd: 100, interval_ms: 600_000 });
   });
 
   test("each hook has its own switch", () => {
-    expect(upkeepConfig(upkeepTable({ build_after_merge: false, sync_primary: false, clean_ended_hours: 0, nudge_conflicts: false, steer_reviews: false, review_reraise_hours: 0, explanations_keep_days: 0, explanations_keep_per_run: 5, task_cost_alert_usd: 0, interval_ms: 500 }))).toEqual({
+    expect(upkeepConfig(upkeepTable({ build_after_merge: false, sync_primary: false, clean_ended_hours: 0, nudge_conflicts: false, send_back_red: false, steer_reviews: false, review_reraise_hours: 0, explanations_keep_days: 0, explanations_keep_per_run: 5, task_cost_alert_usd: 0, interval_ms: 500 }))).toEqual({
       build_after_merge: false,
       sync_primary: false,
       clean_ended_hours: 0,
       nudge_conflicts: false,
+      send_back_red: false,
       steer_reviews: false,
       review_reraise_hours: 0,
       explanations_keep_days: 0,

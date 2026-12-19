@@ -14,6 +14,8 @@ import { table, type FlowrynConfig } from "./config.ts";
  *   cleanup guard once it has been idle this long; 0 turns it off.
  * - `nudge_conflicts`: a delivered PR GitHub reads as unmergeable sends its
  *   ship back to merge origin's default branch and deliver again.
+ * - `send_back_red`: a delivered PR whose checks all finished with a red one
+ *   sends its ship back to fix them, once per head (src/reconcile/delivery.ts).
  * - `steer_reviews`: a review or comment on a delivered PR steers its worker
  *   (src/reconcile/reviews.ts); `review_reraise_hours`: an unanswered review
  *   thread is sent again after this many hours, then as often; 0 turns that off.
@@ -32,6 +34,7 @@ export interface UpkeepConfig {
   sync_primary: boolean;
   clean_ended_hours: number;
   nudge_conflicts: boolean;
+  send_back_red: boolean;
   steer_reviews: boolean;
   review_reraise_hours: number;
   explanations_keep_days: number;
@@ -45,6 +48,7 @@ export const DEFAULT_UPKEEP: UpkeepConfig = {
   sync_primary: true,
   clean_ended_hours: 24,
   nudge_conflicts: true,
+  send_back_red: true,
   steer_reviews: true,
   review_reraise_hours: 24,
   explanations_keep_days: 30,
@@ -83,6 +87,7 @@ export function upkeepConfig(config: FlowrynConfig): UpkeepConfig {
     sync_primary: bool(raw.sync_primary, "sync_primary"),
     clean_ended_hours: hours,
     nudge_conflicts: bool(raw.nudge_conflicts, "nudge_conflicts"),
+    send_back_red: bool(raw.send_back_red, "send_back_red"),
     steer_reviews: bool(raw.steer_reviews, "steer_reviews"),
     review_reraise_hours: reraise,
     explanations_keep_days: keep(raw.explanations_keep_days, "explanations_keep_days"),

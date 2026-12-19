@@ -105,6 +105,13 @@ function ticketLines(d: ContractDelivery): string[] {
   return lines;
 }
 
+/**
+ * After a PR's delivery the worker ends its turn and Flowryn watches the PR: a poll would re-read the whole
+ * conversation each time to learn "still running" (docs/notes/2026-12-18-a-ship-worker-z3.md).
+ */
+export const AFTER_PR_DELIVERY_LINE =
+  "  Then end your turn. Never wait on its checks, reviews or merge (no gh-axi checks polls, sleep or background watcher): Flowryn watches the PR and sends you back on a red check, review feedback or a conflict.";
+
 /** The "finished" lines: how this worker delivers, and that it is verified. */
 export function deliveryLines(d: ContractDelivery): string[] {
   if (d.kind === "scout") {
@@ -119,7 +126,8 @@ export function deliveryLines(d: ContractDelivery): string[] {
       `- Ship: commit, git push origin HEAD, open a PR into ${targetOf(d)} (gh-axi pr create).`,
       ...ticketLines(d),
       NO_AI_ATTRIBUTION_LINE,
-      `  Finished: $FLOWRYN_BIN deliver --pr <url>${handoffFlag(d)}. Verified: your HEAD must be the PR head.`,
+      `  Finished, once the PR is open (not when its checks finish): $FLOWRYN_BIN deliver --pr <url>${handoffFlag(d)}. Verified: your HEAD must be the PR head.`,
+      AFTER_PR_DELIVERY_LINE,
     ];
   }
   return [
@@ -135,6 +143,7 @@ export function deliveryLines(d: ContractDelivery): string[] {
     `  A ci gate whose only findings are merge conflicts: never respond (its fix rebases); git merge origin/${targetOf(d)}, resolve, commit, plain git push, then run the pipeline again.`,
     "  When it passes: git pull --ff-only (your HEAD must be the PR head),",
     "  then $FLOWRYN_BIN deliver --pr <url>. It is verified.",
+    AFTER_PR_DELIVERY_LINE,
   ];
 }
 
