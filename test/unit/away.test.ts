@@ -292,7 +292,7 @@ describe("the return brief", () => {
       leader_usd: 20.25,
       cache_pct: 72,
       gaps: 0,
-      top: [1, 2, 3, 4].map((n) => ({ task: `web-${n}`, usd: 50 - n, driver: "cache churn" })),
+      top: [1, 2, 3, 4].map((n) => ({ task: `web-${n}`, usd: 50 - n, driver: "idle cache miss" })),
       leader: { wakes: 40, quiet_wakes: 25, quiet_usd: 3.5 },
     });
     const record = (runs = 2, at = RECORDED) => event(COST_WEEK_KIND, at, null, receipt(runs));

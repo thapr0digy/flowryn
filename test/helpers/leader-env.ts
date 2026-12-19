@@ -17,7 +17,7 @@ import { FakePiLeader } from "./fake-pi-leader.ts";
 import { FakeHerdr } from "./fake-herdr.ts";
 import { cliJson, makeHome, REPO_ROOT, seedRun, startDaemon, reapOwned, waitUntil, type DaemonProc, type SeededRun, type TestHome } from "./harness.ts";
 import { loadConfig } from "../../src/config/config.ts";
-import { leaderTiming } from "../../src/config/leader.ts";
+import { leaderSubagentModel, leaderTiming } from "../../src/config/leader.ts";
 import { configStaticLayers } from "../../src/policy/static.ts";
 
 /** Leader clocks short enough for tests: an interrupt's busy lease, your inactivity, the P0 coalescing window. */
@@ -131,7 +131,7 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
   }
   const daemon = await startDaemon(h);
   const config = loadConfig(h.home).config;
-  const files = await writeLeaderFiles({ home: h.home, socket: join(h.home, "run", "flowrynd.sock"), command: ["bun", join(REPO_ROOT, "src/main.ts")], style: STYLE_BLOCK, toolkit: configStaticLayers(config), wakeSeconds: leaderTiming(config).wake_seconds });
+  const files = await writeLeaderFiles({ home: h.home, socket: join(h.home, "run", "flowrynd.sock"), command: ["bun", join(REPO_ROOT, "src/main.ts")], style: STYLE_BLOCK, toolkit: configStaticLayers(config), subagentModel: leaderSubagentModel(config), wakeSeconds: leaderTiming(config).wake_seconds });
   const fakes: { kill(): void }[] = [];
   const cwd = join(h.home, "leader-cwd");
   mkdirSync(cwd, { recursive: true });

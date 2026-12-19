@@ -3,12 +3,14 @@ import { leaderSettings } from "../../src/bridges/claude/settings.ts";
 import { parseConfig } from "../../src/config/config.ts";
 import { workersConfig } from "../../src/config/workers.ts";
 import { claudeAdapter, workerSettings } from "../../src/harness/claude/adapter.ts";
+import { noMistakesClaudeSettings } from "../../src/harness/claude/nomistakes-settings.ts";
 import type { RunContext } from "../../src/harness/types.ts";
 
 /**
  * The right cache for each session (docs/notes/2026-12-02-the-right-cache-wy.md): a worker's settings
  * file asks Claude for the 5-minute prompt cache, the leader's for the 1-hour one on its own
- * conversation, and every subagent stays on 5 minutes.
+ * conversation, and every subagent stays on 5 minutes. no-mistakes' sessions, through Flowryn's
+ * settings file, take 5 minutes too.
  */
 
 const CONTEXT: RunContext = {
@@ -51,6 +53,11 @@ describe("the prompt cache each Claude session writes", () => {
   });
 
   test("the leader keeps the 1-hour cache on its own conversation; its subagents take 5 minutes", () => {
-    expect(cacheKeys(leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: NO_TOOLKIT }))).toEqual({ promptCacheTtl: "1h", subagentPromptCacheTtl: "5m" });
+    expect(cacheKeys(leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit: NO_TOOLKIT, subagentModel: "sonnet" }))).toEqual({ promptCacheTtl: "1h", subagentPromptCacheTtl: "5m" });
+  });
+
+  test("no-mistakes' short claude -p sessions take the 5-minute cache, for themselves and their subagents", () => {
+    const settings = noMistakesClaudeSettings({ settingsDir: "/nowhere/.claude", storeDir: "/nowhere", projects: [] });
+    expect(cacheKeys(settings)).toEqual({ promptCacheTtl: "5m", subagentPromptCacheTtl: "5m" });
   });
 });

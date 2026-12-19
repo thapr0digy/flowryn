@@ -1,4 +1,4 @@
-import { NO_ATTRIBUTION, promptCacheTtl, USAGE_NOTIFICATIONS } from "../../harness/claude/adapter.ts";
+import { NO_ATTRIBUTION, promptCacheTtl, SUBAGENT_MODEL_ENV, USAGE_NOTIFICATIONS } from "../../harness/claude/adapter.ts";
 import { pluginsOff } from "../../harness/claude/lean.ts";
 import type { StaticLayers } from "../../policy/static.ts";
 
@@ -47,6 +47,8 @@ export interface LeaderSettingsInput {
   toolkit: StaticLayers;
   /** [leader] disable_plugins: plugin ids this session starts without; this layer beats your user settings key by key. */
   disabledPlugins?: readonly string[];
+  /** [leader] subagent_model: the bridge only writes it, as CLAUDE_CODE_SUBAGENT_MODEL (never _FORCE, so a call's own model wins). */
+  subagentModel: string;
 }
 
 export function leaderSettings(input: LeaderSettingsInput): Record<string, unknown> {
@@ -59,6 +61,7 @@ export function leaderSettings(input: LeaderSettingsInput): Record<string, unkno
     attribution: { ...NO_ATTRIBUTION },
     // Event-driven wakes leave the leader idle for minutes at a time, so its own context keeps the 1-hour cache.
     ...promptCacheTtl("1h"),
+    env: { [SUBAGENT_MODEL_ENV]: input.subagentModel },
     permissions: {
       allow: [...LEADER_PERMISSIONS.allow],
       ask: [...LEADER_PERMISSIONS.ask],

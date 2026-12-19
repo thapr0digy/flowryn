@@ -18,11 +18,11 @@ Claude Code 2.1.334 has two settings keys: `promptCacheTtl` for the main convers
 - `subagentPromptCacheTtl` also beats a TTL that an agent's own definition names.
 - A `--settings` file outranks the user's settings files. Claude's environment variables still win: `FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL` and `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL`, if the user exports them, beat these keys. Flowryn sets none of them.
 - Pi has no such setting from Flowryn: a Pi worker or leader keeps Pi's own cache behaviour.
-- no-mistakes runs `claude -p` with the operator's own settings (src/doctor/nomistakes.ts). That is not a Flowryn session, so this change leaves it alone.
+- no-mistakes' `claude -p` sessions take `5m`/`5m` through Flowryn's settings file for them, once the user passes it in no-mistakes' config (docs/notes/2026-12-02-cheaper-models-where-5y.md, "no-mistakes sessions").
 
 ## Tests
 
-- test/unit/the-right-cache.test.ts: a launched and a resumed worker's settings carry `5m`/`5m`, as do settings built without run access; the leader's carry `1h`/`5m`.
+- test/unit/the-right-cache.test.ts: a launched and a resumed worker's settings carry `5m`/`5m`, as do settings built without run access; the leader's carry `1h`/`5m`; no-mistakes' settings file carries `5m`/`5m`.
 - test/integration/model-choice.test.ts: a worker launched through the real daemon has both keys at `5m` in its settings file.
 - test/integration/leader-cli.test.ts: `flowryn lead` writes the leader's settings with `1h`/`5m`.
 

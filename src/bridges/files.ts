@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
+import { ensureDir, writeIfChanged } from "../util/fsx.ts";
 import { VERSION } from "../version.ts";
 import { leaderSettings } from "./claude/settings.ts";
 import { SKILL_NAME, skillMarkdown } from "./skill.ts";
@@ -55,6 +55,8 @@ export interface LeaderFilesInput {
   toolkit: StaticLayers;
   /** [leader] disable_plugins, for the Claude settings file (src/config/leader.ts). */
   disabledPlugins?: readonly string[];
+  /** [leader] subagent_model, for the Claude settings file (src/config/leader.ts). */
+  subagentModel: string;
   /** [leader] wake_seconds, stated in leader rule 11 (src/config/leader.ts). */
   wakeSeconds: number;
 }
@@ -89,11 +91,6 @@ export async function leaderExtensionSource(): Promise<string> {
   return extensionSource;
 }
 
-function writeIfChanged(path: string, content: string, mode = 0o600): void {
-  if (existsSync(path) && readFileSync(path, "utf8") === content) return;
-  writeFileAtomic(path, content, mode);
-}
-
 export function leaderDir(home: string): string {
   return join(home, "leader");
 }
@@ -107,7 +104,7 @@ export async function writeLeaderFiles(input: LeaderFilesInput): Promise<LeaderF
   writeIfChanged(bin, `#!/bin/sh\nexec ${input.command.map((c) => JSON.stringify(c)).join(" ")} "$@"\n`, 0o700);
 
   const claudeSettings = join(dir, "claude-settings.json");
-  writeIfChanged(claudeSettings, JSON.stringify(leaderSettings({ bin, socket: input.socket, toolkit: input.toolkit, disabledPlugins: input.disabledPlugins }), null, 2) + "\n");
+  writeIfChanged(claudeSettings, JSON.stringify(leaderSettings({ bin, socket: input.socket, toolkit: input.toolkit, disabledPlugins: input.disabledPlugins, subagentModel: input.subagentModel }), null, 2) + "\n");
 
   const skill = skillMarkdown();
   const skillDir = join(dir, "skills", SKILL_NAME);

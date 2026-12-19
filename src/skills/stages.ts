@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
+import { ensureDir, writeIfChanged } from "../util/fsx.ts";
 import { VERSION } from "../version.ts";
 import { CORRECT_BODY, CORRECT_DESCRIPTION, CORRECT_SKILL_NAME } from "./correct.ts";
 import { VERIFY_CLAIMS_BODY, VERIFY_CLAIMS_DESCRIPTION, VERIFY_CLAIMS_NAME } from "./verify-claims.ts";
@@ -186,9 +185,9 @@ export function skillPath(stateDir: string, name: string | null): string | null 
   return isStageSkill(name) ? join(skillsRoot(stateDir), name!, "SKILL.md") : null;
 }
 
-function writeIfChanged(path: string, content: string): void {
-  if (existsSync(path) && readFileSync(path, "utf8") === content) return;
-  writeFileAtomic(path, content, 0o644);
+/** A stage skill file, readable by every worker's Claude whatever its sandbox; rewritten only when it changed. */
+function shared(path: string, content: string): void {
+  writeIfChanged(path, content, 0o644);
 }
 
 /** Write the stage skills, and the Claude plugin that carries them; only what changed is rewritten. */
@@ -197,16 +196,16 @@ export function writeStageSkills(stateDir: string): StageSkillFiles {
   ensureDir(root, 0o755);
   const plugin = join(root, "claude-plugin");
   ensureDir(join(plugin, ".claude-plugin"), 0o755);
-  writeIfChanged(join(plugin, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "flowryn-stages", version: VERSION, description: "Flowryn's stage skills, loaded into Flowryn workers" }, null, 2) + "\n");
+  shared(join(plugin, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "flowryn-stages", version: VERSION, description: "Flowryn's stage skills, loaded into Flowryn workers" }, null, 2) + "\n");
   for (const skill of STAGE_SKILLS) {
     const text = skillMarkdown(skill);
     ensureDir(join(root, skill.name), 0o755);
-    writeIfChanged(join(root, skill.name, "SKILL.md"), text);
+    shared(join(root, skill.name, "SKILL.md"), text);
     ensureDir(join(plugin, "skills", skill.name), 0o755);
-    writeIfChanged(join(plugin, "skills", skill.name, "SKILL.md"), text);
+    shared(join(plugin, "skills", skill.name, "SKILL.md"), text);
     for (const [name, content] of Object.entries(skill.files ?? {})) {
-      writeIfChanged(join(root, skill.name, name), content);
-      writeIfChanged(join(plugin, "skills", skill.name, name), content);
+      shared(join(root, skill.name, name), content);
+      shared(join(plugin, "skills", skill.name, name), content);
     }
   }
   return { root, claudePlugin: plugin };

@@ -20,7 +20,7 @@ The leader, leader hook, reader, your terminal and a worker can call it. A worke
 The verb has two halves:
 
 - **Daemon.** The `cost.sources` read (`src/cost/verbs.ts`, `src/cost/sources.ts`) answers from Flowryn's own records. Under the caller's scope lens, it lists:
-  - each run's Claude sessions (one per `run.worker_started`);
+  - each run's Claude sessions (one per `run.worker_started`), and their restarts (those of source `resume` or `compact`);
   - the folder those sessions' transcripts are in (the transcript path the worker-start hook recorded, else the account's projects folder for its cwd);
   - its `stage.started` times;
   - each Claude leader conversation: one per Claude session id the leader's `leader.session_started` events name, plus the session row's latest. A /clear starts a new conversation under the same `L<n>` and lease, and each is counted. A conversation runs from its start event until one names another, so one replaced before the window, or started after it, is not read (its transcript may be long gone);
@@ -44,9 +44,16 @@ The verb has two halves:
 - **Retries.** A task's later runs are its retries.
 - **Shared sessions.** A session that two runs name counts once.
 - **Leader wakes.** Each conversation's main-thread responses are split into wakes at gaps over 4 minutes. A leader subagent's dollars count to the leader total, not to a wake. The report's leader sessions are its conversations with a response in the window.
-- **Main driver.** This is the largest of four shares of a task's dollars:
-  - long context: the cache-read dollars of responses that read over 300k tokens (the analysis's "over 300k" figure);
-  - cache churn: cache-write dollars;
+- **Main driver.** This is the largest of these shares of a task's dollars (a tie keeps the one listed first). The shares overlap, so they do not add up to the task's total:
+  - long context: the cache-read dollars of responses that read over 150k tokens. Workers compact at 300k (`WORKER_COMPACT_WINDOW`), so the analysis's 300k never fired for one. 150k is half that window and just under the median context a ship stage starts with (156k on 2026-12-18), so a response over it re-reads at least 150k on every turn;
+  - carried context: a stage whose first response in a session already read over 100k tokens started holding the stage before's context. Each of that stage's responses in that session adds the cache-read dollars of the carried tokens (all its reads when it read fewer). A fresh session starts near 50k and never counts;
+  - idle, relaunch, compaction and other cache miss: the cache-write dollars of a response that missed the cache. A miss is a main-thread response that is not its session's first, wrote over 50k cache tokens and read under half its context. Its reason is the first that matches:
+    - relaunch: the first response after a `run.worker_started` of source `resume` (Flowryn resumed the session for a stage or after a death);
+    - compaction: the first response after one of source `compact`;
+    - idle: the gap since the session's response before it is over the cache lifetime, 1 h when the response wrote more 1h than 5m tokens, else 5 minutes;
+    - other: none of these, such as a changed tool list or model.
+
+    A session's first write and normal growth are not misses. Until 2026-12-18 every cache write counted as "cache churn", so every task showed it. Older `cost.day` and `cost.week` events keep that name, and the briefs print it as stored. A daemon from before this change sends no restarts, so its misses read as idle or other;
   - fan-out: subagent dollars;
   - retries: every dollar of the task's runs after its first.
 
@@ -81,7 +88,7 @@ The scout's tool runs now include `$FLOWRYN_BIN cost --project <id> --since <wee
 - 5m against 1h writes, and the missing split;
 - the price math against the analysis's;
 - incremental and truncated reads;
-- stages, wakes and drivers;
+- stages, wakes and drivers, with one report row per driver and each cache-miss reason's rule;
 - a /clear's second conversation under one lease, through the real SessionStart hook;
 - the sources' gaps;
 - the worker's project rule;

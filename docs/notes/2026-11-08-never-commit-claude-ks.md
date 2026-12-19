@@ -18,10 +18,12 @@ The worker settings do not reach the PR body. In a no-mistakes ship the body is 
 Either of two machine-wide settings reaches every project's PR step. On this machine the leader restored the user's `~/.claude/settings.json` `"attribution": {"commit": "", "pr": "", "sessionUrl": false}` (2026-11-22), which `claude -p` loads. The other is no-mistakes' global config (`agent_args_override` is global-only; its args go ahead of no-mistakes' own, and a `--settings` flag outranks the user's and the project's settings):
 
 ```yaml
-agent_args_override: { claude: ["--settings", '{"attribution":{"commit":"","pr":""}}'] }
+agent_args_override: { claude: ["--settings", "/Users/<you>/.flowryn/state/no-mistakes/claude-settings.json"] }
 ```
 
-`flowryn doctor` checks them (`attributionCheck`, src/doctor/nomistakes.ts, check `no-mistakes PR attribution`) whenever a project delivers through no-mistakes. An inline `--settings` JSON in `agent_args_override.claude` decides when it sets `attribution.pr`; otherwise the user's Claude settings (`$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`) do. Ok when that `attribution.pr` is `""`; otherwise a warn naming both fixes. The commit attribution is not checked: no-mistakes writes its own fix commits' messages. The override line is built from `NO_ATTRIBUTION`, so it cannot drift from the worker settings. Only inline JSON is read from the override (a settings-file path warns), to keep the check small. Doctor only reads both files, as its `auto_fix.ci` check does. A per-repo `.claude/settings.json` was rejected: it covers one project, and a repo that opts out of project settings in no-mistakes drops it.
+That file is Flowryn's settings for no-mistakes' sessions (docs/notes/2026-12-02-cheaper-models-where-5y.md, "no-mistakes sessions"): its `attribution` is `NO_ATTRIBUTION`, so it cannot drift from the worker settings, and it also starts those sessions lean on the 5-minute cache. An inline `'{"attribution":{"commit":"","pr":""}}'` still works for attribution alone.
+
+`flowryn doctor` checks them (`attributionCheck`, src/doctor/nomistakes.ts, check `no-mistakes PR attribution`) whenever a project delivers through no-mistakes. A `--settings` value in `agent_args_override.claude`, inline JSON or a file path read as a file, decides when it sets `attribution.pr`; otherwise the user's Claude settings (`$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`) do. Ok when that `attribution.pr` is `""`; otherwise a warn naming both fixes. A named file that is missing or not JSON warns. The commit attribution is not checked: no-mistakes writes its own fix commits' messages. Doctor only reads these files, as its `auto_fix.ci` check does. A per-repo `.claude/settings.json` was rejected: it covers one project, and a repo that opts out of project settings in no-mistakes drops it.
 
 ## Guidance
 
