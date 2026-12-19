@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { defaultConfig } from "../../src/config/config.ts";
 import { workersConfig } from "../../src/config/workers.ts";
 import { claudeAdapter, claudeUserDirs } from "../../src/harness/claude/adapter.ts";
-import { leanSettings, WORKER_KEEPS } from "../../src/harness/claude/lean.ts";
+import { BUILT_IN_PLUGINS_OFF, BUNDLED_SKILLS_OFF, leanSettings, pluginsOff, WORKER_KEEPS } from "../../src/harness/claude/lean.ts";
+import { STYLE_BLOCK, workerContract } from "../../src/harness/contract-text.ts";
 import type { RunContext } from "../../src/harness/types.ts";
+import { skillMarkdown, STAGE_SKILLS } from "../../src/skills/stages.ts";
 
 // A worker starts without the user's plugins, skills, MCP servers and claude.ai connectors it never uses
 // (docs/notes/2026-12-14-leaner-worker-starting-ve.md). Every case builds its own user config in a temp dir.
@@ -15,6 +17,15 @@ const roots: string[] = [];
 afterEach(() => {
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
+
+/** What every lean start switches off whatever the user's config holds. */
+const BUILT_IN_OFF = pluginsOff(BUILT_IN_PLUGINS_OFF.map((p) => p.id));
+const BUNDLED_OFF = Object.fromEntries(BUNDLED_SKILLS_OFF.map((s) => [s.name, "off" as const]));
+
+/** A text that names a skill as one: `/name`, "name skill" or `Skill(name`, not the plain word ("run the tests"). */
+function namesSkill(name: string): RegExp {
+  return new RegExp(`(?:^|[\\s\`(])/${name}\\b(?![/.-])|\\b${name}\`? skill\\b|Skill\\(${name}\\b`, "m");
+}
 
 function json(path: string, value: unknown): void {
   writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
@@ -60,6 +71,7 @@ describe("lean worker settings", () => {
       },
     });
     expect(leanSettings(sources).enabledPlugins).toEqual({
+      ...BUILT_IN_OFF,
       "superpowers@anthropic-plugin-directory": false,
       "claude-security@anthropic-plugin-directory": false,
     });
@@ -68,7 +80,7 @@ describe("lean worker settings", () => {
   test("user skills not kept are off; allow-listed skills, a linked one, synced claude.ai skills and a project skill of the same name are not", () => {
     const sources = userConfig({ skills: ["design-gap-check", "visual-qa", "find-skills", "synced", "shared-name"], project: { skills: ["shared-name"] } });
     symlinkSync(join(sources.settingsDir, "skills", "visual-qa"), join(sources.settingsDir, "skills", "linked-extra"));
-    expect(leanSettings(sources).skillOverrides).toEqual({ "find-skills": "off", "linked-extra": "off" });
+    expect(leanSettings(sources).skillOverrides).toEqual({ ...BUNDLED_OFF, "find-skills": "off", "linked-extra": "off" });
   });
 
   test("the project's own plugins and MCP servers stay on even when the user's config also names them", () => {
@@ -78,12 +90,49 @@ describe("lean worker settings", () => {
       project: { settings: { enabledPlugins: { "superpowers@anthropic-plugin-directory": true } }, mcp: { mcpServers: { easel: {} } } },
     });
     const lean = leanSettings(sources);
-    expect(lean).not.toHaveProperty("enabledPlugins");
+    expect(lean.enabledPlugins).toEqual(BUILT_IN_OFF);
     expect(lean).not.toHaveProperty("deniedMcpServers");
   });
 
+  test("every bundled skill on the off list is off; code-review, security-review, claude-api and workflow-authoring are not named", () => {
+    const off = leanSettings(userConfig()).skillOverrides!;
+    expect(off).toEqual(BUNDLED_OFF);
+    for (const kept of ["code-review", "security-review", "claude-api", "workflow-authoring"]) expect(off).not.toHaveProperty(kept);
+    expect(BUNDLED_SKILLS_OFF.every((s) => s.reason.length > 0)).toBe(true);
+  });
+
+  test("a project skill or a kept user skill that shares a bundled skill's name stays on", () => {
+    const sources = userConfig({ skills: ["dataviz"], project: { skills: ["verify"] } });
+    const keeps = [...WORKER_KEEPS, { kind: "skill" as const, name: "dataviz", reason: "test" }];
+    const off = leanSettings(sources, keeps).skillOverrides!;
+    expect(off).not.toHaveProperty("verify");
+    expect(off).not.toHaveProperty("dataviz");
+    expect(off).toHaveProperty("loop", "off");
+  });
+
+  test("the easel and plugin-authoring built-in plugins are off; no other built-in plugin is named", () => {
+    const plugins = leanSettings(userConfig()).enabledPlugins!;
+    expect(plugins).toEqual({ "cc-plugin-easel@builtin": false, "cc-plugin-plugin-authoring@builtin": false });
+    expect(BUILT_IN_PLUGINS_OFF.every((p) => p.reason.length > 0)).toBe(true);
+  });
+
+  test("auto-memory is always off and the Artifact tools are denied", () => {
+    const lean = leanSettings(userConfig());
+    expect(lean.autoMemoryEnabled).toBe(false);
+    expect(lean.deniedTools).toEqual(["Artifact"]);
+  });
+
+  test("no bundled skill switched off is one a stage skill or the worker contract names", () => {
+    const texts = [
+      ...STAGE_SKILLS.flatMap((s) => [skillMarkdown(s), ...Object.values(s.files ?? {})]),
+      ...(["claude", "pi"] as const).map((h) => workerContract(h, STYLE_BLOCK, { defaultBranch: "main" })),
+    ];
+    for (const { name } of BUNDLED_SKILLS_OFF) expect({ name, named: texts.some((t) => namesSkill(name).test(t)) }).toEqual({ name, named: false });
+  });
+
   test("claude.ai connectors and synced claude.ai skills are always off, and no keep names a connector", () => {
-    expect(leanSettings(userConfig())).toEqual({ disableClaudeAiConnectors: true, syncClaudeAiSkills: false });
+    const { disableClaudeAiConnectors, syncClaudeAiSkills } = leanSettings(userConfig());
+    expect({ disableClaudeAiConnectors, syncClaudeAiSkills }).toEqual({ disableClaudeAiConnectors: true, syncClaudeAiSkills: false });
     expect(WORKER_KEEPS.filter((k) => /claude[._ ]ai/i.test(k.name))).toEqual([]);
     expect(WORKER_KEEPS.every((k) => k.reason.length > 0)).toBe(true);
   });
@@ -113,13 +162,17 @@ describe("lean worker settings", () => {
     const run = {
       runId: "r01X", taskId: "t", kind: "ship", worktree: sources.worktree, projectPath: sources.worktree, runDir: "/state/runs/r01X", sessionId: "s",
       instructionsFile: "/i", contractFile: "/c", promptLine: "p", flowrynBin: "/bin/flowryn", binary: "claude", daemonSocket: "/s", tmpDir: "/tmp/x",
-      writable: [], readOnly: [], permissionsDeny: [],
+      writable: [], readOnly: [], permissionsDeny: ["Bash(gh *)", "mcp__github"],
     } as RunContext;
     for (const plan of [claudeAdapter.launch(run, workers), claudeAdapter.resume(run, workers)]) {
       const settings = JSON.parse(plan.files.find((f) => f.path.endsWith("claude-settings.json"))!.content);
       expect(settings.disableClaudeAiConnectors).toBe(true);
-      expect(settings.enabledPlugins).toEqual({ "hookify@anthropic-plugin-directory": false });
-      expect(settings.skillOverrides).toEqual({ "find-skills": "off" });
+      expect(settings.autoMemoryEnabled).toBe(false);
+      expect(settings.enabledPlugins).toEqual({ ...BUILT_IN_OFF, "hookify@anthropic-plugin-directory": false });
+      expect(settings.skillOverrides).toEqual({ ...BUNDLED_OFF, "find-skills": "off" });
+      // The Artifact deny joins the toolkit's static denies; neither replaces the other, and deniedTools is no settings key.
+      expect(settings.permissions.deny).toEqual(["Bash(gh *)", "mcp__github", "Artifact"]);
+      expect(settings).not.toHaveProperty("deniedTools");
       expect(settings.hooks.SessionStart).toBeDefined();
     }
   });

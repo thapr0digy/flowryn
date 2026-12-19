@@ -6,7 +6,7 @@ import { leaderSettings } from "./claude/settings.ts";
 import { SKILL_NAME, skillMarkdown } from "./skill.ts";
 import { CORRECT_SKILL_NAME } from "../skills/correct.ts";
 import { skillMarkdown as workerSkillMarkdown, STAGE_SKILLS } from "../skills/stages.ts";
-import { TOOL_MAP } from "../policy/toolkit.ts";
+import { toolMap } from "../policy/toolkit.ts";
 import { readLivePreferences } from "../leader/preferences.ts";
 import type { StaticLayers } from "../policy/static.ts";
 import { LEADER_PLUGIN_NAME } from "../config/leader.ts";
@@ -146,7 +146,7 @@ export async function writeLeaderFiles(input: LeaderFilesInput): Promise<LeaderF
   const preferences = readLivePreferences(dir, Date.now())?.text ?? null;
   const appendPath = join(dir, "system-prompt.md");
   // The leader rules and the tool map are always there, even with [style] terse = false: they are rules, not style.
-  const parts = [input.style, leaderRules(input.wakeSeconds), preferences, TOOL_MAP].filter((p): p is string => typeof p === "string" && p.length > 0);
+  const parts = [input.style, leaderRules(input.wakeSeconds), preferences, toolMap("leader")].filter((p): p is string => typeof p === "string" && p.length > 0);
   writeIfChanged(appendPath, parts.join("\n\n") + "\n");
 
   return { dir, claudeSettings, claudePlugin, piExtension, skillDir, correctSkillDir, style, appendPrompt: appendPath, binDir, bin };

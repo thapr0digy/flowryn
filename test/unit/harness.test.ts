@@ -9,7 +9,7 @@ import { claudeAdapter, workerSettings } from "../../src/harness/claude/adapter.
 import { canonicalProject, checkOrRegisterTrust } from "../../src/harness/claude/trust.ts";
 import { PIPELINE_WAIT_MINUTES, WORKER_WAIT_MS } from "../../src/harness/claude/wait.ts";
 import { type ContractDelivery, deliveryLines, NO_AI_ATTRIBUTION_LINE, promptLine, steerLine, steerPointer, STYLE_BLOCK, workerContract } from "../../src/harness/contract-text.ts";
-import { TOOL_MAP } from "../../src/policy/toolkit.ts";
+import { toolMap } from "../../src/policy/toolkit.ts";
 import { shipGitAccess } from "../../src/harness/git-access.ts";
 import { loadExtensionSource, piAdapter } from "../../src/harness/pi/adapter.ts";
 import type { RunContext } from "../../src/harness/types.ts";
@@ -187,6 +187,7 @@ describe("pi adapter", () => {
 });
 
 describe("worker contract text", () => {
+  const TOOL_MAP = toolMap("worker");
   /** Flowryn's own lines: what follows the shared style block and tool map. */
   const ownLines = (text: string) => text.slice(text.indexOf(TOOL_MAP) + TOOL_MAP.length).split("\n").filter((l) => l.length > 0);
 
@@ -202,6 +203,13 @@ describe("worker contract text", () => {
     expect(workerContract("pi", null, { defaultBranch: "main" }).startsWith(TOOL_MAP)).toBe(true);
     expect(text.indexOf(TOOL_MAP)).toBeGreaterThan(text.indexOf("Reply in the fewest words"));
     expect(text).toContain("Reread $FLOWRYN_TASK_FILE (your stage, its skill, how it ends) when unsure.");
+  });
+
+  test("away, a worker hands a page to its leader (it has no Artifact tool); the leader's tool map keeps the artifact", () => {
+    const text = workerContract("claude", null, { defaultBranch: "main" });
+    expect(text).toContain("- Visuals: lavish-axi; user away: report finding: the page's path.");
+    expect(text).not.toContain("claude.ai artifact");
+    expect(toolMap("leader")).toContain("- Visuals: lavish-axi; user away: a private claude.ai artifact.");
   });
 
   test("assumption: the contract stays within the design's budget (about 10 own lines), in every harness and base", () => {

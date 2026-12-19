@@ -1,5 +1,5 @@
 import type { HarnessId } from "./types.ts";
-import { TOOL_MAP } from "../policy/toolkit.ts";
+import { toolMap } from "../policy/toolkit.ts";
 import type { Ticket } from "../lifecycle/ticket.ts";
 import { PIPELINE_DRIVE, PIPELINE_TIMEOUT, WORKER_WAIT_MS } from "./claude/wait.ts";
 
@@ -163,7 +163,7 @@ export function workerContract(harness: HarnessId, style: string | null, deliver
     '- Edit with your edit tool, not scripts; rm only "${VAR:?}"/mktemp -d; scratch goes in $TMPDIR.',
     "- Never merge, clean up, approve or answer a confirmation prompt (ask --blocking naming it). Exit 75: queued; never retry.",
   ];
-  return [...(style ? [style, ""] : []), TOOL_MAP, "", ...lines].join("\n") + "\n";
+  return [...(style ? [style, ""] : []), toolMap("worker"), "", ...lines].join("\n") + "\n";
 }
 
 /**

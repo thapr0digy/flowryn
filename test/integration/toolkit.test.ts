@@ -156,7 +156,8 @@ describe("rule: review-page-away: no Lavish page opens while the user is away", 
     const decision = await preTool(env, token, "Bash", open);
     expect(decision).toMatchObject({ permissionDecision: "deny" });
     expect(decision!.permissionDecisionReason).toContain("toolkit rule (review-page-away)");
-    expect(decision!.permissionDecisionReason).toContain("publish the page as a private claude.ai artifact (Artifact tool) and send the link");
+    // A worker has no Artifact tool (src/harness/claude/lean.ts): its page goes to its leader.
+    expect(decision!.permissionDecisionReason).toContain("send any other page's path to your leader ($FLOWRYN_BIN report finding)");
     expect(denials(env, { run }).map((d) => d.rule)).toEqual(["review-page-away"]);
     // The away flag is read from flowryn.db in the hook process, so the refusal holds with the daemon down.
     expect(await preTool(env, token, "Bash", open, { FLOWRYN_SOCK: join(env.h.home, "run", "missing.sock") })).toMatchObject({ permissionDecision: "deny" });

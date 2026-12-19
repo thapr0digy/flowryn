@@ -105,7 +105,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | A config.toml edit reaches the daemon | test/integration/toolkit.test.ts; hook: config-reload | fails at 37dedb3, passes at HEAD |
 | Cancelling a plan phase whose work is on main is refused | test/unit/cancel-landed-phase.test.ts | fails at 37dedb3, passes at HEAD |
 | While the user is away, a user-kept design review or a verifier's escalated gate is the leader's to decide | test/unit/design-gate-user.test.ts | fails at 9d74aea, passes at HEAD |
-| No Lavish page opens while the user is away (`flowryn away` on): use a private claude.ai artifact | hook: review-page-away; test/unit/toolkit.test.ts; test/integration/toolkit.test.ts | fails at 9d74aea, passes at HEAD |
+| No Lavish page opens while the user is away (`flowryn away` on): a leader uses a private claude.ai artifact, a worker hands the page to its leader | hook: review-page-away; test/unit/toolkit.test.ts; test/integration/toolkit.test.ts | fails at 9d74aea, passes at HEAD |
 | A leader cannot mark a yolo project's task sensitive | test/unit/policy.test.ts | fails at 9d74aea, passes at HEAD |
 | The built-in `fix` workflow reviews before ship: a send-back maintainability panel; a major finding goes back to build | test/unit/workflows.test.ts; test/unit/panel.test.ts | fails at fc1d4ad, passes at HEAD |
 | A PR whose only red checks are main's shared failure is held until the fix lands, not sent back | test/unit/shared-failures.test.ts | fails at 4f6ec90, passes at HEAD |

@@ -79,7 +79,8 @@ function hookCommand(bin: string, hook: string): string {
  * CLAUDE_CODE_SUBAGENT_MODEL, set without its _FORCE so an agent that pins its
  * own model (Explore on Haiku) keeps it. `autoCompactWindow` caps the context it grows to
  * (WORKER_COMPACT_WINDOW). `lean` switches off the user's plugins, skills, MCP servers and
- * claude.ai connectors workers do not use (src/harness/claude/lean.ts).
+ * claude.ai connectors workers do not use, and auto-memory; its denied tools join `deny`
+ * (src/harness/claude/lean.ts).
  */
 export function workerSettings(
   bin: string,
@@ -87,13 +88,15 @@ export function workerSettings(
 ): Record<string, unknown> {
   const command = (hook: string) => ({ type: "command", command: hookCommand(bin, hook) });
   const waiter = { ...command("wait-steer"), asyncRewake: true, timeout: WAITER_TIMEOUT_S };
+  const { deniedTools = [], ...leanKeys } = access.lean ?? {};
+  const deny = [...(access.deny ?? []), ...deniedTools];
   return {
-    ...access.lean,
+    ...leanKeys,
     attribution: { ...NO_ATTRIBUTION },
     ...promptCacheTtl("5m"),
     autoCompactWindow: WORKER_COMPACT_WINDOW,
     ...(access.subagentModel ? { env: { [SUBAGENT_MODEL_ENV]: access.subagentModel } } : {}),
-    ...(access.deny && access.deny.length > 0 ? { permissions: { deny: access.deny } } : {}),
+    ...(deny.length > 0 ? { permissions: { deny } } : {}),
     hooks: {
       SessionStart: [{ hooks: [command("worker-start")] }],
       // The waiter is armed at every turn start as well as every Stop: Claude fires no hook on an
