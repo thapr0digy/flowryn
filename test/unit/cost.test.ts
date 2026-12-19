@@ -8,7 +8,7 @@ import { appendEvent } from "../../src/db/events.ts";
 import { localDate } from "../../src/lifecycle/dates.ts";
 import { SEES_ALL } from "../../src/leader/scope.ts";
 import { priceOf, usdByKind, sumTokens } from "../../src/cost/prices.ts";
-import { buildReport, mainDriver, readSessions, stageAt, wakesOf, WAKE_GAP_MS } from "../../src/cost/report.ts";
+import { buildReport, mainDriver, readSessions, sessionShares, stageAt, wakesOf, WAKE_GAP_MS, zeroDrivers } from "../../src/cost/report.ts";
 import { costSources } from "../../src/cost/sources.ts";
 import { mergeResponse, parseResponseLine, TranscriptReader, type ModelResponse } from "../../src/cost/transcript.ts";
 import { costSourcesVerb } from "../../src/cost/verbs.ts";
@@ -193,8 +193,88 @@ describe("report rules", () => {
   });
 
   test("the main driver is the largest share; none at all is '-'", () => {
-    expect(mainDriver({ "long context": 1, "cache churn": 3, "fan-out": 2, retries: 0 })).toEqual({ driver: "cache churn", usd: 3 });
-    expect(mainDriver({ "long context": 0, "cache churn": 0, "fan-out": 0, retries: 0 })).toEqual({ driver: "-", usd: 0 });
+    expect(mainDriver({ ...zeroDrivers(), "long context": 1, "idle cache miss": 3, "fan-out": 2 })).toEqual({ driver: "idle cache miss", usd: 3 });
+    // A tie keeps the name listed first.
+    expect(mainDriver({ ...zeroDrivers(), "carried context": 2, "relaunch cache miss": 2 })).toEqual({ driver: "carried context", usd: 2 });
+    expect(mainDriver(zeroDrivers())).toEqual({ driver: "-", usd: 0 });
+  });
+});
+
+const resp = (id: string, ts: number, t: { w5?: number; w1?: number; read?: number; sub?: boolean } = {}): ModelResponse => ({
+  id,
+  ts,
+  model: OPUS,
+  sub: t.sub ?? false,
+  tokens: { input: 0, output: 100, cache_write_5m: t.w5 ?? 0, cache_write_1h: t.w1 ?? 0, cache_read: t.read ?? 0 },
+});
+const misses = (shares: Map<string, { miss?: string }>) => [...shares].flatMap(([id, s]) => (s.miss ? [[id, s.miss]] : []));
+
+describe("cache misses and carried context (sessionShares)", () => {
+  const T0 = Date.UTC(2026, 11, 1, 10);
+  const STAGE = [{ at: T0 }];
+
+  test("a session's first big write is not a miss; one after a gap over 5 min is an idle cache miss, and a 1h write needs over an hour", () => {
+    const shares = sessionShares(
+      [resp("first", T0, { w5: 60_000 }), resp("soon", T0 + 4 * MIN, { w5: 60_000, read: 10_000 }), resp("idle", T0 + 10 * MIN, { w5: 60_000, read: 10_000 }), resp("1h-short", T0 + 40 * MIN, { w1: 60_000, read: 10_000 }), resp("1h-idle", T0 + 2 * HOUR, { w1: 60_000, read: 10_000 })],
+      [],
+      STAGE,
+    );
+    expect(misses(shares)).toEqual([["soon", "other"], ["idle", "idle"], ["1h-short", "other"], ["1h-idle", "idle"]]);
+  });
+
+  test("the first response after a resume start is a relaunch cache miss, and after a compact start a compaction one; relaunch wins a tie", () => {
+    const responses = [resp("a", T0, { w5: 60_000 }), resp("relaunched", T0 + 2 * MIN, { w5: 60_000 }), resp("compacted", T0 + 3 * MIN, { w5: 60_000 }), resp("both", T0 + 4 * MIN, { w5: 60_000 })];
+    const restarts = [
+      { at: T0 + MIN, why: "relaunch" as const },
+      { at: T0 + 3 * MIN, why: "compaction" as const },
+      { at: T0 + 3 * MIN + 1, why: "compaction" as const },
+      { at: T0 + 3 * MIN + 2, why: "relaunch" as const },
+    ];
+    expect(misses(sessionShares(responses, restarts, STAGE))).toEqual([["relaunched", "relaunch"], ["compacted", "compaction"], ["both", "relaunch"]]);
+  });
+
+  test("a big write that reads over half its context is growth, not a miss; a small write is never one; subagents are left out", () => {
+    const shares = sessionShares([resp("a", T0, { w5: 60_000 }), resp("growth", T0 + 10 * MIN, { w5: 60_000, read: 70_000 }), resp("small", T0 + 20 * MIN, { w5: 50_000 }), resp("sub", T0 + 30 * MIN, { w5: 90_000, sub: true })], [], STAGE);
+    expect(misses(shares)).toEqual([]);
+  });
+
+  test("a stage that starts holding over 100k carries it to each of its responses; a fresh stage at 50k does not", () => {
+    const stages = [{ at: T0 }, { at: T0 + HOUR }];
+    const shares = sessionShares([resp("fresh", T0 + MIN, { w5: 50_000 }), resp("fresh2", T0 + 2 * MIN, { read: 120_000 }), resp("carried", T0 + HOUR + MIN, { read: 150_000 }), resp("later", T0 + HOUR + 2 * MIN, { read: 160_000 })], [], stages);
+    expect([...shares].map(([id, s]) => [id, s.carried])).toEqual([["carried", 150_000], ["later", 150_000]]);
+    expect(sessionShares([resp("x", T0, { read: 200_000 })], [], []).size).toBe(0);
+  });
+});
+
+describe("the drivers in a report", () => {
+  test("each new driver is a task's main driver on its own transcript; a miss counts its cache-write dollars, carried context the carried prefix's reads", async () => {
+    const t0 = Date.UTC(2026, 11, 1, 10);
+    // Each task's second response is its driver; the first opens its session at 20k (5m writes of 20k: $0.10).
+    const rows: [task: string, restart: "resume" | "compact" | null, second: Line, stage2: boolean, driver: string, usd: number][] = [
+      // 100k 5m writes at $5/M: $0.50.
+      ["web-idle", null, { id: "", at: t0 + 30 * MIN, w5: 100_000 }, false, "idle cache miss", 0.5],
+      ["web-relaunch", "resume", { id: "", at: t0 + 2 * MIN, w5: 100_000 }, false, "relaunch cache miss", 0.5],
+      ["web-compact", "compact", { id: "", at: t0 + 2 * MIN, w5: 100_000 }, false, "compaction cache miss", 0.5],
+      ["web-other", null, { id: "", at: t0 + 2 * MIN, w5: 100_000 }, false, "other cache miss", 0.5],
+      // A stage started at t0+1min whose first response reads 140k (under long context's 150k): 140k at $0.20/M, $0.028.
+      ["web-carried", null, { id: "", at: t0 + 2 * MIN, read: 140_000 }, true, "carried context", 0.03],
+      // 200k read in one stage: long context, $0.04; the stage started fresh, so nothing carried.
+      ["web-long", null, { id: "", at: t0 + 2 * MIN, read: 200_000, w5: 1_000 }, false, "long context", 0.04],
+    ];
+    for (const [task, restart, second, stage2] of rows) {
+      seedTask(task);
+      seedRunRow({ run: `r-${task}`, task, started: t0, sessions: [`s-${task}`], stages: stage2 ? [["build", t0], ["ship", t0 + MIN]] : [["build", t0]] });
+      if (restart) tx(db, () => appendEvent(db, { source: "hook", kind: "run.worker_started", runId: `r-${task}`, taskId: task, payload: { session: `s-${task}`, cwd: "/tmp/wt", source: restart }, ts: t0 + MIN }));
+      writeSession(`s-${task}`, [line({ id: `${task}-1`, at: t0, w5: 20_000 }), line({ ...second, id: `${task}-2` })]);
+    }
+    const sources = costSources(db, config, { since: t0 - HOUR, until: t0 + 2 * HOUR, lens: SEES_ALL });
+    expect(sources.runs.find((r) => r.task === "web-relaunch")!.restarts).toEqual([{ session: "s-web-relaunch", at: t0 + MIN, why: "relaunch" }]);
+    const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
+    const byTask: Record<string, [string, number]> = Object.fromEntries(report.tasks.map((t) => [t.task, [t.driver, t.driver_usd]]));
+    expect(byTask).toEqual(Object.fromEntries(rows.map(([task, , , , driver, usd]) => [task, [driver, usd]])));
+    // The session's first write is no miss: an older daemon's sources (no restarts) still price, as other.
+    const old = { ...sources, runs: sources.runs.map(({ restarts: _r, ...run }) => run) } as unknown as typeof sources;
+    expect(buildReport(old, await readSessions(old, new TranscriptReader()), 10).tasks.find((t) => t.task === "web-relaunch")!.driver).toBe("other cache miss");
   });
 });
 
@@ -214,7 +294,7 @@ describe("cost per task, stage, model and leader wake", () => {
     const sources = costSources(db, config, { since: t0 - HOUR, until: t0 + 5 * HOUR, lens: SEES_ALL });
     expect(sources.runs.map((r) => [r.run, r.first])).toEqual([["r1", true], ["r3", true], ["r2", false]]);
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
-    // Drivers: retries $0.70 > cache churn $0.50 > fan-out $0.40.
+    // Drivers: retries $0.70 > fan-out $0.40; s2's 1h write is its session's first, so no cache miss.
     expect(report.tasks).toEqual([expect.objectContaining({ task: "web-a", project: "web", usd: 4.1, stage: "review", driver: "retries", driver_usd: 0.7, sessions: 2, responses: 4 })]);
     expect(report.stages).toEqual([
       { stage: "review", usd: 2.4, pct: 58.5 },
@@ -225,12 +305,12 @@ describe("cost per task, stage, model and leader wake", () => {
     expect(report.gaps).toEqual(["1 run on a harness other than Claude not counted (no Claude transcript)", "1 session transcript not found (removed, or on another account's login)"]);
   });
 
-  test("long context: the cache reads of a response that read over 300k; panel and validator dollars add to their task", async () => {
+  test("long context: the cache reads of a response that read over 150k; panel and validator dollars add to their task", async () => {
     const t0 = Date.UTC(2026, 11, 1, 10);
     seedTask("web-a");
     seedRunRow({ run: "r1", task: "web-a", started: t0, sessions: ["s1"], stages: [["build", t0]] });
-    // 400k read at $0.20/M is $0.08, all long context; the small response's read is not.
-    writeSession("s1", [line({ id: "a", at: t0 + MIN, read: 400_000 }), line({ id: "b", at: t0 + 2 * MIN, read: 100_000 })]);
+    // 160k read at $0.20/M is $0.032 and 240k $0.048: $0.08, all long context; the stage's first response read 100k, so neither its read nor any carried.
+    writeSession("s1", [line({ id: "b", at: t0 + MIN, read: 100_000 }), line({ id: "a", at: t0 + 2 * MIN, read: 160_000 }), line({ id: "c", at: t0 + 3 * MIN, read: 240_000 })]);
     tx(db, () => {
       db.query("INSERT INTO panel_rounds (id, run_id, task_id, stage, round_no, state, created_at) VALUES ('p1', 'r1', 'web-a', 'review', 1, 'settled', ?1)").run(t0);
       db.query("INSERT INTO panel_lenses (round_id, lens, role, def, state, cost_usd, ended_at) VALUES ('p1', 'maint', 'lead', '{}', 'done', 0.25, ?1)").run(t0 + MIN);
