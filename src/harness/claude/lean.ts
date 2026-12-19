@@ -42,8 +42,8 @@ export interface LeanSources {
   settingsDir: string;
   /** The directory holding the user's .claude.json (home, or CLAUDE_CONFIG_DIR). */
   storeDir: string;
-  /** The worker's worktree: its own .claude/ and .mcp.json are the project's, never switched off. */
-  worktree: string;
+  /** Project roots (a worker's worktree; every no-mistakes project): their own .claude/ and .mcp.json are never switched off. */
+  projects: readonly string[];
 }
 
 /** An `enabledPlugins` object that switches each id off: a --settings file beats the user's `true` key by key. */
@@ -67,9 +67,9 @@ function readObject(path: string): JsonObject | null {
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    throw new Error(`${path} is not valid JSON, so the worker's lean settings cannot be built: ${(error as Error).message}`, { cause: error });
+    throw new Error(`${path} is not valid JSON, so the lean settings cannot be built: ${(error as Error).message}`, { cause: error });
   }
-  if (!isObject(parsed)) throw new Error(`${path} is not a JSON object, so the worker's lean settings cannot be built`);
+  if (!isObject(parsed)) throw new Error(`${path} is not a JSON object, so the lean settings cannot be built`);
   return parsed;
 }
 
@@ -81,7 +81,7 @@ function isObject(value: unknown): value is JsonObject {
 function objectKey(file: JsonObject | null, key: string, path: string): JsonObject {
   const value = file?.[key];
   if (value === undefined) return {};
-  if (!isObject(value)) throw new Error(`${path} has a non-object "${key}" value, so the worker's lean settings cannot be built`);
+  if (!isObject(value)) throw new Error(`${path} has a non-object "${key}" value, so the lean settings cannot be built`);
   return value;
 }
 
@@ -116,10 +116,15 @@ const pluginName = (id: string) => id.split("@")[0]!;
  */
 export function leanSettings(sources: LeanSources, keeps: readonly WorkerKeep[] = WORKER_KEEPS): LeanSettings {
   const kept = (kind: WorkerKeep["kind"]) => new Set(keeps.filter((k) => k.kind === kind).map((k) => k.name));
-  const projectClaude = join(sources.worktree, ".claude");
-  const projectPlugins = new Set([...enabledPluginIds(join(projectClaude, "settings.json")), ...enabledPluginIds(join(projectClaude, "settings.local.json"))]);
-  const projectSkills = new Set(skillNames(join(projectClaude, "skills")));
-  const projectServers = new Set(mcpServerNames(join(sources.worktree, ".mcp.json")));
+  const projectPlugins = new Set<string>();
+  const projectSkills = new Set<string>();
+  const projectServers = new Set<string>();
+  for (const root of sources.projects) {
+    const projectClaude = join(root, ".claude");
+    for (const id of [...enabledPluginIds(join(projectClaude, "settings.json")), ...enabledPluginIds(join(projectClaude, "settings.local.json"))]) projectPlugins.add(id);
+    for (const name of skillNames(join(projectClaude, "skills"))) projectSkills.add(name);
+    for (const name of mcpServerNames(join(root, ".mcp.json"))) projectServers.add(name);
+  }
 
   const plugins = kept("plugin");
   const pluginIds = enabledPluginIds(join(sources.settingsDir, "settings.json")).filter(

@@ -170,8 +170,8 @@ describe("the leader settings", () => {
   test("turn Claude's commit and PR attribution off, in the built settings and the written file", async () => {
     const home = scratch();
     const toolkit = configStaticLayers(defaultConfig(home));
-    expect(leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit }).attribution).toEqual({ commit: "", pr: "" });
-    const files = await writeLeaderFiles({ home, command: ["flowryn"], socket: join(home, "s"), style: null, toolkit, wakeSeconds: DEFAULT_LEADER_TIMING.wake_seconds });
+    expect(leaderSettings({ bin: "/bin/flowryn", socket: "/s", toolkit, subagentModel: "sonnet" }).attribution).toEqual({ commit: "", pr: "" });
+    const files = await writeLeaderFiles({ home, command: ["flowryn"], socket: join(home, "s"), style: null, toolkit, subagentModel: "sonnet", wakeSeconds: DEFAULT_LEADER_TIMING.wake_seconds });
     expect(JSON.parse(readFileSync(files.claudeSettings, "utf8")).attribution).toEqual({ commit: "", pr: "" });
   });
 });

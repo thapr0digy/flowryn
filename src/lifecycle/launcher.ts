@@ -16,6 +16,7 @@ import { promptLine, workerContract, type ContractDelivery } from "../harness/co
 import { shipGitAccess } from "../harness/git-access.ts";
 import { loadExtensionSource } from "../harness/pi/adapter.ts";
 import { adapterFor } from "../harness/registry.ts";
+import { refreshNoMistakesSettings } from "../harness/claude/nomistakes-settings.ts";
 import type { RunContext, Trust } from "../harness/types.ts";
 import { TerminalError, type HarnessProcess, type TerminalRuntime } from "../runtime/terminal.ts";
 import { terminate } from "../runtime/proc.ts";
@@ -328,6 +329,8 @@ export class Launcher {
     writeFileAtomic(instructionsFile, taskFileText(this.deps.db, run, config, delivery, mode !== "resume"), 0o600);
     writeFileAtomic(contractFile, workerContract(run.harness, styleBlock(config), delivery), 0o600);
     const skills = writeStageSkills(config.state_dir);
+    // A plugin the user turned on since the last write is off again for this ship's pipeline.
+    if (run.kind === "ship" && run.delivery_mode === "no-mistakes") refreshNoMistakesSettings(config, db, this.deps.log);
     if (run.harness === "pi") await loadExtensionSource();
 
     const flowrynBin = await this.deps.flowrynBin();

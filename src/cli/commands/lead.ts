@@ -13,7 +13,7 @@ import type { StaticLayers } from "../../policy/static.ts";
 import { homedir } from "node:os";
 import { writeLeaderFiles, type LeaderFiles } from "../../bridges/files.ts";
 import { loadConfig, resolveTool } from "../../config/config.ts";
-import { grantsConfig, leaderDisabledPlugins, leaderLoopPrompt, leaderTiming } from "../../config/leader.ts";
+import { grantsConfig, leaderDisabledPlugins, leaderLoopPrompt, leaderSubagentModel, leaderTiming } from "../../config/leader.ts";
 import { styleBlock } from "../../config/workflows.ts";
 import { flowrynHome, socketPath } from "../../config/paths.ts";
 import { leaderStaticLayers } from "../../policy/static.ts";
@@ -151,10 +151,12 @@ const lead: VerbSpec = {
     if (!binary) return print(io, errorReply({ code: "tool_missing", message: `${harness} is not installed or not in [tools]`, help: "flowryn init" }));
     let account: Account;
     let disabledPlugins: string[];
+    let subagentModel: string;
     try {
       account = leaderAccount(config, harness, stringArg(args, "account") ?? null, io.env);
-      // Claude only; a Pi leader has no Claude plugins, but a bad list still fails here, not later.
+      // Claude only; a Pi leader has no Claude plugins or subagents, but a bad value still fails here, not later.
       disabledPlugins = leaderDisabledPlugins(config);
+      subagentModel = leaderSubagentModel(config);
       // The Stop hook names it (src/leader/loop-armed.ts): a bad one fails here, not at a turn end.
       leaderLoopPrompt(config);
     } catch (error) {
@@ -172,7 +174,7 @@ const lead: VerbSpec = {
     const self = selfCommand();
     const command = self.length === 1 ? [pinnedLink(config.state_dir) ?? self[0]!] : self;
     const timing = leaderTiming(config);
-    const files = await writeLeaderFiles({ home, socket: socketPath(home, io.env), command, style: styleBlock(config), toolkit: leaderToolkit(config, io.env), disabledPlugins, wakeSeconds: timing.wake_seconds });
+    const files = await writeLeaderFiles({ home, socket: socketPath(home, io.env), command, style: styleBlock(config), toolkit: leaderToolkit(config, io.env), disabledPlugins, subagentModel, wakeSeconds: timing.wake_seconds });
     const launchArgs = leaderLaunchArgs(files, account, passthrough);
     const env = leaderEnv(io.env, { token, session, files, inactiveMs: timing.inactive_ms, account });
     io.stderr(`flowryn: leader session ${session} (${harness}, account ${account.id}, scope ${account.scope}); ${basename(binary)} starting\n`);

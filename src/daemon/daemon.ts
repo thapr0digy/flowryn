@@ -51,6 +51,7 @@ import { declaresNoCi } from "../lifecycle/ci-wait.ts";
 import { configureOwnedProcesses, recoverOwnedProcesses, runBounded, stopOwnedProcesses } from "../runtime/bounded.ts";
 import { Operations } from "../lifecycle/operation-recovery.ts";
 import { adapterFor } from "../harness/registry.ts";
+import { refreshNoMistakesSettings } from "../harness/claude/nomistakes-settings.ts";
 import { TerminalHosts, type HostKey } from "../runtime/terminal-backend.ts";
 import { leaderTerminal, type TerminalRuntime } from "../runtime/terminal.ts";
 import { hcLeaderAddresses, type LeaderSessionRow } from "../lease/lease.ts";
@@ -274,6 +275,8 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     const database = db;
     const projectProblems = configSectionProblems(config, env, deliveryModes(database));
     if (projectProblems.length > 0) throw new StartupRefused(`config.toml: ${projectProblems.join("; ")}`);
+    // Before any pipeline: a config.yaml that names the file makes no-mistakes' claude fail while it is missing.
+    refreshNoMistakesSettings(config, database, log, env);
     const build = pinOwnBuild(config.state_dir, selfCommand(), log);
     const commit = BUILD_STAMP?.commit ?? null;
     const startedAt = Date.now();

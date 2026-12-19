@@ -121,6 +121,27 @@ export function deliveryModes(db: Db): Record<string, string> {
   return Object.fromEntries(rows.map((r) => [r.id, r.delivery_mode]));
 }
 
+/** A project no-mistakes delivers for: the doctor checks its config, and no-mistakes' lean settings exempt its own .claude/ and .mcp.json. */
+export interface NmProject {
+  id: string;
+  path: string;
+  default_branch: string;
+}
+
+/** Projects that deliver through no-mistakes: by their own mode, or by a task's override on a run that has not ended. */
+export function noMistakesProjects(db: Db): NmProject[] {
+  return db
+    .query(
+      `SELECT id, path, default_branch FROM projects
+        WHERE removed_at IS NULL
+          AND (delivery_mode = 'no-mistakes'
+               OR id IN (SELECT p.project_id FROM task_policy p JOIN runs r ON r.task_id = p.task_id
+                          WHERE p.delivery_mode = 'no-mistakes' AND r.state NOT IN ('landed', 'cleaned', 'failed', 'cancelled')))
+        ORDER BY id`,
+    )
+    .all() as NmProject[];
+}
+
 /** Which tasks a mode follow looks at: one project's, or one task. */
 export type ModeScope = { projectId: string } | { taskId: string };
 

@@ -13,7 +13,7 @@ import { FakePiLeader } from "./fake-pi-leader.ts";
 import { makeFleetEnv, type FleetEnv, type FleetOptions } from "./fleet-env.ts";
 import { REPO_ROOT, waitUntil } from "./harness.ts";
 import { loadConfig } from "../../src/config/config.ts";
-import { leaderTiming } from "../../src/config/leader.ts";
+import { leaderSubagentModel, leaderTiming } from "../../src/config/leader.ts";
 import { configStaticLayers } from "../../src/policy/static.ts";
 
 /**
@@ -65,7 +65,7 @@ export async function makeShipEnv(options: FleetOptions = {}): Promise<ShipEnv> 
   github.addRepo("acme", "web", { bare: fleet.origin });
   const sock = join(fleet.h.home, "run", "flowrynd.sock");
   const config = loadConfig(fleet.h.home).config;
-  const files = await writeLeaderFiles({ home: fleet.h.home, socket: sock, command: ["bun", join(REPO_ROOT, "src/main.ts")], style: STYLE_BLOCK, toolkit: configStaticLayers(config), wakeSeconds: leaderTiming(config).wake_seconds });
+  const files = await writeLeaderFiles({ home: fleet.h.home, socket: sock, command: ["bun", join(REPO_ROOT, "src/main.ts")], style: STYLE_BLOCK, toolkit: configStaticLayers(config), subagentModel: leaderSubagentModel(config), wakeSeconds: leaderTiming(config).wake_seconds });
   const cwd = join(fleet.h.home, "leader-cwd");
   mkdirSync(cwd, { recursive: true });
   const fakes: { kill(): void }[] = [];

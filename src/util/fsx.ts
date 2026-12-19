@@ -1,4 +1,4 @@
-import { accessSync, chmodSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, renameSync, statSync, writeSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
 import { dirname, basename, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -21,6 +21,12 @@ export function writeFileAtomic(path: string, data: string | Uint8Array, mode = 
     closeSync(fd);
   }
   renameSync(tmp, path);
+}
+
+/** writeFileAtomic, skipped when the file already holds `content` (a watcher or a cache sees no change). */
+export function writeIfChanged(path: string, content: string, mode = 0o600): void {
+  if (existsSync(path) && readFileSync(path, "utf8") === content) return;
+  writeFileAtomic(path, content, mode);
 }
 
 /** Can `path` be written, or created: is its nearest existing ancestor writable? */
