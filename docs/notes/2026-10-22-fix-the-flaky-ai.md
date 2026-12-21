@@ -13,7 +13,7 @@ Every case writes its fake tool as a new script in a new temp directory. On macO
 The deadline under test is decoupled from exec latency rather than raised.
 
 - `gateDeadlines(gate)` in `src/runtime/bounded.ts` (tests only, like `configureOwnedProcesses`): while a gate is set, each `runBounded` call arms its deadline when the gate's promise settles instead of at spawn. The gate gets the call's `exited` promise (its leader's exit). A leader that exits before the gate settles is never cut off, a gate that rejects still arms the deadline, and `null` restores the deadline from spawn. Nothing in `src/` sets a gate, so the daemon's behaviour is unchanged: with no gate the deadline is armed synchronously, as before.
-- `fromReady(pidFile, work)` in the test file is the readiness signal: its gate resolves once the fake's pid file holds a whole pid line (or its leader exits, or a 20 s cap passes), and it times the call from the pid file's mtime, the moment the peer was up and silent. It throws when the pid file was never written, so a case cannot pass without the sleeper it checks.
+- `fromReady(pidFile, work, capMs?)` in `test/helpers/ready.ts` is the readiness signal: its gate resolves once the fake's pid file holds a whole pid line (or its leader exits, or the cap, 20 s by default, passes), and it times the call from the pid file's mtime, the moment the peer was up and silent. It throws when the pid file was never written, so a case cannot pass without the sleeper it checks, and it clears the gate when `work` ends.
 
 What each case proves is unchanged: the same 300 ms deadline, the same budget (deadline + grace + drain + group confirmation + slack), the same settled checks. Only the start of the clock moved, from "the OS began exec'ing the script" to "the peer is silent". The budget is measured from that same point, so exec latency can no longer push a passing call over it either. The docker-helper case (a normal exit with a helper holding the pipes) is timed from its helper's pid write the same way.
 
@@ -26,7 +26,8 @@ No model is involved: a promise gate and a file poll.
 - `test/unit/bounded.test.ts` "gateDeadlines": the deadline counts from the gate's resolution, not the spawn; a leader that exits while its gate holds is never cut off; a rejecting gate still arms the deadline; `null` restores the deadline from spawn.
 - `test/unit/external-ops.test.ts` "fromReady": a tool that never writes its pid file fails the case rather than passing without its sleeper.
 - Proof: 20 consecutive runs of the file, all passing, while the full `bun test` ran in parallel (results in the PR).
+- `test/unit/notify-command.test.ts` "a command past its deadline" (fix-flaky-test-zm) uses `fromReady` too: beside the full unit suite its 1 s deadline also fired on `/bin/sh -c` before `echo` filled the pid file. It probes the sleeper's process group (`groupAlive`), not its pid: a killed sleeper launchd has not reaped yet still answers `kill(pid, 0)` for a moment after `runBounded` saw its group gone (6 of 60 calls under CPU load). Before: 1 failure in 84 runs beside the suite; after: 128 of 128.
 
 ## Open questions
 
-- Should other tests that race a short deadline against a freshly written script use the gate too? Recommendation: only when they are seen to flake; `bounded.test.ts` uses `/bin/sh -c`, which is not affected.
+- Should other tests that race a short deadline against a freshly written script use the gate too? Recommendation: only when they are seen to flake. `/bin/sh -c` is not immune under full-suite load (notify-command above).
