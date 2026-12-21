@@ -406,6 +406,33 @@ describe("the base a verify judges against", () => {
     expect(v).toMatchObject({ state: "passed", worktree_path: slot });
     expect(git(f.repo, ["worktree", "list", "--porcelain"])).not.toContain(slot);
   }, 30_000);
+
+  test("a slot made before this change whose services may run is released in that tree before it is recreated", async () => {
+    const f = fixture();
+    const out = tempDir();
+    const seen = join(out, "seen.log");
+    const slot = slotPath(f.root, "web", 0);
+    mkdirSync(join(f.root, "slots", "web"), { recursive: true });
+    git(f.repo, ["worktree", "add", "--detach", slot, f.one]);
+    writeFileSync(join(slot, ".env"), "started\n");
+    releasing(f, [script(join(out, "release"), `echo "$(pwd) $(git rev-parse HEAD) $(cat .env 2>/dev/null)" >> ${seen}`)]);
+    const v = await f.run(f.admit([SEES_NOTHING], f.two));
+    expect(v).toMatchObject({ state: "passed", worktree_path: slot });
+    const real = realpathSync(slot);
+    expect(readFileSync(seen, "utf8").trim().split("\n")).toEqual([`${real} ${f.one} started`, `${real} ${f.two}`]);
+  }, 30_000);
+
+  test("a slot made before this change whose release fails is not used", async () => {
+    const f = fixture();
+    const out = tempDir();
+    const slot = slotPath(f.root, "web", 0);
+    mkdirSync(join(f.root, "slots", "web"), { recursive: true });
+    git(f.repo, ["worktree", "add", "--detach", slot, f.one]);
+    releasing(f, [script(join(out, "release"), `test "$(pwd)" != "${realpathSync(slot)}"`)]);
+    const v = await f.run(f.admit(["true"], f.two));
+    expect(v.worktree_path).not.toBe(slot);
+    expect(events(f.db, "verify.slot_fallback")).toEqual([{ verification: v.id, slot, why: expect.stringContaining("release commands failed") }]);
+  }, 30_000);
 });
 
 describe("the cleanup guard", () => {

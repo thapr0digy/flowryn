@@ -737,18 +737,21 @@ function projectObjects(gitDir: string): string {
 }
 
 /**
- * The checkout is git's top level at `path` and a repository of its own that borrows this project's objects
- * (addCheckout). A worktree of the project (a checkout made before 2026-12-21) is not: it is recreated.
+ * What git's top level at `path` is: a "checkout", a repository of its own that borrows this project's objects
+ * (addCheckout), or a "worktree" of the project (a checkout made before 2026-12-21, whose services are released
+ * before it is recreated); null when it is neither.
  */
-async function checkoutOf(git: GitRunner, path: string, projectPath: string): Promise<boolean> {
+async function slotKind(git: GitRunner, path: string, projectPath: string): Promise<"checkout" | "worktree" | null> {
   const [own, gitDir] = await Promise.all([git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], path), projectGitDir(git, projectPath)]);
-  if (own.code !== 0 || gitDir === null) return false;
+  if (own.code !== 0 || gitDir === null) return null;
   const [top, common] = own.stdout.trim().split("\n");
   try {
-    if (realpathSync(top!) !== realpathSync(path) || realpathSync(common!) !== realpathSync(join(path, ".git"))) return false;
-    return readFileSync(join(path, ".git", "objects", "info", "alternates"), "utf8").split("\n").includes(projectObjects(gitDir));
+    if (realpathSync(top!) !== realpathSync(path)) return null;
+    if (realpathSync(common!) === realpathSync(gitDir)) return "worktree";
+    if (realpathSync(common!) !== realpathSync(join(path, ".git"))) return null;
+    return readFileSync(join(path, ".git", "objects", "info", "alternates"), "utf8").split("\n").includes(projectObjects(gitDir)) ? "checkout" : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -842,21 +845,21 @@ function leavesSlot(deps: Pick<VerifyDeps, "db" | "root">, v: Pick<Verification,
 }
 
 /**
- * Make the verification's slot exactly a fresh checkout of its head. A slot of this project:
- * unless its recorded state says its services were released, they are released (by the commands of
+ * Make the verification's slot exactly a fresh checkout of its head. A slot of this project (a checkout,
+ * or a worktree of the project made before 2026-12-21): unless its recorded state says its services were released, they are released (by the commands of
  * the tree that started them); then this verification records the slot released, as its user, and
- * resets it: a forced checkout of the head, `git clean -ffdx` and a fresh copy of the project's refs; anything
- * else there (a worktree of the project included), or a reset that does not come out clean, is recreated once
+ * resets a checkout: a forced checkout of the head, `git clean -ffdx` and a fresh copy of the project's refs; anything
+ * else there (a worktree of the project included, once released), or a reset that does not come out clean, is recreated once
  * (addCheckout). Null when the slot is ready and proven clean; else why
  * the verification must not use it.
  */
 async function prepareSlot(deps: VerifyDeps, v: Verification): Promise<string | null> {
   const slot = v.worktree_path;
   if (!ownPath(deps.root, slot, "wt")) return `${slot} is not a verification checkout (a symlink in its path?)`;
-  const checkout = existsSync(slot) && (await checkoutOf(deps.git, slot, v.project_path));
-  if (checkout && slotState(deps.db, slot)?.services !== "released" && !(await release(deps, v))) return "its release commands failed, so the previous verify's services may still run";
+  const kind = existsSync(slot) ? await slotKind(deps.git, slot, v.project_path) : null;
+  if (kind !== null && slotState(deps.db, slot)?.services !== "released" && !(await release(deps, v))) return "its release commands failed, so the previous verify's services may still run";
   recordSlotState(deps.db, v, "released", deps.now());
-  if (checkout) {
+  if (kind === "checkout") {
     const checkedOut = await deps.git(["checkout", "--quiet", "--force", "--detach", v.head_sha], slot);
     if (checkedOut.code === 0) await deps.git(["clean", "-ffdxq"], slot);
     if (checkedOut.code === 0 && (await copyProjectRefs(deps.git, slot, v.project_path)) === null && (await cleanAt(deps.git, slot, v.head_sha))) return null;
@@ -1034,7 +1037,7 @@ async function resumeInSlot(deps: VerifyDeps, v: Verification, steps: VerifyStep
   if (!fromId) return false;
   const from = getVerification(deps.db, fromId);
   const usable = from !== null && from.worktree_path === v.worktree_path && ownPath(deps.root, v.worktree_path, "wt") && existsSync(v.worktree_path);
-  if (!usable || !(await checkoutOf(deps.git, v.worktree_path, v.project_path))) {
+  if (!usable || (await slotKind(deps.git, v.worktree_path, v.project_path)) !== "checkout") {
     dropResume(deps, v, steps, fromId, `the worktree of ${fromId} is gone`);
     return false;
   }

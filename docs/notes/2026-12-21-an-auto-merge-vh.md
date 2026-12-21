@@ -29,7 +29,7 @@ A verification checkout (a slot, or a fallback `v<N>/wt`) is a repository of its
 
 A reused slot runs step 5 again in `prepareSlot` after its reset, so each verify starts with the project's refs of its own start. A resumed verify (docs/notes/2026-11-07-faster-landing-test-q7.md) runs in its slot as it was left, refs included: the steps it keeps were judged against them. Nothing else writes the checkout's refs, so a fetch in the project after that moves the project's origin/main and never the verify's.
 
-A slot left from before (a worktree of the project) fails `checkoutOf` (its git directory must be its own `.git` and its alternates must name this project's objects) and is recreated once: removed, `git worktree prune`, `addCheckout`. Removing a checkout no longer runs `git worktree remove`: the directory goes, and the prune drops an old worktree's record.
+A slot left from before (a worktree of the project) is not a checkout (its git directory must be its own `.git` and its alternates must name this project's objects), so it is never reset or resumed in. Unless its state is `released`, the project's release commands run in it first, as for any slot of the project (a refusal if they fail); then it is recreated once: removed, `git worktree prune`, `addCheckout`. Removing a checkout no longer runs `git worktree remove`: the directory goes, and the prune drops an old worktree's record.
 
 ## The merge stays guarded
 
@@ -55,6 +55,7 @@ Cost: per verify, one local `git fetch` of refs (no objects); per recreated slot
 - origin/main moved in the project between two gated steps: every step passes, origin/HEAD is still a symbolic ref to origin/main, and the project's own ref did move (fails before this change: the second gate refuses);
 - a head behind origin/main at the start still fails the gate, and `behindBaseOnly` reads it;
 - a reused slot takes the project's refs as they are at its next start;
-- a slot left as a worktree of the project is recreated as a repository of its own and no longer listed by `git worktree list`.
+- a slot left as a worktree of the project is recreated as a repository of its own and no longer listed by `git worktree list`;
+- a slot left as a worktree of the project in state `may_run` has its release commands run in it before it is recreated.
 
 `test/unit/verify-resume.test.ts` now builds a dead daemon's slot with `addCheckout`, and checks a resumed slot is a repository of its own.
