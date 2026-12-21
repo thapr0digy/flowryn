@@ -42,7 +42,6 @@ import { UrgentPreempter } from "../lifecycle/urgent.ts";
 import { harnessVersion, workerBinary, type FleetServices } from "../lifecycle/fleet-services.ts";
 import { Launcher } from "../lifecycle/launcher.ts";
 import { StageReaper } from "../lifecycle/stage-reap.ts";
-import { machineHelpers } from "../policy/reap.ts";
 import { ReviewOpener } from "../lavish/opener.ts";
 import { LavishPoller } from "../lavish/poller.ts";
 import { LavishDoctor } from "../lavish/recovery.ts";
@@ -900,7 +899,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     const lavishDoctor: LavishDoctor = new LavishDoctor({ db: database, lavish: lavishTool, stateDir: config.state_dir, poller: lavishPoller, log, now: Date.now });
 
     // What a worker's stage left running is stopped once the stage ends (docs/notes/2026-12-21-a-process-a-jk.md).
-    const stageReaper = new StageReaper({ db: database, cleanup: () => cleanupConfig(config), helpers: () => machineHelpers(config), lsof: lsofPath, now: Date.now, log });
+    const stageReaper = new StageReaper({ db: database, config: () => config, lsof: lsofPath, now: Date.now, log });
 
     const services: DaemonServices = {
       reaper: stageReaper,

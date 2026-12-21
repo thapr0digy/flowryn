@@ -11,7 +11,7 @@ import { consumeApproval, discardRef, insertApproval, matchAttempt } from "../po
 import { grantActor, takeGrant } from "../policy/grants.ts";
 import { runCleanup, type CleanupDeps, type CleanupOutcome } from "../policy/cleanup.ts";
 import { machineHelpers } from "../policy/reap.ts";
-import { appendReaped, reapFound } from "./stage-reap.ts";
+import { appendReaped, reapFound, runHomes } from "./stage-reap.ts";
 import { scoutLandingLine, type ScoutLanding } from "../policy/scout-landing.ts";
 import { verifyConfig } from "../verify/config.ts";
 import { poolRoot, returnSlot } from "../runtime/treehouse.ts";
@@ -304,7 +304,7 @@ export async function cleanupRun(deps: LandingDeps, runId: string, opts: Cleanup
       },
       primary: project.path,
       verifyGate: run.kind === "scout" && hasVerifyGate(deps, project.id),
-      marker: { runId: run.id, helpers: machineHelpers(deps.config?.() ?? null) },
+      marker: { runId: run.id, helpers: machineHelpers(deps.config?.() ?? null), homes: runHomes(deps.config?.() ?? null, run) },
     },
     {
       git: deps.git,

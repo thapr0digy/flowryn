@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { resolveTool, whichTool, type FlowrynConfig, type ToolName } from "../config/config.ts";
 import { isAtOrUnder } from "../runtime/paths.ts";
-import { envValue, PROC_ARGS_SUPPORTED, readProcArgs, type ProcArgs } from "../runtime/proc-env.ts";
+import { envValue, envWithheld, hasControllingTerminal, PROC_ARGS_SUPPORTED, readProcArgs, readProcCwd, type ProcArgs } from "../runtime/proc-env.ts";
 import { pidExists, PsUnavailable, readIdentities, readProcessTable, type ProcRow, type PsRunner } from "../runtime/proc.ts";
 import { runCommand } from "./command.ts";
 
@@ -13,10 +13,14 @@ import { runCommand } from "./command.ts";
  *
  * - `reapUnder`: every process whose current working directory is inside the
  *   worktree, from one bounded system-wide `lsof -a -d cwd` scan.
- * - `reapRun`: every process whose kernel environment block holds
- *   `FLOWRYN_RUN=<run id>` (every worker's Bash call and everything it starts
- *   inherits it), at a stage's end and at cleanup, less the processes it must
- *   spare (`spareRules`); at cleanup the cwd scan's processes join it.
+ * - `reapRun`: every process the run owns, at a stage's end and at cleanup,
+ *   less those it must spare (`runScanner`); at cleanup the cwd scan's join
+ *   it. Ownership is the `FLOWRYN_RUN=<run id>` entry in the kernel
+ *   environment block (every worker's Bash call and everything it starts
+ *   inherits it); where macOS withholds that block (a platform binary such
+ *   as /usr/bin/yes), the nearest ancestor with a readable block decides, and
+ *   an orphan with none is the run's only with its cwd in the run's worktree
+ *   or temp directory and no terminal.
  *
  * Each process is identified by its start time (a birth identity: an exec
  * keeps it), sent SIGTERM (to its whole process group when every live member
@@ -211,9 +215,16 @@ export interface RunReapScope {
   stageEnd?: { harnessPid: number | null; endedAt: number };
   /** At cleanup: processes whose cwd is under these roots join the marked ones. */
   cwdRoots?: string[];
-  /** Stand-ins for tests; the real process table and kernel reader by default. */
+  /**
+   * The run's own folders (its worktree and temp directory): an orphan whose environment the kernel
+   * withholds is the run's when its cwd is in one of them and it has no terminal.
+   */
+  homes?: string[];
+  /** Stand-ins for tests; the real process table and kernel readers by default. */
   table?: () => Promise<ProcRow[]>;
   procArgs?: (pid: number) => ProcArgs | null;
+  cwd?: (pid: number) => string | null;
+  terminal?: (pid: number) => boolean | null;
   /** The reaping process (the daemon); it, its ancestors and its descendants are spared. */
   self?: number;
 }
@@ -259,9 +270,9 @@ class Tree {
 }
 
 /**
- * One scan for a run: the candidates are the processes whose kernel
- * environment holds `FLOWRYN_RUN=<run id>` (plus, at cleanup, those whose cwd
- * is under the worktree); spared, in order: the reaper's own tree and
+ * One scan for a run: the candidates are the processes the run owns (see the
+ * top of this file; plus, at cleanup, those whose cwd is under the worktree);
+ * spared, in order: the reaper's own tree and
  * ancestors; at a stage's end the live harness's tree and ancestors; shared
  * helpers and their descendants; a process with a live descendant that is not
  * a candidate (it serves someone else); at a stage's end anything started at
@@ -270,6 +281,8 @@ class Tree {
 function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
   const table = scope.table ?? (() => readProcessTable());
   const procArgs = scope.procArgs ?? readProcArgs;
+  const cwdOf = scope.cwd ?? readProcCwd;
+  const terminalOf = scope.terminal ?? hasControllingTerminal;
   const self = scope.self ?? process.pid;
   const marker = `FLOWRYN_RUN=${scope.runId}`;
   return async () => {
@@ -282,13 +295,27 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
     }
     const tree = new Tree(rows);
     const args = new Map<number, ProcArgs>();
-    const candidates = new Set<number>();
     for (const row of rows) {
-      if (row.pid === self) continue;
       const read = procArgs(row.pid);
       if (read) args.set(row.pid, read);
-      if (cwdPids.has(row.pid) || read?.env.includes(marker)) candidates.add(row.pid);
     }
+    const homes = (scope.homes ?? []).map(real);
+    // A readable environment decides by itself. One the kernel withholds (a platform binary) is decided by its
+    // nearest ancestor with a readable one; with none left (an orphan), by its cwd in the run's own folders,
+    // never a terminal's process (a person's session).
+    const owned = (pid: number): boolean => {
+      const read = args.get(pid);
+      if (!read) return false;
+      if (!envWithheld(read)) return read.env.includes(marker);
+      for (const up of tree.ancestors(pid)) {
+        const above = args.get(up);
+        if (above && !envWithheld(above)) return above.env.includes(marker);
+      }
+      const at = cwdOf(pid);
+      return at !== null && homes.some((home) => isAtOrUnder(real(at), home)) && terminalOf(pid) === false;
+    };
+    const candidates = new Set<number>();
+    for (const row of rows) if (row.pid !== self && (cwdPids.has(row.pid) || owned(row.pid))) candidates.add(row.pid);
     const quiet = new Set<number>([self, ...tree.ancestors(self), ...tree.descendants(self)]);
     const harness = scope.stageEnd?.harnessPid ?? null;
     if (harness !== null) for (const pid of [harness, ...tree.ancestors(harness), ...tree.descendants(harness)]) quiet.add(pid);

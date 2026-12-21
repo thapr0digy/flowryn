@@ -55,7 +55,7 @@ export interface CleanupRequest {
    * wherever they run, beside those under the worktree, and the shared helpers among both are spared.
    * Absent (the fixtures), only the worktree's processes are reaped, as before.
    */
-  marker?: { runId: string; helpers: HelperRoot[] };
+  marker?: { runId: string; helpers: HelperRoot[]; homes: string[] };
 }
 
 export interface CleanupDeps {
@@ -233,7 +233,7 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
 
   const reapOpts = { lsof: deps.lsof, ps: deps.ps, graceMs: deps.config.reap_grace_ms, passes: deps.config.reap_passes, kill: deps.kill, log: deps.log };
   // The run's marked processes join the cwd scan's, wherever they run; the shared helpers among either are spared.
-  const reap = req.marker ? await reapRun({ runId: req.marker.runId, helpers: req.marker.helpers, cwdRoots: [req.guard.worktree] }, reapOpts) : await reapUnder([req.guard.worktree], reapOpts);
+  const reap = req.marker ? await reapRun({ ...req.marker, cwdRoots: [req.guard.worktree] }, reapOpts) : await reapUnder([req.guard.worktree], reapOpts);
   steps.push(`reap:${reap.ok ? "ok" : reap.reason}:${reap.reaped.join(",")}`);
   const reaped = { reaped: reap.reaped, reap };
   if (!reap.ok) return result("refused", reap.reason, `${reap.detail}; the worktree is kept for inspection or a retry`, { verdict, lock, aborted, ...reaped });

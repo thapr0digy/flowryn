@@ -12,6 +12,8 @@ import { summarize, type PullRequest } from "../../src/forge/types.ts";
 import { gatedCommands } from "../../src/leader/hooks.ts";
 import { ATTEMPT_WINDOW_MS, ChallengeStore, findAttempt, insertApproval, matchAttempt, recordAttempt, voidPendingAttempts } from "../../src/policy/approvals.ts";
 import { runCleanup } from "../../src/policy/cleanup.ts";
+import { pidExists, psRunner } from "../../src/runtime/proc.ts";
+import { ulid } from "../../src/util/ulid.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { checkGate, chooseApproval, DAEMON_CALLER, type MergeFacts } from "../../src/policy/merge.ts";
 import { isActive, ownParkedRun, parseNmStatus } from "../../src/policy/nomistakes.ts";
@@ -451,6 +453,55 @@ describe("a cleanup whose worktree is already gone", () => {
     const { primary, worktree, tip } = abandonedBranch();
     expect(await cleanup(primary, worktree, true)).toMatchObject({ outcome: "removed", reason: "discard_approved", branchDeleted: true, discardedHead: tip });
     expect(branchTip(primary)).toBe("");
+  });
+
+  // docs/notes/2026-12-21-a-process-a-jk.md: the run's marked processes are reaped wherever they run.
+  test("with the run's marker, a marked process outside the worktree is reaped and recorded; an unmarked one is not", async () => {
+    const { primary, worktree } = abandonedBranch();
+    const runId = `r${ulid()}`;
+    // Orphaned, as a worker's backgrounded process is once its Bash call ends (the reaper spares its own children).
+    const sleeper = async (marker: string | null) => {
+      const childEnv: Record<string, string | undefined> = { ...process.env };
+      delete childEnv.FLOWRYN_RUN;
+      if (marker) childEnv.FLOWRYN_RUN = marker;
+      const sh = Bun.spawn(["/bin/sh", "-c", `'${process.execPath}' -e 'await Bun.sleep(600000)' >/dev/null 2>&1 & echo $!`], { cwd: dir, env: childEnv, stdin: "ignore", stdout: "pipe", stderr: "ignore", detached: true });
+      const pid = Number((await new Response(sh.stdout).text()).trim());
+      await sh.exited;
+      return pid;
+    };
+    const marked = await sleeper(runId);
+    const unmarked = await sleeper(null);
+    const stop = (pid: number) => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // already gone
+      }
+    };
+    try {
+      await Bun.sleep(200);
+      const outcome = await runCleanup(
+        { guard: { mode: "local-only", kind: "ship", worktree, branch: "fm/x", defaultBranch: "main", repo: null, recordedPrUrl: null, discardApproved: true }, primary, marker: { runId, helpers: [], homes: [worktree] } },
+        {
+          git: gitRunner(Bun.which("git") ?? "git"),
+          forge: null,
+          webUrl: "https://github.com",
+          lsof: null,
+          noMistakes: null,
+          ps: psRunner,
+          config: { ...cleanupConfig(parseConfig('data_dir = "/tmp/d"\nstate_dir = "/tmp/s"\n', "/tmp/h")), reap_grace_ms: 200 },
+          log: () => {},
+        },
+      );
+      expect(outcome).toMatchObject({ outcome: "removed", reaped: [marked] });
+      expect(outcome.reap?.processes).toEqual([{ pid: marked, pgid: expect.any(Number), command: "bun" }]);
+      expect(outcome.steps).toContain(`reap:ok:${marked}`);
+      expect(pidExists(marked)).toBe(false);
+      expect(pidExists(unmarked)).toBe(true);
+    } finally {
+      stop(marked);
+      stop(unmarked);
+    }
   });
 });
 

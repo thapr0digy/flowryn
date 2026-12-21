@@ -1,8 +1,11 @@
-import type { CleanupConfig } from "../config/delivery.ts";
+import type { FlowrynConfig } from "../config/config.ts";
+import { cleanupConfig } from "../config/delivery.ts";
+import { workersConfig } from "../config/workers.ts";
 import { tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
-import { reapRun, type HelperRoot, type ReapedProcess, type ReapResult, type RunReapScope, type SparedProcess } from "../policy/reap.ts";
+import { machineHelpers, reapRun, type ReapedProcess, type ReapResult, type RunReapScope, type SparedProcess } from "../policy/reap.ts";
 import { aliveOrUnknown, psRunner, type PsRunner } from "../runtime/proc.ts";
+import { defaultTmpRoot, runTmpDir } from "./run-tmp.ts";
 import { getRun } from "./runs.ts";
 
 /**
@@ -63,17 +66,21 @@ export function reapedLine(payload: ReapedPayload): string {
   return `${where}: stopped ${stopped}${list ? ` (${list})` : ""}; ${payload.survivors.length} left${spared > 0 ? `; spared ${spared} (${sparedWhy})` : ""}`;
 }
 
+/** The run's own folders: its worktree and its temp directory (src/lifecycle/run-tmp.ts). */
+export function runHomes(config: FlowrynConfig | null, run: { id: string; worktree_path: string }): string[] {
+  return [run.worktree_path, runTmpDir(config ? workersConfig(config).tmp_root : defaultTmpRoot(), run.id)];
+}
+
 export interface StageReaperDeps {
   db: Db;
-  cleanup(): CleanupConfig;
-  helpers(): HelperRoot[];
+  config(): FlowrynConfig;
   lsof(): string | null;
   ps?: PsRunner;
   kill?: (pid: number, signal: NodeJS.Signals) => void;
   now(): number;
   log(line: string): void;
-  /** Stand-ins for tests (RunReapScope); the real process table and kernel reader by default. */
-  scope?: Pick<RunReapScope, "table" | "procArgs">;
+  /** Stand-ins for tests (RunReapScope); the real process table, kernel readers and helper roots by default. */
+  scope?: Pick<RunReapScope, "table" | "procArgs" | "cwd" | "terminal" | "helpers">;
 }
 
 interface StageEnd {
@@ -154,10 +161,13 @@ export class StageReaper {
       if (alive === null) return failed("ps_unavailable", `cannot verify the harness ${run.proc_pid}`);
       if (alive) harnessPid = run.proc_pid;
     }
-    const config = this.deps.cleanup();
+    const config = this.deps.config();
+    const cleanup = cleanupConfig(config);
+    // Once the run's worktree went back to its pool, the next run's work may be in it: only the marker proves then.
+    const homes = run.cleanup === "done" ? [] : runHomes(config, run);
     const result = await reapRun(
-      { runId: run.id, helpers: this.deps.helpers(), stageEnd: { harnessPid, endedAt: end.ts }, ...this.deps.scope },
-      { lsof: this.deps.lsof(), ps, graceMs: config.reap_grace_ms, passes: config.reap_passes, kill: this.deps.kill, log: (line) => this.deps.log(`reap ${run.task_id}: ${line}`) },
+      { runId: run.id, helpers: machineHelpers(config), homes, stageEnd: { harnessPid, endedAt: end.ts }, ...this.deps.scope },
+      { lsof: this.deps.lsof(), ps, graceMs: cleanup.reap_grace_ms, passes: cleanup.reap_passes, kill: this.deps.kill, log: (line) => this.deps.log(`reap ${run.task_id}: ${line}`) },
     );
     if (result.ok && result.skipped === "unsupported") return failed("unsupported", `no kernel environment reader on ${process.platform}`);
     if (!result.ok && result.reason !== "survivors") return failed("ps_unavailable", result.detail);

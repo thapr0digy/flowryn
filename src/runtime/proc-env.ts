@@ -8,8 +8,10 @@ import { dlopen, FFIType, ptr } from "bun:ffi";
  * like `NAME=value` cannot be told from an environment entry there; this
  * reader never confuses them. macOS: sysctl KERN_PROCARGS2 through bun:ffi;
  * Linux: /proc/<pid>/{exe,cmdline,environ}. A process of another user, one
- * that exited, or any platform without either is unreadable: null.
- * No external command runs, so the read cannot hang.
+ * that exited, or any platform without either is unreadable: null. macOS
+ * withholds a platform binary's environment (`envWithheld`). The cwd and
+ * terminal readers use proc_pidinfo (macOS) or /proc (Linux).
+ * No external command runs, so the reads cannot hang.
  */
 export interface ProcArgs {
   exe: string;
@@ -21,12 +23,20 @@ const CTL_KERN = 1;
 const KERN_ARGMAX = 8;
 const KERN_PROCARGS2 = 49;
 
-type Libc = { symbols: { sysctl: (name: unknown, namelen: number, oldp: unknown, oldlenp: unknown, newp: unknown, newlen: number) => number } };
+type Libc = {
+  symbols: {
+    sysctl: (name: unknown, namelen: number, oldp: unknown, oldlenp: unknown, newp: unknown, newlen: number) => number;
+    proc_pidinfo: (pid: number, flavor: number, arg: bigint, buffer: unknown, size: number) => number;
+  };
+};
 let libc: Libc | undefined;
 let argMax: number | undefined;
 
 function loadLibc(): Libc {
-  libc ??= dlopen("libc.dylib", { sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.i32 } }) as unknown as Libc;
+  libc ??= dlopen("libc.dylib", {
+    sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
+    proc_pidinfo: { args: [FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
+  }) as unknown as Libc;
   return libc;
 }
 
@@ -101,6 +111,69 @@ export function readProcArgs(pid: number): ProcArgs | null {
   if (process.platform === "darwin") return readDarwin(pid);
   if (process.platform === "linux") return readLinux(pid);
   return null;
+}
+
+/**
+ * The kernel withheld this process's environment: macOS returns the arguments
+ * of an Apple platform binary (/usr/bin/yes, /bin/sleep, sh, perl) but none of
+ * its environment. A process started with an empty environment reads the same,
+ * and is judged by the same stricter rules (src/policy/reap.ts).
+ */
+export function envWithheld(args: ProcArgs): boolean {
+  return args.env.length === 0;
+}
+
+// <sys/proc_info.h>: proc_pidinfo flavors and the parts of their structs read here.
+const PROC_PIDTBSDINFO = 3;
+const PROC_BSDINFO_SIZE = 136;
+/** PROC_FLAG_CTTY (its session has a terminal) | PROC_FLAG_CONTROLT (it has a controlling terminal). */
+const PROC_FLAG_TERMINAL = 0x40 | 0x80;
+const PROC_PIDVNODEPATHINFO = 9;
+const PROC_VNODEPATHINFO_SIZE = 2352;
+/** pvi_cdir.vip_path: after one struct vnode_info (152 bytes), MAXPATHLEN long. */
+const CDIR_PATH_OFFSET = 152;
+const MAXPATHLEN = 1024;
+
+function pidinfo(pid: number, flavor: number, size: number): Uint8Array | null {
+  const buffer = new Uint8Array(size);
+  return loadLibc().symbols.proc_pidinfo(pid, flavor, 0n, ptr(buffer), size) === size ? buffer : null;
+}
+
+/** The process's current working directory, or null when it is unreadable or gone. */
+export function readProcCwd(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform === "linux") {
+    try {
+      return readlinkSync(`/proc/${pid}/cwd`);
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform !== "darwin") return null;
+  const info = pidinfo(pid, PROC_PIDVNODEPATHINFO, PROC_VNODEPATHINFO_SIZE);
+  if (!info) return null;
+  const path = info.subarray(CDIR_PATH_OFFSET, CDIR_PATH_OFFSET + MAXPATHLEN);
+  const end = path.indexOf(0);
+  const text = new TextDecoder().decode(path.subarray(0, end < 0 ? path.length : end));
+  return text === "" ? null : text;
+}
+
+/** Whether the process has a controlling terminal (someone's terminal session), or null when that cannot be read. */
+export function hasControllingTerminal(pid: number): boolean | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return Number(fields[4]) !== 0;
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform !== "darwin") return null;
+  const info = pidinfo(pid, PROC_PIDTBSDINFO, PROC_BSDINFO_SIZE);
+  if (!info) return null;
+  return (new DataView(info.buffer).getUint32(0, true) & PROC_FLAG_TERMINAL) !== 0;
 }
 
 /** The value of one environment entry, or null when the environment does not hold it. */
