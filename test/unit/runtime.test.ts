@@ -135,6 +135,17 @@ describe("Herdr client", () => {
     await expect(new HerdrClient(join(tempDir(), "absent.sock")).call("ping", {})).rejects.toMatchObject({ code: "unreachable" });
     sock.close();
   });
+
+  test("a reply that is JSON but not an object is protocol, not a hang", async () => {
+    const path = join(tempDir(), "null.sock");
+    const server = net.createServer((conn) => conn.on("data", () => conn.write("null\n")));
+    await new Promise<void>((done) => server.listen(path, () => done()));
+    try {
+      await expect(new HerdrClient(path).call("ping", {}, 2_000)).rejects.toMatchObject({ code: "protocol", message: "Herdr ping reply is not a JSON object" });
+    } finally {
+      server.close();
+    }
+  });
 });
 
 /**

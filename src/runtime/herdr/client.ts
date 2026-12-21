@@ -1,4 +1,5 @@
 import net from "node:net";
+import { jsonObject, lineRequest, MAX_LINE } from "../line-request.ts";
 import { TerminalError, type Subscription } from "../terminal.ts";
 
 /**
@@ -54,7 +55,6 @@ export interface HerdrTransport {
 const DEFAULT_TIMEOUT_MS = 15_000;
 /** How long events.subscribe may take to be acknowledged: an ordinary request's deadline. */
 export const DEFAULT_HANDSHAKE_MS = DEFAULT_TIMEOUT_MS;
-const MAX_LINE = 8 * 1024 * 1024;
 let nextId = 0;
 
 /**
@@ -84,51 +84,18 @@ export class HerdrClient implements HerdrTransport {
     const refused = this.refusal(method);
     if (refused) return Promise.reject(refused);
     const id = `f${++nextId}`;
-    return new Promise((resolve, reject) => {
-      const socket = new net.Socket();
-      let buffer = "";
-      let settled = false;
-      let connected = false;
-      const finish = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        socket.destroy();
-        fn();
-      };
-      const timer = setTimeout(() => finish(() => reject(new HerdrError("timeout", `Herdr ${method} did not answer within ${timeoutMs} ms`))), timeoutMs);
-      socket.setEncoding("utf8");
-      socket.on("connect", () => {
-        connected = true;
-        socket.write(JSON.stringify({ id, method, params }) + "\n");
-      });
-      socket.on("data", (chunk: string) => {
-        buffer += chunk;
-        if (buffer.length > MAX_LINE) return finish(() => reject(new HerdrError("protocol", `Herdr ${method} reply is too large`)));
-        const newline = buffer.indexOf("\n");
-        if (newline === -1) return;
-        const line = buffer.slice(0, newline);
-        finish(() => {
-          let reply: { result?: Record<string, unknown>; error?: { code?: string; message?: string } };
-          try {
-            reply = JSON.parse(line);
-          } catch {
-            reject(new HerdrError("protocol", `Herdr ${method} reply is not JSON`));
-            return;
-          }
-          if (reply.error) reject(new HerdrError(reply.error.code ?? "error", reply.error.message ?? `Herdr ${method} failed`));
-          else resolve(reply.result ?? {});
-        });
-      });
-      socket.on("error", (error: NodeJS.ErrnoException) => {
-        finish(() => reject(new HerdrError(connected ? "protocol" : "unreachable", `Herdr socket ${this.socketPath}: ${error.code ?? error.message}`)));
-      });
-      socket.on("close", () => finish(() => reject(new HerdrError(connected ? "protocol" : "unreachable", `Herdr closed the connection during ${method}`))));
-      try {
-        socket.connect(this.socketPath);
-      } catch (error) {
-        finish(() => reject(new HerdrError("unreachable", `Herdr socket ${this.socketPath}: ${(error as Error).message}`)));
-      }
+    return lineRequest(this.socketPath, { id, method, params }, {
+      method,
+      label: "Herdr",
+      timeoutMs,
+      makeError: (code, message) => new HerdrError(code, message),
+      accept: (line) => {
+        const message = jsonObject(line);
+        if (!message) return { error: new HerdrError("protocol", `Herdr ${method} reply is not a JSON object`) };
+        const error = herdrError(message, `Herdr ${method} failed`);
+        if (error) return { error };
+        return { result: (message.result ?? {}) as Record<string, unknown> };
+      },
     });
   }
 
@@ -209,15 +176,6 @@ export class HerdrClient implements HerdrTransport {
   }
 }
 
-function jsonObject(line: string): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(line);
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Why the first line of a subscription is not its acknowledgement: Herdr's refusal with its own code, or `protocol`; null when it is one. */
 function acknowledgementProblem(line: string, id: string): HerdrError | null {
   const message = jsonObject(line);
@@ -232,11 +190,11 @@ function acknowledgementProblem(line: string, id: string): HerdrError | null {
   return null;
 }
 
-/** Herdr's `{error}` on a line, with its own code; null when the line carries none. */
-function herdrError(message: Record<string, unknown>): HerdrError | null {
+/** Herdr's `{error}` on a line, with its own code and `fallback` when it has no message; null when the line carries none. */
+function herdrError(message: Record<string, unknown>, fallback = "Herdr reported an error on the subscription"): HerdrError | null {
   const error = message.error as { code?: unknown; message?: unknown } | undefined;
   if (!error || typeof error !== "object") return null;
-  return new HerdrError(typeof error.code === "string" ? error.code : "error", typeof error.message === "string" ? error.message : "Herdr reported an error on the subscription");
+  return new HerdrError(typeof error.code === "string" ? error.code : "error", typeof error.message === "string" ? error.message : fallback);
 }
 
 /** An event: a string `event` and, when present, an object `data`; null otherwise. */
