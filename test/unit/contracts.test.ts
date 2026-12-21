@@ -202,7 +202,8 @@ function slowWorker(startMs: number, harness: HarnessId = "pi"): { env: Contract
       if (!urgent) commandAt = now + startMs;
       return { ok: verb === "steer", data: { steer: id } };
     },
-    run: () => ({ proc_pid: 1, proc_start: 1, proc_exe: harness, liveness: "idle" }) as RunRow,
+    // Each turn has ended by the time anyone looks.
+    run: () => ({ proc_pid: 1, proc_start: 1, proc_exe: harness, liveness: "idle", idle_since: Date.now() }) as RunRow,
     events: () => [],
     steers: () => steers,
     lastHook: () => (harness === "claude" ? { hook: "pre-tool", signal: "busy", at: lastPreTool } : null),
@@ -251,6 +252,57 @@ describe("contract urgent step", () => {
     const { env } = slowWorker(60_000);
     const blocking: ContractEnv = { ...env, commandRunning: async () => true };
     await expect(urgentStep.run(blocking, { ...state })).rejects.toThrow("m2 was acknowledged without cutting the running tool");
+  }, 10_000);
+});
+
+/**
+ * A worker interrupted mid-command, then woken by the step's end-turn steer:
+ * it acknowledges the steer at once and ends that turn `turnMs` later. Until
+ * then its run still reads the interrupt's idle, as when the turn start's hook
+ * (fire-and-forget in Pi's extension) has not landed yet.
+ */
+function interruptedWorker(turnMs: number): { env: ContractEnv; turnEnd: () => number } {
+  const steers: MessageRow[] = [];
+  let idleSince = 0;
+  let turnEndsAt = Number.POSITIVE_INFINITY;
+  const env = {
+    async call(verb: string, args: Record<string, unknown>) {
+      const now = Date.now();
+      if (verb === "interrupt") {
+        idleSince = now;
+        // The verb returns after the turn-end hook it waited for, never in its millisecond.
+        await Bun.sleep(5);
+        return { ok: true, data: { evidence: "hook" } };
+      }
+      const id = `m${steers.length + 1}`;
+      steers.push({ id, created_at: now, carried_at: now, seen_at: now, acked_at: now, urgent: 0, preempted_at: null } as MessageRow);
+      if (args["end-turn"] === true) turnEndsAt = now + turnMs;
+      return { ok: true, data: { steer: id } };
+    },
+    run: () => ({ state: "running", proc_pid: 1, proc_start: 1, proc_exe: "pi", liveness: "idle", idle_since: Date.now() >= turnEndsAt ? turnEndsAt : idleSince }) as RunRow,
+    steers: () => steers,
+    async waitFor(_what: string, _ms: number, check: () => unknown) {
+      for (;;) {
+        const value = await check();
+        if (value) return value;
+        await Bun.sleep(10);
+      }
+    },
+    commandRunning: async () => true,
+    isAlive: async () => true,
+  } as unknown as ContractEnv;
+  return { env, turnEnd: () => turnEndsAt };
+}
+
+const interruptStep = contractSteps("pi").find((s) => s.name === "interrupt")!;
+
+describe("contract interrupt step", () => {
+  test("ends only once the turn that acknowledged its last steer has ended, so the next step's steer meets an idle worker", async () => {
+    // contracts-offline's temp dir step failed so on 2026-12-21: its m7 reached the request that ended m6's turn, and the scripted model said FOUR.
+    const { env, turnEnd } = interruptedWorker(400);
+    const detail = await interruptStep.run(env, { ...state });
+    expect(detail).toContain("verified by hook; the worker stayed alive; then m2");
+    expect(Date.now()).toBeGreaterThanOrEqual(turnEnd());
   }, 10_000);
 });
 
