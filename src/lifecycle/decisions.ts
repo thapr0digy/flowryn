@@ -4,6 +4,7 @@ import { getMeta, setMeta } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { recordIntent } from "../journal/journal.ts";
 import { capStoredText, sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
+import { isRecord } from "../util/record.ts";
 import { localDate } from "./dates.ts";
 import { mintTaskId } from "./ids.ts";
 import { takenIds } from "./plans.ts";
@@ -121,7 +122,7 @@ export function optionCostsOf(d: Pick<DecisionRow, "consequences" | "downside">)
   const lines: [string, string][] = [];
   try {
     const parsed: unknown = d.consequences ? JSON.parse(d.consequences) : {};
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    if (isRecord(parsed)) {
       for (const [option, text] of Object.entries(parsed)) if (typeof text === "string" && text.trim()) lines.push([option, sanitizeLine(text, MAX_COST_CHARS)]);
     }
   } catch {
