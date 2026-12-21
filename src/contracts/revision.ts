@@ -12,7 +12,7 @@ import type { HarnessId } from "../harness/types.ts";
  * src/contracts/suite.ts. A docs, test or unrelated change never touches it,
  * so it never costs a new contract run. Never derive it from the build id.
  */
-export const CONTRACT_REVISIONS: RevisionMap = { claude: 18, pi: 10 };
+export const CONTRACT_REVISIONS: RevisionMap = { claude: 19, pi: 11 };
 
 export type RevisionMap = Readonly<Record<HarnessId, number>>;
 
