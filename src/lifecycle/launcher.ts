@@ -24,7 +24,7 @@ import { withRepoLock } from "../runtime/repo-lock.ts";
 import { acquireSlot, adoptSlot, leaseHolder, poolRoot, returnSlot } from "../runtime/treehouse.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
 import { shellQuote } from "../util/shell-word.ts";
-import { spoolDir } from "../config/paths.ts";
+import { spoolDir, stateFiles } from "../config/paths.ts";
 import { browserProfileReads, configStaticLayers, workerBashDenies } from "../policy/static.ts";
 import { SNAPSHOT_ROOT } from "../lavish/snapshot.ts";
 import { PROTO } from "../version.ts";
@@ -319,6 +319,9 @@ export class Launcher {
     const spool = join(spoolDir(config.data_dir), run.id);
     ensureDir(spoolDir(config.data_dir), 0o700);
     ensureDir(spool, 0o700);
+    // Shared by every run, so a lock one takes (the drift scout's Go lint) holds against the others; the files hold nothing.
+    const locks = stateFiles(config.state_dir).locks;
+    ensureDir(locks, 0o700);
     // The worker's own TMPDIR, the same path in and out of its sandbox (src/lifecycle/run-tmp.ts).
     const tmp = ensureRunTmp({ root: workers.tmp_root, runId: run.id, stateDir: config.state_dir, harness: run.harness });
     const instructionsFile = join(runDir, "task.md");
@@ -352,7 +355,7 @@ export class Launcher {
       binary,
       daemonSocket: this.deps.socketPath,
       tmpDir: tmp.dir,
-      writable: [spool, reportDir, ...tmp.writable, ...gitAccess.writable],
+      writable: [spool, reportDir, ...new Set([locks, realpathSync(locks)]), ...tmp.writable, ...gitAccess.writable],
       readOnly: [...gitAccess.readOnly, ...toolkit.denyWrite, ...reviewCopies],
       // A review tab's address carries its pass key, and browsers keep addresses in their history.
       // The page the tab shows is the daemon's checked copy (src/lavish/snapshot.ts): file tools never write it.
@@ -385,6 +388,7 @@ export class Launcher {
       FLOWRYN_HOME: this.deps.home,
       FLOWRYN_WORKTREE: worktree,
       FLOWRYN_REPORT_DIR: reportDir,
+      FLOWRYN_LOCK_DIR: locks,
       FLOWRYN_TASK_FILE: instructionsFile,
       // The daemon opens review pages in the user's browser (src/lavish/opener.ts); a worker's lavish-axi never tries.
       LAVISH_AXI_NO_OPEN: "1",

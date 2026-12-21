@@ -66,6 +66,17 @@ export function landedShips(db: Db, since: number, until: number): Map<string, s
   return out;
 }
 
+/**
+ * The Go lint, bounded so a week's drift scouts cannot swap the shared Mac (at 01:00 on 2026-12-21 one
+ * whole-repo lint reached 5.2 GB beside another lint and the Docker VM): a heap cap, only the packages
+ * this week's changes touched (the heap is the loaded package graph, so never `./...`), and one
+ * machine-wide `lockf` lock in every run's writable `$FLOWRYN_LOCK_DIR`, so no two lints overlap.
+ */
+const GO_LINT_RUNS = [
+  "`GO_PKGS=$(git diff --name-only --diff-filter=d $BASE HEAD -- '*.go' | grep -Ev '(^|/)(testdata|vendor|[._][^/]*)/' | grep -Ev \"^(\\.git$(git ls-files '*/go.mod' | sed 's|/go.mod$||;s/^/|/' | tr -d '\\n'))/\" | xargs -n1 dirname | sort -u | sed 's|^|./|')`: the Go packages this week's changes touched, leaving out the testdata, vendor, dot or underscore directories and nested modules that Go itself skips; set it in the same shell call as the lint. When it is empty, skip the Go lint.",
+  "`GOMEMLIMIT=2560MiB /usr/bin/lockf -k \"$FLOWRYN_LOCK_DIR/golangci-lint.lock\" golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ${GO_PKGS:?no changed Go packages}` (with the repo's own config, when it has one): duplication, cognitive complexity and unused code in this week's changes. It waits for any other lint holding the lock, so run it with the Bash tool's longest timeout (or in the background and wait for it): waiting for the lock is not a time failure. Run it once: a memory or time failure is a line in the report, never a retry.",
+];
+
 /** The tool runs the brief names: git always, a linter for each language whose manifest the primary checkout has. */
 export function toolRuns(project: Pick<ProjectRow, "id" | "path">, since: number): string[] {
   const base = `BASE=$(git rev-list -1 --before=${new Date(since).toISOString()} HEAD)`;
@@ -75,7 +86,7 @@ export function toolRuns(project: Pick<ProjectRow, "id" | "path">, since: number
     "`git ls-files -z | xargs -0 wc -l | sort -rn | head -40`: the largest files (leave out generated, vendored and fixture files).",
     `\`$FLOWRYN_BIN cost --project ${project.id} --since ${day(since)} --top 10\`: the 10 costliest tasks this week at API list prices and each one's main driver (long context, carried context, an idle, relaunch, compaction or other cache miss, fan-out, retries).`,
   ];
-  if (existsSync(join(project.path, "go.mod"))) runs.push("`golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ./...` (with the repo's own config, when it has one): duplication, cognitive complexity and unused code in this week's changes.");
+  if (existsSync(join(project.path, "go.mod"))) runs.push(...GO_LINT_RUNS);
   if (existsSync(join(project.path, "package.json"))) runs.push("`npx oxlint`: unused code and suspicious patterns.");
   return runs;
 }
