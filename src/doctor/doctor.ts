@@ -35,6 +35,7 @@ import { ghAuthToken, sendsToken, type GhToken } from "../forge/github.ts";
 import { accountsConfig, type Account } from "../config/accounts.ts";
 import { nmChecks } from "./nomistakes.ts";
 import { brokenGitLink, projectWorktrees, relinkHint } from "../lifecycle/relink.ts";
+import { isRecord } from "../util/record.ts";
 
 export type CheckStatus = "ok" | "warn" | "fail" | "info";
 
@@ -408,7 +409,7 @@ export function contractCheck(harness: HarnessId, version: string, passes: { rev
 /** A config that does not say whether macOS notifications are on gets them by default: say so, so it is a choice. */
 export function notifyMacosCheck(config: FlowrynConfig): Check | null {
   const notify = config.extra.notify;
-  const table = typeof notify === "object" && notify !== null && !Array.isArray(notify) ? (notify as Record<string, unknown>) : {};
+  const table = isRecord(notify) ? notify : {};
   if ("macos" in table) return null;
   return { check: "notify", status: "warn", detail: "[notify] has no macos key, so macOS notifications are on by default; set macos = true or false (flowryn init asks)" };
 }

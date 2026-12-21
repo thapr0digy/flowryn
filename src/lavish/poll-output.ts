@@ -15,6 +15,7 @@
  */
 
 import { decode as decodeToon } from "@toon-format/toon";
+import { isRecord } from "../util/record.ts";
 
 export const ANSWER_MARK = "flowryn-answers v2";
 const ANSWER_LINE = /flowryn-answer(s?) v([12]) ([A-Za-z0-9_-]{4,60000})/g;
@@ -107,7 +108,7 @@ const DECISION_ID = /^q\d{1,9}$/;
 function parseToken(token: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    return isRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }

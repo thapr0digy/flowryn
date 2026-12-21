@@ -5,6 +5,7 @@ import type { WorkersConfig } from "../../config/workers.ts";
 import type { PaneProcess } from "../../runtime/terminal.ts";
 import { HOOK_SIGNALS, type HarnessAdapter, type HookName, type LaunchPlan, type RunContext, type Trust } from "../types.ts";
 import { workerTmpEnv } from "../../lifecycle/run-tmp.ts";
+import { shellQuote } from "../../util/shell-word.ts";
 import { claudeConfigDir, checkOrRegisterTrust } from "./trust.ts";
 import { leanSettings, type LeanSettings } from "./lean.ts";
 import { AUTO_BACKGROUND_ENV, WORKER_WAIT_MS } from "./wait.ts";
@@ -51,10 +52,6 @@ export const WORKER_COMPACT_WINDOW = 300_000;
 
 /** Claude's default model for a subagent whose definition names none (Claude Code 2.1.334; `inherit` keeps the session's). */
 export const SUBAGENT_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL";
-
-function shellQuote(text: string): string {
-  return `'${text.replace(/'/g, `'\\''`)}'`;
-}
 
 function hookCommand(bin: string, hook: string): string {
   return `${shellQuote(bin)} hook ${hook} --harness claude`;

@@ -1,5 +1,6 @@
 import net from "node:net";
 import { TerminalError, type Subscription } from "../terminal.ts";
+import { isRecord } from "../../util/record.ts";
 
 /**
  * A client for Herdr's socket API (protocol 17, Herdr 0.7.5): one JSON line
@@ -212,7 +213,7 @@ export class HerdrClient implements HerdrTransport {
 function jsonObject(line: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(line);
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+    return isRecord(value) ? value : null;
   } catch {
     return null;
   }

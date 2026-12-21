@@ -5,6 +5,8 @@
  * reply is parsed as data, never run, and each caller then checks the object's shape strictly.
  */
 
+import { isRecord } from "./record.ts";
+
 /** At most this many `{` are tried as an object's start, so reading a reply full of braces stays bounded. */
 const MAX_OBJECT_STARTS = 256;
 
@@ -42,8 +44,8 @@ export function replyObject(text: string, fits: (value: Record<string, unknown>)
   for (let tries = 0; start !== -1 && tries < MAX_OBJECT_STARTS; tries++) {
     const end = objectEnd(text, start);
     const value = end === -1 ? undefined : parsed(text.slice(start, end));
-    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-      if (fits(value as Record<string, unknown>)) return value as Record<string, unknown>;
+    if (isRecord(value)) {
+      if (fits(value)) return value;
       start = text.indexOf("{", end);
     } else start = text.indexOf("{", start + 1);
   }

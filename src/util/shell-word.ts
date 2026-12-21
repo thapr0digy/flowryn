@@ -112,3 +112,16 @@ export function shellWord(text: string): string {
   if (!text.includes("'")) return `'${text}'`;
   return `"${text.replace(/["\\$`]/g, (c) => `\\${c}`)}"`;
 }
+
+/**
+ * `text` as one word for a shell (bash, zsh, sh) to run: single-quoted, each
+ * `'` written `'\''`. With `bare`, a word that means only itself unquoted is
+ * left bare (`BARE` characters only, no leading `=`), which keeps typed and
+ * shown command lines short. Hook and pane commands are built from this, so
+ * it is the one place shell quoting is decided. Use `shellWord` instead when
+ * a hook must read the word back with `readShellWords`.
+ */
+export function shellQuote(text: string, { bare = false }: { bare?: boolean } = {}): string {
+  if (bare && text.length > 0 && !text.startsWith("=") && [...text].every((c) => BARE.test(c))) return text;
+  return `'${text.replaceAll("'", `'\\''`)}'`;
+}

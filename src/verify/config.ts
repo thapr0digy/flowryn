@@ -4,6 +4,7 @@ import { checkUsd } from "../config/ask.ts";
 import { table, type FlowrynConfig } from "../config/config.ts";
 import { HARNESS_IDS, type HarnessId } from "../harness/types.ts";
 import { parseRelease } from "../lifecycle/release.ts";
+import { isRecord } from "../util/record.ts";
 import { compileGlob } from "./changed.ts";
 
 /**
@@ -123,7 +124,6 @@ function projectTable(config: FlowrynConfig, projectId: string): Record<string, 
 }
 
 const isStep = (s: unknown): s is string => typeof s === "string" && s.trim().length > 0 && s.trim() !== REVIEW_STEP && !BUILT_IN_STEPS.has(s.trim());
-const isTable = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const REVIEW_KEYS = new Set(["review", "max_usd", "timeout_min", "harness", "model"]);
 
 /** A `{ review = true, ... }` entry, checked; throws config_invalid on anything else in it. */
@@ -193,7 +193,7 @@ function readItems(raw: unknown, where: string): { items: VerifyItem[]; when: (s
   const rerun: (string | null)[] = [];
   let review: ReviewConfig | null = null;
   for (const item of raw) {
-    if (isTable(item) && "review" in item) {
+    if (isRecord(item) && "review" in item) {
       if (review) throw new FlowrynError("config_invalid", `${where} verify has more than one review step`);
       review = readReview(item, where);
       items.push(REVIEW_STEP);
@@ -209,7 +209,7 @@ function readItems(raw: unknown, where: string): { items: VerifyItem[]; when: (s
       continue;
     }
     if (!Array.isArray(item) || item.length === 0) return null;
-    if (item.some((step) => isTable(step) && "review" in step)) throw new FlowrynError("config_invalid", `${where} the review step cannot run in a parallel group`);
+    if (item.some((step) => isRecord(step) && "review" in step)) throw new FlowrynError("config_invalid", `${where} the review step cannot run in a parallel group`);
     const group = item.map((step) => readStep(step, where));
     if (group.some((step) => step === null)) return null;
     const steps = group as ReadStep[];
