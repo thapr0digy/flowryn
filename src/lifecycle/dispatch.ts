@@ -34,7 +34,7 @@ import { modelView, openRunForTask, taskTitle } from "./runs.ts";
 import { dropRecord, isDropped } from "./drop.ts";
 import { projectRepo } from "./delivery.ts";
 import { blockerLabel, openWatch, parseAfter, setWaiter, watchLabel, watchOfTask, type AfterEvent } from "./watches.ts";
-import { ForgeError } from "../forge/types.ts";
+import { isForgeNotFound } from "../forge/types.ts";
 import { dismissEarlierRunsQuestions } from "./gate-questions.ts";
 import { applyAsk, prepareAsk, withAskState, type AskPlan } from "../ask/dispatch.ts";
 import { briefsConfig } from "../config/briefs.ts";
@@ -570,7 +570,7 @@ async function checkAfterEvents(ctx: HandlerCtx, project: ProjectRow, events: Af
       if (pr.state === "closed") throw new FlowrynError("bad_args", `PR #${event.number} in ${repo.owner}/${repo.repo} was closed without merging`, pr.url);
     } catch (error) {
       if (error instanceof FlowrynError) throw error;
-      if (error instanceof ForgeError && error.kind === "not_found") throw new FlowrynError("not_found", `no PR #${event.number} in ${repo.owner}/${repo.repo}`);
+      if (isForgeNotFound(error)) throw new FlowrynError("not_found", `no PR #${event.number} in ${repo.owner}/${repo.repo}`);
       hint = `GitHub did not answer (${(error as Error).message}); the PR is checked once it does`;
     }
   }

@@ -4,7 +4,7 @@ import { tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { findOpenRunItem, itemLines, openItem, resolveRunItems } from "../attention/items.ts";
 import { canonicalPrUrl, parsePrUrl, repoOf } from "../forge/github.ts";
-import { checksLine, ForgeError, type ChecksSummary, type Forge, type PullRequest, type RepoRef } from "../forge/types.ts";
+import { checksLine, isForgeNotFound, type ChecksSummary, type Forge, type PullRequest, type RepoRef } from "../forge/types.ts";
 import { recordIntent } from "../journal/journal.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { isRoutineMerge, voidApprovals } from "../policy/approvals.ts";
@@ -172,7 +172,7 @@ export async function verifyPrDelivery(deps: DeliveryDeps, run: RunWithPolicy, p
   try {
     pr = await deps.forge.pull(ref);
   } catch (error) {
-    if (error instanceof ForgeError && error.kind === "not_found") refuse(`there is no pull request ${rawUrl}`);
+    if (isForgeNotFound(error)) refuse(`there is no pull request ${rawUrl}`);
     throw new FlowrynError("forge_unavailable", `cannot read ${rawUrl} from GitHub: ${(error as Error).message}`, "deliver again in a few minutes");
   }
   const url = canonicalPrUrl(ref, deps.webUrl);

@@ -2,7 +2,7 @@ import { findOpenItem, openItem, resolveItems } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
-import { ForgeError } from "../forge/types.ts";
+import type { ForgeError } from "../forge/types.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 
 /**
@@ -17,11 +17,6 @@ import { sanitizeLine } from "../util/sanitize.ts";
 const DOWN_SINCE = "forge_down_since";
 /** The outage (its start) whose P1 has opened. */
 const ALERTED = "forge_alerted_episode";
-
-/** The failures that mean GitHub cannot be asked: down, rate-limited, refusing the token, or answering nonsense. */
-export function isForgeOutage(error: unknown): error is ForgeError {
-  return error instanceof ForgeError && (error.kind === "unreachable" || error.kind === "rate_limited" || error.kind === "auth" || error.kind === "protocol");
-}
 
 /** The ships whose merge waits on GitHub: a delivered PR at the merge gate, or a merge waiting for its proof. */
 export function waitingMerges(db: Db): string[] {

@@ -1,6 +1,6 @@
 import { isAbsolute, join } from "node:path";
 import { parsePrUrl } from "../forge/github.ts";
-import { ForgeError, type Forge, type PullRequest, type RepoRef } from "../forge/types.ts";
+import { ForgeError, isForgeNotFound, type Forge, type PullRequest, type RepoRef } from "../forge/types.ts";
 import { mergeTreeOf } from "../verify/object-merge.ts";
 
 /**
@@ -176,7 +176,7 @@ async function findPr(deps: GuardDeps, input: GuardInput): Promise<PrLookup> {
     const list = await deps.forge.pullsForBranch(input.repo, input.branch);
     return { pr: list[0] ?? null, forgeFailed: false };
   } catch (error) {
-    if (error instanceof ForgeError && error.kind === "not_found") return { pr: null, forgeFailed: false };
+    if (isForgeNotFound(error)) return { pr: null, forgeFailed: false };
     return { pr: null, forgeFailed: true };
   }
 }
