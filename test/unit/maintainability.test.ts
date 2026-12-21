@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import { tx, type Db } from "../../src/db/db.ts";
@@ -15,6 +16,7 @@ import {
   MAINTAINABILITY_PASS_KIND,
   maintainabilityPass,
   parseFixes,
+  toolRuns,
   type MaintainabilityPass,
 } from "../../src/leader/maintainability.ts";
 import { isVerifySkillRefresh, requireVerifySkillOnly, VERIFY_SKILL_FILER, VERIFY_SKILL_PASS_KIND, verifySkillPass, type VerifySkillPass } from "../../src/leader/verify-skill.ts";
@@ -22,7 +24,7 @@ import { getProject, listProjects, type ProjectRow } from "../../src/lifecycle/p
 import type { RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
-import { GIT_ENV, sh } from "../helpers/scratch-git.ts";
+import { GIT_ENV, projectAt, sh } from "../helpers/scratch-git.ts";
 
 /**
  * The weekly maintainability scout (docs/notes/2026-12-01-a-weekly-maintainability-45.md): which
@@ -114,7 +116,6 @@ describe("the weekly pass files a maintainability scout per code project", () =>
     expect(goLint).toContain("GOMEMLIMIT=2560MiB /usr/bin/lockf -k \"$FLOWRYN_LOCK_DIR/golangci-lint.lock\" golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ${GO_PKGS:?no changed Go packages}`");
     expect(goLint).toContain("waiting for the lock is not a time failure");
     expect(goLint).toContain("Run it once: a memory or time failure is a line in the report, never a retry.");
-    expect(goBrief).toContain("`GO_PKGS=$(git diff --name-only --diff-filter=d $BASE HEAD -- '*.go' | grep -Ev '(^|/)(testdata|vendor|[._][^/]*)/' | grep -Ev \"^($(git ls-files '*/go.mod' | sed 's|/go.mod$||' | paste -sd'|' -))/\" | xargs -n1 dirname | sort -u | sed 's|^|./|')`");
     expect(goBrief).toContain("When it is empty, skip the Go lint.");
     expect(goBrief).not.toContain("./...");
     expect(isMaintainabilityScout(db, web.task)).toBe(true);
@@ -122,6 +123,48 @@ describe("the weekly pass files a maintainability scout per code project", () =>
     const events = db.query("SELECT payload FROM events WHERE kind = ?1").all(MAINTAINABILITY_PASS_KIND) as { payload: string }[];
     expect(events).toHaveLength(1);
     expect(JSON.parse(events[0]!.payload)).toMatchObject({ since: NOW - WEEK, until: NOW, filed: pass.filed });
+  });
+
+  // The oracle is Go's own package patterns: `./...` from the root lints neither testdata nor a nested
+  // module, and a deleted package leaves nothing to lint, so the week below touched exactly `.` and pkg/a.
+  // The strict grep stands in for a Claude worker's ugrep, which refuses an empty `()` group.
+  test("the brief's GO_PKGS names the changed packages of the main module, under a grep that refuses empty groups", () => {
+    const dir = mkdtempSync(join(tmpdir(), "go-pkgs-"));
+    try {
+      const strictBin = join(dir, "bin");
+      mkdirSync(strictBin);
+      writeFileSync(join(strictBin, "grep"), '#!/bin/sh\nfor a in "$@"; do case "$a" in *"()"*) echo "grep: empty (sub)expression" >&2; exit 2;; esac; done\nexec /usr/bin/grep "$@"\n', { mode: 0o755 });
+      const goPkgs = (nested: boolean): string => {
+        const repo = join(dir, nested ? "nested" : "flat");
+        const write = (file: string, text: string) => {
+          mkdirSync(join(repo, file, ".."), { recursive: true });
+          writeFileSync(join(repo, file), text);
+        };
+        mkdirSync(repo);
+        sh(repo, ["init", "-q", "-b", "main"]);
+        for (const file of ["go.mod", "main.go", "pkg/a/a.go", "pkg/a/testdata/x.go", "tools/gen/g.go", "old/o.go"]) write(file, "one\n");
+        if (nested) write("tools/go.mod", "module tools\n");
+        sh(repo, ["add", "."]);
+        sh(repo, ["commit", "-q", "-m", "base"]);
+        const base = sh(repo, ["rev-parse", "HEAD"]);
+        for (const file of ["main.go", "pkg/a/a.go", "pkg/a/testdata/x.go", "tools/gen/g.go"]) write(file, "two\n");
+        rmSync(join(repo, "old"), { recursive: true });
+        sh(repo, ["add", "-A"]);
+        sh(repo, ["commit", "-q", "-m", "week"]);
+        const run = toolRuns(projectAt(repo, "api"), NOW).find((r) => r.startsWith("`GO_PKGS="))!;
+        const command = run.slice(1, run.indexOf("`", 1));
+        const result = Bun.spawnSync(["bash", "-c", `${command}; printf %s "$GO_PKGS"`], {
+          cwd: repo,
+          env: { ...process.env, ...GIT_ENV, BASE: base, PATH: `${strictBin}:${process.env.PATH}` },
+        });
+        expect(result.stderr.toString()).toBe("");
+        return result.stdout.toString().split("\n").join(" ");
+      };
+      expect(goPkgs(true)).toBe("./. ./pkg/a");
+      expect(goPkgs(false)).toBe("./. ./pkg/a ./tools/gen");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("never two open at once: a week later a project whose scout has not reported is skipped with the reason; once it reports, the next is filed; removed projects are passed over", () => {
