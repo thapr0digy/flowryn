@@ -17,6 +17,12 @@ export const SCREEN_LINES = 40;
 const PROMPT_HINT = /(proceed|allow|approve|confirm|continue|\?\s*$|\(y\/n\)|yes\b.*\bno\b)/i;
 /** The question every Claude confirmation dialog asks (spike c12). */
 export const DIALOG_QUESTION = /Do you want to proceed\?/i;
+/**
+ * What ends a Claude worker's dialog with nobody at it: Claude Code (2.1.353) denies an unanswered
+ * dialog after 120 s, then the prompt episode's steer goes out (settlePromptEpisode). A leader's
+ * steer or stop meanwhile lands as an interrupt right after that denial, so the leader leaves it.
+ */
+const CLAUDE_DIALOG_ENDS = "Claude denies it within about 2 min and Flowryn steers the worker, so leave it";
 
 /**
  * The prompt as one line. Claude's confirmation dialog always asks "Do you
@@ -82,8 +88,8 @@ export function openBlockedPrompt(
     how.harness === "pi"
       ? `${title} may be stalled (no activity for ${Math.round((now - how.lastHook) / 1000)}s)${prompt ? `: ${prompt}` : ""}`
       : how.suspected
-        ? `${title} may be waiting on a confirmation${prompt ? `: ${prompt}` : ""}; look at pane ${run.pane_id}`
-        : `${title} is waiting on a confirmation: ${prompt || "see pane " + run.pane_id}`;
+        ? `${title} may be waiting on a confirmation${prompt ? `: ${prompt}` : ""}; look at pane ${run.pane_id}; ${CLAUDE_DIALOG_ENDS}`
+        : `${title} is waiting on a confirmation: ${prompt || "see pane " + run.pane_id}; ${CLAUDE_DIALOG_ENDS}`;
   const item = openRunItemOnce(db, "blocked_prompt", run, event.seq, line, now);
   explainDialog(db, run, how, prompt, item, now);
   if (how.harness === "claude") openEpisode(db, run, item, how.heldTool ?? null, prompt, how.suspected ? "reconciler" : "hook", now);
@@ -96,9 +102,11 @@ export function openBlockedPrompt(
 export const PROMPT_REPEAT_LIMIT = 3;
 export const PROMPT_REPEAT_WINDOW_MS = 30 * 60_000;
 
-/** The text Claude hands the model for a refused or auto-blocked tool call (Claude Code 2.1.319). */
-const DENIAL_TEXT = /doesn't want to proceed with this tool use|tool use was rejected|permission for this tool use was denied|permission to use \S+ (?:with .{1,200} )?has been denied|awaiting approval did not run/i;
-
+/**
+ * The text Claude hands the model for a refused or auto-blocked tool call: Claude Code 2.1.319's
+ * wordings, and 2.1.353's "Permission for this command was denied" (its built-in removal check).
+ */
+const DENIAL_TEXT = /doesn't want to proceed with this tool use|tool use was rejected|permission for this tool use was denied|permission for this command was denied|permission to use \S+ (?:with .{1,200} )?has been denied|awaiting approval did not run/i;
 export type EpisodeOutcome = "pending" | "answered" | "denied" | "void";
 
 export interface PromptEpisode {
@@ -232,13 +240,17 @@ function explainDialog(db: Db, run: RunRow, how: { suspected: boolean; harness: 
     ...(how.herdrStatus !== undefined ? [{ name: "herdr agent_status", value: how.herdrStatus ?? "unreadable", at: now }] : []),
     { name: "last hook", value: new Date(how.lastHook).toISOString(), at: how.lastHook },
   ];
-  const cleared =
+  const answer = rule === "dialog.confirmed" ? `answer the dialog in pane ${pane} (Flowryn never answers it)` : `look at pane ${pane} and answer what it asks`;
+  // A Claude dialog ends by itself (CLAUDE_DIALOG_ENDS), so nobody else acts; Pi has no such timer.
+  const unblock: Unblock[] =
     how.harness === "claude"
-      ? "clears it on the worker's next hook, or when Herdr reads the agent working (or settled on two passes)"
-      : "clears it on the worker's next hook";
-  const unblock: Unblock[] = [
-    { by: "captain", action: rule === "dialog.confirmed" ? `answer the dialog in pane ${pane} (Flowryn never answers it)` : `look at pane ${pane} and answer what it asks` },
-    { by: "flowryn", action: cleared },
-  ];
+      ? [
+          { by: "flowryn", action: "Claude denies the dialog by itself within about 2 minutes; Flowryn then steers the worker to do it another way and clears this. Leave it: do not steer, stop or answer it." },
+          { by: "captain", action: `only you can ${answer}, if you want the command to run` },
+        ]
+      : [
+          { by: "captain", action: answer },
+          { by: "flowryn", action: "clears it on the worker's next hook" },
+        ];
   explain(db, { run, kind: "dialog", rule, reason, facts, unblock, itemId: item ?? findOpenRunItem(db, "blocked_prompt", run.id)?.id ?? null, source: how.suspected ? "reconciler" : "hook", now });
 }

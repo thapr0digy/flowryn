@@ -45,9 +45,10 @@ export interface Command {
   redirects: Redirect[];
   stdin: string;
   pipedOpaque: boolean;
-  /** As in RawCommand. */
+  /** This and the fields below: as in RawCommand. */
   pipedOut: boolean;
   globs: string[];
+  expanding: string[];
   substitutions: string[];
 }
 
@@ -63,6 +64,8 @@ interface Scan {
   tokens: Token[];
   /** Commands found inside substitutions, read at the same depth plus one. */
   nested: string[];
+  /** Every quote, backtick, `$(…)`, `<(…)` and `${…}` it opened is closed. */
+  closed: boolean;
 }
 
 /** The commands of a shell line, wrappers peeled, substitutions and `-c` strings included. */
@@ -80,11 +83,20 @@ function commandsAt(line: string, depth: number): Command[] {
 }
 
 /**
+ * Does the line scan closed: every quote, backtick, `$(…)`, `<(…)`, `${…}` and subshell `(` it opens
+ * is closed? A line that does not is one bash would refuse or wait on, so a rule may skip it.
+ */
+export function lineCloses(line: string): boolean {
+  return rawCommands(line).closed;
+}
+
+/**
  * Split a line into raw commands; text inside substitutions is returned to read separately, and
  * `operators` lists every control operator the line holds (`&&`, `|`, `;`, `&`, `(`, a newline, ...).
+ * `closed`: as lineCloses.
  */
-export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]; operators: string[] } {
-  const { tokens, nested } = scan(line.replace(/\\\r?\n/g, ""));
+export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]; operators: string[]; closed: boolean } {
+  const { tokens, nested, closed } = scan(line.replace(/\\\r?\n/g, ""));
   const raw: RawCommand[] = [];
   const operators: string[] = [];
   let current: RawCommand = { words: [], redirects: [], stdin: "", pipedOpaque: false, pipedOut: false, globs: [], expanding: [], substitutions: [] };
@@ -139,7 +151,9 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
     current.substitutions.push(...token.substitutions);
   }
   finish(null);
-  return { raw, nested, operators };
+  // A case pattern's `)` has no `(`, so only an unmatched `(` counts.
+  const subshellsClose = operators.filter((op) => op === "(").length <= operators.filter((op) => op === ")").length;
+  return { raw, nested, operators, closed: closed && subshellsClose };
 }
 
 function scan(src: string): Scan {
@@ -153,6 +167,7 @@ function scan(src: string): Scan {
   /** Inside a `${…}` parameter: its text is never a glob, but its substitutions are still read. */
   let paramDepth = 0;
   let wordNested = 0;
+  let closed = true;
   const pushWord = () => {
     if (word !== null) tokens.push({ kind: "word", text: word, glob, expand, substitutions: nested.slice(wordNested) });
     wordNested = nested.length;
@@ -191,6 +206,7 @@ function scan(src: string): Scan {
     }
     if (c === "'") {
       const end = src.indexOf("'", i + 1);
+      if (end === -1) closed = false;
       const stop = end === -1 ? src.length : end;
       append(src.slice(i + 1, stop));
       i = stop + 1;
@@ -198,12 +214,14 @@ function scan(src: string): Scan {
     }
     if (c === "$" && src[i + 1] === "'") {
       const { text, end } = readAnsiC(src, i + 2);
+      if (end > src.length) closed = false;
       append(text);
       i = end;
       continue;
     }
     if (c === '"') {
       const read = readDouble(src, i + 1, nested);
+      if (read.end > src.length) closed = false;
       append(read.text);
       if (read.expand) expand = true;
       i = read.end;
@@ -211,6 +229,7 @@ function scan(src: string): Scan {
     }
     if (c === "`") {
       const end = closingBacktick(src, i + 1);
+      if (end >= src.length) closed = false;
       nested.push(src.slice(i + 1, end));
       append("`…`");
       expand = true;
@@ -221,6 +240,7 @@ function scan(src: string): Scan {
       expand = true;
       const arithmetic = src[i + 2] === "(";
       const end = closingParen(src, i + 2);
+      if (end >= src.length) closed = false;
       if (!arithmetic) nested.push(src.slice(i + 2, end));
       append("$(…)");
       i = end + 1;
@@ -228,6 +248,7 @@ function scan(src: string): Scan {
     }
     if ((c === "<" || c === ">") && src[i + 1] === "(" && word === null) {
       const end = closingParen(src, i + 2);
+      if (end >= src.length) closed = false;
       nested.push(src.slice(i + 2, end));
       append(`${c}(…)`);
       i = end + 1;
@@ -273,8 +294,9 @@ function scan(src: string): Scan {
     append(c);
     i++;
   }
+  if (paramDepth > 0) closed = false;
   pushWord();
-  return { tokens, nested };
+  return { tokens, nested, closed };
 }
 
 /** A character after `$` that makes it a parameter expansion (`$HOME`, `$1`, `${x}`, `$?`), not a literal dollar. */
@@ -492,7 +514,7 @@ function peelWords(words: string[], assignments: Record<string, string>, raw: Ra
   if (rest.length === 0) return [];
   // A scoped package run by npx keeps its scope: `@playwright/mcp`, not `mcp`.
   const name = rest[0]!.startsWith("@") ? rest[0]!.toLowerCase() : basename(rest[0]!);
-  const command: Command = { argv: rest, name, assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, substitutions: raw.substitutions };
+  const command: Command = { argv: rest, name, assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, expanding: raw.expanding, substitutions: raw.substitutions };
 
   if (name === "command" && rest.slice(1).some((w) => w === "-v" || w === "-V")) return [command];
   if (name === "env") return peelEnv(rest, env, raw, depth);
@@ -539,7 +561,7 @@ function peelEnv(words: string[], assignments: Record<string, string>, raw: RawC
     }
     break;
   }
-  if (i >= words.length) return [{ argv: words, name: "env", assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, substitutions: raw.substitutions }];
+  if (i >= words.length) return [{ argv: words, name: "env", assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, expanding: raw.expanding, substitutions: raw.substitutions }];
   return peelWords(words.slice(i), env, raw, depth);
 }
 

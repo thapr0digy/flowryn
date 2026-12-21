@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { shellCommands } from "../../src/policy/shell.ts";
+import { lineCloses, shellCommands } from "../../src/policy/shell.ts";
 import { opensLavishPageIn, postedFiles, toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths } from "../../src/policy/toolkit.ts";
 import { skillMarkdown, STAGE_SKILLS } from "../../src/skills/stages.ts";
 
@@ -630,6 +630,58 @@ describe("rule: script-edit (a Claude worker edits files with Edit or Write, nev
 
   test("an in-place edit of a backlog still names tasks-axi", () => {
     expect(ruleOf("sed -i '' 's/a/b/' backlog.md")).toBe("tasks");
+  });
+});
+
+describe("rule: rm-target (a Claude worker's rm on an unresolvable target; docs/notes/2026-12-21-a-worker-s-mv.md)", () => {
+  test.each([
+    'rm -f "$R"/*',
+    'rm -rf "$(cat f)"',
+    "rm -f $Q/x-*",
+    "rm -rf `cat f`",
+    'sudo rm -rf "$D"',
+    "bash -c 'rm -rf \"$D\"'",
+    'x && rm -f -- "$D"',
+    'rm -rf "${D}"/build',
+    'rm -rf "${D:-/tmp}"/build',
+  ])("denies %s", (cmd) => {
+    expect(ruleOf(cmd)).toBe("rm-target");
+  });
+
+  test.each([
+    "rm -f /tmp/x",
+    "rm -rf build dist",
+    "rm -f /tmp/x-*",
+    'rm -f "${R:?}"/*',
+    'rm -rf "${D:?missing}"',
+    "rm -f '$literal'",
+    "echo $x; rm -f a",
+    'git rm "$f"',
+    'D=$(mktemp -d); rm -rf "${D:?}"',
+    'rm -rf "$D',
+    "rm -rf $(cat f",
+  ])("allows %s", (cmd) => {
+    expect(ruleOf(cmd)).toBeNull();
+  });
+
+  test("a leader and a Pi worker are not held to it", () => {
+    expect(ruleOf('rm -rf "$D"', { role: "leader" })).toBeNull();
+    expect(ruleOf('rm -rf "$D"', { harness: "pi", toolName: "bash" })).toBeNull();
+  });
+
+  test("the reason names the target and the fix", () => {
+    const v = bash('rm -f "$R"/*')!;
+    expect(v.tool).toBe('rm "${VAR:?}"/...');
+    expect(v.reason).toBe(
+      "Blocked by Flowryn's toolkit rule (rm-target): `rm $R/*` is not allowed; guard the variable: rm -f \"${VAR:?}\"/... (for a $(…) target, set VAR=$(…) first). Claude's removal check asks on an unresolvable target and nobody can answer it.",
+    );
+  });
+
+  test("the normalizer: lineCloses and each command's expanding words", () => {
+    for (const line of ["rm -f a", "echo 'x' \"$y\" $(a) `b` <(c) ${d:-e} $'f' (g)", "case x in a) ;; esac"]) expect(lineCloses(line), line).toBe(true);
+    for (const line of ["echo 'x", 'echo "x', "echo $(a", "echo `a", "diff <(a b", "echo ${x", "echo $'x", "(a; b"]) expect(lineCloses(line), line).toBe(false);
+    const [c] = shellCommands("rm \"$x\" '$y' z");
+    expect(c!.expanding).toEqual(["$x"]);
   });
 });
 

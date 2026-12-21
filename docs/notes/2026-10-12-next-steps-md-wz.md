@@ -44,8 +44,8 @@ An index on `(run_id) WHERE closed_at IS NULL` and one on `(task_id, id)`. Exist
 
 | rule | where | facts | unblock |
 |---|---|---|---|
-| `dialog.confirmed` | `hook notify` permission_prompt (`openBlockedPrompt`, not suspected) | prompt line (screen read at the hook), last hook | captain: answer the dialog in pane P (Flowryn never answers it); flowryn: clears it on the worker's next hook (for Claude, also when Herdr reads the agent working, or settled on two passes) |
-| `dialog.suspected` | reconciler backstop, Claude (Herdr reads `blocked`) | Herdr `agent_status` (observed at the pass), last hook | captain: look at pane P and answer it; flowryn: clears it when Herdr reads the agent working, or settled on two passes, or on the next hook |
+| `dialog.confirmed` | `hook notify` permission_prompt (`openBlockedPrompt`, not suspected) | prompt line (screen read at the hook), last hook | flowryn: Claude denies the dialog by itself within about 2 min, then Flowryn steers the worker and clears this (leave it); captain: only you can answer the dialog in pane P (Flowryn never answers it), if you want the command to run (docs/notes/2026-12-21-a-worker-s-mv.md) |
+| `dialog.suspected` | reconciler backstop, Claude (Herdr reads `blocked`) | Herdr `agent_status` (observed at the pass), last hook | flowryn: as `dialog.confirmed`; captain: only you can look at pane P and answer what it asks, if you want the command to run |
 | `dialog.stall` | reconciler backstop, Pi (no activity, Herdr not working) | Herdr `agent_status`, last hook | captain: look at pane P; flowryn: clears it on the worker's next hook |
 | `dialog.trust` | reconciler: no worker hook (worker-start or any other) `trust_wedge_ms` after the launch (`trust_dialog` item) | launched at, pane | captain: accept the dialog in pane P; flowryn: clears it when any hook of the worker arrives |
 

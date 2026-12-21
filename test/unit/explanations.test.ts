@@ -187,15 +187,31 @@ describe("dialog: a blocked-dialog hold", () => {
     tx(db, () => openBlockedPrompt(db, getRun(db, "r1")!, { suspected: false, screen: "Bash command\n  rm -rf build\nDo you want to proceed?\n 1. Yes\n 2. No", harness: "claude", lastHook: t - 5_000 }, t));
     reopen();
     const view = show("t1", {}, t + 60_000);
-    expect(view.waiting).toMatch(/^a confirmation dialog is up in pane w:1 \(since \d\d:\d\d\); next: answer the dialog in pane w:1 \(Flowryn never answers it\) \(captain\)$/);
+    // Claude denies the dialog itself in 120 s and Flowryn steers: the next step is Flowryn's, and the leader has none.
+    expect(view.waiting).toMatch(/^a confirmation dialog is up in pane w:1 \(since \d\d:\d\d\); next: Claude denies the dialog by itself .* Leave it: do not steer, stop or answer it\. \(flowryn\)$/);
     const [why] = show("t1", { why: true }, t + 60_000).waiting as Record<string, unknown>[];
     expect(why).toMatchObject({ id: "x1", kind: "dialog", rule: "dialog.confirmed", stage: "build", operation: "-" });
     expect(why!.facts).toEqual([expect.stringMatching(/^prompt: Bash command rm -rf build Do you want to proceed\? \(observed \d\d:\d\d:\d\d, 60s ago\)$/), expect.stringMatching(/^last hook: .* \(observed .*65s ago\)$/)]);
-    expect(why!.unblock).toEqual(["captain: answer the dialog in pane w:1 (Flowryn never answers it)", "flowryn: clears it on the worker's next hook, or when Herdr reads the agent working (or settled on two passes)"]);
+    expect((why!.unblock as string[]).map((u) => u.split(":")[0])).toEqual(["flowryn", "captain"]);
+    expect((why!.unblock as string[])[1]).toBe("captain: only you can answer the dialog in pane w:1 (Flowryn never answers it), if you want the command to run");
+    expect(db.query("SELECT line FROM items WHERE kind = 'blocked_prompt'").get()).toEqual({ line: expect.stringContaining("Claude denies it within about 2 min and Flowryn steers the worker, so leave it") });
 
     tx(db, () => resolveRunItems(db, "r1", ["blocked_prompt"], "hook post-tool", t + 61_000));
     expect(show("t1").waiting).toBeUndefined();
     expect(show("t1", { timeline: true }).timeline).toEqual([expect.stringMatching(/^x1 \d\d:\d\d dialog\.confirmed \[build\]: a confirmation dialog is up in pane w:1 → hook post-tool \d\d:\d\d$/)]);
+  });
+
+  test("a suspected Claude dialog also leaves the next step to Flowryn; a Pi stall still asks the captain first", () => {
+    const t = Date.now();
+    tx(db, () => openBlockedPrompt(db, getRun(db, "r1")!, { suspected: true, screen: null, harness: "claude", lastHook: t - 5_000 }, t));
+    tx(db, () => openBlockedPrompt(db, getRun(db, "r2")!, { suspected: true, screen: null, harness: "pi", lastHook: t - 5_000 }, t));
+    reopen();
+    const actors = (task: string) => ((show(task, { why: true }, t + 1_000).waiting as Record<string, unknown>[])[0]!.unblock as string[]).map((u) => u.split(":")[0]);
+    expect(actors("t1")).toEqual(["flowryn", "captain"]);
+    expect(actors("t2")).toEqual(["captain", "flowryn"]);
+    const lines = db.query("SELECT run_id, line FROM items WHERE kind = 'blocked_prompt' ORDER BY run_id").all() as { run_id: string; line: string }[];
+    expect(lines[0]!.line).toEndWith("look at pane w:1; Claude denies it within about 2 min and Flowryn steers the worker, so leave it");
+    expect(lines[1]!.line).not.toContain("Claude denies");
   });
 
   test("the trust wedge seen on every reconciler pass is one explanation; the worker-start hook closes it", async () => {

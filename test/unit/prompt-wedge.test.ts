@@ -1,5 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import { promptLineOf } from "../../src/lifecycle/prompt-wedge.ts";
+import { outcomeOf, promptLineOf } from "../../src/lifecycle/prompt-wedge.ts";
+
+function failed(error: string) {
+  return outcomeOf("Bash", { hook: "tool-failed", tool: "Bash", error });
+}
+
+describe("outcomeOf: a failed held tool reads denied on Claude's denial wording", () => {
+  test.each([
+    ["2.1.319", "Permission for this tool use was denied."],
+    ["2.1.353", "Permission for this command was denied by a built-in Claude Code safety check, not by the user."],
+  ])("Claude %s's wording is denied", (_version, error) => {
+    expect(failed(error)).toBe("denied");
+  });
+
+  test("any other error text reads as answered (the command ran and failed)", () => {
+    expect(failed("rm: build: No such file or directory")).toBe("answered");
+  });
+});
 
 describe("promptLineOf", () => {
   test("anchors on the dialog question and takes the command above it, not the Yes/No footer", () => {

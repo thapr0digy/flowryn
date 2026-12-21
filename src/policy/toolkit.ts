@@ -4,7 +4,7 @@ import type { FolderReader } from "./scope-paths.ts";
 import { compileGlob } from "../verify/changed.ts";
 import { PIPELINE_DRIVE, PIPELINE_TIMEOUT } from "../harness/claude/wait.ts";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
-import { basename, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
+import { basename, lineCloses, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
 
 /**
  * The toolkit rules (toolkit-enforcement scout, section 3): Flowryn's agents
@@ -19,7 +19,7 @@ import { basename, rawCommands, shellCommands, type Command, type RawCommand } f
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "leader-prompt", "hc", "em-dash", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "rm-target", "leader-prompt", "hc", "em-dash", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 /** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
 export const POST_TOOL_RULES = ["config-reload"] as const;
@@ -136,6 +136,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   "review-page-away": "a private claude.ai artifact or your leader",
   "process-kill": "kill <pid>",
   "script-edit": "the Edit or Write tool",
+  "rm-target": 'rm "${VAR:?}"/...',
   "leader-prompt": "git -C <dir>, an absolute path or the Read tool",
   hc: "$FLOWRYN_BIN ask",
   "em-dash": "a colon, comma, semicolon, parentheses or a new sentence",
@@ -175,7 +176,7 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
     const pushFacts: PushFacts | null = facts.pushedPaths ? { pushedPaths: facts.pushedPaths } : null;
     const law = globalLawHit(commands, call.role, pushFacts);
     if (law) return deny(law.rule, call, law.what);
-    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? scopeShellVerdict(command, commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
+    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? rmTargetVerdict(command, commands, call) ?? scopeShellVerdict(command, commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
   }
   if (FILE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
     const named = [call.toolInput.file_path, call.toolInput.path, call.toolInput.notebook_path].find((p): p is string => typeof p === "string" && p.length > 0);
@@ -264,6 +265,8 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
       return PROCESS_KILL_GUIDANCE;
     case "script-edit":
       return SCRIPT_EDIT_GUIDANCE;
+    case "rm-target":
+      return RM_TARGET_GUIDANCE;
     case "leader-prompt":
       return LEADER_PROMPT_GUIDANCE;
     case "hc":
@@ -399,6 +402,39 @@ function inlineScripts(name: string, words: string[], stdin: string): string[] {
   if (inline.length > 0) return inline;
   const operands = args.filter((a) => !a.startsWith("-"));
   return operands.length === 0 || operands[0] === "-" ? [stdin] : [];
+}
+
+// --- a worker's rm on an unresolvable target (docs/notes/2026-12-21-a-worker-s-mv.md) -------------
+
+const RM_TARGET_GUIDANCE =
+  'guard the variable: rm -f "${VAR:?}"/... (for a $(…) target, set VAR=$(…) first). Claude\'s removal check asks on an unresolvable target and nobody can answer it.';
+
+/** A target led by `${NAME:?`: the shell stops before rm runs when NAME is unset or empty. */
+const GUARDED_TARGET = /^\$\{[A-Za-z_][A-Za-z0-9_]*:\?/;
+
+/**
+ * rm-target, Claude workers only: an `rm` whose target holds a parameter expansion, a command
+ * substitution or a glob over one, not led by `${NAME:?}` (`rm -f "$R"/*`, `rm -rf "$(cat f)"`).
+ * Claude Code's built-in removal check raises a dialog on such a target even under
+ * bypassPermissions, and nobody answers a worker's dialog. A line that does not scan closed is
+ * left alone (today's behaviour): bash would refuse it anyway.
+ */
+function rmTargetVerdict(command: string, commands: Command[], call: ToolCall): ToolkitVerdict | null {
+  if (call.role !== "worker" || call.harness !== "claude") return null;
+  const target = commands
+    .filter((c) => c.name === "rm")
+    .flatMap((c) => rmOperands(c.argv).filter((word) => c.expanding.includes(word) && !GUARDED_TARGET.test(word)))[0];
+  if (target === undefined || !lineCloses(command)) return null;
+  return deny("rm-target", call, `\`rm ${target}\``);
+}
+
+/** rm's operands: its words after the options (a `-` word before `--`; `--` ends them). */
+function rmOperands(argv: string[]): string[] {
+  const words = argv.slice(1);
+  const end = words.indexOf("--");
+  const before = end === -1 ? words : words.slice(0, end);
+  const after = end === -1 ? [] : words.slice(end + 1);
+  return [...before.filter((w) => !w.startsWith("-") || w === "-"), ...after];
 }
 
 // --- a leader's scope (docs/notes/2026-10-24-leader-scoping-and-vj.md) ----------------------------
