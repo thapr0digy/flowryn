@@ -355,6 +355,26 @@ describe("a run's leftover processes", () => {
     expect(db.query("SELECT 1 FROM events WHERE kind = 'run.reaped'").get()).toBeNull();
   });
 
+  test.each(["run.cancelled", "run.failed"])("a run's end (%s) reaps what the run left, recorded as the end of the run", async (kind) => {
+    const dir = tempDir();
+    const { db, runId } = reapDb(dir, dir);
+    const w = world([
+      { pid: 11, ppid: 1, pgid: 11, exe: "/opt/bin/node", env: [`FLOWRYN_RUN=${runId}`] },
+      { pid: 12, ppid: 1, pgid: 12, exe: "/opt/bin/node", env: HOME_ENV },
+    ]);
+    const config = parseConfig("", dir);
+    const reaper = new StageReaper({ db, config: () => config, lsof: () => null, ps: w.opts.ps, kill: w.opts.kill, now: Date.now, log: () => {}, scope: { ...w.scope, helpers: [] } });
+    tx(db, () => appendEvent(db, { source: "cli", kind, runId, taskId: "web-reap-a1", payload: { reason: "test", from: "running" }, ts: T0 + 60_000 }));
+    reaper.kick();
+    await reaper.settled();
+    expect([...w.alive.keys()]).toEqual([12]);
+    const event = db.query("SELECT payload FROM events WHERE run_id = ?1 AND kind = 'run.reaped'").get(runId) as { payload: string };
+    const payload = JSON.parse(event.payload) as ReapedPayload;
+    expect(payload).toMatchObject({ at: "run_end", stage: "build", survivors: [] });
+    expect(payload.processes.map((p) => p.pid)).toEqual([11]);
+    expect(reapedLine(payload)).toStartWith("end of run: stopped 1 (node)");
+  });
+
   // The kernel readers this proves are macOS's (KERN_PROCARGS2 withholding a platform binary's environment).
   test.skipIf(process.platform !== "darwin")("the brief: at a stage's end the run's detached orphans are stopped and recorded; unrelated ones are untouched", async () => {
     const dir = tempDir();

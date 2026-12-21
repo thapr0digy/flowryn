@@ -10,7 +10,7 @@ import { getRun } from "./runs.ts";
 
 /**
  * Stop what a worker's stage left running (docs/notes/2026-12-21-a-process-a-jk.md).
- * After a `stage.done` or `stage.delivered` event commits, the run's marked
+ * After a `stage.done`, `stage.delivered`, `run.cancelled` or `run.failed` event commits, the run's marked
  * processes are reaped (src/policy/reap.ts, `reapRun`), sparing its live
  * harness and everything under it, and anything started since the stage
  * ended: a live run is never reaped mid-stage. Each reap that found anything
@@ -28,7 +28,7 @@ function capped<T>(items: T[]): { items: T[]; more: number } {
 }
 
 export interface ReapedPayload {
-  at: "stage_end" | "cleanup";
+  at: "stage_end" | "run_end" | "cleanup";
   stage: string | null;
   processes: ReapedProcess[];
   processes_more: number;
@@ -60,10 +60,17 @@ export function reapedLine(payload: ReapedPayload): string {
   for (const p of payload.processes) names.set(p.command, (names.get(p.command) ?? 0) + 1);
   const stopped = payload.processes.length + payload.processes_more;
   const list = [...names].map(([name, n]) => (n > 1 ? `${name} x${n}` : name)).join(", ");
-  const where = payload.at === "cleanup" ? "at cleanup" : `end of stage ${payload.stage ?? "?"}`;
+  const where = reapWhere(payload.at, payload.stage);
   const spared = payload.spared.length + payload.spared_more;
   const sparedWhy = [...new Set(payload.spared.map((s) => s.why))].join(", ");
   return `${where}: stopped ${stopped}${list ? ` (${list})` : ""}; ${payload.survivors.length} left${spared > 0 ? `; spared ${spared} (${sparedWhy})` : ""}`;
+}
+
+/** Where a reap happened, for `flowryn show`: "at cleanup", "end of run", "end of stage build". */
+export function reapWhere(at: ReapedPayload["at"], stage: string | null): string {
+  if (at === "cleanup") return "at cleanup";
+  if (at === "run_end") return "end of run";
+  return `end of stage ${stage ?? "?"}`;
 }
 
 /** The run's own folders: its worktree and its temp directory (src/lifecycle/run-tmp.ts). */
@@ -86,9 +93,13 @@ export interface StageReaperDeps {
 interface StageEnd {
   seq: number;
   ts: number;
+  kind: string;
   run_id: string;
   payload: string;
 }
+
+/** Events after which the run's leftovers are reaped: a stage's end, and the run's end by cancel or failure. */
+const RUN_END_KINDS = ["run.cancelled", "run.failed"];
 
 /**
  * Follows the event log for stage ends, from the highest seq at its start
@@ -140,19 +151,20 @@ export class StageReaper {
   }
 
   private pending(): StageEnd[] {
-    return this.deps.db.query("SELECT seq, ts, run_id, payload FROM events WHERE seq > ?1 AND kind IN ('stage.done', 'stage.delivered') AND run_id IS NOT NULL ORDER BY seq").all(this.cursor) as StageEnd[];
+    return this.deps.db.query("SELECT seq, ts, kind, run_id, payload FROM events WHERE seq > ?1 AND kind IN ('stage.done', 'stage.delivered', 'run.cancelled', 'run.failed') AND run_id IS NOT NULL ORDER BY seq").all(this.cursor) as StageEnd[];
   }
 
   private async reap(end: StageEnd): Promise<void> {
     const { db } = this.deps;
     const run = getRun(db, end.run_id);
     if (!run) return;
-    const stage = (JSON.parse(end.payload) as { stage?: string }).stage ?? null;
+    const at: ReapedPayload["at"] = RUN_END_KINDS.includes(end.kind) ? "run_end" : "stage_end";
+    const stage = at === "run_end" ? run.stage : ((JSON.parse(end.payload) as { stage?: string }).stage ?? null);
     const ps = this.deps.ps ?? psRunner;
     const failed = (reason: "ps_unavailable" | "unsupported", detail: string) => {
       if (reason === "unsupported" && db.query("SELECT 1 FROM events WHERE run_id = ?1 AND kind = ?2").get(run.id, REAP_FAILED_KIND)) return;
-      this.deps.log(`reap ${run.task_id}: could not look for processes the stage ${stage ?? "?"} left: ${detail}`);
-      tx(db, () => appendEvent(db, { source: "daemon", kind: REAP_FAILED_KIND, runId: run.id, taskId: run.task_id, payload: { at: "stage_end", stage, reason, detail }, ts: this.deps.now() }));
+      this.deps.log(`reap ${run.task_id}: could not look for processes left at the ${reapWhere(at, stage)}: ${detail}`);
+      tx(db, () => appendEvent(db, { source: "daemon", kind: REAP_FAILED_KIND, runId: run.id, taskId: run.task_id, payload: { at, stage, reason, detail }, ts: this.deps.now() }));
     };
     let harnessPid: number | null = null;
     if (run.proc_pid !== null && run.proc_start !== null) {
@@ -172,6 +184,6 @@ export class StageReaper {
     if (result.ok && result.skipped === "unsupported") return failed("unsupported", `no kernel environment reader on ${process.platform}`);
     if (!result.ok && result.reason !== "survivors") return failed("ps_unavailable", result.detail);
     if (!reapFound(result)) return;
-    tx(db, () => appendReaped(db, run, "stage_end", stage, result, this.deps.now()));
+    tx(db, () => appendReaped(db, run, at, stage, result, this.deps.now()));
   }
 }

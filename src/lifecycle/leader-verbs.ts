@@ -42,7 +42,7 @@ import { dropRecord, isDropped } from "./drop.ts";
 import { watchById, watchLabel, watchOfTask, type WatchRow } from "./watches.ts";
 import { harnessWaitOf, planView, storedBase } from "./dispatch.ts";
 import { flowLine, gatesOf, runWorkflow, type GateRow } from "./stages.ts";
-import { REAP_FAILED_KIND, REAPED_KIND, reapedLine, type ReapedPayload } from "./stage-reap.ts";
+import { REAP_FAILED_KIND, REAPED_KIND, reapedLine, reapWhere, type ReapedPayload } from "./stage-reap.ts";
 import { choiceCell, stageChoiceLines } from "./stage-choices.ts";
 import { gateHarness, harnessRefusal, waitsOnAutoCheck } from "./harness-gate.ts";
 import type { FlowrynConfig } from "../config/config.ts";
@@ -444,8 +444,8 @@ function reapedField(ctx: ReadCtx, runId: string): { reaped?: string[] } {
     reaped: rows.toReversed().map((r) => {
       const when = `${age(ctx.now, r.ts)} ago`;
       if (r.kind === REAP_FAILED_KIND) {
-        const failed = JSON.parse(r.payload) as { stage: string | null; reason: string };
-        return `${when}, end of stage ${failed.stage ?? "?"}: could not look (${failed.reason})`;
+        const failed = JSON.parse(r.payload) as { at: ReapedPayload["at"]; stage: string | null; reason: string };
+        return `${when}, ${reapWhere(failed.at, failed.stage)}: could not look (${failed.reason})`;
       }
       return `${when}, ${sanitizeLine(reapedLine(JSON.parse(r.payload) as ReapedPayload), 200)}`;
     }),
