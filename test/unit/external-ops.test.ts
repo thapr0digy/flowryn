@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runProc } from "../../src/daemon/restart.ts";
@@ -15,6 +15,7 @@ import { runStep } from "../../src/upkeep/build.ts";
 import { FakeGitHub } from "../helpers/fake-github.ts";
 import { dockerScript } from "../helpers/fleet-env.ts";
 import { FAKE_NO_MISTAKES } from "../helpers/harness.ts";
+import { fromReady } from "../helpers/ready.ts";
 
 /**
  * Each long-lived external operation the daemon runs, with a peer that
@@ -32,8 +33,6 @@ import { FAKE_NO_MISTAKES } from "../helpers/harness.ts";
 const TIMEOUT_MS = 300;
 /** Deadline, grace, drain, the group's confirmation and scheduling slack. */
 const BUDGET_MS = TIMEOUT_MS + DEFAULT_GRACE_MS + DEFAULT_DRAIN_MS + 1_000 + 1_000;
-/** How long a tool gets to start its sleeper before the deadline starts anyway (and the case fails on it). */
-const READY_CAP_MS = 20_000;
 
 let dir = "";
 let ledger = "";
@@ -71,32 +70,6 @@ function silentTool(name: string): string {
   writeFileSync(path, `#!/bin/sh\nsleep 600 &\necho $! > ${JSON.stringify(join(dir, `${name}.pid`))}\nwait\n`);
   chmodSync(path, 0o755);
   return path;
-}
-
-function pidWritten(path: string): boolean {
-  try {
-    return /^\d+\n$/.test(readFileSync(path, "utf8"));
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Run `work` with each call's deadline started once the tool has written
- * `pidFile` (gateDeadlines), and time it from that write. Throws when the
- * tool never got that far, so a case never passes without the sleeper it
- * checks.
- */
-async function fromReady<T>(pidFile: string, work: () => Promise<T>, capMs = READY_CAP_MS): Promise<{ value: T; ms: number }> {
-  gateDeadlines(async ({ exited }) => {
-    const leader = { exited: false };
-    void exited.then(() => (leader.exited = true));
-    const cap = Date.now() + capMs;
-    while (!leader.exited && !pidWritten(pidFile) && Date.now() < cap) await Bun.sleep(5);
-  });
-  const value = await work();
-  if (!pidWritten(pidFile)) throw new Error(`the tool never wrote ${pidFile} before its call ended`);
-  return { value, ms: Date.now() - statSync(pidFile).mtimeMs };
 }
 
 /** The checks every case ends with: the descendant gone, nothing left in the ledger, the unrelated process alive. */
