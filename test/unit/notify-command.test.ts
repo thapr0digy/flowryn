@@ -9,8 +9,9 @@ import { DEFAULT_NOTIFY, notifyConfig } from "../../src/config/leader.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { notifyCommandCheck } from "../../src/doctor/doctor.ts";
-import { configureOwnedProcesses } from "../../src/runtime/bounded.ts";
+import { configureOwnedProcesses, groupAlive } from "../../src/runtime/bounded.ts";
 import { daemonCall, makeHome, startDaemon, type DaemonProc, type TestHome } from "../helpers/harness.ts";
+import { fromReady } from "../helpers/ready.ts";
 
 /**
  * `[notify] command` (docs/notes/2026-10-25-notifications-that-reach-6f.md):
@@ -80,15 +81,6 @@ function pump(h: TestHome, db: Db, clock: { now: number }, notify: string, opts:
     env: opts.env ?? { PATH: process.env.PATH, HOME: process.env.HOME },
     cwd: h.home,
   });
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function commandEvents(db: Db): Record<string, unknown>[] {
@@ -259,16 +251,20 @@ describe("a failing or hung command", () => {
     const h = home();
     const db = openDb(h);
     configureOwnedProcesses({ dir: join(h.home, "owned"), log: () => {} });
-    const pidFile = join(h.home, "child.pid");
+    // The command writes its sleeper's process group: the call's own one, or the test runner's if the call were not grouped.
+    const pidFile = join(h.home, "group.pid");
     const clock = { now: Date.now() };
-    const config = `command = "sleep 30 & echo $! > '${pidFile}'; wait"\ncommand_timeout_s = 1\np0_coalesce_s = 1`;
+    const config = `command = "sleep 30 & echo $(ps -o pgid= -p $!) > '${pidFile}'; wait"\ncommand_timeout_s = 1\np0_coalesce_s = 1`;
     open(db, "failure_needs_you", "first", clock.now);
-    const started = Date.now();
-    await pump(h, db, clock, config).tick();
-    expect(Date.now() - started).toBeLessThan(10_000);
+    // The 1 s deadline counts from the pid write, not the spawn: under load it
+    // could fire after `>` created the file but before echo filled it.
+    const { ms } = await fromReady(pidFile, () => pump(h, db, clock, config).tick(), 5_000);
+    expect(ms).toBeLessThan(10_000);
     expect(commandEvents(db)).toMatchObject([{ ok: false, code: 124, timed_out: true }]);
-    const child = Number(readFileSync(pidFile, "utf8").trim());
-    expect(alive(child)).toBe(false);
+    const group = Number(readFileSync(pidFile, "utf8"));
+    // Probe the group, as runBounded does: a killed sleeper launchd has not reaped
+    // yet still answers kill(pid, 0) for a moment, but is no longer in its group.
+    expect(groupAlive(group)).toBe(false);
     open(db, "failure_needs_you", "second", clock.now);
     clock.now += 2_000;
     await pump(h, db, clock, `command = "cat >/dev/null"\np0_coalesce_s = 1`).tick();

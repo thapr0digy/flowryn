@@ -8,7 +8,7 @@ import { neededPools, positionOf, projectLimit } from "../lifecycle/stages.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { ageLabel as age } from "../util/age.ts";
 import { fullPools, liveCounts, liveJobLeases, projectAtLimit, projectWorkerHolders } from "./pools.ts";
-import { hostState, type HostState } from "./scheduler.ts";
+import { grantOrder, hostState, type HostState } from "./scheduler.ts";
 import { dockerHoldFor, hostNeeds, hostReadings, type HostReadingAt } from "./host.ts";
 import { overrideQuota, quotaHolds, quotaLine, quotaState, quotaStates, type QuotaState } from "./quota.ts";
 import { clearUsageLimit, resumeCommand, usageGate, usagePause, usagePauses, type UsagePause } from "./usage.ts";
@@ -82,9 +82,9 @@ export function capacityView(ctx: CapacityFacts, lens: ScopeLens): CapacityView 
     .filter((run) => lens.task(run.task_id))
     .map((run) => {
       const pos = positionOf(ctx.db, run, run.kind);
-      return { run, pos, needs: neededPools(ctx.db, run, pos), remaining: pos.def.stages.length - 1 - pos.index };
+      return { run, pos, needs: neededPools(ctx.db, run, pos), remaining: pos.def.stages.length - 1 - pos.index, priority: run.priority, since: run.waiting_since ?? ctx.now, startedAt: run.started_at };
     })
-    .toSorted((a, b) => a.remaining - b.remaining || a.run.priority - b.run.priority || (a.run.waiting_since ?? 0) - (b.run.waiting_since ?? 0))
+    .toSorted(grantOrder(ctx.config, ctx.now))
     .map((w) => ({
       task: w.run.task_id,
       stage: w.pos.stage.id,
