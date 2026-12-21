@@ -45,6 +45,11 @@ function lavishCalls(f: FleetEnv): string[] {
   return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
 }
 
+/** How many daemons have started on this home: a restart that really happened makes it one more. */
+function daemonStarts(f: FleetEnv): number {
+  return one<{ n: number }>(f, "SELECT COUNT(*) AS n FROM events WHERE kind = 'daemon.started'")!.n;
+}
+
 async function handIn(e: ShipEnv, review?: string): Promise<{ task: string; run: string; gate: { id: string; review_url: string } }> {
   const f = e.fleet;
   expect((await f.json(["project", "set", "web", "--workflow", "feature"])).code).toBe(0);
@@ -85,6 +90,7 @@ describe("review pages open in your browser", () => {
 
     // At most once: a restarted daemon finds the gate past pending and opens nothing more.
     await f.restartDaemon();
+    expect(daemonStarts(f)).toBe(2);
     await Bun.sleep(500);
     expect(readFileSync(opens, "utf8").trim().split("\n")).toHaveLength(1);
   });
@@ -181,6 +187,8 @@ describe("review pages open in your browser", () => {
     // Back at the Mac; a daemon start offers the deferred gate again (its poll starts), through the same claim.
     rmSync(atMac);
     await f.restartDaemon();
+    // The new daemon's start offers the page, not the old daemon's 30 s recheck racing this wait.
+    expect(daemonStarts(f)).toBe(2);
     await waitUntil(() => one<{ open_state: string }>(f, "SELECT open_state FROM gates WHERE id = ?1", gate.id)?.open_state === "opened", 30_000, "the page opened");
     await Bun.sleep(500);
     expect(readFileSync(opens, "utf8").trim().split("\n")).toHaveLength(1);
