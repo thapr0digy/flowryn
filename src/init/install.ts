@@ -1,4 +1,5 @@
 import type { ToolName } from "../config/config.ts";
+import { shellQuote } from "../util/shell-word.ts";
 import { PINNED_TASKS_AXI } from "../version.ts";
 
 /** How to install each tool: init prints these for a missing tool, and doctor ends its missing line with the same words. */
@@ -53,5 +54,5 @@ export const INSTALLERS: Partial<Record<ToolName, Installer>> = {
 
 /** A step as you would type it: `sh -c '<script>'` shows the script quoted. */
 export function commandLine(step: string[]): string {
-  return step.map((part) => (/^[\w@./:=-]+$/.test(part) ? part : `'${part.replace(/'/g, `'\\''`)}'`)).join(" ");
+  return step.map((part) => shellQuote(part, { bare: true })).join(" ");
 }

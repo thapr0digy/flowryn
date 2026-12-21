@@ -5,6 +5,7 @@ import { isAtOrUnder } from "../runtime/paths.ts";
 import { configPath, flowrynHome, toAbsolute } from "./paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { parseTomlText } from "./toml-parse.ts";
+import { isRecord } from "../util/record.ts";
 
 export const TOOL_NAMES = [
   "tasks_axi",
@@ -163,7 +164,7 @@ export function closestName(name: string, known: readonly string[]): string | nu
 }
 
 function unknownTopLevel(key: string, value: unknown): FlowrynError {
-  const isSection = typeof value === "object" && value !== null && !Array.isArray(value);
+  const isSection = isRecord(value);
   const guess = closestName(key, KNOWN_NAMES);
   const label = isSection ? `[${key}] is not a known section` : `${key} is not a known setting`;
   if (guess) return new FlowrynError("config_invalid", `${label}; did you mean ${(CONFIG_SECTIONS as readonly string[]).includes(guess) ? `[${guess}]` : guess}?`);

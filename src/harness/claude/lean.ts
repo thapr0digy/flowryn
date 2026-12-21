@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isRecord } from "../../util/record.ts";
 
 /**
  * A worker's lean start (docs/notes/2026-12-14-leaner-worker-starting-ve.md): the per-run
@@ -120,19 +121,15 @@ function readObject(path: string): JsonObject | null {
   } catch (error) {
     throw new Error(`${path} is not valid JSON, so the lean settings cannot be built: ${(error as Error).message}`, { cause: error });
   }
-  if (!isObject(parsed)) throw new Error(`${path} is not a JSON object, so the lean settings cannot be built`);
+  if (!isRecord(parsed)) throw new Error(`${path} is not a JSON object, so the lean settings cannot be built`);
   return parsed;
-}
-
-function isObject(value: unknown): value is JsonObject {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /** A key of `file` that must be an object when present (enabledPlugins, mcpServers). */
 function objectKey(file: JsonObject | null, key: string, path: string): JsonObject {
   const value = file?.[key];
   if (value === undefined) return {};
-  if (!isObject(value)) throw new Error(`${path} has a non-object "${key}" value, so the lean settings cannot be built`);
+  if (!isRecord(value)) throw new Error(`${path} has a non-object "${key}" value, so the lean settings cannot be built`);
   return value;
 }
 

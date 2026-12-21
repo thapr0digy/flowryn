@@ -12,6 +12,7 @@ import { integrityProblems, LATEST_SCHEMA_VERSION, openDb, schemaVersion } from 
 import { runBounded } from "../runtime/bounded.ts";
 import { ensureDir } from "../util/fsx.ts";
 import { tryExclusiveLock } from "../util/flock.ts";
+import { isRecord } from "../util/record.ts";
 import { PROTO, VERSION } from "../version.ts";
 
 /**
@@ -80,17 +81,13 @@ async function runTar(tar: string, args: string[], label: string, timeoutMs: num
   return result.stdout;
 }
 
-function isTable(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** The dotted keys whose values the config redaction rule hides (src/config/effective.ts): names only, never values. */
 export function secretKeys(configText: string): string[] {
   const raw = parseTomlText(configText);
   const redacted = redactConfig(raw);
   const out: string[] = [];
   const walk = (a: unknown, b: unknown, path: string): void => {
-    if (isTable(a) && isTable(b)) for (const key of Object.keys(a)) walk(a[key], b[key], path ? `${path}.${key}` : key);
+    if (isRecord(a) && isRecord(b)) for (const key of Object.keys(a)) walk(a[key], b[key], path ? `${path}.${key}` : key);
     else if (Array.isArray(a) && Array.isArray(b)) a.forEach((item, i) => walk(item, b[i], `${path}[${i}]`));
     else if (JSON.stringify(a) !== JSON.stringify(b)) out.push(path);
   };
@@ -102,7 +99,7 @@ export function secretKeys(configText: string): string[] {
 export function missingPaths(configText: string): string[] {
   const out: string[] = [];
   const walk = (value: unknown, path: string): void => {
-    if (isTable(value)) for (const [key, child] of Object.entries(value)) walk(child, path ? `${path}.${key}` : key);
+    if (isRecord(value)) for (const [key, child] of Object.entries(value)) walk(child, path ? `${path}.${key}` : key);
     else if (Array.isArray(value)) value.forEach((item, i) => walk(item, `${path}[${i}]`));
     else if (typeof value === "string" && (value.startsWith("/") || value.startsWith("~/")) && !existsSync(expandHome(value))) out.push(`${path}: ${value}`);
   };
@@ -152,7 +149,7 @@ function readManifest(path: string, entries: BundleEntries): Manifest {
   } catch (error) {
     throw invalid(`the bundle's manifest.json is not JSON: ${(error as Error).message}`);
   }
-  if (!isTable(manifest) || manifest.format !== BUNDLE_FORMAT) throw invalid(`the bundle's format is ${JSON.stringify((manifest as { format?: unknown })?.format)}, this build reads ${BUNDLE_FORMAT}`);
+  if (!isRecord(manifest) || manifest.format !== BUNDLE_FORMAT) throw invalid(`the bundle's format is ${JSON.stringify((manifest as { format?: unknown })?.format)}, this build reads ${BUNDLE_FORMAT}`);
   if (!Number.isInteger(manifest.migration)) throw invalid("the bundle's manifest names no migration");
   const listed = entries.files.filter((f) => f !== "manifest.json");
   if (!Array.isArray(manifest.files) || JSON.stringify([...manifest.files].toSorted()) !== JSON.stringify(listed.toSorted())) {

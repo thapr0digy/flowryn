@@ -1,5 +1,6 @@
 import type { Account } from "../config/accounts.ts";
 import { runBounded } from "../runtime/bounded.ts";
+import { isRecord } from "../util/record.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 
 /**
@@ -40,7 +41,7 @@ async function run(argv: string[], env: Record<string, string>): Promise<{ ok: b
 function json(text: string): Record<string, unknown> | null {
   try {
     const value = JSON.parse(text) as unknown;
-    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+    return isRecord(value) ? value : null;
   } catch {
     return null;
   }

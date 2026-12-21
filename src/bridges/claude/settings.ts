@@ -1,6 +1,7 @@
 import { NO_ATTRIBUTION, promptCacheTtl, SUBAGENT_MODEL_ENV, USAGE_NOTIFICATIONS } from "../../harness/claude/adapter.ts";
 import { pluginsOff } from "../../harness/claude/lean.ts";
 import type { StaticLayers } from "../../policy/static.ts";
+import { shellQuote } from "../../util/shell-word.ts";
 
 /**
  * The Claude leader bridge (design sections 5, 7 and 12): a hook set in a
@@ -12,10 +13,6 @@ import type { StaticLayers } from "../../policy/static.ts";
 
 /** The asyncRewake waiter's timeout: 8 h, re-armed by every Stop (design section 5, M0 c01). */
 export const LEADER_WAITER_TIMEOUT_S = 28_800;
-
-function shellQuote(text: string): string {
-  return `'${text.replace(/'/g, `'\\''`)}'`;
-}
 
 /**
  * Permission rules (design section 12): the leader may run flowryn;

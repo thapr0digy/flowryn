@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { dirname, join } from "node:path";
 import type { PretrustMode } from "../../config/workers.ts";
 import type { Trust } from "../types.ts";
+import { isRecord } from "../../util/record.ts";
 
 /**
  * Claude Code's workspace trust (design section 5, preTrust), ported from
@@ -205,7 +206,8 @@ function ensureTrusted(path: string, worktree: string, canonical: string, mode: 
     const carryImports = projects[canonical]?.[IMPORT_APPROVED] === true;
     const flags = carryImports ? [TRUST_FLAG, IMPORT_APPROVED, IMPORT_SHOWN] : [TRUST_FLAG];
     for (const key of [worktree, canonical]) {
-      const entry = projects[key] && typeof projects[key] === "object" && !Array.isArray(projects[key]) ? projects[key]! : {};
+      const existing = projects[key];
+      const entry = isRecord(existing) ? existing : {};
       for (const flag of flags) entry[flag] = true;
       projects[key] = entry;
     }

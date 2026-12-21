@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { ensureDir } from "../util/fsx.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
+import { shellQuote } from "../util/shell-word.ts";
 
 /**
  * A worker pane's shell. Herdr's agent.start types the harness command into
@@ -31,7 +32,7 @@ import { sanitizeLine } from "../util/sanitize.ts";
 export const PANE_SHELL_EXEC = "--exec";
 
 export function paneShellScript(userShell: string | null): string {
-  const restore = userShell ? `SHELL=${shellQuoted(userShell)}\nexport SHELL\n` : "unset SHELL\n";
+  const restore = userShell ? `SHELL=${shellQuote(userShell)}\nexport SHELL\n` : "unset SHELL\n";
   const unsetListed = `for name in $FLOWRYN_UNSET; do\n  case "$name" in *[!A-Za-z0-9_]*|[0-9]*) ;; *) unset "$name" ;; esac\ndone\nunset FLOWRYN_UNSET\n`;
   return `#!/bin/sh\n# Flowryn's worker pane shell: no rc files, so nothing reads the terminal before Herdr types the launch.\n${restore}${unsetListed}unset ENV BASH_ENV\nif [ "$1" = ${PANE_SHELL_EXEC} ]; then\n  shift\n  exec "$@"\nfi\nexec /bin/sh -i\n`;
 }
@@ -91,10 +92,6 @@ function pointsAt(link: string, target: string): boolean {
   } catch {
     return false;
   }
-}
-
-function shellQuoted(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 /** How many lines of a pane a launch failure reads. */

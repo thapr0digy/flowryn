@@ -1,5 +1,6 @@
 import type { VerbSpec } from "../../api/verbs.ts";
 import { sanitizeLine } from "../../util/sanitize.ts";
+import { shellQuote } from "../../util/shell-word.ts";
 import { allNodes, completionTree, GLOBAL_FLAGS, nodeSummary, SHORT_HELP, type CompletionArg, type CompletionFlag, type CompletionNode, type ValueAction } from "./model.ts";
 
 /**
@@ -13,11 +14,6 @@ import { allNodes, completionTree, GLOBAL_FLAGS, nodeSummary, SHORT_HELP, type C
  */
 
 const MAX_HELP = 100;
-
-/** Wrap text in zsh single quotes. */
-export function zshQuote(text: string): string {
-  return `'${text.replaceAll("'", `'\\''`)}'`;
-}
 
 /** Text inside an `_arguments` option description, `--flag[...]`. */
 function bracketText(text: string): string {
@@ -55,13 +51,13 @@ function actionText(action: ValueAction): string {
 function flagSpec(flag: CompletionFlag, spelling = `--${flag.name}`, exclusive = ""): string {
   const repeat = flag.repeatable ? "*" : "";
   const help = `[${bracketText(oneLine(flag.help))}]`;
-  if (!flag.takesValue) return zshQuote(`${exclusive}${repeat}${spelling}${help}`);
-  return zshQuote(`${exclusive}${repeat}${spelling}=${help}:${colonText(oneLine(flag.label))}:${actionText(flag.action)}`);
+  if (!flag.takesValue) return shellQuote(`${exclusive}${repeat}${spelling}${help}`);
+  return shellQuote(`${exclusive}${repeat}${spelling}=${help}:${colonText(oneLine(flag.label))}:${actionText(flag.action)}`);
 }
 
 function positionalSpec(arg: CompletionArg, index: number): string {
   const message = colonText(oneLine(arg.help || arg.name));
-  return zshQuote(`${index + 1}:${arg.required ? "" : ":"}${message}:${actionText(arg.action)}`);
+  return shellQuote(`${index + 1}:${arg.required ? "" : ":"}${message}:${actionText(arg.action)}`);
 }
 
 function globalSpecs(): string[] {
@@ -74,15 +70,15 @@ function childrenFunction(root: CompletionNode): string[] {
   const branches = [root, ...allNodes(root)].filter((node) => node.children.length > 0);
   const lines = ["_flowryn_children() {", "  case $1 in"];
   for (const node of branches) {
-    const items = node.children.map((child) => zshQuote(`${colonText(child.word)}:${oneLine(nodeSummary(child))}`));
-    lines.push(`    (${zshQuote(node.path)}) reply=(`, ...items.map((item) => `      ${item}`), "    ) ;;");
+    const items = node.children.map((child) => shellQuote(`${colonText(child.word)}:${oneLine(nodeSummary(child))}`));
+    lines.push(`    (${shellQuote(node.path)}) reply=(`, ...items.map((item) => `      ${item}`), "    ) ;;");
   }
   lines.push("  esac", "}");
   return lines;
 }
 
 function isVerbFunction(root: CompletionNode): string[] {
-  const names = allNodes(root).filter((node) => node.verb).map((node) => zshQuote(node.path));
+  const names = allNodes(root).filter((node) => node.verb).map((node) => shellQuote(node.path));
   return ["_flowryn_is_verb() {", "  case $1 in", `    (${names.join("|")}) return 0 ;;`, "  esac", "  return 1", "}"];
 }
 
@@ -92,7 +88,7 @@ function verbArgsFunction(root: CompletionNode): string[] {
     if (!node.verb) continue;
     const specs = [...node.verb.positionals.map(positionalSpec), ...node.verb.flags.map((flag) => flagSpec(flag))];
     if (specs.length === 0) continue;
-    lines.push(`    (${zshQuote(node.path)}) specs+=(`, ...specs.map((spec) => `      ${spec}`), "    ) ;;");
+    lines.push(`    (${shellQuote(node.path)}) specs+=(`, ...specs.map((spec) => `      ${spec}`), "    ) ;;");
   }
   lines.push("  esac", "}");
   return lines;

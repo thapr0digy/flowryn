@@ -3,6 +3,7 @@ import type { Db } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
 import { transcriptSize } from "./control.ts";
 import type { RunRow } from "./runs.ts";
+import { isRecord } from "../util/record.ts";
 
 /**
  * A Claude worker's own background jobs: a Bash call run in the background or
@@ -41,7 +42,7 @@ export interface BackgroundJob extends BackgroundStart {
 }
 
 function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  return isRecord(value) ? value : {};
 }
 
 function text(value: unknown): string | null {

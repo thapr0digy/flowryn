@@ -18,6 +18,7 @@ import { onSafeguardStop, readHookScreen, readSafeguardFacts, safeguardApplies, 
 import { openReviewGate } from "../policy/gates.ts";
 import { pendingPlanLine } from "./plans.ts";
 import { gateQuestionsLine } from "./gate-questions.ts";
+import { isRecord } from "../util/record.ts";
 import { dueSteers, dueUrgent, getMessage, loseUnseenUrgent, markLost, markRung, markSeen, nextDueAt, noteDeliveryMode, type RingPath } from "./steers.ts";
 import { piPreempt } from "./urgent.ts";
 import { claudeSteerPointer } from "./control.ts";
@@ -74,7 +75,7 @@ function parseInput(args: Args): HookInput {
   if (!raw) return {};
   try {
     const value = JSON.parse(raw) as unknown;
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as HookInput) : {};
+    return isRecord(value) ? (value as HookInput) : {};
   } catch {
     return {};
   }

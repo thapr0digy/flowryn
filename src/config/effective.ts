@@ -16,6 +16,7 @@ import { parseTomlText } from "./toml-parse.ts";
 import { validationConfig } from "./validation.ts";
 import { hcConfig, herdrConfig, timingConfig, workersConfig } from "./workers.ts";
 import { capacityConfig, defaultAutonomy, DEFAULT_WORKFLOWS, projectMaxWorkers, projectReviewModel, schedTiming, styleBlock, workflowsConfig } from "./workflows.ts";
+import { isRecord } from "../util/record.ts";
 
 /**
  * The effective configuration (docs/notes/2026-10-12-next-steps-md-it.md):
@@ -142,14 +143,10 @@ export function configSectionProblems(config: FlowrynConfig, env: NodeJS.Process
   return effectiveConfig(config, env, modes).problems;
 }
 
-function isTable(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function leafPaths(value: Record<string, unknown>, prefix: string[], out: string[]): void {
   for (const [key, child] of Object.entries(value)) {
     const path = [...prefix, key];
-    if (isTable(child)) leafPaths(child, path, out);
+    if (isRecord(child)) leafPaths(child, path, out);
     else out.push(path.join("."));
   }
 }
@@ -167,7 +164,7 @@ export function configOverrides(text: string): string[] {
     return [];
   }
   const out: string[] = [];
-  if (isTable(raw)) leafPaths(raw, [], out);
+  if (isRecord(raw)) leafPaths(raw, [], out);
   return out.toSorted();
 }
 
@@ -221,7 +218,7 @@ function redactValue(value: unknown, path: string[]): unknown {
   // A harness's environment ([workers.pi] env) is where API keys go: none of its values is shown.
   if (path.length >= 2 && path[path.length - 2] === "env") return REDACTED;
   if (Array.isArray(value)) return key === "extra_args" ? redactArgs(value) : value.map((item) => redactValue(item, []));
-  if (isTable(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactValue(v, [...path, k])]));
+  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactValue(v, [...path, k])]));
   if (typeof value === "string") return TOKEN_LIKE.test(value) ? REDACTED : redactUrlSecrets(value);
   return value;
 }

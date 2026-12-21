@@ -11,6 +11,7 @@ import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import type { ChecksSummary, PullRequest } from "../../src/forge/types.ts";
+import { mergeWaiver } from "../../src/leader/hooks.ts";
 import { deliveredOf, prEvidenceFrom } from "../../src/lifecycle/delivery.ts";
 import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
 import { getProject } from "../../src/lifecycle/projects.ts";
@@ -313,6 +314,19 @@ describe("merges", () => {
     pass();
     expect(only().rule).toBe("merge.checks_pending");
     expect(unblock(only())[0]!.by).toBe("flowryn");
+  });
+
+  test("a waiver hint for a check named with a quote reads back in the leader's hook", () => {
+    const check = "it's red";
+    deliver();
+    checks([check], []);
+    pass();
+    expect(unblock(only())[1]).toEqual({ by: "captain", action: `waive it in your shell: flowryn approve t1 --allow-red "it's red"` });
+    db.query("INSERT INTO approvals (id, task_id, pr_url, head_sha, channel, actor, action, allow_red_check, created_at, expires_at) VALUES ('ap1', 't1', ?1, ?2, 'cli-tty', 'me', 'merge', ?3, ?4, ?5)").run(PR, HEAD, check, now, now + 60 * MIN);
+    pass();
+    const action = unblock(only())[0]!.action;
+    expect(action).toBe(`flowryn merge t1 --allow-red "it's red"`);
+    expect(mergeWaiver(action, action.indexOf(" t1") + 3)).toEqual({ kind: "check", check });
   });
 
   test("the evidence names the red checks GitHub never started, by the ids the gate read", () => {

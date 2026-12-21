@@ -5,6 +5,7 @@ import { isUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
 import { getMeta, setMeta, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
+import { isRecord } from "../util/record.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import type { CarriedClaim, CarriedSource } from "./carried.ts";
 import { extractClaims, MAX_CLAIM_CHARS, type ClaimSource } from "./extract.ts";
@@ -279,7 +280,7 @@ export function parseClaimsFile(text: string, round: ClaimRoundRow, reportDir: s
 
 function listOf(value: unknown, key: string, problems: string[]): RawJudged[] {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || !value.every((v) => typeof v === "object" && v !== null && !Array.isArray(v))) {
+  if (!Array.isArray(value) || !value.every(isRecord)) {
     problems.push(`"${key}" must be a list of objects`);
     return [];
   }

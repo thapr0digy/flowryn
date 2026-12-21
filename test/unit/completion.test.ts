@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { VerbSpec } from "../../src/api/verbs.ts";
 import { completionTree, allNodes } from "../../src/cli/completion/model.ts";
-import { zshQuote, zshScript } from "../../src/cli/completion/zsh.ts";
+import { zshScript } from "../../src/cli/completion/zsh.ts";
 import { CLI_VERBS } from "../../src/cli/registry.ts";
 import { HARNESS_IDS } from "../../src/harness/types.ts";
+import { shellQuote } from "../../src/util/shell-word.ts";
 
 /** zsh completion from the registry (docs/notes/2026-10-29-zsh-completions-for-49.md). */
 
@@ -14,14 +15,14 @@ const script = zshScript(CLI_VERBS, "0.0.0-test");
 
 /** The `(<name>) specs+=( ... ) ;;` block of one verb in `_flowryn_verb_args`, or null when it has no arguments. */
 function argsBlock(text: string, name: string): string | null {
-  const start = text.indexOf(`    (${zshQuote(name)}) specs+=(\n`, text.indexOf("_flowryn_verb_args() {"));
+  const start = text.indexOf(`    (${shellQuote(name)}) specs+=(\n`, text.indexOf("_flowryn_verb_args() {"));
   if (start === -1) return null;
   return text.slice(start, text.indexOf("\n    ) ;;", start));
 }
 
 /** The `(<prefix>) reply=( ... ) ;;` block of `_flowryn_children`. */
 function childrenBlock(text: string, prefix: string): string {
-  const start = text.indexOf(`    (${zshQuote(prefix)}) reply=(\n`);
+  const start = text.indexOf(`    (${shellQuote(prefix)}) reply=(\n`);
   if (start === -1) return "";
   return text.slice(start, text.indexOf("\n    ) ;;", start));
 }
@@ -41,7 +42,7 @@ describe("the zsh script covers the registry", () => {
         const parent = words.slice(0, i).join(" ");
         if (!childrenBlock(script, parent).includes(`'${word}:`)) missing.push(`${spec.name}: word ${word} under "${parent}"`);
       });
-      if (!verbs.includes(zshQuote(spec.name))) missing.push(`${spec.name}: not a verb`);
+      if (!verbs.includes(shellQuote(spec.name))) missing.push(`${spec.name}: not a verb`);
     }
     expect(missing).toEqual([]);
   });

@@ -9,6 +9,7 @@ import { POLICY_EVENT } from "../upkeep/policy-follow.ts";
 import { HUMAN_CHANNELS } from "../policy/approvals.ts";
 import { storeStats, type StoreSection } from "./store-stats.ts";
 import { lensFor } from "../leader/scope.ts";
+import { isRecord } from "../util/record.ts";
 
 /**
  * `flowryn stats` (docs/notes/2026-10-13-measure-waiting-time-na.md): how long
@@ -328,7 +329,7 @@ function who(by: unknown): string {
 function parse(payload: string): Record<string, unknown> {
   try {
     const value = JSON.parse(payload) as unknown;
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+    return isRecord(value) ? value : {};
   } catch {
     return {};
   }

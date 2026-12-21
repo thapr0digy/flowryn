@@ -1,5 +1,6 @@
 import net from "node:net";
 import type { TerminalError } from "./terminal.ts";
+import { isRecord } from "../util/record.ts";
 
 /**
  * The one-shot socket request the hc and Herdr clients share: connect to a
@@ -17,7 +18,7 @@ export const MAX_LINE = 8 * 1024 * 1024;
 export function jsonObject(line: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(line);
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+    return isRecord(value) ? value : null;
   } catch {
     return null;
   }

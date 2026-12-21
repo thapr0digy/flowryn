@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { decode } from "@toon-format/toon";
 import { runBounded } from "../runtime/bounded.ts";
 import { pidExists } from "../runtime/proc.ts";
+import { isRecord } from "../util/record.ts";
 
 /** One task as Flowryn reads it back from tasks-axi (list TOON or mutation JSON). */
 export interface BacklogTask {
@@ -50,7 +51,7 @@ export function processRunner(tasksAxiPath: string, nodePath: string | null): Ta
 function decodeToon(text: string): Record<string, unknown> | null {
   try {
     const value = decode(text);
-    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+    return isRecord(value) ? value : null;
   } catch {
     return null;
   }

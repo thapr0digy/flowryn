@@ -23,6 +23,7 @@ import { hostOf, newTerminal, type HostKey } from "../runtime/terminal-backend.t
 import { withRepoLock } from "../runtime/repo-lock.ts";
 import { acquireSlot, adoptSlot, leaseHolder, poolRoot, returnSlot } from "../runtime/treehouse.ts";
 import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
+import { shellQuote } from "../util/shell-word.ts";
 import { spoolDir, stateFiles } from "../config/paths.ts";
 import { browserProfileReads, configStaticLayers, workerBashDenies } from "../policy/static.ts";
 import { SNAPSHOT_ROOT } from "../lavish/snapshot.ts";
@@ -93,13 +94,9 @@ export const MAX_TYPED_COMMAND = 960;
 /** How often a booting worker's trust is checked: well under Claude's start-up, a cheap read of one file. */
 const TRUST_GUARD_TICK_MS = 100;
 
-function shellQuoted(arg: string): string {
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
-}
-
 /** The length of the command line Herdr types for a launch. */
 export function typedLength(kind: string, args: string[]): number {
-  return Buffer.byteLength([kind, ...args.map(shellQuoted)].join(" ")) + 1;
+  return Buffer.byteLength([kind, ...args.map((arg) => shellQuote(arg, { bare: true }))].join(" ")) + 1;
 }
 
 /** Launch failures that should be retried on the next pass (Herdr down), rather than failing the run. */

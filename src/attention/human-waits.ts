@@ -12,6 +12,7 @@ import { liveLanding, placeOf, type LandingRow } from "../verify/landing-queue.t
 import { verifyConfig } from "../verify/config.ts";
 import { verifyPolicyId } from "../verify/policy.ts";
 import { findQueued } from "../verify/queue.ts";
+import { shellWord } from "../util/shell-word.ts";
 import { finishedAtHead, type Verification, type VerificationRow } from "../verify/store.ts";
 import { findOpenRunItem } from "./items.ts";
 import { explain, type ExplanationKind, type Fact, type Unblock } from "./explanations.ts";
@@ -358,10 +359,6 @@ function heldWait(auto: AutoMergeRow, task: string, headFact: Fact): Explained {
     ],
     since: auto.state_since,
   };
-}
-
-function shellWord(word: string): string {
-  return /^[A-Za-z0-9_./:@=+-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 }
 
 // --- closing ----------------------------------------------------------------------------------

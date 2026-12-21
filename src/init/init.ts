@@ -6,6 +6,7 @@ import { renderConfig } from "../config/toml.ts";
 import { configSectionProblems } from "../config/effective.ts";
 import { DEFAULT_POLICY_MODE, POLICY_MODE_LINES, POLICY_MODES, type PolicyMode } from "../config/policy.ts";
 import { canCreateOrWrite, ensureDir, writeFileAtomic } from "../util/fsx.ts";
+import { isRecord } from "../util/record.ts";
 import { PINNED_TASKS_AXI } from "../version.ts";
 import { commandLine, INSTALL_HINTS, INSTALLERS } from "./install.ts";
 
@@ -24,29 +25,25 @@ export const LATER_SECTION_DEFAULTS: Record<string, unknown> = {
   notify: { macos: true, herdr: true, min_interval_min: 30, p0_coalesce_s: 60 },
 };
 
-function isTable(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** The current config's sections, with every key they lack filled in from the defaults, at any depth; nothing current is replaced. */
 export function withMissingDefaults(current: Record<string, unknown>, defaults: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...current };
   for (const [key, fallback] of Object.entries(defaults)) {
     const value = current[key];
     if (value === undefined) out[key] = fallback;
-    else if (isTable(value) && isTable(fallback)) out[key] = withMissingDefaults(value, fallback);
+    else if (isRecord(value) && isRecord(fallback)) out[key] = withMissingDefaults(value, fallback);
   }
   return out;
 }
 
 function currentMacosNotifications(extra: Record<string, unknown>): boolean | null {
   const notify = extra.notify;
-  return isTable(notify) && typeof notify.macos === "boolean" ? notify.macos : null;
+  return isRecord(notify) && typeof notify.macos === "boolean" ? notify.macos : null;
 }
 
 function currentPolicyMode(extra: Record<string, unknown>): PolicyMode {
   const policy = extra.policy;
-  return isTable(policy) && (POLICY_MODES as readonly unknown[]).includes(policy.mode) ? (policy.mode as PolicyMode) : DEFAULT_POLICY_MODE;
+  return isRecord(policy) && (POLICY_MODES as readonly unknown[]).includes(policy.mode) ? (policy.mode as PolicyMode) : DEFAULT_POLICY_MODE;
 }
 
 /** The leader policy: one line per mode, the current one as the default; null (and a refusal printed) for anything else. */
@@ -249,12 +246,12 @@ export async function runInit(deps: InitDeps): Promise<number> {
   // macOS notifications, written explicitly either way
   const macos = await io.confirm("Post macOS notifications when something needs you?", currentMacosNotifications(current.extra) ?? true);
   const extra = withMissingDefaults(current.extra, LATER_SECTION_DEFAULTS);
-  extra.notify = { ...(isTable(extra.notify) ? extra.notify : (LATER_SECTION_DEFAULTS.notify as Record<string, unknown>)), macos };
+  extra.notify = { ...(isRecord(extra.notify) ? extra.notify : (LATER_SECTION_DEFAULTS.notify as Record<string, unknown>)), macos };
 
   // [policy] mode, asked once and written explicitly
   const mode = await askPolicyMode(io, currentPolicyMode(current.extra));
   if (!mode) return 1;
-  extra.policy = { ...(isTable(extra.policy) ? extra.policy : {}), mode };
+  extra.policy = { ...(isRecord(extra.policy) ? extra.policy : {}), mode };
 
   const config: FlowrynConfig = {
     home,
