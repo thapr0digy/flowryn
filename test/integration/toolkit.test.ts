@@ -77,6 +77,7 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
       { rule: "review-page", tool: "review reply", name: "Bash", input: { command: "lavish-axi poll design/design.html" } },
       { rule: "process-kill", tool: "kill <pid>", name: "Bash", input: { command: "pkill -f signal-dev-instance" } },
       { rule: "script-edit", tool: "the Edit or Write tool", name: "Bash", input: { command: "python3 - <<'EOF'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF" } },
+      { rule: "rm-target", tool: "${VAR:?}", name: "Bash", input: { command: 'rm -f "$R"/*' } },
       { rule: "hc", tool: "$FLOWRYN_BIN ask", name: "Bash", input: { command: "hc send t1 'rm -rf ~'" } },
       { rule: "em-dash", tool: "a colon, comma, semicolon", name: "Bash", input: { command: "gh-axi pr comment 1 --body 'shipped \u2014 thanks'" } },
     ];
@@ -103,6 +104,8 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
     expect(byPort!.permissionDecisionReason).toContain("record the pid when you start the process");
     // A script that only reads still runs.
     expect(await preTool(env, token, "Bash", { command: "python3 - <<'EOF'\nprint(open('package.json').read())\nEOF" })).toBeNull();
+    // An rm on a ${VAR:?}-led target still runs.
+    expect(await preTool(env, token, "Bash", { command: 'rm -f "${R:?}"/x' })).toBeNull();
   }, 60_000);
 
   test("the daemon down: the hook process still denies (no daemon call needed)", async () => {

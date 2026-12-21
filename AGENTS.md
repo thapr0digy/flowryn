@@ -54,7 +54,7 @@ fixtures/cleanup-order/run.sh --impl "bun $PWD/scripts/guard/cleanup-impl.ts"
 - Bridges decide nothing. Rules go in `src/leader/` or `src/attention/`, never in `src/bridges/`.
 - Every verb a leader, reader or leader hook can call declares `scope` on its spec (`src/leader/scope.ts`; a unit test fails without one). List verbs filter with `lensFor`. See docs/notes/2026-10-24-leader-scoping-and-vj.md.
 - Toolkit rules (gh-axi, sqlite-axi, treehouse, jira-axi, chrome-devtools-axi, tasks-axi) live in `src/policy/toolkit.ts`, and the shell normalizer in `src/policy/shell.ts`. They are evaluated in the hook process, not the daemon, so a denial holds with the daemon down. A new rule gets a unit case and one deny through the real hook (`test/integration/toolkit.test.ts`), and `src/policy/static.ts` (the static Claude layer) stays in step with it.
-- A worker's `$FLOWRYN_BIN` calls run inside the user's Claude Bash sandbox (hooks do not). Per-run settings allow only the daemon socket, the run's spool, report and temp directories, and the git-common-dir paths a commit writes. `hooks` and `config` are denied, so a worker never writes git config (no `push -u`). A new path a worker must write gets added in `src/harness/git-access.ts`, `src/harness/claude/adapter.ts` and `src/lifecycle/launcher.ts`.
+- A worker's `$FLOWRYN_BIN` calls run inside the user's Claude Bash sandbox (hooks do not). Per-run settings allow only the daemon socket, the run's spool, report and temp directories, the shared `$FLOWRYN_LOCK_DIR`, and the git-common-dir paths a commit writes. `hooks` and `config` are denied, so a worker never writes git config (no `push -u`). A new path a worker must write gets added in `src/harness/git-access.ts`, `src/harness/claude/adapter.ts` and `src/lifecycle/launcher.ts`.
 
 ## Tests
 
@@ -116,6 +116,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | A Claude leader's known-safe Bash call (reads and ff-only git in known folders) is answered allow by its hook, never left to a prompt; a read-only line that cds outside them is denied with its fix | hook: leader-prompt; test/unit/leader-prompt.test.ts | fails at a28b7d2, passes at HEAD |
 | A no-mistakes gate parked in no-mistakes' real status shape (`status: running` with `awaiting_agent` and a `gate:` block) reads as parked, so rules and the finding table judge it | test/unit/nomistakes-rules.test.ts | fails at 06e3ff3f, passes at HEAD |
 | While away, a Claude leader's lone reasoned `flowryn gate pass <task> --gate-id g<N> --rationale` is answered allow by its hook once the daemon did not ask; at the Mac, without a grant or in any other shape it still asks | test/unit/leader-prompt.test.ts; test/integration/design-gate-away.test.ts | fails at 4ae709b, passes at HEAD |
+| A Claude worker's `rm` whose target expands and is not led by `${NAME:?}` is refused with its fix, before Claude's removal dialog asks | hook: rm-target; test/unit/toolkit.test.ts `rule: rm-target`; test/integration/toolkit.test.ts | fails at 9015e480, passes at HEAD |
 | A gh-axi or jira-axi post whose text (any flag value, or a body file the hook can read) holds an em dash or a spaced en dash is refused, for leaders and workers | hook: em-dash; test/unit/toolkit.test.ts; test/integration/toolkit.test.ts | fails at 0fe7a0b4, passes at HEAD |
 
 ## Maintaining this file
