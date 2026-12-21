@@ -41,6 +41,8 @@ import { exitRun, interruptRun, type ControlDeps } from "../lifecycle/control.ts
 import { UrgentPreempter } from "../lifecycle/urgent.ts";
 import { harnessVersion, workerBinary, type FleetServices } from "../lifecycle/fleet-services.ts";
 import { Launcher } from "../lifecycle/launcher.ts";
+import { StageReaper } from "../lifecycle/stage-reap.ts";
+import { machineHelpers } from "../policy/reap.ts";
 import { ReviewOpener } from "../lavish/opener.ts";
 import { LavishPoller } from "../lavish/poller.ts";
 import { LavishDoctor } from "../lavish/recovery.ts";
@@ -897,7 +899,11 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     // A broken Lavish server is restarted by itself, at most once per ten minutes (src/lavish/recovery.ts).
     const lavishDoctor: LavishDoctor = new LavishDoctor({ db: database, lavish: lavishTool, stateDir: config.state_dir, poller: lavishPoller, log, now: Date.now });
 
+    // What a worker's stage left running is stopped once the stage ends (docs/notes/2026-12-21-a-process-a-jk.md).
+    const stageReaper = new StageReaper({ db: database, cleanup: () => cleanupConfig(config), helpers: () => machineHelpers(config), lsof: lsofPath, now: Date.now, log });
+
     const services: DaemonServices = {
+      reaper: stageReaper,
       db: database,
       config: () => config,
       configStatus: () => configStatus,
@@ -1142,6 +1148,8 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     lavishPoller.kick();
     const steady = setInterval(() => {
       reconciler?.schedule(undefined, "steady");
+      // A stage end the daemon itself recorded (a gate pass, say) is reaped here, as a backstop to the verb kicks.
+      stageReaper.kick();
       // A host whose last run ended stops being watched; one a run moved onto starts.
       void syncWatchers().catch((error: unknown) => log(`terminal: syncing event subscriptions failed: ${(error as Error).message}`));
     }, timing().pass_ms);
@@ -1247,7 +1255,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     draining.push({ name: "build watcher", done: buildWatch.stop() }, { name: "upkeep", done: upkeep.stop() }, { name: "policy follow-through", done: policyFollow.stop() });
     await versionPoll.stop();
     await autoCheck.stop();
-    draining.push({ name: "reconciler", done: reconciler.stop() });
+    draining.push({ name: "reconciler", done: reconciler.stop() }, { name: "stage reaper", done: stageReaper.settled() });
     lavishDoctor.stop();
     lavishPoller.stop();
     reviewOpener.stop();

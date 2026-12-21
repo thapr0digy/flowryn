@@ -10,6 +10,8 @@ import { recordIntent } from "../journal/journal.ts";
 import { consumeApproval, discardRef, insertApproval, matchAttempt } from "../policy/approvals.ts";
 import { grantActor, takeGrant } from "../policy/grants.ts";
 import { runCleanup, type CleanupDeps, type CleanupOutcome } from "../policy/cleanup.ts";
+import { machineHelpers } from "../policy/reap.ts";
+import { appendReaped, reapFound } from "./stage-reap.ts";
 import { scoutLandingLine, type ScoutLanding } from "../policy/scout-landing.ts";
 import { verifyConfig } from "../verify/config.ts";
 import { poolRoot, returnSlot } from "../runtime/treehouse.ts";
@@ -302,6 +304,7 @@ export async function cleanupRun(deps: LandingDeps, runId: string, opts: Cleanup
       },
       primary: project.path,
       verifyGate: run.kind === "scout" && hasVerifyGate(deps, project.id),
+      marker: { runId: run.id, helpers: machineHelpers(deps.config?.() ?? null) },
     },
     {
       git: deps.git,
@@ -322,6 +325,7 @@ export async function cleanupRun(deps: LandingDeps, runId: string, opts: Cleanup
   tx(db, () => {
     const current = getRunWithPolicy(db, run.id) ?? run;
     const payload = { outcome: outcome.outcome, reason: outcome.reason, detail: outcome.detail, lock: outcome.lock, aborted: outcome.aborted, reaped: outcome.reaped, branch_deleted: outcome.branchDeleted, discarded_head: outcome.discardedHead, scout: outcome.scout, steps: outcome.steps, auto: opts.auto, ...(opts.sweep ? { sweep: true } : {}) };
+    if (outcome.reap && reapFound(outcome.reap)) appendReaped(db, run, "cleanup", current.stage ?? null, outcome.reap, now);
     if (outcome.outcome === "refused") {
       db.query("UPDATE runs SET cleanup = 'refused', cleanup_detail = ?2, updated_at = ?3 WHERE id = ?1").run(run.id, `${outcome.reason}: ${outcome.detail}`, now);
       const event = appendEvent(db, { source: "daemon", kind: "cleanup.refused", runId: run.id, taskId: run.task_id, payload, ts: now });

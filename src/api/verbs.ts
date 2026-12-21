@@ -123,6 +123,8 @@ export interface DaemonServices {
   restart: RestartController;
   /** The review pages' question widgets and their lavish-axi polls. */
   lavish: LavishServices;
+  /** The stage-end reaper (src/lifecycle/stage-reap.ts), kicked after each committed mutation; absent in test services. */
+  reaper?: { kick(): void };
 }
 
 export interface HandlerCtx extends DaemonServices {
