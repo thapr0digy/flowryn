@@ -287,9 +287,12 @@ describe("M5 exit: 20 workers under the caps, the host check and the queue", () 
     { timeout: 120_000 },
   );
 
-  test(
-    "drain before fill: a stage closer to shipping gets a freed slot before older work that is further back",
-    async () => {
+  test.each([
+    { order: "drain before fill: a stage closer to shipping gets a freed slot before older work that is further back", overdue: false },
+    { order: "a run waiting past the capacity-wait deadline gets a freed slot before a newer stage closer to shipping", overdue: true },
+  ])(
+    "$order",
+    async ({ overdue }) => {
       env = await makeFleetEnv({
         extraConfig: ['[capacity]', "cpu = 1", "[workflows.order]", 'stages = [ { id = "build", pools = ["cpu"] }, { id = "ship", pools = ["cpu"], gate = "merge" } ]'].join("\n"),
       });
@@ -301,10 +304,23 @@ describe("M5 exit: 20 workers under the caps, the host check and the queue", () 
       const b = await e.json(["dispatch", "web", "--kind", "ship", "--workflow", "order", "--body-file", "-"], { stdin: "Far\nFAKE: sleep 600000" });
       expect((b.reply.data as { state: string }).state).toBe("waiting for capacity");
       const bRun = String((b.reply.data as { run: string }).run);
-      // B has waited longer than A's ship stage will, but A is one stage from shipping.
-      release(e, aTask, "go");
-      await e.waitRun(aRun, (r) => r.stage === "ship" && r.stage_state === "active", "A shipping");
-      expect(e.run(bRun).pending_launch).toBe("fresh");
+      if (overdue) {
+        // B has waited past the 10 min capacity deadline ([waits] capacity_min): it goes before A's nearer stage.
+        const db = e.h.db();
+        try {
+          db.query("UPDATE runs SET waiting_since = ?2 WHERE id = ?1").run(bRun, Date.now() - 11 * 60_000);
+        } finally {
+          db.close();
+        }
+        release(e, aTask, "go");
+        await e.waitRun(bRun, (r) => r.proc_pid !== null, "B building");
+        expect(e.run(aRun)).toMatchObject({ stage: "ship", stage_state: "waiting" });
+      } else {
+        // B has waited longer than A's ship stage will, but A is one stage from shipping.
+        release(e, aTask, "go");
+        await e.waitRun(aRun, (r) => r.stage === "ship" && r.stage_state === "active", "A shipping");
+        expect(e.run(bRun).pending_launch).toBe("fresh");
+      }
     },
     { timeout: 90_000 },
   );
