@@ -20,6 +20,8 @@ import { KILL_BY_NAME } from "./toolkit.ts";
  * would prompt while the user is away (M0 c08), an allow would skip them at the Mac.
  * Nor does em-dash: half of what it checks is the text of a body file the hook reads, which a
  * settings rule cannot see, and the hook's denial already holds with the daemon down.
+ * Nor does rm-target: a settings prefix cannot tell a `${NAME:?}`-led target from an unguarded
+ * one, so any `Bash(rm *$*)` pattern would deny the guarded calls the rule asks for.
  */
 
 /** MCP servers the browser, jira, github and sqlite rules deny, by their known names; the hook's patterns catch the rest. */
