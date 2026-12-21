@@ -1,7 +1,7 @@
 # One shell quoter and one object guard
 
 - Status: done
-- Open: the object guards in `src/runtime/hc/client.ts` and `src/runtime/hc/runtime.ts` (left to `fold-hcclient-call-pm`, which rewrites those files)
+- Open: the object guards in `src/runtime/hc/client.ts` and `src/runtime/hc/runtime.ts` (`fold-hcclient-call-pm` rewrote those files but kept its own guards; fold them in a follow-up)
 
 A drift fix from the weekly maintainability scout: seven local shell quoters (three safe sets) and a dozen local object guards become two helpers.
 
