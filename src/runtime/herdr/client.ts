@@ -92,8 +92,8 @@ export class HerdrClient implements HerdrTransport {
       accept: (line) => {
         const message = jsonObject(line);
         if (!message) return { error: new HerdrError("protocol", `Herdr ${method} reply is not a JSON object`) };
-        const error = herdrError(message, `Herdr ${method} failed`);
-        if (error) return { error };
+        const fallback = `Herdr ${method} failed`;
+        if (message.error) return { error: herdrError(message, fallback) ?? new HerdrError("error", fallback) };
         return { result: (message.result ?? {}) as Record<string, unknown> };
       },
     });

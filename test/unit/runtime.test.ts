@@ -136,6 +136,14 @@ describe("Herdr client", () => {
     sock.close();
   });
 
+  test("a truthy error that is not an object still rejects the call", async () => {
+    for (const error of ["denied", true]) {
+      const sock = await fakeSocket(() => ({ error }));
+      await expect(new HerdrClient(sock.path).call("pane.get", {}, 2_000)).rejects.toMatchObject({ code: "error", message: "Herdr pane.get failed" });
+      sock.close();
+    }
+  });
+
   test("a reply that is JSON but not an object is protocol, not a hang", async () => {
     const path = join(tempDir(), "null.sock");
     const server = net.createServer((conn) => conn.on("data", () => conn.write("null\n")));
