@@ -23,6 +23,7 @@ import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../
 import { activateStage, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
+import { waitDeadlines } from "../reconcile/wait-deadlines.ts";
 import { GoCacheTrimmer, type GoCacheTrimResult } from "./go-cache.ts";
 import { checkHost, dockerHoldFor, HOST_DISK_ITEM, HOST_DISK_RELEASE_GB, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
 import { freeHeldWorkers, fullPools, liveCounts, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
@@ -43,7 +44,10 @@ import { createRound, isReading, latestRound, roundLenses } from "../panel/store
  * run waiting for a grant is a row, and its worker hears of the grant as a
  * steer (or, not yet launched, is launched by it).
  *
- * Grant order is "drain before fill": stages closer to shipping first (fewest
+ * Grant order: a run waiting past the wait registry's capacity deadline
+ * (`[waits] capacity_min`, src/reconcile/wait-deadlines.ts) goes first, oldest
+ * first, so newer short work cannot starve a long workflow's early stage.
+ * The rest drain before they fill: stages closer to shipping first (fewest
  * stages left), then project priority, then age. A run that cannot be granted
  * is skipped, so a run that needs a free pool is never held up by one that
  * waits for a full pool. The host check runs before any grant that takes a
@@ -88,6 +92,8 @@ interface Candidate {
   remaining: number;
   priority: number;
   since: number;
+  /** Waiting past the wait registry's capacity deadline: granted ahead of drain before fill. */
+  overdue: boolean;
 }
 
 export interface HostState {
@@ -460,15 +466,23 @@ export class Scheduler {
       )
       .all() as (RunWithPolicy & { priority: number })[];
     const t = now();
+    const overdueSince = t - waitDeadlines(this.deps.config()).capacity;
     // A run that no longer waits for its replacement (cancelled, failed) drops its refusal count.
     for (const runId of this.exitRefusals.keys()) if (!rows.some((run) => run.id === runId)) this.exitRefusals.delete(runId);
     return rows
       .filter((run) => !this.relaunching.has(run.id) && !this.deps.isLaunching(run.id) && !this.backingOff(run.id, t) && !heldByEscalation(db, run.id))
       .map((run) => {
         const pos = positionOf(db, run, run.kind);
-        return { run, pos, needs: neededPools(db, run, pos), remaining: pos.def.stages.length - 1 - pos.index, priority: run.priority, since: run.waiting_since ?? t };
+        const since = run.waiting_since ?? t;
+        return { run, pos, needs: neededPools(db, run, pos), remaining: pos.def.stages.length - 1 - pos.index, priority: run.priority, since, overdue: since <= overdueSince };
       })
-      .toSorted((a, b) => a.remaining - b.remaining || a.priority - b.priority || a.since - b.since || a.run.started_at - b.run.started_at);
+      .toSorted(
+        (a, b) =>
+          Number(b.overdue) - Number(a.overdue) ||
+          (a.overdue ? 0 : a.remaining - b.remaining || a.priority - b.priority) ||
+          a.since - b.since ||
+          a.run.started_at - b.run.started_at,
+      );
   }
 
   private async grant(): Promise<void> {
