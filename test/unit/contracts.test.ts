@@ -265,8 +265,9 @@ function interruptedWorker(turnMs: number): { env: ContractEnv; turnEnd: () => n
   const steers: MessageRow[] = [];
   let idleSince = 0;
   let turnEndsAt = Number.POSITIVE_INFINITY;
-  const env = {
-    async call(verb: string, args: Record<string, unknown>) {
+  const env: ContractEnv = {
+    ...slowWorker(0).env,
+    async call(verb, args) {
       const now = Date.now();
       if (verb === "interrupt") {
         idleSince = now;
@@ -281,16 +282,9 @@ function interruptedWorker(turnMs: number): { env: ContractEnv; turnEnd: () => n
     },
     run: () => ({ state: "running", proc_pid: 1, proc_start: 1, proc_exe: "pi", liveness: "idle", idle_since: Date.now() >= turnEndsAt ? turnEndsAt : idleSince }) as RunRow,
     steers: () => steers,
-    async waitFor(_what: string, _ms: number, check: () => unknown) {
-      for (;;) {
-        const value = await check();
-        if (value) return value;
-        await Bun.sleep(10);
-      }
-    },
+    // The interrupted command is running whenever the step looks.
     commandRunning: async () => true,
-    isAlive: async () => true,
-  } as unknown as ContractEnv;
+  };
   return { env, turnEnd: () => turnEndsAt };
 }
 
