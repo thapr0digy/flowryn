@@ -73,8 +73,8 @@ export function landedShips(db: Db, since: number, until: number): Map<string, s
  * machine-wide `lockf` lock in every run's writable `$FLOWRYN_LOCK_DIR`, so no two lints overlap.
  */
 const GO_LINT_RUNS = [
-  "`GO_PKGS=$(git diff --name-only --diff-filter=d $BASE HEAD -- '*.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')`: the Go packages this week's changes touched. When it is empty, skip the Go lint.",
-  "`GOMEMLIMIT=2560MiB /usr/bin/lockf -k \"$FLOWRYN_LOCK_DIR/golangci-lint.lock\" golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused $GO_PKGS` (with the repo's own config, when it has one): duplication, cognitive complexity and unused code in this week's changes. It waits for any other lint holding the lock. Run it once: a memory or time failure is a line in the report, never a retry.",
+  "`GO_PKGS=$(git diff --name-only --diff-filter=d $BASE HEAD -- '*.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')`: the Go packages this week's changes touched; set it in the same shell call as the lint. When it is empty, skip the Go lint.",
+  "`GOMEMLIMIT=2560MiB /usr/bin/lockf -k \"$FLOWRYN_LOCK_DIR/golangci-lint.lock\" golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ${GO_PKGS:?no changed Go packages}` (with the repo's own config, when it has one): duplication, cognitive complexity and unused code in this week's changes. It waits for any other lint holding the lock. Run it once: a memory or time failure is a line in the report, never a retry.",
 ];
 
 /** The tool runs the brief names: git always, a linter for each language whose manifest the primary checkout has. */

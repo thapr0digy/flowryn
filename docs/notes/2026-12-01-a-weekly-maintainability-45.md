@@ -34,10 +34,10 @@ At 01:00 on 2026-12-21 the Mac swapped at 82 MB/s (load 42 on 16 cores): a drift
 
 ```
 GO_PKGS=$(git diff --name-only --diff-filter=d $BASE HEAD -- '*.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')
-GOMEMLIMIT=2560MiB /usr/bin/lockf -k "$FLOWRYN_LOCK_DIR/golangci-lint.lock" golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused $GO_PKGS
+GOMEMLIMIT=2560MiB /usr/bin/lockf -k "$FLOWRYN_LOCK_DIR/golangci-lint.lock" golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ${GO_PKGS:?no changed Go packages}
 ```
 
-- Only the packages this week's changes touched; with no changed `.go` file the scout skips the Go lint.
+- Only the packages this week's changes touched; with no changed `.go` file the scout skips the Go lint. An empty or unset `$GO_PKGS` (a shell call apart from the one that set it) stops the line before golangci-lint starts, because with no packages golangci-lint would lint `./...`.
 - `GOMEMLIMIT=2560MiB`, as slidehq/signal #479 runs its workers' lints. Lowering `--concurrency` does not lower the heap (#479 measured it).
 - One machine-wide kernel lock, held until the lint exits, so no two scouts' lints overlap; a dead holder's lock is dropped by the kernel. slidehq/signal #498 measured the same lock: two unlocked runs peaked at 4.3 GB and swapped 30 GB, two locked runs peaked at 2.9 GB and both finished sooner.
 - Run once: a memory or time failure is a line in the report, never a retry.
