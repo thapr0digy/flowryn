@@ -432,6 +432,24 @@ describe("through the delivery watcher and a fake GitHub", () => {
     expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["c3"]);
   });
 
+  test("the run list unreadable once: that pass's verdict is not kept, so the next pass asks GitHub again and then keeps its answer", async () => {
+    fake.setChecks("acme/web", head("a1"), [{ name: "pr-title", state: "red", event: "pull_request_target", log: TITLE_LOG }]);
+    for (const task of ["b2", "c3"]) fake.setChecks("acme/web", head(task), [{ name: "lint", state: "green" }]);
+    const runReads = () => fake.count("GET", "/actions/runs");
+    fake.runsDown = true;
+    const w = watcher();
+    await w.pass();
+    const failed = runReads();
+    expect(failed).toBeGreaterThan(0);
+    fake.runsDown = false;
+    clock += MIN;
+    await w.pass();
+    expect(runReads()).toBe(failed + 1);
+    clock += MIN;
+    await w.pass();
+    expect(runReads()).toBe(failed + 1);
+  });
+
   test("send_back_red: a pass while a check runs sends nothing back but tells the leader; the next pass after it finishes sends the ship back once", async () => {
     for (const task of ["a1", "b2"]) fake.setChecks("acme/web", head(task), [{ name: "lint", state: "green" }]);
     const running = [{ name: "unit", state: "red" as const, log: OWN_LOG }, { name: "e2e", state: "pending" as const }];

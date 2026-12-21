@@ -265,17 +265,20 @@ export class DeliveryWatcher {
     const notStarted = checks.state === "red" ? await this.notStartedOf(forge, ref, checks, run.project_id, url) : [];
     // A head's failed logs do not change: read once per head and set of red checks, and only for a delivered ship.
     const known = last && last.headSha === pr.headSha && redIds(last.checks) === redIds(checks) ? last.failures : null;
-    const failures = checks.state !== "red" || run.state !== "ready" ? null : (known ?? (await this.failuresOf(forge, ref, pr.headSha, checks)));
-    this.lastChecks.set(url, { headSha: pr.headSha, checks, notStarted, failures, at: this.deps.now() });
-    return { checks, notStarted, failures: failures ?? [] };
+    const read = checks.state !== "red" || run.state !== "ready" ? null : known ? { failures: known, final: true } : await this.failuresOf(forge, ref, pr.headSha, checks);
+    if (!read || read.final) this.lastChecks.set(url, { headSha: pr.headSha, checks, notStarted, failures: read?.failures ?? null, at: this.deps.now() });
+    else this.lastChecks.delete(url);
+    return { checks, notStarted, failures: read?.failures ?? [] };
   }
 
   /**
    * The red checks' failure signatures (src/forge/failure-signature.ts), each marked touched when the PR changes a
    * path it names; the PR's files are read only when a failure names a path, and an unreadable list counts as touched.
+   * Not final when the pull_request_target run list could not be read: the next pass reads them again.
    */
-  private async failuresOf(forge: Forge, ref: PrRef, head: string, checks: ChecksSummary): Promise<RedCheckFailure[]> {
-    const signatures = await redCheckSignatures(forge, ref, await this.withoutPrOwnChecks(forge, ref, head, checks), this.deps.log);
+  private async failuresOf(forge: Forge, ref: PrRef, head: string, checks: ChecksSummary): Promise<{ failures: RedCheckFailure[]; final: boolean }> {
+    const judged = await this.withoutPrOwnChecks(forge, ref, head, checks);
+    const signatures = await redCheckSignatures(forge, ref, judged ?? checks, this.deps.log);
     let changed: string[] | null = [];
     if (signatures.some((s) => s.paths.length > 0)) {
       changed = await forge.pullFiles(ref).catch((error: unknown) => {
@@ -283,20 +286,22 @@ export class DeliveryWatcher {
         return null;
       });
     }
-    return signatures.map((s) => ({ ...s, touched: s.paths.length > 0 && (changed === null || touchesFailure(s, changed)) }));
+    const failures = signatures.map((s) => ({ ...s, touched: s.paths.length > 0 && (changed === null || touchesFailure(s, changed)) }));
+    return { failures, final: judged !== null };
   }
 
   /**
    * The checks without the red ones a pull_request_target workflow made: such a workflow judges the PR itself (its
    * title, body, labels) and never runs on main, so its red is always the PR's own (docs/notes/2026-12-05-a-red-check-uq.md).
-   * A dropped check has no signature, so it is never shared and its log is not read. An unreadable run list drops none.
+   * A dropped check has no signature, so it is never shared and its log is not read. An unreadable run list is null.
    */
-  private async withoutPrOwnChecks(forge: Forge, ref: PrRef, head: string, checks: ChecksSummary): Promise<ChecksSummary> {
+  private async withoutPrOwnChecks(forge: Forge, ref: PrRef, head: string, checks: ChecksSummary): Promise<ChecksSummary | null> {
     if (!checks.checks.some((c) => c.state === "red" && c.suite !== undefined)) return checks;
     const own = await forge.runSuites(ref, head, PR_OWN_EVENT).catch((error: unknown) => {
-      this.deps.log(`delivery watcher: cannot list the ${PR_OWN_EVENT} runs of ${ref.owner}/${ref.repo}#${ref.number} (${(error as Error).message}); its red checks are judged as before`);
-      return new Set<number>();
+      this.deps.log(`delivery watcher: cannot list the ${PR_OWN_EVENT} runs of ${ref.owner}/${ref.repo}#${ref.number} (${(error as Error).message}); its red checks are judged as before this pass`);
+      return null;
     });
+    if (!own) return null;
     return { ...checks, checks: checks.checks.filter((c) => !(c.state === "red" && c.suite !== undefined && own.has(c.suite))) };
   }
 
