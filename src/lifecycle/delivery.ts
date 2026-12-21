@@ -4,7 +4,7 @@ import { tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { findOpenRunItem, itemLines, openItem, resolveRunItems } from "../attention/items.ts";
 import { canonicalPrUrl, parsePrUrl, repoOf } from "../forge/github.ts";
-import { checksLine, ForgeError, isForgeNotFound, type ChecksSummary, type Forge, type PullRequest, type RepoRef } from "../forge/types.ts";
+import { checksLine, isForgeNotFound, type ChecksSummary, type Forge, type PullRequest, type RepoRef } from "../forge/types.ts";
 import { recordIntent } from "../journal/journal.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { isRoutineMerge, voidApprovals } from "../policy/approvals.ts";
