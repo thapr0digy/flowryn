@@ -112,8 +112,9 @@ describe("the weekly pass files a maintainability scout per code project", () =>
     const goLint = goBrief.split("\n").find((line) => line.includes("golangci-lint run"))!;
     // Bounded so a week's scouts cannot swap the Mac: a heap cap, one machine-wide lock, only the changed packages, once.
     expect(goLint).toContain("GOMEMLIMIT=2560MiB /usr/bin/lockf -k \"$FLOWRYN_LOCK_DIR/golangci-lint.lock\" golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ${GO_PKGS:?no changed Go packages}`");
+    expect(goLint).toContain("waiting for the lock is not a time failure");
     expect(goLint).toContain("Run it once: a memory or time failure is a line in the report, never a retry.");
-    expect(goBrief).toContain("`GO_PKGS=$(git diff --name-only --diff-filter=d $BASE HEAD -- '*.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')`");
+    expect(goBrief).toContain("`GO_PKGS=$(git diff --name-only --diff-filter=d $BASE HEAD -- '*.go' | grep -Ev '(^|/)(testdata|vendor|[._][^/]*)/' | xargs -n1 dirname | sort -u | sed 's|^|./|')`");
     expect(goBrief).toContain("When it is empty, skip the Go lint.");
     expect(goBrief).not.toContain("./...");
     expect(isMaintainabilityScout(db, web.task)).toBe(true);
