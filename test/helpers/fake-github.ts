@@ -32,6 +32,8 @@ export interface FakeCheck {
   cancelled?: boolean;
   /** The job's log, served as GitHub does: actions/jobs/{id}/logs redirects to a signed URL on another path. */
   log?: string;
+  /** The event of the workflow run that made it (pull_request by default): its check suite and the actions/runs list follow it. */
+  event?: string;
 }
 
 /** GitHub's annotation on a job it never started, verbatim from a real PR whose Actions minutes ran out. */
@@ -163,6 +165,8 @@ export class FakeGitHub {
   rateLimited = false;
   /** Check-run annotation reads answer 500. */
   annotationsDown = false;
+  /** Workflow run lists (actions/runs) answer 500. */
+  runsDown = false;
   /** The login the token belongs to: a search's `author:@me`. */
   viewer = "me";
   /** A silent forge: "headers" never answers; "body" answers 200 and a start of a body that never ends. */
@@ -611,19 +615,36 @@ export class FakeGitHub {
       return this.json(req, path, 200, { type: "file", path: filePath, encoding: "base64", size: bytes.length, content: bytes.toString("base64").replace(/(.{60})/g, "$1\n") });
     }
     if (req.method === "GET" && rest === "actions/runs") {
+      if (this.runsDown) return this.json(req, path, 500, { message: "Server Error" });
       const head = url.searchParams.get("head_sha") ?? "";
+      const event = url.searchParams.get("event");
+      const fullName = `${repo.owner}/${repo.repo}`;
       const pr = repo.prs.find((p) => this.headOf(repo, p) === head);
       // Newest first, as GitHub lists them; each run a minute after the one before.
       const runs = (repo.runs.get(head) ?? []).map((run, order) => ({
-        id: this.checkRunId(`${repo.owner}/${repo.repo}`, head, `run#${order}`),
+        id: this.checkRunId(fullName, head, `run#${order}`),
         workflow_id: run.workflow,
         name: run.workflow,
         head_sha: head,
         event: "pull_request",
+        check_suite_id: this.suiteId(fullName, head, "pull_request"),
         created_at: new Date(Date.UTC(2026, 0, 1, 0, order)).toISOString(),
         pull_requests: run.base === null || !pr ? [] : [{ number: pr.number, head: { ref: pr.headRef, sha: head }, base: { ref: pr.baseRef, sha: run.base } }],
       }));
-      return this.json(req, path, 200, { total_count: runs.length, workflow_runs: runs.toReversed() });
+      // One run for each other event among the head's check runs, so its suite id ties them to that event.
+      const others = new Set((repo.checks.get(head) ?? repo.defaultChecks).filter((c) => !c.status && (c.event ?? "pull_request") !== "pull_request").map((c) => c.event!));
+      const otherRuns = [...others].map((name, order) => ({
+        id: this.checkRunId(fullName, head, `run@${name}`),
+        workflow_id: name,
+        name,
+        head_sha: head,
+        event: name,
+        check_suite_id: this.suiteId(fullName, head, name),
+        created_at: new Date(Date.UTC(2026, 0, 1, 1, order)).toISOString(),
+        pull_requests: [],
+      }));
+      const listed = [...runs, ...otherRuns].filter((run) => event === null || run.event === event);
+      return this.json(req, path, 200, { total_count: listed.length, workflow_runs: listed.toReversed() });
     }
     const jobLog = /^actions\/jobs\/(\d+)\/logs$/.exec(rest);
     if (req.method === "GET" && jobLog) {
@@ -658,6 +679,7 @@ export class FakeGitHub {
             conclusion: c.state === "pending" ? null : c.state === "green" ? "success" : c.cancelled ? "cancelled" : "failure",
             started_at: new Date(Date.UTC(2026, 0, 1, 0, 0, order)).toISOString(),
             app: { slug: "github-actions" },
+            check_suite: { id: this.suiteId(`${repo.owner}/${repo.repo}`, sha, c.event ?? "pull_request") },
             output: { title: null, summary: null, annotations_count: c.notStarted ? 2 : 0 },
           };
         }).toReversed();
@@ -686,6 +708,11 @@ export class FakeGitHub {
   /** A stable id for a check run: the same check at the same head always gets the same one. */
   private checkRunId(repo: string, sha: string, name: string): number {
     return Number.parseInt(createHash("sha1").update(`${repo}@${sha}#${name}`).digest("hex").slice(0, 8), 16);
+  }
+
+  /** A stable check suite id: one per head and the event that triggered its workflow runs. */
+  private suiteId(repo: string, sha: string, event: string): number {
+    return this.checkRunId(repo, sha, `suite@${event}`);
   }
 
   private merge(req: Request, path: string, repo: FakeRepo, pr: FakePr, body: Record<string, unknown>): Response {

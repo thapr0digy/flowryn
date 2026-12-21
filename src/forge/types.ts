@@ -56,6 +56,8 @@ export interface Check {
   app?: string;
   /** How many annotations the check run has. */
   annotations?: number;
+  /** The check run's check suite id: what ties it to the workflow run, and so the event, that made it. */
+  suite?: number;
 }
 
 export interface Annotation {
@@ -182,6 +184,8 @@ export interface Forge {
   checks(repo: RepoRef, sha: string): Promise<ChecksSummary>;
   /** The newest pull_request workflow run of each workflow at `headSha`, with the base it tested (the merge gate's merge check). */
   runBases(repo: RepoRef, headSha: string): Promise<RunBase[]>;
+  /** The check suite ids of the workflow runs at `headSha` that `event` (such as pull_request_target) triggered. */
+  runSuites(repo: RepoRef, headSha: string, event: string): Promise<Set<number>>;
   /** A check run's annotations: how the merge gate tells a job GitHub never started from one that failed. */
   annotations(repo: RepoRef, checkRunId: number): Promise<Annotation[]>;
   /** Merge at exactly `sha`: the forge refuses when the head moved (design section 7: bound to the head). */

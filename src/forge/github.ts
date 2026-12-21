@@ -122,6 +122,7 @@ type CheckRunJson = {
   started_at?: unknown;
   app?: { slug?: unknown } | null;
   output?: { annotations_count?: unknown } | null;
+  check_suite?: { id?: unknown } | null;
 };
 
 /**
@@ -337,6 +338,7 @@ export class GitHubForge implements Forge {
         if (typeof run.id === "number") check.id = run.id;
         if (typeof run.app?.slug === "string") check.app = run.app.slug;
         if (typeof run.output?.annotations_count === "number") check.annotations = run.output.annotations_count;
+        if (typeof run.check_suite?.id === "number") check.suite = run.check_suite.id;
         latest.add(check, Date.parse(str(run.started_at)) || 0);
         seen++;
       }
@@ -360,12 +362,9 @@ export class GitHubForge implements Forge {
    * each workflow kept, its base read from the pull_requests entry for this head; anything else reads as no base.
    */
   async runBases(repo: RepoRef, headSha: string): Promise<RunBase[]> {
-    const { body } = await this.request("GET", `/repos/${enc(repo.owner)}/${enc(repo.repo)}/actions/runs?head_sha=${enc(headSha)}&event=pull_request&per_page=${PER_PAGE}`);
-    const runs = (body as { workflow_runs?: unknown } | null)?.workflow_runs;
-    if (!Array.isArray(runs)) throw new ForgeError("protocol", "a workflow runs answer has no workflow_runs list");
     const newest = new Map<string, RunBase>();
-    for (const run of runs as Record<string, any>[]) {
-      if (run.head_sha !== headSha || typeof run.id !== "number") continue;
+    for (const run of await this.headRuns(repo, headSha, "pull_request")) {
+      if (typeof run.id !== "number") continue;
       const workflow = String(run.workflow_id ?? run.name ?? "");
       const pr = (Array.isArray(run.pull_requests) ? (run.pull_requests as Record<string, any>[]) : []).find((p) => p?.head?.sha === headSha);
       const base = pr?.base?.sha;
@@ -374,6 +373,22 @@ export class GitHubForge implements Forge {
       if (!kept || found.createdAt > kept.createdAt || (found.createdAt === kept.createdAt && found.runId > kept.runId)) newest.set(workflow, found);
     }
     return [...newest.values()];
+  }
+
+  async runSuites(repo: RepoRef, headSha: string, event: string): Promise<Set<number>> {
+    const suites = new Set<number>();
+    for (const run of await this.headRuns(repo, headSha, event)) {
+      if (typeof run.check_suite_id === "number") suites.add(run.check_suite_id);
+    }
+    return suites;
+  }
+
+  /** One page of the workflow runs `event` triggered at `headSha` (the newest 100), only those whose head is that commit. */
+  private async headRuns(repo: RepoRef, headSha: string, event: string): Promise<Record<string, any>[]> {
+    const { body } = await this.request("GET", `/repos/${enc(repo.owner)}/${enc(repo.repo)}/actions/runs?head_sha=${enc(headSha)}&event=${enc(event)}&per_page=${PER_PAGE}`);
+    const runs = (body as { workflow_runs?: unknown } | null)?.workflow_runs;
+    if (!Array.isArray(runs)) throw new ForgeError("protocol", "a workflow runs answer has no workflow_runs list");
+    return (runs as Record<string, any>[]).filter((run) => run?.head_sha === headSha);
   }
 
   async annotations(repo: RepoRef, checkRunId: number): Promise<Annotation[]> {
