@@ -1,4 +1,5 @@
 import net from "node:net";
+import { jsonObject, lineRequest, MAX_LINE } from "../line-request.ts";
 import { TerminalError, type Subscription } from "../terminal.ts";
 
 /**
@@ -81,7 +82,6 @@ export interface HcTransport {
 const DEFAULT_TIMEOUT_MS = 15_000;
 /** The core sends a heartbeat every 15 s; three missed is a dead stream, not a quiet one. */
 export const DEFAULT_SILENCE_MS = 45_000;
-const MAX_LINE = 8 * 1024 * 1024;
 let nextId = 0;
 
 /**
@@ -110,15 +110,6 @@ export function refusal(method: string, params: Record<string, unknown>, leaders
     if (labels?.flowryn !== WORKER_LABEL.flowryn) return new HcError("method_refused", `flowryn calls hc ${method} only filtered to its worker label`);
   }
   return null;
-}
-
-function jsonObject(line: string): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(line);
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
 }
 
 /** The core's `{error}` as an HcError, with `data.kind` as its code; null when the message carries none. */
@@ -152,51 +143,22 @@ export class HcClient implements HcTransport {
     const refused = refusal(method, params, LEADER_METHODS.has(method) ? this.leaders() : NO_LEADERS);
     if (refused) return Promise.reject(refused);
     const id = ++nextId;
-    return new Promise((resolve, reject) => {
-      const socket = new net.Socket();
-      let buffer = "";
-      let settled = false;
-      let connected = false;
-      const finish = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        socket.destroy();
-        fn();
-      };
-      const timer = setTimeout(() => finish(() => reject(new HcError("timeout", `hc ${method} did not answer within ${timeoutMs} ms`))), timeoutMs);
-      socket.setEncoding("utf8");
-      socket.on("connect", () => {
-        connected = true;
-        socket.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-      });
-      socket.on("data", (chunk: string) => {
-        buffer += chunk;
-        if (buffer.length > MAX_LINE) return finish(() => reject(new HcError("protocol", `hc ${method} reply is too large`)));
-        let newline: number;
-        while ((newline = buffer.indexOf("\n")) !== -1) {
-          const line = buffer.slice(0, newline);
-          buffer = buffer.slice(newline + 1);
-          const message = jsonObject(line);
-          if (!message) return finish(() => reject(new HcError("protocol", `hc ${method} reply is not a JSON object`)));
-          // A notification on a request connection is not this request's answer.
-          if (message.id === undefined) continue;
-          if (message.id !== id) return finish(() => reject(new HcError("protocol", `hc ${method} reply answers ${JSON.stringify(message.id)}, not ${id}`)));
-          const error = rpcError(message);
-          if (error) return finish(() => reject(error));
-          const result = message.result;
-          return finish(() => resolve(result !== null && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : {}));
-        }
-      });
-      socket.on("error", (error: NodeJS.ErrnoException) => {
-        finish(() => reject(new HcError(connected ? "protocol" : "unreachable", `hc socket ${this.socketPath}: ${error.code ?? error.message}`)));
-      });
-      socket.on("close", () => finish(() => reject(new HcError(connected ? "protocol" : "unreachable", `hc closed the connection during ${method}`))));
-      try {
-        socket.connect(this.socketPath);
-      } catch (error) {
-        finish(() => reject(new HcError("unreachable", `hc socket ${this.socketPath}: ${(error as Error).message}`)));
-      }
+    return lineRequest(this.socketPath, { jsonrpc: "2.0", id, method, params }, {
+      method,
+      label: "hc",
+      timeoutMs,
+      makeError: (code, message) => new HcError(code, message),
+      accept: (line) => {
+        const message = jsonObject(line);
+        if (!message) return { error: new HcError("protocol", `hc ${method} reply is not a JSON object`) };
+        // A notification on a request connection is not this request's answer.
+        if (message.id === undefined) return null;
+        if (message.id !== id) return { error: new HcError("protocol", `hc ${method} reply answers ${JSON.stringify(message.id)}, not ${id}`) };
+        const error = rpcError(message);
+        if (error) return { error };
+        const result = message.result;
+        return { result: result !== null && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : {} };
+      },
     });
   }
 
