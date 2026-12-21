@@ -421,15 +421,20 @@ describe("through the delivery watcher and a fake GitHub", () => {
     expect(red?.line).not.toContain("pr-title as main's");
   });
 
-  test("the run list unreadable: red checks are judged as before", async () => {
+  test("the run list unreadable: no red check of a workflow run is shared that pass, so a pull_request_target one never holds two PRs", async () => {
+    for (const task of ["a1", "b2"]) fake.setChecks("acme/web", head(task), [{ name: "pr-title", state: "red", event: "pull_request_target", log: TITLE_LOG }]);
+    fake.setChecks("acme/web", head("c3"), [{ name: "lint", state: "green" }]);
     fake.runsDown = true;
-    const w = watcher();
+    const w = watcher(true);
     await w.pass();
+    fake.runsDown = false;
     clock += MIN;
     await w.pass();
-    expect(sharedRows()).toEqual([{ id: 1, state: "open", fix_task: null, on_main: 0 }]);
-    expect(openItems("checks_held").map((i) => i.task_id).toSorted()).toEqual(["a1", "b2"]);
-    expect(openItems("checks_red").map((i) => i.task_id)).toEqual(["c3"]);
+    expect(sharedRows()).toEqual([]);
+    expect(openItems("checks_held")).toEqual([]);
+    expect(openItems("checks_sent_back").map((i) => i.task_id).toSorted()).toEqual(["a1", "b2"]);
+    for (const task of ["a1", "b2"]) expect(getRun(db, `r-${task}`)!.held_at).toBeNull();
+    expect(fake.logReads).toEqual([]);
   });
 
   test("the run list unreadable once: that pass's verdict is not kept, so the next pass asks GitHub again and then keeps its answer", async () => {

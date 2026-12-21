@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import type { Db } from "../db/db.ts";
 import { tx } from "../db/db.ts";
 import { parsePrUrl } from "../forge/github.ts";
-import { ForgeError, isForgeNotFound, isForgeOutage, type ChecksSummary, type Forge, type PrRef, type PullRequest } from "../forge/types.ts";
+import { ForgeError, isForgeNotFound, isForgeOutage, type Check, type ChecksSummary, type Forge, type PrRef, type PullRequest } from "../forge/types.ts";
 import { deliveredOf, projectRepo, type Delivered } from "../lifecycle/delivery.ts";
 import { applyVerdict, backlogTasks, closeWatch, openWatches, orphanReason, ownPrVerdict, pendingTaskIds, prUrlOf, prVerdict, reportVerdict, watchOfTask, type WatchVerdict } from "../lifecycle/watches.ts";
 import { ciWaitDue, ciWaitMinutes, closeCiWaits, NO_CI_WHY, noCiSettles, openCiWait, readBranchFacts, strandedCiWaits } from "../lifecycle/ci-wait.ts";
@@ -278,7 +278,7 @@ export class DeliveryWatcher {
    */
   private async failuresOf(forge: Forge, ref: PrRef, head: string, checks: ChecksSummary): Promise<{ failures: RedCheckFailure[]; final: boolean }> {
     const judged = await this.withoutPrOwnChecks(forge, ref, head, checks);
-    const signatures = await redCheckSignatures(forge, ref, judged ?? checks, this.deps.log);
+    const signatures = await redCheckSignatures(forge, ref, judged.checks, this.deps.log);
     let changed: string[] | null = [];
     if (signatures.some((s) => s.paths.length > 0)) {
       changed = await forge.pullFiles(ref).catch((error: unknown) => {
@@ -287,22 +287,23 @@ export class DeliveryWatcher {
       });
     }
     const failures = signatures.map((s) => ({ ...s, touched: s.paths.length > 0 && (changed === null || touchesFailure(s, changed)) }));
-    return { failures, final: judged !== null };
+    return { failures, final: judged.final };
   }
 
   /**
    * The checks without the red ones a pull_request_target workflow made: such a workflow judges the PR itself (its
    * title, body, labels) and never runs on main, so its red is always the PR's own (docs/notes/2026-12-05-a-red-check-uq.md).
-   * A dropped check has no signature, so it is never shared and its log is not read. An unreadable run list is null.
+   * A dropped check has no signature, so it is never shared and its log is not read. An unreadable run list cannot tell
+   * which those are, so it drops every red check of a workflow run for that pass (not final), as an unreadable log would.
    */
-  private async withoutPrOwnChecks(forge: Forge, ref: PrRef, head: string, checks: ChecksSummary): Promise<ChecksSummary | null> {
-    if (!checks.checks.some((c) => c.state === "red" && c.suite !== undefined)) return checks;
+  private async withoutPrOwnChecks(forge: Forge, ref: PrRef, head: string, checks: ChecksSummary): Promise<{ checks: ChecksSummary; final: boolean }> {
+    if (!checks.checks.some((c) => c.state === "red" && c.suite !== undefined)) return { checks, final: true };
     const own = await forge.runSuites(ref, head, PR_OWN_EVENT).catch((error: unknown) => {
-      this.deps.log(`delivery watcher: cannot list the ${PR_OWN_EVENT} runs of ${ref.owner}/${ref.repo}#${ref.number} (${(error as Error).message}); its red checks are judged as before this pass`);
+      this.deps.log(`delivery watcher: cannot list the ${PR_OWN_EVENT} runs of ${ref.owner}/${ref.repo}#${ref.number} (${(error as Error).message}); its red checks count as its own this pass`);
       return null;
     });
-    if (!own) return null;
-    return { ...checks, checks: checks.checks.filter((c) => !(c.state === "red" && c.suite !== undefined && own.has(c.suite))) };
+    const dropped = (c: Check) => c.state === "red" && c.suite !== undefined && (own === null || own.has(c.suite));
+    return { checks: { ...checks, checks: checks.checks.filter((c) => !dropped(c)) }, final: own !== null };
   }
 
   private quietGapMs(): number {
