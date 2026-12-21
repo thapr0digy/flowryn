@@ -271,7 +271,8 @@ describe("draining the queue", () => {
     expect(["v1", "v2", "v3", "v4"].map((id) => [getVerification(f.db, id)!.state, getVerification(f.db, id)!.head_sha, getVerification(f.db, id)!.detail])).toEqual(heads.map((h) => ["passed", h, null]));
     // Four at once took four slots, which stay for the next ones (docs/notes/2026-11-24-verifies-reuse-one-a6.md).
     expect(["v1", "v2", "v3", "v4"].map((id) => getVerification(f.db, id)!.worktree_path).toSorted()).toEqual([0, 1, 2, 3].map((k) => join(f.root, "slots", "web", String(k))));
-    expect(git(f.repo, ["worktree", "list", "--porcelain"]).split("\n").filter((l) => l.startsWith("worktree ")).length).toBe(5);
+    // Each slot is a repository of its own (docs/notes/2026-12-21-an-auto-merge-vh.md): the project lists only its own checkout.
+    expect(git(f.repo, ["worktree", "list", "--porcelain"]).split("\n").filter((l) => l.startsWith("worktree ")).length).toBe(1);
   }, 30_000);
 
   test("nothing starts while a restart is held, the host check fails, or the pool is full; the first request holds those behind it", async () => {
@@ -586,14 +587,14 @@ describe("a verification the daemon stopped runs again", () => {
     expect(requeuedFrom(f.db, id)).toMatchObject({ source: "recovered", state: "queued" });
   }, 20_000);
 
-  test("a job stopped during its setup (the worktree add killed) is requeued, not left as a plain error", async () => {
+  test("a job stopped during its setup (the checkout killed) is requeued, not left as a plain error", async () => {
     const f = fixture();
     const git = f.deps.git;
     // Shutdown's process sweep kills the in-flight git: the stop lands, then the command fails.
     f.deps.git = async (args, cwd) => {
-      if (args[0] === "worktree" && args[1] === "add") {
+      if (args[0] === "checkout") {
         stopVerifications();
-        return { code: 128, stdout: "", stderr: "Preparing worktree (detached HEAD)" };
+        return { code: 128, stdout: "", stderr: "error: checkout killed" };
       }
       return git(args, cwd);
     };
