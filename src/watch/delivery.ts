@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import type { Db } from "../db/db.ts";
 import { tx } from "../db/db.ts";
 import { parsePrUrl } from "../forge/github.ts";
-import { ForgeError, type ChecksSummary, type Forge, type PrRef, type PullRequest } from "../forge/types.ts";
+import { ForgeError, isForgeNotFound, isForgeOutage, type ChecksSummary, type Forge, type PrRef, type PullRequest } from "../forge/types.ts";
 import { deliveredOf, projectRepo, type Delivered } from "../lifecycle/delivery.ts";
 import { applyVerdict, backlogTasks, closeWatch, openWatches, orphanReason, ownPrVerdict, pendingTaskIds, prUrlOf, prVerdict, reportVerdict, watchOfTask, type WatchVerdict } from "../lifecycle/watches.ts";
 import { ciWaitDue, ciWaitMinutes, closeCiWaits, NO_CI_WHY, noCiSettles, openCiWait, readBranchFacts, strandedCiWaits } from "../lifecycle/ci-wait.ts";
@@ -19,7 +19,7 @@ import { parseNmStatus, readNmStatus, type NmRun } from "../policy/nomistakes.ts
 import { cleanMainMerge, type CleanMerge } from "../policy/clean-merge.ts";
 import { headHistory, type HeadHistory } from "../policy/head-history.ts";
 import { applyNmObservation, applyPrObservation, conflictActedOn, headMoveRecorded, noteMergedAfterEnd, noteNmOutage, yieldToCiWait } from "../reconcile/delivery.ts";
-import { isForgeOutage, noteForgeDown, noteForgeUp, settleForgeAlert } from "../reconcile/forge-health.ts";
+import { noteForgeDown, noteForgeUp, settleForgeAlert } from "../reconcile/forge-health.ts";
 import { applyFeedback, openInlineThreads } from "../reconcile/reviews.ts";
 import { feedbackItems } from "../forge/feedback.ts";
 import { asForgeCaller } from "../forge/spend.ts";
@@ -365,7 +365,7 @@ export class DeliveryWatcher {
         if (applied.landed) this.deps.cleanup(run.id);
         if (applied.nudged || applied.carried) this.deps.kickScheduler();
       } catch (error) {
-        if (error instanceof ForgeError && error.kind === "not_found") {
+        if (isForgeNotFound(error)) {
           this.deps.log(`delivery watcher: ${delivered.ref} is not found on GitHub`);
           continue;
         }
@@ -434,7 +434,7 @@ export class DeliveryWatcher {
           this.deps.log(`delivery watcher: ${run.task_id}: review feedback ${outcome.via === "send_back" ? "sent back" : "steered"} (${[...outcome.sent, ...outcome.reraised].join(", ")})`);
         }
       } catch (error) {
-        if (error instanceof ForgeError && error.kind === "not_found") {
+        if (isForgeNotFound(error)) {
           this.deps.log(`delivery watcher: reviews of ${delivered.ref}: not found on GitHub`);
           continue;
         }
@@ -518,7 +518,7 @@ export class DeliveryWatcher {
               verdict = prVerdict((await this.deps.forge().pull(ref)).state);
               tx(db, () => noteForgeUp(db, "github", now()));
             } catch (error) {
-              if (error instanceof ForgeError && error.kind === "not_found") verdict = { stuck: "GitHub does not find it" };
+              if (isForgeNotFound(error)) verdict = { stuck: "GitHub does not find it" };
               else {
                 this.forgeFailed(error);
                 continue;
@@ -542,7 +542,7 @@ export class DeliveryWatcher {
     try {
       await watchMainCi({ db: this.deps.db, forge: this.deps.forge, webUrl: this.deps.webUrl, git: this.deps.git, pushRemote, now, log: this.deps.log });
     } catch (error) {
-      if (error instanceof ForgeError && error.kind === "not_found") this.deps.log(`delivery watcher: main CI: ${(error as Error).message}`);
+      if (isForgeNotFound(error)) this.deps.log(`delivery watcher: main CI: ${(error as Error).message}`);
       else this.forgeFailed(error);
     }
   }
@@ -749,7 +749,7 @@ export class DeliveryWatcher {
       this.backoffMs = 0;
       return count;
     } catch (error) {
-      if (error instanceof ForgeError && error.kind === "not_found") {
+      if (isForgeNotFound(error)) {
         this.deps.log(`delivery watcher: CI-wait check of ${prUrl} skipped: it is not found on GitHub`);
         return null;
       }

@@ -5,11 +5,11 @@ import { stringArg, type HandlerCtx, type VerbSpec } from "../api/verbs.ts";
 import { globalLawsPath } from "../config/paths.ts";
 import type { Db } from "../db/db.ts";
 import { canonicalPrUrl, parsePrUrl, repoOf } from "../forge/github.ts";
-import { ForgeError, type PrRef, type PullRequest } from "../forge/types.ts";
+import { isForgeNotFound, isForgeOutage, type PrRef, type PullRequest } from "../forge/types.ts";
 import { approvalRef, deliveredOf } from "../lifecycle/delivery.ts";
 import { getProject, listProjects, type ProjectRow } from "../lifecycle/projects.ts";
 import { runAndProject } from "../policy/verbs.ts";
-import { isForgeOutage, noteForgeDown } from "../reconcile/forge-health.ts";
+import { noteForgeDown } from "../reconcile/forge-health.ts";
 import { capacityConfig } from "../config/workflows.ts";
 import { admitsDocker, dockerWorkWait, type HostVerdict } from "../sched/host.ts";
 import { tx } from "../db/db.ts";
@@ -181,7 +181,7 @@ const verifyStart: VerbSpec = {
     try {
       pr = await ctx.delivery.forge().pull(target.ref);
     } catch (error) {
-      if (error instanceof ForgeError && error.kind === "not_found") throw new FlowrynError("not_found", `GitHub has no ${target.url}`);
+      if (isForgeNotFound(error)) throw new FlowrynError("not_found", `GitHub has no ${target.url}`);
       if (isForgeOutage(error)) tx(ctx.db, () => noteForgeDown(ctx.db, error, "github", ctx.now()));
       throw new FlowrynError("forge_unavailable", `cannot read ${target.url} from GitHub (${(error as Error).message})`, "try again later");
     }

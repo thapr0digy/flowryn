@@ -6,8 +6,7 @@ import { restartHoldingVerifies } from "../daemon/restart.ts";
 import { tx, type Db } from "../db/db.ts";
 import { parsePrUrl } from "../forge/github.ts";
 import { deliveredOf, prEvidence } from "../lifecycle/delivery.ts";
-import { ForgeError, type Forge } from "../forge/types.ts";
-import { isForgeOutage } from "../reconcile/forge-health.ts";
+import { ForgeError, isForgeNotFound, isForgeOutage, type Forge } from "../forge/types.ts";
 import { admitsDocker, dockerWorkWait, type HostVerdict } from "../sched/host.ts";
 import { fullPools, grantJobLease, liveCounts, OverCapacity, poolHolders } from "../sched/pools.ts";
 import { hostState } from "../sched/scheduler.ts";
@@ -326,7 +325,7 @@ async function stillWanted(deps: QueueDeps, request: VerifyRequest): Promise<Wan
       return { cancel: headMovedCancel("PR head", request.head_sha, pr.headSha) };
     }
   } catch (error) {
-    if (error instanceof ForgeError && error.kind === "not_found") return { cancel: `GitHub has no ${request.pr_url}` };
+    if (isForgeNotFound(error)) return { cancel: `GitHub has no ${request.pr_url}` };
     if (isForgeOutage(error)) return { wait: `GitHub is unavailable (${(error as Error).message})`, own: { reason: "forge_outage", ref: forgeRef(error) } };
     return { wait: `cannot read ${request.pr_url} (${(error as Error).message})`, own: { reason: "pr_unreadable", ref: forgeRef(error) } };
   }

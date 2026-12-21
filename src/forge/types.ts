@@ -153,6 +153,16 @@ export class ForgeError extends Error {
   }
 }
 
+/** The failures that mean GitHub cannot be asked: down, rate-limited, refusing the token, or answering nonsense. The watchers back off on these. */
+export function isForgeOutage(error: unknown): error is ForgeError {
+  return error instanceof ForgeError && (error.kind === "unreachable" || error.kind === "rate_limited" || error.kind === "auth" || error.kind === "protocol");
+}
+
+/** GitHub answered that the thing asked for does not exist. */
+export function isForgeNotFound(error: unknown): error is ForgeError {
+  return error instanceof ForgeError && error.kind === "not_found";
+}
+
 /** A commit as the merge gate reads it: from the forge for a PR, from git for a local delivery. */
 export interface CommitInfo {
   sha: string;

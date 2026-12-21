@@ -3,6 +3,7 @@ import { forgeCaller, SpendLog } from "./spend.ts";
 import {
   summarize,
   ForgeError,
+  isForgeNotFound,
   type Annotation,
   type Check,
   type ChecksSummary,
@@ -504,7 +505,7 @@ export class GitHubForge implements Forge {
     try {
       ({ body } = await this.request("GET", `/repos/${enc(repo.owner)}/${enc(repo.repo)}/contents/${filePath}?ref=${encodeURIComponent(ref)}`));
     } catch (error) {
-      if (error instanceof ForgeError && error.kind === "not_found") return null;
+      if (isForgeNotFound(error)) return null;
       throw error;
     }
     const file = body as { type?: unknown; size?: unknown; encoding?: unknown; content?: unknown } | null;

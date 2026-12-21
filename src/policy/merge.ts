@@ -8,7 +8,7 @@ import type { Db } from "../db/db.ts";
 import { getMeta, setMeta, tx } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
 import { canonicalPrUrl, parsePrUrl } from "../forge/github.ts";
-import { checksLine, ForgeError, MAX_PR_COMMITS, type ChecksSummary, type CommitInfo, type Forge, type PrRef, type PullRequest } from "../forge/types.ts";
+import { checksLine, ForgeError, isForgeOutage, MAX_PR_COMMITS, type ChecksSummary, type CommitInfo, type Forge, type PrRef, type PullRequest } from "../forge/types.ts";
 import { branchCommits, findAiAttribution } from "./ai-attribution.ts";
 import { getSession, leaseOfSession } from "../lease/lease.ts";
 import { approvalRef, deliveredOf, prEvidenceFrom, recordPrEvidence, remoteHead, type Delivered } from "../lifecycle/delivery.ts";
@@ -30,7 +30,7 @@ import {
 import type { GitRunner } from "./landed.ts";
 import { onBase } from "./clean-merge.ts";
 import { noteMergedAfterEnd } from "../reconcile/delivery.ts";
-import { isForgeOutage, noteForgeDown, noteForgeUp } from "../reconcile/forge-health.ts";
+import { noteForgeDown, noteForgeUp } from "../reconcile/forge-health.ts";
 import { shellWord } from "../util/shell-word.ts";
 import { grantActor, takeGrant, voidItemGrants } from "./grants.ts";
 import { autonomyForRun, mintAutonomyApproval, type AutonomyRow } from "./autonomy.ts";
