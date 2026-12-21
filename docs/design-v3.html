@@ -927,7 +927,7 @@ default = "plan"       # plan | manual
         <li>Each stage names the pools it needs. The scheduler starts a stage only when every pool has a free slot and the host check passes. Slots are rows in <code>pool_leases</code>, tied to run and stage.</li>
         <li>Slots are released at stage end or run end. The reconciler also releases them when a run dies. A leak is impossible because no process holds a slot, only a row.</li>
         <li>A waiting worker is never held in a blocking call. It ends its turn, and the daemon wakes it with a steer when the slot is granted.</li>
-        <li>Grant order is "drain before fill": stages closer to shipping first, then project priority, then age. With the caps above, about 15 workers build while 5 validate, and QA never exceeds 5 Docker environments.</li>
+        <li>Grant order is "drain before fill": stages closer to shipping first, then project priority, then age. A run waiting past its capacity deadline goes first, oldest first, so a long workflow's early stage is not starved. With the caps above, about 15 workers build while 5 validate, and QA never exceeds 5 Docker environments.</li>
         <li>Docker evidence: the worker labels containers <code>flowryn.run=&lt;id&gt;</code>. The reconciler counts them with <code>docker ps --filter label=…</code>. Running more than the lease allows is a divergence.</li>
       </ul>
     </div></div>
