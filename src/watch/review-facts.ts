@@ -5,7 +5,7 @@ import { appendEvent } from "../db/events.ts";
 import { CODEOWNERS_PATHS, ownersOf, parseCodeowners, type CodeownersRule } from "../forge/codeowners.ts";
 import { canonicalPrUrl, parsePrUrl } from "../forge/github.ts";
 import { moduleRepo, pinnedShas, type GoPin } from "../forge/gomod.ts";
-import { ForgeError, type Forge, type PrRef, type PullRequest, type RepoRef } from "../forge/types.ts";
+import { isForgeOutage, type Forge, type PrRef, type PullRequest, type RepoRef } from "../forge/types.ts";
 
 /**
  * The delivery watcher's review-posts step (docs/notes/2026-12-16-flowryn-groups-ready-54.md): for each PR
@@ -44,11 +44,6 @@ interface StoredFacts {
   read_at: number;
 }
 
-/** A failure that says GitHub is away: the watcher backs off. Anything else costs only the fact it was for. */
-function outage(error: unknown): boolean {
-  return error instanceof ForgeError && (error.kind === "unreachable" || error.kind === "rate_limited" || error.kind === "auth");
-}
-
 function sameRepo(a: RepoRef, b: RepoRef): boolean {
   return a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase();
 }
@@ -68,7 +63,7 @@ export class ReviewFactsReader {
       try {
         pr = await deps.pullOf(ref, run.url);
       } catch (error) {
-        if (outage(error)) throw error;
+        if (isForgeOutage(error)) throw error;
         deps.log(`review posts: cannot read ${run.url} (${(error as Error).message})`);
         continue;
       }
@@ -130,7 +125,7 @@ export class ReviewFactsReader {
     try {
       return await deps.forge.pullFiles(ref);
     } catch (error) {
-      if (outage(error)) throw error;
+      if (isForgeOutage(error)) throw error;
       deps.log(`review posts: cannot list the files of ${ref.owner}/${ref.repo}#${ref.number} (${(error as Error).message})`);
       return null;
     }
@@ -141,7 +136,7 @@ export class ReviewFactsReader {
     try {
       return await deps.forge.fileText(repo, path, ref);
     } catch (error) {
-      if (outage(error)) throw error;
+      if (isForgeOutage(error)) throw error;
       deps.log(`review posts: ${repo.owner}/${repo.repo} ${path} at ${ref} not read (${(error as Error).message})`);
       return null;
     }
@@ -210,7 +205,7 @@ export class ReviewFactsReader {
     const read = deps.forge.pullCommits(ref).then(
       (list) => list.map((c) => c.sha),
       (error: unknown) => {
-        if (outage(error)) throw error;
+        if (isForgeOutage(error)) throw error;
         deps.log(`review posts: cannot list the commits of ${url} (${(error as Error).message})`);
         return [] as string[];
       },

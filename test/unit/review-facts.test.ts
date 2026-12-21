@@ -11,7 +11,8 @@ import { recordDelivery } from "../../src/lifecycle/delivery.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { DeliveryWatcher } from "../../src/watch/delivery.ts";
 import { FACTS_STALE_MS } from "../../src/watch/review-facts.ts";
-import { REVIEW_SEARCH_MS } from "../../src/watch/review-search.ts";
+import { ForgeError, type Forge } from "../../src/forge/types.ts";
+import { REVIEW_SEARCH_MS, ReviewSearch } from "../../src/watch/review-search.ts";
 import { FakeGitHub } from "../helpers/fake-github.ts";
 
 /**
@@ -221,5 +222,13 @@ describe("review facts", () => {
     await watcher().pass();
     expect(db.query("SELECT COUNT(*) AS n FROM review_facts").get()).toEqual({ n: 0 });
     expect(logs.some((l) => l.includes("GitHub failed"))).toBe(true);
+  });
+
+  test("a malformed search answer (a protocol error) is an outage the search throws, not one org's refusal", async () => {
+    const malformed = new ForgeError("protocol", "a search answer has no total_count or items");
+    const answeringNonsense = { searchPulls: () => Promise.reject(malformed) } as unknown as Forge;
+    const deps = { db, forge: answeringNonsense, webUrl: fake.webUrl, orgs: ["acme"], pullOf: () => Promise.reject(new Error("not read")), log: (line: string) => logs.push(line), now: () => now };
+    await expect(new ReviewSearch().refresh(deps)).rejects.toBe(malformed);
+    expect(logs.some((l) => l.includes("cannot search"))).toBe(false);
   });
 });

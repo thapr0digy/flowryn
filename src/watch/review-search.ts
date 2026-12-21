@@ -2,7 +2,7 @@ import { prTickets } from "../attention/review-posts.ts";
 import { tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { parsePrUrl, repoOf } from "../forge/github.ts";
-import { ForgeError, type ChecksSummary, type Forge, type PrRef, type PullRequest, type SearchedPull } from "../forge/types.ts";
+import { isForgeOutage, type ChecksSummary, type Forge, type PrRef, type PullRequest, type SearchedPull } from "../forge/types.ts";
 import { prEvidenceFrom } from "../lifecycle/delivery.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 
@@ -62,16 +62,12 @@ function flowrynTaskOf(db: Db, url: string): { taskId: string | null; live: bool
   return { taskId: row.task_id, live };
 }
 
-function outage(error: unknown): boolean {
-  return error instanceof ForgeError && (error.kind === "unreachable" || error.kind === "rate_limited" || error.kind === "auth");
-}
-
 /** One search's answer, or null with a log line when GitHub refused it (an org the token cannot search): that org's stored rows stay as they were. An outage is thrown. */
 async function searchOrNull(deps: ReviewSearchDeps, query: string): Promise<Awaited<ReturnType<Forge["searchPulls"]>> | null> {
   try {
     return await deps.forge.searchPulls(query);
   } catch (error) {
-    if (outage(error)) throw error;
+    if (isForgeOutage(error)) throw error;
     deps.log(`review search: cannot search ${sanitizeLine(query, 200)} (${(error as Error).message})`);
     return null;
   }
@@ -125,7 +121,7 @@ export class ReviewSearch {
     try {
       pr = await deps.pullOf(ref, pull.url);
     } catch (error) {
-      if (outage(error)) throw error;
+      if (isForgeOutage(error)) throw error;
       deps.log(`review search: cannot read ${pull.url} (${(error as Error).message})`);
       return { ...base, draft: 0, base_ref: null, evidence: null };
     }
@@ -134,7 +130,7 @@ export class ReviewSearch {
     try {
       checks = await deps.forge.checks(ref, pr.headSha);
     } catch (error) {
-      if (outage(error)) throw error;
+      if (isForgeOutage(error)) throw error;
       deps.log(`review search: cannot read the checks of ${pull.url} (${(error as Error).message})`);
     }
     return { ...base, draft: pr.draft ? 1 : 0, base_ref: pr.baseRef || null, evidence: JSON.stringify(prEvidenceFrom(pr, checks, deps.now())) };
