@@ -28,6 +28,8 @@ describe("the weekly corrections scout", () => {
     envs.push(env);
     // Manual autonomy: the phases wait, so the test starts the scout itself and the filed ships stay queued.
     expect((await env.json(["project", "set", "web", "--autonomy", "manual"])).code).toBe(0);
+    // A UI default (design review first): a filed check is a test, lint or doc rule, so it still starts in `auto`.
+    expect((await env.json(["project", "set", "web", "--workflow", "feature-ui"])).code).toBe(0);
     for (const lesson of ["User: labels are single words.", "User: no section titles splitting one table."]) {
       expect((await env.json(["learn", "--project", "web", "--correction", lesson])).code).toBe(0);
     }
@@ -67,10 +69,14 @@ describe("the weekly corrections scout", () => {
     const filed = JSON.parse(event.payload) as { plan: string; ships: string[]; refused: { title: string; why: string }[] };
     expect(filed.ships).toHaveLength(1);
     expect(filed.refused).toEqual([{ title: "A one-off", why: "cites 1 correction; a class needs 2" }]);
-    expect(check.query("SELECT title, workflow FROM plan_phases WHERE task_id = ?1").get(filed.ships[0]!)).toEqual({ title: "Labels are single words", workflow: "fix" });
+    expect(check.query("SELECT title, workflow FROM plan_phases WHERE task_id = ?1").get(filed.ships[0]!)).toEqual({ title: "Labels are single words", workflow: "auto" });
     const item = check.query("SELECT line FROM items WHERE run_id = ?1 AND kind = 'report_ready'").get(run) as { line: string };
     check.close();
     expect(item.line).toContain(`; 1 check filed as ships (${filed.plan}), 1 refused`);
+
+    const shipped = await env.json(["dispatch", "web", "--task", filed.ships[0]!, "--harness", "claude"]);
+    expect(shipped.code).toBe(0);
+    expect((shipped.reply.data as { workflow: string }).workflow).toBe("auto");
   });
 });
 
