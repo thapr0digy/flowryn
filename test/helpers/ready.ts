@@ -9,10 +9,10 @@ import { gateDeadlines } from "../../src/runtime/bounded.ts";
  */
 
 /** How long a tool gets to write its pid before the deadline starts anyway (and the case fails on it). */
-export const READY_CAP_MS = 20_000;
+const READY_CAP_MS = 20_000;
 
 /** Has the tool written a whole pid line to `path`? */
-export function pidWritten(path: string): boolean {
+function pidWritten(path: string): boolean {
   try {
     return /^\d+\n$/.test(readFileSync(path, "utf8"));
   } catch {
