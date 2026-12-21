@@ -589,8 +589,10 @@ describe("the scout's checks become ships", () => {
     expect(db.query("SELECT title FROM plan_phases WHERE plan_id = ?1").get(filed.plan!)).toEqual({ title: "Labels are single words" });
   });
 
-  test("each entry citing two listed ids is one independent approved ship, its brief the scout's list; the rest are refused with the reason", () => {
-    const { project, task, preamble } = scoutPlan();
+  test("each entry citing two listed ids is one independent approved ship in the built-in auto workflow (whatever the project's default), its brief the scout's list; the rest are refused with the reason", () => {
+    const { task, preamble } = scoutPlan();
+    tx(db, () => db.query("UPDATE projects SET workflow = 'feature-ui' WHERE id = 'web'").run());
+    const project = getProject(db, "web")!;
     const report = REPORT(
       [
         "### Labels are single words",
@@ -646,15 +648,15 @@ describe("the scout's checks become ships", () => {
     expect(plan).toEqual({ state: "approved", filed_by: `corrections scout (${task})`, preamble });
     const phases = db.query("SELECT title, body, workflow, blocked_by FROM plan_phases WHERE plan_id = ?1 ORDER BY phase_no").all(filed.plan!) as { title: string; body: string; workflow: string; blocked_by: string }[];
     expect(phases.map((p) => [p.title, p.workflow, p.blocked_by])).toEqual([
-      ["Labels are single words", "fix", "[]"],
-      ["No section titles split a table", "fix", "[]"],
+      ["Labels are single words", "auto", "[]"],
+      ["No section titles split a table", "auto", "[]"],
     ]);
     expect(phases[0]!.body).toContain("A test over every label in ui/.");
     expect(phases[0]!.body).toContain("Law: | Labels are single words | test/ui/labels.test.ts | fails at 1a2b3c4, passes at HEAD |");
     expect(phases[0]!.body).toContain("add its Law: row to the project's AGENTS.md");
     expect(phases[0]!.body).toContain(`Filed by the weekly corrections scout ${task}`);
     expect(phases[0]!.body).toContain(skillPath(h.stateDir, CORRECT_SKILL_NAME)!);
-    for (const ship of filed.ships) expect(db.query("SELECT kind, auto FROM task_policy WHERE task_id = ?1").get(ship)).toEqual({ kind: "ship", auto: 1 });
+    for (const ship of filed.ships) expect(db.query("SELECT kind, auto, workflow FROM task_policy WHERE task_id = ?1").get(ship)).toEqual({ kind: "ship", auto: 1, workflow: "auto" });
     const event = db.query("SELECT task_id, payload FROM events WHERE kind = ?1").get(CORRECTIONS_SHIPS_KIND) as { task_id: string; payload: string };
     expect(event.task_id).toBe(task);
     expect(JSON.parse(event.payload)).toMatchObject({ project: "web", plan: filed.plan, ships: filed.ships });
