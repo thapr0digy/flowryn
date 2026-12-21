@@ -39,6 +39,10 @@ export interface FleetEnv {
   run(runId: string): RunRow;
   events(runId: string): string[];
   waitRun(runId: string, predicate: (run: RunRow) => boolean, what: string, timeoutMs?: number): Promise<RunRow>;
+  /**
+   * Stop the daemon (if a test has not already) and start a new one on the same home. Starting a second
+   * daemon beside a live one is refused (its state lock), while the live one still answers the socket.
+   */
   restartDaemon(): Promise<void>;
   /** Herdr goes away (its server stops, and with it every harness in its panes), and comes back on the same socket. */
   stopHerdr(): Promise<void>;
@@ -295,6 +299,7 @@ export async function makeFleetEnv(options: FleetOptions = {}): Promise<FleetEnv
       return last!;
     },
     async restartDaemon() {
+      await daemon.stop();
       daemon = await startDaemon(h, daemonEnv, options.daemonProgram);
     },
     async stopHerdr() {
