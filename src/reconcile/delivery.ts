@@ -1,4 +1,4 @@
-import { findOpenItem, openItem, resolveItems, resolveRunItems } from "../attention/items.ts";
+import { findOpenItem, lastRaisedRunItem, openItem, resolveItems, resolveRunItems } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import type { ChecksSummary, PullRequest } from "../forge/types.ts";
@@ -272,32 +272,15 @@ interface LastChecksRed {
 }
 
 function lastChecksRed(db: Db, runId: string): LastChecksRed | null {
-  const row = db
-    .query(
-      `SELECT i.state, json_extract(e.payload, '$.head') AS head, json_extract(e.payload, '$.red') AS red
-       FROM items i JOIN events e ON e.seq = i.event_seq
-       WHERE i.kind = 'checks_red' AND i.run_id = ?1
-         AND i.event_seq > COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?1 AND kind IN ('run.released', 'pr.checks_green')), 0)
-       ORDER BY i.event_seq DESC LIMIT 1`,
-    )
-    .get(runId) as { state: string; head: unknown; red: unknown } | null;
-  if (!row) return null;
+  const last = lastRaisedRunItem(db, "checks_red", runId, ["run.released", "pr.checks_green"]);
+  if (!last) return null;
+  const { head, red } = last.payload;
   return {
-    open: row.state === "open" || row.state === "presented",
-    dismissed: row.state === "dismissed",
-    head: typeof row.head === "string" ? row.head : null,
-    red: redChecksOf(row.red),
+    open: last.state === "open" || last.state === "presented",
+    dismissed: last.state === "dismissed",
+    head: typeof head === "string" ? head : null,
+    red: Array.isArray(red) && red.every((c) => typeof c === "string") ? red : null,
   };
-}
-
-function redChecksOf(json: unknown): string[] | null {
-  if (typeof json !== "string") return null;
-  try {
-    const red: unknown = JSON.parse(json);
-    return Array.isArray(red) && red.every((c) => typeof c === "string") ? red : null;
-  } catch {
-    return null;
-  }
 }
 
 /**

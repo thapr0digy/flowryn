@@ -1,6 +1,7 @@
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta, tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
+import { isRecord } from "../util/record.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { closeItemExplanations } from "./explanations.ts";
 
@@ -542,6 +543,31 @@ export function findOpenRunItem(db: Db, kind: ItemKind, runId: string): ItemRow 
   return db
     .query("SELECT * FROM items WHERE kind = ?1 AND run_id = ?2 AND state IN ('open','presented') ORDER BY opened_at LIMIT 1")
     .get(kind, runId) as ItemRow | null;
+}
+
+/** A run's newest item of a kind, in any state, with the payload of the event it was raised on. */
+export interface RaisedRunItem {
+  state: string;
+  payload: Record<string, unknown>;
+}
+
+/**
+ * The newest item of a kind a run raised after its last event of one of the `since` kinds (a release, a green read),
+ * open, dismissed or closed by retention alike: what a once-per-cause item compares against, so a dismissal is not
+ * read as "never raised".
+ */
+export function lastRaisedRunItem(db: Db, kind: ItemKind, runId: string, since: readonly string[]): RaisedRunItem | null {
+  const row = db
+    .query(
+      `SELECT i.state, e.payload FROM items i JOIN events e ON e.seq = i.event_seq
+       WHERE i.kind = ?1 AND i.run_id = ?2
+         AND i.event_seq > COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?2 AND kind IN (SELECT value FROM json_each(?3))), 0)
+       ORDER BY i.event_seq DESC LIMIT 1`,
+    )
+    .get(kind, runId, JSON.stringify(since)) as { state: string; payload: string } | null;
+  if (!row) return null;
+  const payload: unknown = JSON.parse(row.payload);
+  return { state: row.state, payload: isRecord(payload) ? payload : {} };
 }
 
 /** Resolve a run's open items of the given kinds (all kinds when none are named), and close the wait explanations they carried. */
