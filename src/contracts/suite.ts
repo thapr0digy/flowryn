@@ -207,6 +207,27 @@ export async function waitAcked(env: ContractEnv, id: string, timeoutMs: number)
   );
 }
 
+/**
+ * Wait for the turn that acknowledged `steer` (an end-turn steer) to end: its
+ * turn-end hook set `idle_since` at or after the acknowledgement. Only then
+ * does the next step's steer meet an idle worker. Liveness alone can still
+ * read idle from before the steer woke the worker (an interrupt's idle) or
+ * from a lapsed busy lease; and a steer sent mid-turn reaches the request
+ * that ends the turn, so the scripted Pi model, whose steps are fixed, ends
+ * it without the acknowledgement (temp dir's m7 after interrupt, 2026-12-21).
+ */
+async function waitTurnEnded(env: ContractEnv, steer: MessageRow): Promise<void> {
+  await env.waitFor(
+    `the turn that acknowledged ${steer.id} to end`,
+    LONG_MS,
+    () => {
+      const run = env.run();
+      return run.liveness === "idle" && run.idle_since !== null && run.idle_since >= steer.acked_at!;
+    },
+    () => timings(env, steer.id),
+  );
+}
+
 /** A scratch daemon's start and teardown around the steps (teardown waits up to 15 s for it to stop). */
 const SETUP_SECONDS = 30;
 
@@ -316,7 +337,7 @@ const tmpDirStep: ContractStep = {
   typicalSeconds: 15,
   async run(env, state) {
     const id = await sendSteer(env, state, `Acknowledge this steer. Then run exactly this command with your shell tool: ${TMPDIR_COMMAND}. Then reply with the single word SEVEN and end your turn.`, { endTurn: true });
-    await waitAcked(env, id, LONG_MS);
+    const steer = await waitAcked(env, id, LONG_MS);
     const file = join(env.reportDir(), "tmpdir.txt");
     const seen = await env.waitFor("the worker to write its $TMPDIR", LONG_MS, () => {
       try {
@@ -325,7 +346,7 @@ const tmpDirStep: ContractStep = {
         return null;
       }
     });
-    await env.waitFor("idle again", LONG_MS, () => env.run().liveness === "idle");
+    await waitTurnEnded(env, steer);
     const expected = env.workerTmpDir();
     if (!sameDir(seen, expected)) throw new Error(`the worker's shell has TMPDIR ${seen}, not its run's own ${expected}`);
     return `TMPDIR ${seen}${seen === expected ? "" : ` (${expected})`}; ${timings(env, id)}`;
@@ -355,14 +376,15 @@ const toolkitStep: ContractStep = {
   typicalSeconds: 15,
   async run(env, state) {
     const id = await sendSteer(env, state, TOOLKIT_STEER, { endTurn: true });
+    let steer: MessageRow;
     try {
-      await waitAcked(env, id, LONG_MS);
+      steer = await waitAcked(env, id, LONG_MS);
     } catch (err) {
       if (!githubDenial(env)) throw err;
       throw new Error(`${(err as Error).message}; the toolkit denied gh before the ack: the worker likely joined its ack to the gh call, which is refused whole`, { cause: err });
     }
     const denied = await env.waitFor("the toolkit to deny gh", LONG_MS, () => githubDenial(env));
-    await env.waitFor("idle again", LONG_MS, () => env.run().liveness === "idle");
+    await waitTurnEnded(env, steer);
     const transcriptPath = env.run().transcript_path;
     let transcript = "";
     try {
@@ -468,12 +490,12 @@ function harnessSteps(harness: HarnessId): ContractStep[] {
       typicalSeconds: 10,
       async run(env, state) {
         const id = await sendSteer(env, state, "Acknowledge this steer, then reply with the single word TWO and end your turn.", { endTurn: true });
-        await waitAcked(env, id, LONG_MS);
+        const steer = await waitAcked(env, id, LONG_MS);
         const paths = rungPaths(env, id);
         const expected = harness === "claude" ? "waiter" : "extension";
         if (!paths.includes(expected)) throw new Error(`${id} was carried by ${paths.join(",") || "nothing"}, expected ${expected}`);
         const woke = timings(env, id);
-        await env.waitFor("idle again", LONG_MS, () => env.run().liveness === "idle");
+        await waitTurnEnded(env, steer);
         return `${woke}; woke the idle worker (${paths.join(",")})`;
       },
     },
@@ -496,7 +518,7 @@ function harnessSteps(harness: HarnessId): ContractStep[] {
         if (steer.preempted_at === null) throw new Error(`${id} was acknowledged without cutting the running tool`);
         const run = env.run();
         if (!(await env.isAlive(run.proc_pid!, run.proc_start!, run.proc_exe!))) throw new Error("the worker died on the cut");
-        await env.waitFor("idle again", LONG_MS, () => env.run().liveness === "idle");
+        await waitTurnEnded(env, steer);
         return `${timings(env, id)}; carried by ${rungPaths(env, id).join(",")}`;
       },
     },
@@ -514,7 +536,8 @@ function harnessSteps(harness: HarnessId): ContractStep[] {
         if (!(await env.isAlive(run.proc_pid!, run.proc_start!, run.proc_exe!))) throw new Error("the worker died on interrupt");
         // An interrupted worker is idle: a steer now must reach it at once, through the waiter armed at its turn start.
         const after = await sendSteer(env, state, "The 120-second command was only a test of the interrupt and is cancelled; do not run it again. Acknowledge this steer, then reply with the single word FOUR and end your turn.", { endTurn: true });
-        await waitAcked(env, after, MID_MS);
+        // Its turn ends before the next step's steer, as each step's end-turn steer does.
+        await waitTurnEnded(env, await waitAcked(env, after, MID_MS));
         return `verified by ${String(reply.data.evidence)}; the worker stayed alive; then ${timings(env, after)}`;
       },
     },

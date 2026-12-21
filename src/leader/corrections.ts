@@ -44,6 +44,8 @@ export const CORRECTIONS_FILER = "daemon (weekly corrections scout)";
 /** The one-time learnings sweep's plans: each project's lessons sorted into law, fact or stale. */
 export const SWEEP_FILER = "daemon (learnings sweep)";
 export const CORRECTIONS_WORKFLOW = "corrections";
+/** The checks a scout files: a test, lint or doc rule, never a screen, so the built-in `auto` workflow, not the project's default (which may be a design-review UI flow). */
+export const FILED_CHECK_WORKFLOW = "auto";
 export const CORRECTIONS_PASS_KIND = "corrections.pass";
 /** A scout filed between weekly passes because a class reached two corrections. */
 export const CORRECTIONS_CLASS_KIND = "corrections.class";
@@ -657,13 +659,13 @@ export function fileChecks(
     if (why) refused.push({ title: entry.title || "(untitled)", why });
     else if (phases.length >= CORRECTIONS_MAX_SHIPS) refused.push({ title: entry.title, why: `over ${CORRECTIONS_MAX_SHIPS} checks from one report` });
     else {
-      phases.push({ title: entry.title, body: shipBody(entry, input.scoutTask, input.skillPath, input.plan.sweep), workflow: input.project.workflow, harness: null, after: [] });
+      phases.push({ title: entry.title, body: shipBody(entry, input.scoutTask, input.skillPath, input.plan.sweep), workflow: FILED_CHECK_WORKFLOW, harness: null, after: [] });
       for (const id of entry.evidence) cited.add(id);
     }
   }
   let plan: { id: string; phases: { task_id: string }[] } | null = null;
   if (phases.length > 0) {
-    plan = recordPlan(db, { project: input.project, title: `Checks from ${input.scoutTask}`, phases, sourceTask: null, gateId: null, workflow: input.project.workflow, filedBy: `corrections scout (${input.scoutTask})`, state: "approved", now: input.now });
+    plan = recordPlan(db, { project: input.project, title: `Checks from ${input.scoutTask}`, phases, sourceTask: null, gateId: null, workflow: FILED_CHECK_WORKFLOW, filedBy: `corrections scout (${input.scoutTask})`, state: "approved", now: input.now });
     db.query("UPDATE plans SET preamble = ?2 WHERE id = ?1").run(plan.id, input.plan.preamble);
   }
   const filed: FiledChecks = { plan: plan?.id ?? null, ships: plan?.phases.map((p) => p.task_id) ?? [], refused };
