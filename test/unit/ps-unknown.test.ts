@@ -542,7 +542,7 @@ describe("a run's leftover processes", () => {
   test.skipIf(process.platform !== "darwin")("the kernel readers: a child's environment apart from its arguments, a platform binary's withheld, its cwd, no terminal, and nothing of another user's process", async () => {
     const dir = tempDir();
     const spawn = (cmd: string[]) => {
-      const child = Bun.spawn(cmd, { cwd: dir, env: { FLOWRYN_RUN: RUN, PATH: "/usr/bin:/bin" }, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      const child = Bun.spawn(cmd, { cwd: dir, env: { FLOWRYN_RUN: RUN, PATH: "/usr/bin:/bin" }, detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
       strays.push(child.pid);
       return child.pid;
     };

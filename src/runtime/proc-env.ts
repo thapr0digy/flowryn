@@ -30,7 +30,7 @@ type Libc = {
   };
 };
 let libc: Libc | undefined;
-let argMax: number | undefined;
+let procArgsBuffer: Uint8Array | undefined;
 
 function loadLibc(): Libc {
   libc ??= dlopen("libc.dylib", {
@@ -47,12 +47,12 @@ function sysctlInto(mib: number[], buffer: Uint8Array): number | null {
   return rc === 0 ? Number(size[0]) : null;
 }
 
-function kernArgMax(): number {
-  if (argMax !== undefined) return argMax;
+function sharedProcArgsBuffer(): Uint8Array {
+  if (procArgsBuffer !== undefined) return procArgsBuffer;
   const out = new Uint8Array(4);
   const read = sysctlInto([CTL_KERN, KERN_ARGMAX], out);
-  argMax = read === 4 ? new DataView(out.buffer).getInt32(0, true) : 1024 * 1024;
-  return argMax;
+  procArgsBuffer = new Uint8Array(read === 4 ? new DataView(out.buffer).getInt32(0, true) : 1024 * 1024);
+  return procArgsBuffer;
 }
 
 /** KERN_PROCARGS2: int argc, the exec path, NUL padding, argc argument strings, then the environment strings. */
@@ -88,7 +88,7 @@ export function parseProcArgs2(buffer: Uint8Array): ProcArgs | null {
 }
 
 function readDarwin(pid: number): ProcArgs | null {
-  const buffer = new Uint8Array(kernArgMax());
+  const buffer = sharedProcArgsBuffer();
   const read = sysctlInto([CTL_KERN, KERN_PROCARGS2, pid], buffer);
   return read === null ? null : parseProcArgs2(buffer.subarray(0, read));
 }
