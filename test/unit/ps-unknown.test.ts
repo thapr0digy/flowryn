@@ -488,17 +488,23 @@ describe("a run's leftover processes", () => {
       { pid: 60, ppid: 1, pgid: 60, exe: "/usr/bin/node", argv: ["/fake/node_modules/lavish-axi/dist/server.mjs", "server"], env: [MARK] },
       { pid: 61, ppid: 1, pgid: 61, exe: "/usr/bin/node", argv: bridge, env: [MARK, "CHROME_DEVTOOLS_AXI_SESSION=default"] },
       { pid: 62, ppid: 61, pgid: 61, exe: "/usr/bin/npm", env: [MARK] },
+      // The shared browser, and its crash handler that double-forked away from it; the run's own browser runs the same app.
+      { pid: 65, ppid: 62, pgid: 65, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", env: [MARK] },
+      { pid: 66, ppid: 1, pgid: 66, exe: "/Apps/Chrome.app/Contents/Frameworks/crashpad_handler", env: [MARK] },
+      { pid: 67, ppid: 63, pgid: 67, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", env: [MARK] },
       { pid: 63, ppid: 1, pgid: 63, exe: "/usr/bin/node", argv: bridge, env: [MARK, `CHROME_DEVTOOLS_AXI_SESSION=flowryn-${RUN}`] },
       { pid: 64, ppid: 1, pgid: 64, exe: "/fake/bin/limactl", argv: ["hostagent"], env: [MARK] },
       { pid: 70, ppid: 1, pgid: 70, exe: "/bin/sh", env: [MARK] },
       { pid: 71, ppid: 70, pgid: 70, exe: "/opt/bin/vim", env: HOME_ENV },
     ]);
     const reap = await reapRun({ runId: RUN, helpers, stageEnd: stageEnd(null), ...w.scope }, w.opts);
-    expect(reap).toMatchObject({ ok: true, reaped: [63] });
+    expect(reap).toMatchObject({ ok: true, reaped: [63, 67] });
     expect(Object.fromEntries(reap.spared.map((s) => [s.pid, s.why]))).toEqual({
       60: "shared helper (lavish_axi)",
       61: "shared helper (chrome_devtools_axi)",
       62: "shared helper (chrome_devtools_axi)",
+      65: "shared helper (chrome_devtools_axi)",
+      66: "shared helper (chrome_devtools_axi)",
       64: "shared helper (limactl)",
       70: "serves a process that is not the run's",
     });

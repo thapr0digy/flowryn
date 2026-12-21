@@ -152,14 +152,20 @@ export const HELPER_TOOLS = ["lavish_axi", "chrome_devtools_axi", "no_mistakes",
 /** Shared helpers that are not Flowryn tools, found on PATH: Docker's VM (Lima, colima) and Herdr's core. */
 export const HELPER_BINARIES = ["limactl", "colima", "herdr-core"] as const;
 
+/** The outermost macOS app bundle a program lies in (`/Applications/Google Chrome.app`), or null. */
+function appBundleOf(path: string | undefined): string | null {
+  const at = path?.indexOf(".app/") ?? -1;
+  return at >= 0 ? path!.slice(0, at + ".app".length) : null;
+}
+
 /** Where a helper's processes run from, given the path its command resolves to. */
 export function helperRootOf(name: string, path: string): HelperRoot {
   const resolved = real(path);
   for (let dir = dirname(resolved); dir !== dirname(dir); dir = dirname(dir)) {
     if (basename(dirname(dir)) === "node_modules" && existsSync(join(dir, "package.json"))) return { name, root: dir, exact: false };
   }
-  const bundle = resolved.indexOf(".app/Contents/MacOS/");
-  if (bundle >= 0) return { name, root: resolved.slice(0, bundle + ".app".length), exact: false };
+  const bundle = resolved.includes(".app/Contents/MacOS/") ? appBundleOf(resolved) : null;
+  if (bundle) return { name, root: bundle, exact: false };
   return { name, root: resolved, exact: true };
 }
 
@@ -325,6 +331,18 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
       const helper = read ? sharedHelper(read, scope.helpers, scope.runId) : null;
       if (!helper) continue;
       for (const p of [pid, ...tree.descendants(pid)]) if (!spared.has(p)) spared.set(p, `shared helper (${helper.name})`);
+    }
+    // A helper's app can start a process that leaves its tree (Chrome's crash handler double-forks to launchd): an
+    // orphan from the same app bundle is the helper's too. Only an orphan: the run's own browser, still under its
+    // own session's bridge, may run the same app.
+    const helperApps = new Map<string, string>();
+    for (const [pid, why] of spared) {
+      const bundle = appBundleOf(args.get(pid)?.exe);
+      if (bundle) helperApps.set(bundle, why);
+    }
+    for (const pid of candidates) {
+      const bundle = spared.has(pid) || tree.rows.get(pid)?.ppid !== 1 ? null : appBundleOf(args.get(pid)?.exe);
+      if (bundle && helperApps.has(bundle)) spared.set(pid, helperApps.get(bundle)!);
     }
     for (const pid of candidates) {
       if (quiet.has(pid) || spared.has(pid)) continue;
