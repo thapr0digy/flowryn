@@ -1,6 +1,6 @@
 import { FlowrynError } from "../api/errors.ts";
 import { stringArg, type VerbSpec } from "../api/verbs.ts";
-import { findOpenRunItem, openItem, resolveItem, resolveRunItems } from "../attention/items.ts";
+import { lastRaisedRunItem, openItem, resolveItem, resolveRunItems } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { signatureLabel, type FailureSignature } from "../forge/failure-signature.ts";
@@ -264,9 +264,27 @@ export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head:
   return checks;
 }
 
+/** What one checks_held item is raised for: the head, the shared failures it is red on (by id) and the fix linked to each. */
+interface HeldCause {
+  head: string;
+  failures: number[];
+  fixes: (string | null)[];
+}
+
+function heldCause(head: string, failures: readonly SharedFailureRow[]): HeldCause {
+  const byId = failures.toSorted((a, b) => a.id - b.id);
+  return { head, failures: byId.map((f) => f.id), fixes: byId.map((f) => f.fix_task) };
+}
+
+/** Whether a pr.checks_shared payload was recorded for this cause. */
+function sameCause(payload: Record<string, unknown>, cause: HeldCause): boolean {
+  return payload.head === cause.head && JSON.stringify(payload.failures) === JSON.stringify(cause.failures) && JSON.stringify(payload.fixes) === JSON.stringify(cause.fixes);
+}
+
 /**
  * Hold a delivered PR whose only red checks are shared failures (sharedRedChecks covered every one): a daemon hold
- * until the fix lands, no checks_red item, and one checks_held info line per head. A worker still in its slot is
+ * until the fix lands, no checks_red item, and one checks_held info line per cause (head, shared failures, linked
+ * fixes) since the run's last release, dismissed or not. A worker still in its slot is
  * steered to stop; a retired one gets no steer (its release sends it back). Returns false, and does nothing, for a
  * run the leader holds, or one whose hold for this head the leader lifted: the PR is handled as before.
  * Call inside a transaction.
@@ -281,17 +299,19 @@ export function holdForShared(db: Db, run: RunWithPolicy, prUrl: string, head: s
     db.query("INSERT INTO shared_failure_holds (failure_id, run_id, held_at) VALUES (?1, ?2, ?3) ON CONFLICT(failure_id, run_id) DO UPDATE SET held_at = excluded.held_at, released_at = NULL").run(f.id, run.id, now);
   }
   const reason = holdReason(holdsOf(db, run.id));
-  const open = findOpenRunItem(db, "checks_held", run.id);
-  const newHead = !open?.line.includes(head.slice(0, 8));
-  if (fresh.held_at !== null && added.length === 0 && fresh.held_reason === storedHoldReason(reason) && !newHead) return true;
-  const event = appendEvent(db, { source: "github", kind: HELD_EVENT, runId: run.id, taskId: run.task_id, payload: { pr: prUrl, head, failures: failures.map((f) => f.id), added: added.map((f) => f.id) }, ts: now });
+  const cause = heldCause(head, failures);
+  // Once per cause since the last release: a dismissed (or retention-closed) item counts as raised.
+  const last = lastRaisedRunItem(db, "checks_held", run.id, ["run.released"]);
+  const raised = last !== null && sameCause(last.payload, cause);
+  if (fresh.held_at !== null && added.length === 0 && fresh.held_reason === storedHoldReason(reason) && raised) return true;
+  const event = appendEvent(db, { source: "github", kind: HELD_EVENT, runId: run.id, taskId: run.task_id, payload: { pr: prUrl, ...cause, added: added.map((f) => f.id) }, ts: now });
   if (fresh.held_at === null) {
     const live = fresh.liveness !== "dead" && workerSlot(db, run.id) !== null;
     holdRun(db, fresh, reason, SHARED_HOLD_BY, now, { steer: live });
   } else rewordHold(db, fresh, reason, now);
   resolveRunItems(db, run.id, ["checks_red"], "held for a shared failure", now);
-  if (!newHead) return true;
-  if (open) resolveItem(db, open.id, "new head", now);
+  if (raised) return true;
+  resolveRunItems(db, run.id, ["checks_held"], last?.payload.head === head ? "new cause" : "new head", now);
   const names = failures.map((f) => sharedName(f.id));
   const fixes = [...new Set(failures.map((f) => f.fix_task ?? "none linked"))].join(", ");
   openItem(db, {

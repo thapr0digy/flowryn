@@ -27,6 +27,8 @@ import { FakeGitHub } from "../helpers/fake-github.ts";
 const UI = "ui browser 1/8";
 const POSTURE_LOG = "ui-check: 1 failure(s) over 40 screens:\n  /posture L13: heading overflows at 1440 (took 412ms)\n";
 const OWN_LOG = "(fail) web/src/login.test.ts > signs in [3.10ms]\n";
+/** A PR Validation title check's failure, the same on every PR whose title lacks the prefix. */
+const TITLE_LOG = "##[error]PR title must start with a ticket key or [No ticket]\n##[error]Process completed with exit code 1.\n";
 const ALL = { project: () => true, task: () => true };
 
 let dir: string;
@@ -212,6 +214,38 @@ describe("a red check two PRs share", () => {
     expect(run.state).toBe("ready");
     expect(openItems("checks_held").map((i) => i.task_id)).toEqual(["a1"]);
   });
+
+  test("a held PR raises its held item once per cause: a dismissal sticks, a fix link raises one more, a new head another", () => {
+    const heldItems = () => db.query("SELECT state, resolved_by FROM items WHERE kind = 'checks_held' AND task_id = 'b2' ORDER BY opened_at, id").all() as { state: string; resolved_by: string | null }[];
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(heldItems()).toEqual([{ state: "open", resolved_by: null }]);
+
+    // The leader dismisses it; the same head and red set, pass after pass, raise nothing and log nothing.
+    dismiss("b2", "checks_held");
+    const held = eventCount("pr.checks_shared");
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(heldItems()).toHaveLength(1);
+    expect(eventCount("pr.checks_shared")).toBe(held);
+
+    // Linking the fix changes what it waits for: one more item, then silence again.
+    tx(db, () => linkFix(db, 1, "fix9", "leader", clock));
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(heldItems().map((i) => i.state)).toEqual(["dismissed", "open"]);
+    expect(openItems("checks_held").find((i) => i.task_id === "b2")!.line).toContain("fix: fix9");
+
+    // A new head red the same way replaces it.
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)], head("b2", 2));
+    expect(heldItems()).toEqual([
+      { state: "dismissed", resolved_by: "dismissed by leader" },
+      { state: "resolved", resolved_by: "new head" },
+      { state: "open", resolved_by: null },
+    ]);
+    expect(getRun(db, "r-b2")!.held_at).not.toBeNull();
+  });
 });
 
 /** The incident of 2026-12-10: a1 and b2 make sf1; c3, held by the leader then, is red at its old head too; fix9 lands. */
@@ -378,6 +412,81 @@ describe("through the delivery watcher and a fake GitHub", () => {
     expect(fake.count("PUT", "/merge")).toBe(0);
   });
 
+  test("two PRs red only on a pull_request_target title check that main never runs are not shared: both go back as their own red", async () => {
+    for (const task of ["a1", "b2"]) fake.setChecks("acme/web", head(task), [{ name: "pr-title", state: "red", event: "pull_request_target", log: TITLE_LOG }, { name: "lint", state: "green" }]);
+    fake.setChecks("acme/web", head("c3"), [{ name: "lint", state: "green" }]);
+    const w = watcher(true);
+    await w.pass();
+    clock += MIN;
+    await w.pass();
+    expect(sharedRows()).toEqual([]);
+    expect(openItems("checks_held")).toEqual([]);
+    expect(openItems("shared_failure")).toEqual([]);
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(2);
+    expect(openItems("checks_sent_back").map((i) => i.task_id).toSorted()).toEqual(["a1", "b2"]);
+    for (const task of ["a1", "b2"]) {
+      const run = getRun(db, `r-${task}`)!;
+      expect(run.held_at).toBeNull();
+      expect(run.stage_note).toContain("has failing checks at");
+      expect(run.stage_note).toContain("pr-title");
+    }
+    // Its red is the PR's own whatever its log says, so no log was read for it.
+    expect(fake.logReads).toEqual([]);
+  });
+
+  test("a pull_request_target check beside a shared pull_request one: the PR is not held and its checks_red names the shared one as main's", async () => {
+    fake.setChecks("acme/web", head("c3"), [
+      { name: UI, state: "red", log: POSTURE_LOG },
+      { name: "pr-title", state: "red", event: "pull_request_target", log: TITLE_LOG },
+    ]);
+    const w = watcher();
+    await w.pass();
+    clock += MIN;
+    await w.pass();
+    expect(sharedRows()).toEqual([{ id: 1, state: "open", fix_task: null, on_main: 0 }]);
+    expect(openItems("checks_held").map((i) => i.task_id).toSorted()).toEqual(["a1", "b2"]);
+    expect(getRun(db, "r-c3")!.held_at).toBeNull();
+    const [red] = openItems("checks_red");
+    expect(red?.task_id).toBe("c3");
+    expect(red?.line).toContain(`${UI} as main's sf1`);
+    expect(red?.line).toContain("pr-title");
+    expect(red?.line).not.toContain("pr-title as main's");
+  });
+
+  test("the run list unreadable: no red check of a workflow run is shared that pass, so a pull_request_target one never holds two PRs", async () => {
+    for (const task of ["a1", "b2"]) fake.setChecks("acme/web", head(task), [{ name: "pr-title", state: "red", event: "pull_request_target", log: TITLE_LOG }]);
+    fake.setChecks("acme/web", head("c3"), [{ name: "lint", state: "green" }]);
+    fake.runsDown = true;
+    const w = watcher(true);
+    await w.pass();
+    fake.runsDown = false;
+    clock += MIN;
+    await w.pass();
+    expect(sharedRows()).toEqual([]);
+    expect(openItems("checks_held")).toEqual([]);
+    expect(openItems("checks_sent_back").map((i) => i.task_id).toSorted()).toEqual(["a1", "b2"]);
+    for (const task of ["a1", "b2"]) expect(getRun(db, `r-${task}`)!.held_at).toBeNull();
+    expect(fake.logReads).toEqual([]);
+  });
+
+  test("the run list unreadable once: that pass's verdict is not kept, so the next pass asks GitHub again and then keeps its answer", async () => {
+    fake.setChecks("acme/web", head("a1"), [{ name: "pr-title", state: "red", event: "pull_request_target", log: TITLE_LOG }]);
+    for (const task of ["b2", "c3"]) fake.setChecks("acme/web", head(task), [{ name: "lint", state: "green" }]);
+    const runReads = () => fake.count("GET", "/actions/runs");
+    fake.runsDown = true;
+    const w = watcher();
+    await w.pass();
+    const failed = runReads();
+    expect(failed).toBeGreaterThan(0);
+    fake.runsDown = false;
+    clock += MIN;
+    await w.pass();
+    expect(runReads()).toBe(failed + 1);
+    clock += MIN;
+    await w.pass();
+    expect(runReads()).toBe(failed + 1);
+  });
+
   test("send_back_red: a pass while a check runs sends nothing back but tells the leader; the next pass after it finishes sends the ship back once", async () => {
     for (const task of ["a1", "b2"]) fake.setChecks("acme/web", head(task), [{ name: "lint", state: "green" }]);
     const running = [{ name: "unit", state: "red" as const, log: OWN_LOG }, { name: "e2e", state: "pending" as const }];
@@ -412,8 +521,8 @@ function readMain(state: "red" | "green", at: string): void {
 }
 
 /** The leader's `flowryn dismiss` of a task's open checks_red item, as src/attention/verbs.ts writes it. */
-function dismiss(task: string): void {
-  db.query("UPDATE items SET state = 'dismissed', resolved_by = 'dismissed by leader', resolved_at = ?2 WHERE kind = 'checks_red' AND task_id = ?1 AND state IN ('open','presented')").run(task, clock);
+function dismiss(task: string, kind = "checks_red"): void {
+  db.query("UPDATE items SET state = 'dismissed', resolved_by = 'dismissed by leader', resolved_at = ?2 WHERE kind = ?3 AND task_id = ?1 AND state IN ('open','presented')").run(task, clock, kind);
 }
 
 function itemStates(task: string): { state: string; resolved_by: string | null }[] {

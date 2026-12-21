@@ -1010,6 +1010,7 @@ function forge(annotations: Record<number, Annotation[]>): Forge & { asked: numb
     pullsForBranch: async () => [],
     checks: async () => summarize([]),
     runBases: async () => [],
+    runSuites: async () => new Set(),
     jobLogTail: async () => null,
     pullFiles: async () => [],
     fileText: async () => null,

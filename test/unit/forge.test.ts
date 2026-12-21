@@ -258,6 +258,29 @@ describe("GitHub forge client", () => {
     expect(fake.requests.find((r) => r.path.includes("actions/runs"))?.path).toContain(`head_sha=${head}`);
   });
 
+  test("a check run carries its check suite id, and runSuites lists the suites of one event's runs at that head only", async () => {
+    const number = await openPr();
+    const head = git(clone, ["rev-parse", "HEAD"]);
+    const ref = { owner: "acme", repo: "web", number };
+    fake.setChecks("acme/web", head, [
+      { name: "unit", state: "red" },
+      { name: "pr-title", state: "red", event: "pull_request_target" },
+    ]);
+    fake.setChecks("acme/web", "c".repeat(40), [{ name: "pr-title", state: "red", event: "pull_request_target" }]);
+    fake.setRunBase("acme/web", head, "a".repeat(40));
+    const { checks } = await forge.checks(ref, head);
+    const suiteOf = (name: string): number | undefined => checks.find((c) => c.name === name)?.suite;
+    expect(typeof suiteOf("unit")).toBe("number");
+    expect(suiteOf("pr-title")).not.toBe(suiteOf("unit"));
+
+    expect(await forge.runSuites(ref, head, "pull_request_target")).toEqual(new Set([suiteOf("pr-title")!]));
+    expect(await forge.runSuites(ref, head, "pull_request")).toEqual(new Set([suiteOf("unit")!]));
+    expect(await forge.runSuites(ref, head, "push")).toEqual(new Set());
+    expect(fake.requests.findLast((r) => r.path.includes("actions/runs"))?.path).toContain(`head_sha=${head}&event=push`);
+    // The pull_request run list still gives the merge check its bases.
+    expect((await forge.runBases(ref, head)).map((b) => b.baseSha)).toEqual(["a".repeat(40)]);
+  });
+
   test("lists a branch's pull requests", async () => {
     const number = await openPr();
     const list = await forge.pullsForBranch({ owner: "acme", repo: "web" }, "flowryn/t1");
