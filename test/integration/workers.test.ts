@@ -18,6 +18,7 @@ import { tx } from "../../src/db/db.ts";
 import { openItem } from "../../src/attention/items.ts";
 import { claimOperation, escalateOperation, requestOperation } from "../../src/lifecycle/operations.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
+import type { RunRow } from "../../src/lifecycle/runs.ts";
 
 useIntegrationTimeout();
 
@@ -35,6 +36,23 @@ function items(env: FleetEnv, runId: string): { id: string; kind: string; lane: 
   const db = env.h.db();
   try {
     return db.query("SELECT id, kind, lane, state, line FROM items WHERE run_id = ?1 ORDER BY opened_at").all(runId) as { id: string; kind: string; lane: string; state: string; line: string }[];
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * The worker is inside its `FAKE: sleep` tool: its pre-tool hook, the last one it sends before the tool ends,
+ * landed after this worker started. Killed on the first busy (its prompt hook), the worker's pre-tool hook can
+ * still be on its way; landing after the kill, it reads as the resumed worker busy before that worker exists.
+ */
+function inItsTool(env: FleetEnv, run: RunRow): boolean {
+  if (run.liveness !== "busy" || run.worker_started_at === null) return false;
+  const db = env.h.db();
+  try {
+    const row = db.query("SELECT value FROM run_evidence WHERE run_id = ?1 AND source = 'hook'").get(run.id) as { value: string } | null;
+    const hook = row ? (JSON.parse(row.value) as { hook?: string; at: number }) : null;
+    return hook?.hook === "pre-tool" && hook.at >= run.worker_started_at;
   } finally {
     db.close();
   }
@@ -573,10 +591,11 @@ describe("recovery", () => {
     async () => {
       const env = await fleet();
       const { run } = await env.dispatch("Scout\nFAKE: sleep 20000");
-      let r = await env.waitRun(run, (x) => x.liveness === "busy", "busy");
-      env.herdr.killHarness(r.pane_id!, "SIGKILL");
-      r = await env.waitRun(run, (x) => x.resume_count === 1 && x.liveness === "busy", "resumed and busy", 30_000);
-      env.herdr.killHarness(r.pane_id!, "SIGKILL");
+      const first = await env.waitRun(run, (x) => inItsTool(env, x), "the worker in its tool");
+      env.herdr.killHarness(first.pane_id!, "SIGKILL");
+      // The resumed worker recorded (so its death is the reconciler's to find) and in its own tool.
+      const second = await env.waitRun(run, (x) => x.resume_count === 1 && x.proc_pid !== null && x.proc_pid !== first.proc_pid && inItsTool(env, x), "resumed and in its tool", 30_000);
+      env.herdr.killHarness(second.pane_id!, "SIGKILL");
       await env.waitRun(run, (x) => x.liveness === "dead", "dead", 20_000);
       await waitUntil(() => items(env, run).some((i) => i.kind === "failure_needs_you" && i.lane === "P0"), 10_000, "the P0");
       await Bun.sleep(1_000);
