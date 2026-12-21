@@ -19,6 +19,7 @@ import { accountsConfig } from "../../config/accounts.ts";
 import { folderReader, readScopeDeny, sharedStores } from "../../policy/scope-paths.ts";
 import { request, TransportError } from "../../transport/unix.ts";
 import { ulid } from "../../util/ulid.ts";
+import { isRecord } from "../../util/record.ts";
 import { PROTO } from "../../version.ts";
 import { HARNESS_IDS } from "../../harness/types.ts";
 
@@ -143,7 +144,7 @@ function hookToolCall(io: CliIo, harness: Harness, raw: string): ToolCall | null
     return null;
   }
   if (typeof input.tool_name !== "string" || input.tool_name.length === 0) return null;
-  const toolInput = input.tool_input && typeof input.tool_input === "object" && !Array.isArray(input.tool_input) ? (input.tool_input as Record<string, unknown>) : {};
+  const toolInput = isRecord(input.tool_input) ? input.tool_input : {};
   const cwd = typeof input.cwd === "string" && input.cwd.length > 0 ? input.cwd : process.cwd();
   return { harness, role: io.env.FLOWRYN_TOKEN?.startsWith("fwl_") ? "leader" : "worker", toolName: input.tool_name, toolInput, cwd };
 }

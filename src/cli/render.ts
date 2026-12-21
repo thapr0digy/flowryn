@@ -1,6 +1,7 @@
 import { encode } from "@toon-format/toon";
 import type { Reply } from "../api/envelope.ts";
 import { EXIT, exitCodeFor, type ExitCode } from "../api/errors.ts";
+import { isRecord } from "../util/record.ts";
 
 export interface RenderOptions {
   json: boolean;
@@ -27,7 +28,7 @@ export function renderReply(reply: Reply, options: RenderOptions): string {
   }
   const body: Record<string, unknown> = {};
   if (options.banner) body.banner = options.banner;
-  if (reply.data && typeof reply.data === "object" && !Array.isArray(reply.data)) Object.assign(body, reply.data);
+  if (isRecord(reply.data)) Object.assign(body, reply.data);
   else if (reply.data !== undefined) body.result = reply.data;
   const text = Object.keys(body).length > 0 ? encode(body) + "\n" : "";
   return text + renderHints(reply.hints ?? []);
