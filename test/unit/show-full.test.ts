@@ -11,6 +11,7 @@ import { recordPlan } from "../../src/lifecycle/plans.ts";
 import { getProject } from "../../src/lifecycle/projects.ts";
 import { recordDelivery } from "../../src/lifecycle/delivery.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { appendReaped } from "../../src/lifecycle/stage-reap.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 
 let h: TestHome;
@@ -123,6 +124,28 @@ describe("show --full on a run", () => {
     expect(whole.truncated).toBeUndefined();
     // An item on a run shows its run; the pointer names what you asked for.
     expect(show(itemId).data).toMatchObject({ run: "r01RUN", truncated: `flowryn show ${itemId} --full for the complete text` });
+  });
+});
+
+describe("show on a run that left processes behind", () => {
+  // docs/notes/2026-12-21-a-process-a-jk.md: each reap's record, one line each, newest last.
+  test("lists its reaps and a reap that could not look", () => {
+    policy("web-reap-a1");
+    tx(db, () => writeSnapshot(db, "backlog", "h", [task("web-reap-a1", { state: "in_flight" })], 1));
+    run("web-reap-a1", "r01REAP");
+    const yes = Array.from({ length: 15 }, (_, i) => ({ pid: 50_508 + i, pgid: 50_507, command: "yes" }));
+    tx(db, () => {
+      appendReaped(db, { id: "r01REAP", task_id: "web-reap-a1" }, "stage_end", "build", { ok: true, reaped: yes.map((p) => p.pid), processes: yes, spared: [{ pid: 95_189, command: "node", why: "shared helper (lavish_axi)" }], signal: "SIGKILL" }, Date.now());
+      appendEvent(db, { source: "daemon", kind: "run.reap_failed", runId: "r01REAP", taskId: "web-reap-a1", payload: { at: "stage_end", stage: "ship", reason: "ps_unavailable", detail: "ps timed out" } });
+    });
+    expect(show("web-reap-a1").data.reaped).toEqual(["0s ago, end of stage build: stopped 15 (yes x15); 0 left; spared 1 (shared helper (lavish_axi))", "0s ago, end of stage ship: could not look (ps_unavailable)"]);
+  });
+
+  test("a run that left nothing has no reaped field", () => {
+    policy("web-clean-a1");
+    tx(db, () => writeSnapshot(db, "backlog", "h", [task("web-clean-a1", { state: "in_flight" })], 1));
+    run("web-clean-a1", "r01CLEAN");
+    expect(show("web-clean-a1").data.reaped).toBeUndefined();
   });
 });
 

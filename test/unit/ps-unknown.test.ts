@@ -2,12 +2,17 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { migrate, openDb, type Db } from "../../src/db/db.ts";
+import { parseConfig } from "../../src/config/config.ts";
+import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
 import { LavishPoller } from "../../src/lavish/poller.ts";
 import { processCwd } from "../../src/lease/repin.ts";
-import { reapUnder } from "../../src/policy/reap.ts";
+import { reapedLine, StageReaper, type ReapedPayload } from "../../src/lifecycle/stage-reap.ts";
+import { helperRootOf, reapRun, reapUnder, type HelperRoot } from "../../src/policy/reap.ts";
 import { runBounded, TIMED_OUT, type BoundedResult } from "../../src/runtime/bounded.ts";
-import { aliveOrUnknown, isAlive, parseLstart, pidsTooLarge, psAnswer, psRunnerAt, PsUnavailable, readIdentities, readIdentity, readProcessTable, terminate, type PsRunner } from "../../src/runtime/proc.ts";
+import { envValue, envWithheld, hasControllingTerminal, parseProcArgs2, readProcArgs, readProcCwd } from "../../src/runtime/proc-env.ts";
+import { ulid } from "../../src/util/ulid.ts";
+import { aliveOrUnknown, isAlive, parseLstart, pidExists, pidsTooLarge, psAnswer, psRunnerAt, PsUnavailable, readIdentities, readIdentity, readProcessTable, terminate, type PsRunner } from "../../src/runtime/proc.ts";
 
 /**
  * ps answers liveness for every reader (the reconciler, terminate, the lease,
@@ -249,4 +254,331 @@ describe("liveness readers built on ps", () => {
     poller.stop();
     expect(readdirSync(pidDir)).toEqual([]);
   }, 10_000);
+});
+
+/**
+ * A run's leftover processes (docs/notes/2026-12-21-a-process-a-jk.md): proof
+ * of ownership is the exact `FLOWRYN_RUN=<run id>` entry in a process's kernel
+ * environment block; everything else is spared.
+ */
+describe("a run's leftover processes", () => {
+  const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const pad = (n: number) => String(n).padStart(2, "0");
+  /** ps lstart in the C locale for a Unix ms time (local time), 24 characters wide. */
+  const lstart = (ms: number) => {
+    const d = new Date(ms);
+    return `Mon ${MONTH_NAMES[d.getMonth()]} ${String(d.getDate()).padStart(2, " ")} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${d.getFullYear()}`;
+  };
+  const T0 = new Date(2026, 11, 21, 7, 28, 0).getTime();
+  const RUN = "r01TESTREAPRUN";
+  const MARK = `FLOWRYN_RUN=${RUN}`;
+
+  interface FakeProc {
+    pid: number;
+    ppid: number;
+    pgid: number;
+    exe: string;
+    argv?: string[];
+    /** null: unreadable (another user's); []: withheld by the kernel (a platform binary). */
+    env?: string[] | null;
+    start?: number;
+    cwd?: string;
+    terminal?: boolean;
+  }
+  const HOME_ENV = ["HOME=/h"];
+
+  /** A stand-in process table: kills remove what they reach, so a reap ends with the processes gone. */
+  function world(procs: FakeProc[]) {
+    const alive = new Map(procs.map((p) => [p.pid, p]));
+    const sent: string[] = [];
+    return {
+      sent,
+      alive,
+      scope: {
+        self: 999_999,
+        table: async () => [...alive.values()].map((p) => ({ pid: p.pid, ppid: p.ppid, pgid: p.pgid, command: [p.exe, ...(p.argv ?? [])].join(" ") })),
+        procArgs: (pid: number) => {
+          const p = alive.get(pid);
+          return p && p.env !== null ? { exe: p.exe, argv: [p.exe, ...(p.argv ?? [])], env: p.env ?? [] } : null;
+        },
+        cwd: (pid: number) => alive.get(pid)?.cwd ?? null,
+        terminal: (pid: number) => alive.get(pid)?.terminal ?? false,
+      },
+      opts: {
+        lsof: null,
+        ps: (async (pids: number[]) =>
+          pids
+            .filter((pid) => alive.has(pid))
+            .map((pid) => `${pid} ${lstart(alive.get(pid)!.start ?? T0)} ${alive.get(pid)!.exe}`)
+            .join("\n")) as PsRunner,
+        graceMs: 1,
+        passes: 2,
+        kill: (pid: number, signal: NodeJS.Signals) => {
+          sent.push(`${pid}:${signal}`);
+          for (const p of alive.values()) if (pid < 0 ? p.pgid === -pid : p.pid === pid) alive.delete(p.pid);
+        },
+        log: () => {},
+      },
+    };
+  }
+
+  const stageEnd = (harnessPid: number | null) => ({ harnessPid, endedAt: T0 + 60_000 });
+
+  /** A database with one running run (fresh id, so no real process can carry its marker) in `worktree`. */
+  function reapDb(dir: string, worktree: string): { db: Db; runId: string } {
+    const db = openDb(join(dir, "flowryn.db"));
+    dbs.push(db);
+    migrate(db);
+    const runId = `r${ulid()}`;
+    db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES ('web', 'u', '/w', 'main', 'no-mistakes')").run();
+    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES ('web-reap-a1', 'web', 'ship', 'no-mistakes', 0, 'fix', 1)").run();
+    db.query(
+      `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+       VALUES (?1, 'web-reap-a1', 'claude', '1', 'running', 'busy', 'fix', 'build', ?2, 'b', 'abc', 'h', 1, 1)`,
+    ).run(runId, worktree);
+    return { db, runId };
+  }
+
+  test("a stage end whose harness ps cannot verify signals nothing and records why", async () => {
+    const dir = tempDir();
+    const { db, runId } = reapDb(dir, dir);
+    db.query("UPDATE runs SET proc_pid = 4242, proc_start = ?2, proc_exe = 'claude' WHERE id = ?1").run(runId, T0);
+    const w = world([{ pid: 11, ppid: 1, pgid: 11, exe: "/opt/bin/node", env: [`FLOWRYN_RUN=${runId}`] }]);
+    const config = parseConfig("", dir);
+    const reaper = new StageReaper({ db, config: () => config, lsof: () => null, ps: unavailable(), kill: w.opts.kill, now: Date.now, log: () => {}, scope: { ...w.scope, helpers: [] } });
+    tx(db, () => appendEvent(db, { source: "cli", kind: "stage.done", runId, taskId: "web-reap-a1", payload: { stage: "build" } }));
+    reaper.kick();
+    await reaper.settled();
+    expect(w.sent).toEqual([]);
+    const failed = db.query("SELECT payload FROM events WHERE run_id = ?1 AND kind = 'run.reap_failed'").get(runId) as { payload: string };
+    expect(JSON.parse(failed.payload)).toMatchObject({ at: "stage_end", stage: "build", reason: "ps_unavailable" });
+    expect(db.query("SELECT 1 FROM events WHERE kind = 'run.reaped'").get()).toBeNull();
+  });
+
+  test.each(["run.cancelled", "run.failed"])("a run's end (%s) reaps what the run left, recorded as the end of the run", async (kind) => {
+    const dir = tempDir();
+    const { db, runId } = reapDb(dir, dir);
+    const w = world([
+      { pid: 11, ppid: 1, pgid: 11, exe: "/opt/bin/node", env: [`FLOWRYN_RUN=${runId}`] },
+      { pid: 12, ppid: 1, pgid: 12, exe: "/opt/bin/node", env: HOME_ENV },
+    ]);
+    const config = parseConfig("", dir);
+    const reaper = new StageReaper({ db, config: () => config, lsof: () => null, ps: w.opts.ps, kill: w.opts.kill, now: Date.now, log: () => {}, scope: { ...w.scope, helpers: [] } });
+    tx(db, () => appendEvent(db, { source: "cli", kind, runId, taskId: "web-reap-a1", payload: { reason: "test", from: "running" }, ts: T0 + 60_000 }));
+    reaper.kick();
+    await reaper.settled();
+    expect([...w.alive.keys()]).toEqual([12]);
+    const event = db.query("SELECT payload FROM events WHERE run_id = ?1 AND kind = 'run.reaped'").get(runId) as { payload: string };
+    const payload = JSON.parse(event.payload) as ReapedPayload;
+    expect(payload).toMatchObject({ at: "run_end", stage: "build", survivors: [] });
+    expect(payload.processes.map((p) => p.pid)).toEqual([11]);
+    expect(reapedLine(payload)).toStartWith("end of run: stopped 1 (node)");
+  });
+
+  // The kernel readers this proves are macOS's (KERN_PROCARGS2 withholding a platform binary's environment).
+  test.skipIf(process.platform !== "darwin")("the brief: at a stage's end the run's detached orphans are stopped and recorded; unrelated ones are untouched", async () => {
+    const dir = tempDir();
+    const worktree = join(dir, "wt");
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(worktree);
+    mkdirSync(elsewhere);
+    const { db, runId } = reapDb(dir, worktree);
+    // The incident's shape: the shell that started it exits, so the sleeper is orphaned in a group whose leader is gone.
+    const orphan = async (sleeper: string, marker: string | null, cwd: string) => {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.FLOWRYN_RUN;
+      if (marker) env.FLOWRYN_RUN = marker;
+      const sh = Bun.spawn(["/bin/sh", "-c", `${sleeper} >/dev/null 2>&1 & echo $!`], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "ignore", detached: true });
+      const pid = Number((await new Response(sh.stdout).text()).trim());
+      await sh.exited;
+      strays.push(pid);
+      return pid;
+    };
+    const bunSleeper = `'${process.execPath}' -e 'await Bun.sleep(600000)'`;
+    // Its environment is readable and holds the marker: stopped wherever it runs.
+    const marked = await orphan(bunSleeper, runId, elsewhere);
+    // /bin/sleep's environment is withheld: an orphan with no terminal in the run's worktree is the run's.
+    const platform = await orphan("sleep 600", runId, worktree);
+    // A readable environment without the marker decides, even in the worktree; a withheld one elsewhere is not the run's.
+    const unmarked = await orphan(bunSleeper, null, worktree);
+    const outside = await orphan("sleep 600", runId, elsewhere);
+    const config = parseConfig("[cleanup]\nreap_grace_ms = 200\n", dir);
+    const reaper = new StageReaper({ db, config: () => config, lsof: () => null, now: Date.now, log: () => {}, scope: { helpers: [] } });
+    // A stage end a moment after they started (ps start times are whole seconds).
+    tx(db, () => appendEvent(db, { source: "cli", kind: "stage.done", runId, taskId: "web-reap-a1", payload: { stage: "build" }, ts: Date.now() + 2_000 }));
+    reaper.kick();
+    await reaper.settled();
+    expect(pidExists(marked)).toBe(false);
+    expect(pidExists(platform)).toBe(false);
+    expect(pidExists(unmarked)).toBe(true);
+    expect(pidExists(outside)).toBe(true);
+    const event = db.query("SELECT payload FROM events WHERE run_id = ?1 AND kind = 'run.reaped'").get(runId) as { payload: string };
+    const payload = JSON.parse(event.payload) as ReapedPayload;
+    expect(payload).toMatchObject({ at: "stage_end", stage: "build", survivors: [] });
+    expect(payload.processes.map((p) => [p.pid, p.command]).toSorted()).toEqual(
+      [
+        [marked, "bun"],
+        [platform, "sleep"],
+      ].toSorted(),
+    );
+    expect(reapedLine(payload)).toContain("end of stage build: stopped 2 (");
+  }, 20_000);
+
+  test("proof is the environment block: the marker in a process's arguments alone is not ownership", async () => {
+    const w = world([
+      { pid: 10, ppid: 1, pgid: 10, exe: "/opt/bin/rg", argv: [MARK], env: HOME_ENV, cwd: "/wt" },
+      { pid: 11, ppid: 1, pgid: 11, exe: "/opt/bin/node", env: [MARK] },
+      { pid: 12, ppid: 1, pgid: 12, exe: "/opt/bin/node", env: [`FLOWRYN_RUN=${RUN}X`] },
+      { pid: 13, ppid: 1, pgid: 13, exe: "/opt/bin/node", env: null, cwd: "/wt" },
+    ]);
+    const reap = await reapRun({ runId: RUN, helpers: [], homes: ["/wt"], stageEnd: stageEnd(null), ...w.scope }, w.opts);
+    expect(reap).toMatchObject({ ok: true, reaped: [11] });
+    expect([...w.alive.keys()]).toEqual([10, 12, 13]);
+  });
+
+  test("a withheld environment: the nearest readable ancestor decides; an orphan needs the run's folder and no terminal", async () => {
+    const w = world([
+      // Orphans of a platform binary (the incident's /usr/bin/yes).
+      { pid: 14, ppid: 1, pgid: 14, exe: "/usr/bin/yes", env: [], cwd: "/wt/sub" },
+      { pid: 15, ppid: 1, pgid: 15, exe: "/usr/bin/yes", env: [], cwd: "/tmp/run" },
+      { pid: 16, ppid: 1, pgid: 16, exe: "/bin/zsh", env: [], cwd: "/wt", terminal: true },
+      { pid: 17, ppid: 1, pgid: 17, exe: "/usr/bin/yes", env: [], cwd: "/elsewhere" },
+      // Under someone else's process (a leader's Claude) in the worktree, and under the run's own.
+      { pid: 80, ppid: 1, pgid: 80, exe: "/opt/bin/claude", env: HOME_ENV },
+      { pid: 81, ppid: 80, pgid: 81, exe: "/bin/zsh", env: [], cwd: "/wt" },
+      { pid: 90, ppid: 1, pgid: 90, exe: "/opt/bin/node", env: [MARK], cwd: "/elsewhere" },
+      { pid: 91, ppid: 90, pgid: 90, exe: "/bin/sleep", env: [], cwd: "/elsewhere" },
+    ]);
+    const reap = await reapRun({ runId: RUN, helpers: [], homes: ["/wt", "/tmp/run"], stageEnd: stageEnd(null), ...w.scope }, w.opts);
+    expect(reap).toMatchObject({ ok: true, reaped: [14, 15, 90, 91] });
+    expect([...w.alive.keys()]).toEqual([16, 17, 80, 81]);
+    expect(w.sent).toEqual(["-14:SIGTERM", "-15:SIGTERM", "-90:SIGTERM"]);
+  });
+
+  test("at a stage's end the live harness, its descendants and ancestors are spared; at cleanup they are not", async () => {
+    const procs: FakeProc[] = [
+      { pid: 20, ppid: 1, pgid: 20, exe: "/usr/bin/zsh", env: [MARK] },
+      { pid: 21, ppid: 20, pgid: 21, exe: "/bin/claude", env: [MARK] },
+      { pid: 22, ppid: 21, pgid: 22, exe: "/bin/bash", env: [MARK] },
+      { pid: 23, ppid: 1, pgid: 23, exe: "/usr/bin/yes", env: [MARK] },
+    ];
+    const w = world(procs);
+    const atStageEnd = await reapRun({ runId: RUN, helpers: [], stageEnd: stageEnd(21), ...w.scope }, w.opts);
+    expect(atStageEnd).toMatchObject({ ok: true, reaped: [23] });
+    expect(atStageEnd.spared).toEqual([]);
+    const cleanup = world(procs.slice(0, 3));
+    expect(await reapRun({ runId: RUN, helpers: [], ...cleanup.scope }, cleanup.opts)).toMatchObject({ ok: true, reaped: [20, 21, 22] });
+  });
+
+  test("at a stage's end a process started in or after the stage end's second is spared", async () => {
+    const w = world([
+      { pid: 30, ppid: 1, pgid: 30, exe: "/usr/bin/yes", env: [MARK], start: T0 + 59_000 },
+      { pid: 31, ppid: 1, pgid: 31, exe: "/usr/bin/node", env: [MARK], start: T0 + 60_000 },
+      { pid: 32, ppid: 1, pgid: 32, exe: "/usr/bin/node", env: [MARK], start: T0 + 61_000 },
+    ]);
+    const reap = await reapRun({ runId: RUN, helpers: [], stageEnd: stageEnd(null), ...w.scope }, w.opts);
+    expect(reap).toMatchObject({ ok: true, reaped: [30] });
+    expect(reap.spared.map((s) => [s.pid, s.why])).toEqual([
+      [31, "started after the stage ended"],
+      [32, "started after the stage ended"],
+    ]);
+  });
+
+  test("a whole marked group is signalled at once; a group with an unmarked member only pid by pid", async () => {
+    const w = world([
+      { pid: 41, ppid: 1, pgid: 40, exe: "/usr/bin/yes", env: [MARK] },
+      { pid: 42, ppid: 1, pgid: 40, exe: "/usr/bin/yes", env: [MARK] },
+      { pid: 51, ppid: 1, pgid: 50, exe: "/usr/bin/yes", env: [MARK] },
+      { pid: 52, ppid: 1, pgid: 50, exe: "/opt/bin/vim", env: HOME_ENV },
+    ]);
+    const reap = await reapRun({ runId: RUN, helpers: [], stageEnd: stageEnd(null), ...w.scope }, w.opts);
+    expect(reap).toMatchObject({ ok: true, reaped: [41, 42, 51], signal: "SIGTERM" });
+    expect(w.sent).toEqual(["-40:SIGTERM", "51:SIGTERM"]);
+    expect(w.alive.has(52)).toBe(true);
+  });
+
+  test("shared helpers and what they start are spared; the run's own browser session is not; nor is a process serving someone else", async () => {
+    const helpers: HelperRoot[] = [
+      { name: "lavish_axi", root: "/fake/node_modules/lavish-axi", exact: false },
+      { name: "chrome_devtools_axi", root: "/fake/node_modules/chrome-devtools-axi", exact: false },
+      { name: "limactl", root: "/fake/bin/limactl", exact: true },
+    ];
+    const bridge = ["/fake/node_modules/chrome-devtools-axi/dist/bin/bridge.js"];
+    const w = world([
+      { pid: 60, ppid: 1, pgid: 60, exe: "/usr/bin/node", argv: ["/fake/node_modules/lavish-axi/dist/server.mjs", "server"], env: [MARK] },
+      { pid: 61, ppid: 1, pgid: 61, exe: "/usr/bin/node", argv: bridge, env: [MARK, "CHROME_DEVTOOLS_AXI_SESSION=default"] },
+      { pid: 62, ppid: 61, pgid: 61, exe: "/usr/bin/npm", env: [MARK] },
+      // The shared browser, and its crash handler that double-forked away from it; the run's own browser runs the same app.
+      { pid: 65, ppid: 62, pgid: 65, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", env: [MARK] },
+      { pid: 66, ppid: 1, pgid: 66, exe: "/Apps/Chrome.app/Contents/Frameworks/crashpad_handler", env: [MARK] },
+      { pid: 67, ppid: 63, pgid: 67, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", env: [MARK] },
+      { pid: 63, ppid: 1, pgid: 63, exe: "/usr/bin/node", argv: bridge, env: [MARK, `CHROME_DEVTOOLS_AXI_SESSION=flowryn-${RUN}`] },
+      { pid: 64, ppid: 1, pgid: 64, exe: "/fake/bin/limactl", argv: ["hostagent"], env: [MARK] },
+      { pid: 70, ppid: 1, pgid: 70, exe: "/bin/sh", env: [MARK] },
+      { pid: 71, ppid: 70, pgid: 70, exe: "/opt/bin/vim", env: HOME_ENV },
+    ]);
+    const reap = await reapRun({ runId: RUN, helpers, stageEnd: stageEnd(null), ...w.scope }, w.opts);
+    expect(reap).toMatchObject({ ok: true, reaped: [63, 67] });
+    expect(Object.fromEntries(reap.spared.map((s) => [s.pid, s.why]))).toEqual({
+      60: "shared helper (lavish_axi)",
+      61: "shared helper (chrome_devtools_axi)",
+      62: "shared helper (chrome_devtools_axi)",
+      65: "shared helper (chrome_devtools_axi)",
+      66: "shared helper (chrome_devtools_axi)",
+      64: "shared helper (limactl)",
+      70: "serves a process that is not the run's",
+    });
+  });
+
+  test("a process table ps cannot read signals nothing", async () => {
+    const w = world([{ pid: 11, ppid: 1, pgid: 11, exe: "/usr/bin/yes", env: [MARK] }]);
+    const unverified = await reapRun({ runId: RUN, helpers: [], stageEnd: stageEnd(null), ...w.scope }, { ...w.opts, ps: unavailable() });
+    expect(unverified).toMatchObject({ ok: false, reason: "identity_unverified" });
+    expect(w.sent).toEqual([]);
+  });
+
+  test("a helper's root: an installed node package, an app bundle, or the exact executable", () => {
+    const dir = tempDir();
+    const pkg = join(dir, "lib", "node_modules", "lavish-axi");
+    mkdirSync(join(pkg, "dist"), { recursive: true });
+    writeFileSync(join(pkg, "package.json"), "{}");
+    writeFileSync(join(pkg, "dist", "cli.mjs"), "");
+    expect(helperRootOf("lavish_axi", join(pkg, "dist", "cli.mjs"))).toEqual({ name: "lavish_axi", root: pkg, exact: false });
+    expect(helperRootOf("herdr_app", "/Applications/Herdr.app/Contents/MacOS/Herdr")).toEqual({ name: "herdr_app", root: "/Applications/Herdr.app", exact: false });
+    writeFileSync(join(dir, "treehouse"), "");
+    expect(helperRootOf("treehouse", join(dir, "treehouse"))).toEqual({ name: "treehouse", root: join(dir, "treehouse"), exact: true });
+  });
+
+  test("KERN_PROCARGS2 holds argc, the exec path, padding, the arguments, then the environment", () => {
+    const strings = ["/bin/sleep", "", "", "sleep", "600", "FLOWRYN_RUN=r1", "HOME=/h", ""];
+    const body = new TextEncoder().encode(strings.join("\0"));
+    const buffer = new Uint8Array(4 + body.length);
+    new DataView(buffer.buffer).setInt32(0, 2, true);
+    buffer.set(body, 4);
+    expect(parseProcArgs2(buffer)).toEqual({ exe: "/bin/sleep", argv: ["sleep", "600"], env: ["FLOWRYN_RUN=r1", "HOME=/h"] });
+  });
+
+  // The kernel reader's assumption, on the platform Flowryn runs on: sysctl KERN_PROCARGS2 (macOS only).
+  test.skipIf(process.platform !== "darwin")("the kernel readers: a child's environment apart from its arguments, a platform binary's withheld, its cwd, no terminal, and nothing of another user's process", async () => {
+    const dir = tempDir();
+    const spawn = (cmd: string[]) => {
+      const child = Bun.spawn(cmd, { cwd: dir, env: { FLOWRYN_RUN: RUN, PATH: "/usr/bin:/bin" }, detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      strays.push(child.pid);
+      return child.pid;
+    };
+    const readable = spawn([process.execPath, "-e", "await Bun.sleep(30000)", MARK.toLowerCase()]);
+    const platform = spawn(["/bin/sleep", "30"]);
+    await Bun.sleep(150);
+    const read = readProcArgs(readable)!;
+    expect(read.argv.slice(1)).toEqual(["-e", "await Bun.sleep(30000)", MARK.toLowerCase()]);
+    expect(envValue(read, "FLOWRYN_RUN")).toBe(RUN);
+    expect(envWithheld(read)).toBe(false);
+    const withheld = readProcArgs(platform)!;
+    expect(withheld.argv).toEqual(["/bin/sleep", "30"]);
+    expect(envWithheld(withheld)).toBe(true);
+    expect(readProcCwd(platform)).toBe(dir);
+    expect(hasControllingTerminal(platform)).toBe(false);
+    expect(readProcArgs(1)).toBeNull();
+    expect(readProcCwd(1)).toBeNull();
+  });
 });

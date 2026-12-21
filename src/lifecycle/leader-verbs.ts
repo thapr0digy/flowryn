@@ -42,6 +42,7 @@ import { dropRecord, isDropped } from "./drop.ts";
 import { watchById, watchLabel, watchOfTask, type WatchRow } from "./watches.ts";
 import { harnessWaitOf, planView, storedBase } from "./dispatch.ts";
 import { flowLine, gatesOf, runWorkflow, type GateRow } from "./stages.ts";
+import { REAP_FAILED_KIND, REAPED_KIND, reapedLine, reapWhere, type ReapedPayload } from "./stage-reap.ts";
 import { choiceCell, stageChoiceLines } from "./stage-choices.ts";
 import { gateHarness, harnessRefusal, waitsOnAutoCheck } from "./harness-gate.ts";
 import type { FlowrynConfig } from "../config/config.ts";
@@ -433,6 +434,22 @@ function deliveryView(ctx: ReadCtx, run: FleetRow): Record<string, unknown> | un
   if (standing) view.approval = `${standing.id} ${standing.channel} for ${standing.head_sha.slice(0, 12)}${standing.allow_red_check ? `, waives ${standing.allow_red_check}` : ""}`;
   if (run.cleanup) view.cleanup = `${run.cleanup}${run.cleanup_detail ? `: ${sanitizeLine(run.cleanup_detail, 100)}` : ""}`;
   return view;
+}
+
+/** The run's last three reaps of processes it left (src/lifecycle/stage-reap.ts), newest last. */
+function reapedField(ctx: ReadCtx, runId: string): { reaped?: string[] } {
+  const rows = ctx.db.query("SELECT ts, kind, payload FROM events WHERE run_id = ?1 AND kind IN (?2, ?3) ORDER BY seq DESC LIMIT 3").all(runId, REAPED_KIND, REAP_FAILED_KIND) as { ts: number; kind: string; payload: string }[];
+  if (rows.length === 0) return {};
+  return {
+    reaped: rows.toReversed().map((r) => {
+      const when = `${age(ctx.now, r.ts)} ago`;
+      if (r.kind === REAP_FAILED_KIND) {
+        const failed = JSON.parse(r.payload) as { at: ReapedPayload["at"]; stage: string | null; reason: string };
+        return `${when}, ${reapWhere(failed.at, failed.stage)}: could not look (${failed.reason})`;
+      }
+      return `${when}, ${sanitizeLine(reapedLine(JSON.parse(r.payload) as ReapedPayload), 200)}`;
+    }),
+  };
 }
 
 function gatesView(ctx: ReadCtx, runId: string): string[] | null {
@@ -1077,6 +1094,7 @@ const show: VerbSpec = {
         ...(run.stacked_on ? { stacked_on: `${run.stacked_on} (merges after it lands)` } : {}),
         artifacts,
         ...(deliveryView(ctx, run) ? { delivery: deliveryView(ctx, run) } : {}),
+        ...reapedField(ctx, run.id),
         ...panelsField(ctx.db, run.task_id, (s, n) => text.line(s, n)),
         ...claimsField(ctx.db, run.task_id, (s, n) => text.line(s, n), (task) => reportDirFor(ctx.config, task)),
         steers,

@@ -6,7 +6,7 @@ import type { SlotReturn } from "../runtime/treehouse.ts";
 import { indexLockPath, judgeCleanup, judgeReturnedBranch, onlySessionBookkeeping, SESSION_BOOKKEEPING, unlandedCommits, type GitRunner, type GuardInput, type GuardVerdict, type ReasonClass } from "./landed.ts";
 import { provablyStale } from "./locks.ts";
 import { concludeParkedRun } from "./nomistakes.ts";
-import { reapUnder } from "./reap.ts";
+import { reapRun, reapUnder, type HelperRoot, type ReapResult } from "./reap.ts";
 import { landScoutCommits, type ScoutLanding } from "./scout-landing.ts";
 
 /**
@@ -50,6 +50,12 @@ export interface CleanupRequest {
   primary: string;
   /** The project has verify steps, a merge gate of its own: a scout's commits keep their branch rather than land past it. */
   verifyGate?: boolean;
+  /**
+   * The run whose processes carry `FLOWRYN_RUN=<runId>` (src/policy/reap.ts): its marked processes are reaped
+   * wherever they run, beside those under the worktree, and the shared helpers among both are spared.
+   * Absent (the fixtures), only the worktree's processes are reaped, as before.
+   */
+  marker?: { runId: string; helpers: HelperRoot[]; homes: string[] };
 }
 
 export interface CleanupDeps {
@@ -88,6 +94,8 @@ export interface CleanupOutcome {
   lock: LockOutcome;
   aborted: string | null;
   reaped: number[];
+  /** The reap step's full record (what was signalled, spared and left), or null when the cleanup stopped before it. */
+  reap: ReapResult | null;
   branchDeleted: boolean;
   /** The HEAD a discard threw away, so it can still be recovered while git keeps the objects. */
   discardedHead: string | null;
@@ -146,7 +154,7 @@ export async function runCleanup(req: CleanupRequest, deps: CleanupDeps): Promis
     steps.push("guard_error");
     deps.log(`the cleanup stopped at an unexpected error: ${error instanceof Error ? (error.stack ?? message) : message}`);
     const where = existsSync(req.guard.worktree) ? "the worktree is kept for inspection or a retry" : "the worktree is already gone";
-    return { outcome: "refused", reason: "guard_error", detail: `the cleanup stopped at an unexpected error (${message}); ${where}`, verdict: null, lock: "none", aborted: null, reaped: [], branchDeleted: false, discardedHead: null, scout: null, steps };
+    return { outcome: "refused", reason: "guard_error", detail: `the cleanup stopped at an unexpected error (${message}); ${where}`, verdict: null, lock: "none", aborted: null, reaped: [], reap: null, branchDeleted: false, discardedHead: null, scout: null, steps };
   }
 }
 
@@ -160,6 +168,7 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
     lock: "none",
     aborted: null,
     reaped: [],
+    reap: null,
     branchDeleted: false,
     discardedHead: null,
     scout,
@@ -222,13 +231,16 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
     steps.push(`release:${released.ok ? "ok" : "failed"}`);
   }
 
-  const reap = await reapUnder([req.guard.worktree], { lsof: deps.lsof, ps: deps.ps, graceMs: deps.config.reap_grace_ms, passes: deps.config.reap_passes, kill: deps.kill, log: deps.log });
+  const reapOpts = { lsof: deps.lsof, ps: deps.ps, graceMs: deps.config.reap_grace_ms, passes: deps.config.reap_passes, kill: deps.kill, log: deps.log };
+  // The run's marked processes join the cwd scan's, wherever they run; the shared helpers among either are spared.
+  const reap = req.marker ? await reapRun({ ...req.marker, cwdRoots: [req.guard.worktree] }, reapOpts) : await reapUnder([req.guard.worktree], reapOpts);
   steps.push(`reap:${reap.ok ? "ok" : reap.reason}:${reap.reaped.join(",")}`);
-  if (!reap.ok) return result("refused", reap.reason, `${reap.detail}; the worktree is kept for inspection or a retry`, { verdict, lock, aborted, reaped: reap.reaped });
+  const reaped = { reaped: reap.reaped, reap };
+  if (!reap.ok) return result("refused", reap.reason, `${reap.detail}; the worktree is kept for inspection or a retry`, { verdict, lock, aborted, ...reaped });
 
   // A process reaped a moment ago can leave a lock of its own.
   const again = await gate();
-  if (again) return { ...again, aborted, reaped: reap.reaped };
+  if (again) return { ...again, aborted, ...reaped };
 
   let discard = verdict.verdict === "discard";
   const branchTip = async () => (await deps.git(["rev-parse", "--verify", "--quiet", `refs/heads/${req.guard.branch}`], req.primary)).stdout.trim() || null;
@@ -246,13 +258,13 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
     // A pool worktree goes back clean and detached, its ignored files (the warm caches) kept; a plain return refuses changes.
     const back = await deps.returnWorktree!(req.guard.worktree, force);
     steps.push(`worktree_return:${returnStep(back)}`);
-    if (!back.ok) return result("refused", "remove_failed", `${back.detail}; the worktree is kept for inspection or a retry`, { verdict, lock, aborted, reaped: reap.reaped });
+    if (!back.ok) return result("refused", "remove_failed", `${back.detail}; the worktree is kept for inspection or a retry`, { verdict, lock, aborted, ...reaped });
     if (back.alreadyReturned) {
       // Returned before this cleanup (by hand, say): the slot no longer speaks for the task, so its branch is judged before it goes.
       deps.log(`${req.guard.worktree} was already back in its pool: ${back.detail}`);
       verdict = await judgeReturnedBranch({ ...req.guard, primary: req.guard.primary ?? req.primary }, { git: deps.git, forge: deps.forge, webUrl: deps.webUrl });
       steps.push(`verdict:${verdict.verdict}:${verdict.reason}`);
-      if (verdict.verdict === "refuse") return result("refused", verdict.reason, verdict.detail, { verdict, lock, aborted, reaped: reap.reaped });
+      if (verdict.verdict === "refuse") return result("refused", verdict.reason, verdict.detail, { verdict, lock, aborted, ...reaped });
       discard = verdict.verdict === "discard";
       head = await branchTip();
     }
@@ -260,7 +272,7 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
     const removed = await deps.git(["worktree", "remove", ...(force ? ["--force"] : []), req.guard.worktree], req.primary);
     steps.push(`worktree_remove:${removed.code === 0 ? "ok" : "failed"}`);
     if (removed.code !== 0) {
-      return result("refused", "remove_failed", `git worktree remove failed: ${removed.stderr.trim() || removed.stdout.trim()}`, { verdict, lock, aborted, reaped: reap.reaped });
+      return result("refused", "remove_failed", `git worktree remove failed: ${removed.stderr.trim() || removed.stdout.trim()}`, { verdict, lock, aborted, ...reaped });
     }
   } else {
     if (deps.returnWorktree) {
@@ -282,7 +294,7 @@ async function cleanupInOrder(req: CleanupRequest, deps: CleanupDeps, steps: str
     }
   }
   deps.log(`${returned ? "returned worktree to the pool" : "removed worktree"} ${req.guard.worktree}${branchDeleted ? ` and branch ${req.guard.branch}` : ""} (${verdict.reason})`);
-  return result("removed", verdict.reason, verdict.detail, { verdict, lock, aborted, reaped: reap.reaped, branchDeleted, discardedHead: discard ? head : null });
+  return result("removed", verdict.reason, verdict.detail, { verdict, lock, aborted, ...reaped, branchDeleted, discardedHead: discard ? head : null });
 }
 
 function returnStep(back: SlotReturn): string {
