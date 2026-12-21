@@ -102,8 +102,8 @@ interface StageEnd {
 const RUN_END_KINDS = ["run.cancelled", "run.failed"];
 
 /**
- * Follows the event log for stage ends, from the highest seq at its start
- * (a stage end missed while the daemon was down is caught by the next one, or
+ * Follows the event log for stage ends and run ends, from the highest seq at
+ * its start (one missed while the daemon was down is caught by the next one, or
  * the cleanup). `kick` after each committed mutation and on each steady pass;
  * reaps run one at a time, in event order, never blocking the caller.
  */
