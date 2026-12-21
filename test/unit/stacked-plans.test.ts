@@ -138,6 +138,7 @@ function forge(prs: PullRequest[], fail = false): Forge & { patched: { number: n
     checks: async () => ({ state: "none", checks: [] }),
     annotations: async () => [],
     runBases: async () => [],
+    runSuites: async () => new Set(),
     jobLogTail: async () => null,
     pullFiles: async () => [],
     fileText: async () => null,

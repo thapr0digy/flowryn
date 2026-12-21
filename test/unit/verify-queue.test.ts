@@ -103,6 +103,7 @@ function fixture(steps: string[] = ["true"], caps = "validation = 5"): Fixture {
     checks: async () => ({ state: "none", checks: [] }),
     annotations: async () => [],
     runBases: async () => [],
+    runSuites: async () => new Set(),
     jobLogTail: async () => null,
     pullFiles: async () => [],
     fileText: async () => null,
