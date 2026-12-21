@@ -92,8 +92,28 @@ interface Candidate {
   remaining: number;
   priority: number;
   since: number;
-  /** Waiting past the wait registry's capacity deadline: granted ahead of drain before fill. */
-  overdue: boolean;
+  startedAt: number;
+}
+
+/** What grant order ranks a waiting run by. */
+export type GrantRank = Pick<Candidate, "remaining" | "priority" | "since" | "startedAt">;
+
+/**
+ * Grant order (see the class doc): a run waiting past the wait registry's capacity
+ * deadline first, oldest first; the rest drain before they fill. The scheduler grants
+ * in this order and `flowryn capacity` lists in it.
+ */
+export function grantOrder(config: FlowrynConfig, now: number): (a: GrantRank, b: GrantRank) => number {
+  const overdueSince = now - waitDeadlines(config).capacity;
+  return (a, b) => {
+    const aOverdue = a.since <= overdueSince;
+    return (
+      Number(b.since <= overdueSince) - Number(aOverdue) ||
+      (aOverdue ? 0 : a.remaining - b.remaining || a.priority - b.priority) ||
+      a.since - b.since ||
+      a.startedAt - b.startedAt
+    );
+  };
 }
 
 export interface HostState {
@@ -466,23 +486,15 @@ export class Scheduler {
       )
       .all() as (RunWithPolicy & { priority: number })[];
     const t = now();
-    const overdueSince = t - waitDeadlines(this.deps.config()).capacity;
     // A run that no longer waits for its replacement (cancelled, failed) drops its refusal count.
     for (const runId of this.exitRefusals.keys()) if (!rows.some((run) => run.id === runId)) this.exitRefusals.delete(runId);
     return rows
       .filter((run) => !this.relaunching.has(run.id) && !this.deps.isLaunching(run.id) && !this.backingOff(run.id, t) && !heldByEscalation(db, run.id))
       .map((run) => {
         const pos = positionOf(db, run, run.kind);
-        const since = run.waiting_since ?? t;
-        return { run, pos, needs: neededPools(db, run, pos), remaining: pos.def.stages.length - 1 - pos.index, priority: run.priority, since, overdue: since <= overdueSince };
+        return { run, pos, needs: neededPools(db, run, pos), remaining: pos.def.stages.length - 1 - pos.index, priority: run.priority, since: run.waiting_since ?? t, startedAt: run.started_at };
       })
-      .toSorted(
-        (a, b) =>
-          Number(b.overdue) - Number(a.overdue) ||
-          (a.overdue ? 0 : a.remaining - b.remaining || a.priority - b.priority) ||
-          a.since - b.since ||
-          a.run.started_at - b.run.started_at,
-      );
+      .toSorted(grantOrder(this.deps.config(), t));
   }
 
   private async grant(): Promise<void> {
