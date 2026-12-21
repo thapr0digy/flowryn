@@ -58,6 +58,8 @@ export function stateFiles(stateDir: string) {
     lock: join(stateDir, "flowrynd.lock"),
     logs: join(stateDir, "logs"),
     backups: join(stateDir, "backups"),
+    /** Machine-wide lock files every run may write (`$FLOWRYN_LOCK_DIR`), such as the drift scout's Go lint lock. They hold nothing. */
+    locks: join(stateDir, "locks"),
   };
 }
 

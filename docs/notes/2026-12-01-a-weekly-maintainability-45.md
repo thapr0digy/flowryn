@@ -24,9 +24,25 @@ The scout is a one-phase approved plan filed by `daemon (weekly maintainability 
 The phase body is a template, filled in for the project and the week:
 
 - the ships that landed this week (at most 30 named), to read first;
-- the exact tool runs: `git rev-list -1 --before=<week start> HEAD` as the base, `git diff --numstat $BASE HEAD` for growth, the largest tracked files by `wc -l`; `golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused ./...` when the primary checkout has `go.mod`, `npx oxlint` when it has `package.json`, and `$FLOWRYN_BIN cost --project <id> --since <week start> --top 10` for the 10 costliest tasks and each one's driver ([cost](2026-12-02-flowryn-cost-53.md)). A tool that is not installed becomes a line in the report;
+- the exact tool runs: `git rev-list -1 --before=<week start> HEAD` as the base, `git diff --numstat $BASE HEAD` for growth, the largest tracked files by `wc -l`; the bounded Go lint below when the primary checkout has `go.mod`, `npx oxlint` when it has `package.json`, and `$FLOWRYN_BIN cost --project <id> --since <week start> --top 10` for the 10 costliest tasks and each one's driver ([cost](2026-12-02-flowryn-cost-53.md)). A tool that is not installed becomes a line in the report;
 - what to find, each with file:line and the smallest refactor: duplication (and the existing function to fold into), the 10 largest or most complex functions and files with their weekly growth, dead or unused code, repeated bug patterns, needless options or config;
 - the report: `## Short answer`, `## Measures`, `## Fixes to ship` (at most 10, most valuable first), `## Not filed`. Change no code.
+
+### The Go lint cannot swap the Mac
+
+At 01:00 on 2026-12-21 the Mac swapped at 82 MB/s (load 42 on 16 cores): a drift scout's `golangci-lint run ... ./...` held 5.2 GB beside a worker's 2.8 GB lint and the 12 GB Docker VM, on a 24 GB Mac. The brief named no memory cap, linted every package (`./...` loads the whole package graph, and the heap is that graph) and never waited for another lint, while about 15 scouts start together on the weekly timer, up to 4 at once. So the brief's Go run is now:
+
+```
+GO_PKGS=$(git diff --name-only --diff-filter=d $BASE HEAD -- '*.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')
+GOMEMLIMIT=2560MiB /usr/bin/lockf -k "$FLOWRYN_LOCK_DIR/golangci-lint.lock" golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused $GO_PKGS
+```
+
+- Only the packages this week's changes touched; with no changed `.go` file the scout skips the Go lint.
+- `GOMEMLIMIT=2560MiB`, as slidehq/signal #479 runs its workers' lints. Lowering `--concurrency` does not lower the heap (#479 measured it).
+- One machine-wide kernel lock, held until the lint exits, so no two scouts' lints overlap; a dead holder's lock is dropped by the kernel. slidehq/signal #498 measured the same lock: two unlocked runs peaked at 4.3 GB and swapped 30 GB, two locked runs peaked at 2.9 GB and both finished sooner.
+- Run once: a memory or time failure is a line in the report, never a retry.
+
+`$FLOWRYN_LOCK_DIR` is `<state_dir>/locks` (`stateFiles(...).locks`, `src/config/paths.ts`): the launcher makes it and adds it to every run's writable paths (both its path and its real path), because none of a run's other writable paths (spool, report and temp directories) is shared between runs. Its files hold nothing and are trusted for nothing: a foreign holder only delays a lint.
 
 Each fix is an entry:
 
@@ -54,6 +70,6 @@ From `src/leader/corrections.ts`: `openScout` (now takes the filer), `TASK_ENDED
 
 ## Tests
 
-- `test/unit/maintainability.test.ts`: one scout per code project that landed a ship, with its brief (the landed ships, the git runs, golangci-lint only with `go.mod`); notes, quiet and removed projects passed over; an open scout skipped with the reason, the next filed once it reports; the first pass ever files nothing. Filing: ranking by kind, the cap, each refusal reason, duplicates of open tasks (same words, or the same kind and file a week later) and within one report, an ended or dropped task covering nothing, no section files nothing.
+- `test/unit/maintainability.test.ts`: one scout per code project that landed a ship, with its brief (the landed ships, the git runs, golangci-lint only with `go.mod`, capped at 2560 MiB, under the lock, on the changed packages and never `./...`); notes, quiet and removed projects passed over; an open scout skipped with the reason, the next filed once it reports; the first pass ever files nothing. Filing: ranking by kind, the cap, each refusal reason, duplicates of open tasks (same words, or the same kind and file a week later) and within one report, an ended or dropped task covering nothing, no section files nothing.
 - `test/unit/upkeep.test.ts`: on the corrections pass's weekly timer, one scout per project that landed a ship, never twice in the week.
 - `test/integration/corrections.test.ts`: through a real daemon, the scout starts as workflow `scout`, its top fix becomes a `fix` ship, a bad entry is refused, and the report-ready item says so.

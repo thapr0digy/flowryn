@@ -108,7 +108,14 @@ describe("the weekly pass files a maintainability scout per code project", () =>
     expect(brief).toContain(`## ${FIXES_HEADING}`);
     expect(brief).not.toContain("golangci-lint");
     const api = pass.filed.find((f) => f.project === "api")!;
-    expect((db.query("SELECT body FROM plan_phases WHERE task_id = ?1").get(api.task) as { body: string }).body).toContain("golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused");
+    const goBrief = (db.query("SELECT body FROM plan_phases WHERE task_id = ?1").get(api.task) as { body: string }).body;
+    const goLint = goBrief.split("\n").find((line) => line.includes("golangci-lint run"))!;
+    // Bounded so a week's scouts cannot swap the Mac: a heap cap, one machine-wide lock, only the changed packages, once.
+    expect(goLint).toContain("GOMEMLIMIT=2560MiB /usr/bin/lockf -k \"$FLOWRYN_LOCK_DIR/golangci-lint.lock\" golangci-lint run --new-from-rev=$BASE --enable dupl,gocognit,unused $GO_PKGS`");
+    expect(goLint).toContain("Run it once: a memory or time failure is a line in the report, never a retry.");
+    expect(goBrief).toContain("`GO_PKGS=$(git diff --name-only --diff-filter=d $BASE HEAD -- '*.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')`");
+    expect(goBrief).toContain("When it is empty, skip the Go lint.");
+    expect(goBrief).not.toContain("./...");
     expect(isMaintainabilityScout(db, web.task)).toBe(true);
     expect(isMaintainabilityScout(db, "web-a-a1")).toBe(false);
     const events = db.query("SELECT payload FROM events WHERE kind = ?1").all(MAINTAINABILITY_PASS_KIND) as { payload: string }[];
