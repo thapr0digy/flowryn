@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NotifyPump, commandEnv, commandInput, runNotifyCommand, testMessage, type CommandMessage } from "../../src/attention/notify.ts";
 import { startAway } from "../../src/attention/away.ts";
@@ -9,7 +9,7 @@ import { DEFAULT_NOTIFY, notifyConfig } from "../../src/config/leader.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { notifyCommandCheck } from "../../src/doctor/doctor.ts";
-import { configureOwnedProcesses } from "../../src/runtime/bounded.ts";
+import { configureOwnedProcesses, gateDeadlines, groupAlive } from "../../src/runtime/bounded.ts";
 import { daemonCall, makeHome, startDaemon, type DaemonProc, type TestHome } from "../helpers/harness.ts";
 
 /**
@@ -25,6 +25,7 @@ const daemons: DaemonProc[] = [];
 
 afterEach(async () => {
   configureOwnedProcesses(null);
+  gateDeadlines(null);
   for (const d of daemons.splice(0)) await d.kill9().catch(() => {});
   for (const db of dbs.splice(0)) db.close();
   for (const h of homes.splice(0)) h.cleanup();
@@ -82,12 +83,13 @@ function pump(h: TestHome, db: Db, clock: { now: number }, notify: string, opts:
   });
 }
 
-function alive(pid: number): boolean {
+/** The pid a command wrote to `path`, or null while the file is missing or not yet a whole pid line. */
+function pidIn(path: string): number | null {
   try {
-    process.kill(pid, 0);
-    return true;
+    const text = readFileSync(path, "utf8");
+    return /^\d+\n$/.test(text) ? Number(text) : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -259,16 +261,27 @@ describe("a failing or hung command", () => {
     const h = home();
     const db = openDb(h);
     configureOwnedProcesses({ dir: join(h.home, "owned"), log: () => {} });
-    const pidFile = join(h.home, "child.pid");
+    // The command writes its sleeper's process group: the call's own one, or the test runner's if the call were not grouped.
+    const pidFile = join(h.home, "group.pid");
     const clock = { now: Date.now() };
-    const config = `command = "sleep 30 & echo $! > '${pidFile}'; wait"\ncommand_timeout_s = 1\np0_coalesce_s = 1`;
+    const config = `command = "sleep 30 & echo $(ps -o pgid= -p $!) > '${pidFile}'; wait"\ncommand_timeout_s = 1\np0_coalesce_s = 1`;
     open(db, "failure_needs_you", "first", clock.now);
-    const started = Date.now();
+    // The 1 s deadline counts from the pid write, not the spawn: under load it
+    // could fire after `>` created the file but before echo filled it.
+    gateDeadlines(async ({ exited }) => {
+      const leader = { exited: false };
+      void exited.then(() => (leader.exited = true));
+      while (!leader.exited && pidIn(pidFile) === null) await Bun.sleep(5);
+    });
     await pump(h, db, clock, config).tick();
-    expect(Date.now() - started).toBeLessThan(10_000);
+    gateDeadlines(null);
+    const group = pidIn(pidFile);
+    if (group === null) throw new Error(`the command never wrote ${pidFile} before its call ended`);
+    expect(Date.now() - statSync(pidFile).mtimeMs).toBeLessThan(10_000);
     expect(commandEvents(db)).toMatchObject([{ ok: false, code: 124, timed_out: true }]);
-    const child = Number(readFileSync(pidFile, "utf8").trim());
-    expect(alive(child)).toBe(false);
+    // Probe the group, as runBounded does: a killed sleeper launchd has not reaped
+    // yet still answers kill(pid, 0) for a moment, but is no longer in its group.
+    expect(groupAlive(group)).toBe(false);
     open(db, "failure_needs_you", "second", clock.now);
     clock.now += 2_000;
     await pump(h, db, clock, `command = "cat >/dev/null"\np0_coalesce_s = 1`).tick();
