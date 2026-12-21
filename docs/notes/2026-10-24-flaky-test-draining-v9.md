@@ -31,7 +31,10 @@ not for the worktree add, which the queue ran concurrently too.
 keyed by the repository's real path. Every worktree add, remove and prune the
 daemon runs in a project repository takes it:
 
-- the verify job's `git worktree add` and `removeWorktree` (remove, prune);
+- the verify job's slot recreation and `removeWorktree` (prune); since
+  2026-12-21 a verify checkout is a repository of its own, not a worktree
+  (docs/notes/2026-12-21-an-auto-merge-vh.md), so only those prunes touch the
+  project's worktrees;
 - the run launcher's `git worktree add` (`src/lifecycle/launcher.ts`), since a
   run starting while a verify adds its worktree in the same repository races
   the same way;

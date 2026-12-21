@@ -214,6 +214,38 @@ describe("a red check two PRs share", () => {
     expect(run.state).toBe("ready");
     expect(openItems("checks_held").map((i) => i.task_id)).toEqual(["a1"]);
   });
+
+  test("a held PR raises its held item once per cause: a dismissal sticks, a fix link raises one more, a new head another", () => {
+    const heldItems = () => db.query("SELECT state, resolved_by FROM items WHERE kind = 'checks_held' AND task_id = 'b2' ORDER BY opened_at, id").all() as { state: string; resolved_by: string | null }[];
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(heldItems()).toEqual([{ state: "open", resolved_by: null }]);
+
+    // The leader dismisses it; the same head and red set, pass after pass, raise nothing and log nothing.
+    dismiss("b2", "checks_held");
+    const held = eventCount("pr.checks_shared");
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(heldItems()).toHaveLength(1);
+    expect(eventCount("pr.checks_shared")).toBe(held);
+
+    // Linking the fix changes what it waits for: one more item, then silence again.
+    tx(db, () => linkFix(db, 1, "fix9", "leader", clock));
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(heldItems().map((i) => i.state)).toEqual(["dismissed", "open"]);
+    expect(openItems("checks_held").find((i) => i.task_id === "b2")!.line).toContain("fix: fix9");
+
+    // A new head red the same way replaces it.
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)], head("b2", 2));
+    expect(heldItems()).toEqual([
+      { state: "dismissed", resolved_by: "dismissed by leader" },
+      { state: "resolved", resolved_by: "new head" },
+      { state: "open", resolved_by: null },
+    ]);
+    expect(getRun(db, "r-b2")!.held_at).not.toBeNull();
+  });
 });
 
 /** The incident of 2026-12-10: a1 and b2 make sf1; c3, held by the leader then, is red at its old head too; fix9 lands. */
@@ -489,8 +521,8 @@ function readMain(state: "red" | "green", at: string): void {
 }
 
 /** The leader's `flowryn dismiss` of a task's open checks_red item, as src/attention/verbs.ts writes it. */
-function dismiss(task: string): void {
-  db.query("UPDATE items SET state = 'dismissed', resolved_by = 'dismissed by leader', resolved_at = ?2 WHERE kind = 'checks_red' AND task_id = ?1 AND state IN ('open','presented')").run(task, clock);
+function dismiss(task: string, kind = "checks_red"): void {
+  db.query("UPDATE items SET state = 'dismissed', resolved_by = 'dismissed by leader', resolved_at = ?2 WHERE kind = ?3 AND task_id = ?1 AND state IN ('open','presented')").run(task, clock, kind);
 }
 
 function itemStates(task: string): { state: string; resolved_by: string | null }[] {

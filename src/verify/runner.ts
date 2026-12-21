@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isUnder } from "../runtime/paths.ts";
@@ -30,12 +30,14 @@ import { parseBunSummary, type TestCounts } from "./summary.ts";
 /**
  * One `flowryn verify` job, run by the daemon (outside every sandbox): make
  * sure the PR head is in the project's object store, reset its slot checkout
- * to exactly that head (a reused detached worktree at a stable path:
- * docs/notes/2026-11-24-verifies-reuse-one-a6.md), run the configured steps in
+ * to exactly that head (a reused detached checkout at a stable path:
+ * docs/notes/2026-11-24-verifies-reuse-one-a6.md; a repository of its own with
+ * the project's refs as they were at the start, so a fetch in the project never
+ * moves the base under the steps: docs/notes/2026-12-21-an-auto-merge-vh.md), run the configured steps in
  * order through /bin/sh with a scrubbed environment (the steps of a parallel
  * group at once), parse bun's test summary from each step's output, copy the
  * built binary out, record the outcome, and clean the checkout. As many jobs run at once as the
- * validation pool allows (src/verify/start.ts); their worktree adds and removals in one
+ * validation pool allows (src/verify/start.ts); their slot recreations and removals in one
  * repository take turns (src/runtime/repo-lock.ts). Besides the run's deadline, each step has
  * its own (src/verify/deadline.ts): at either, the step's process group is
  * listed into its log and killed, and a step killed at its own deadline runs
@@ -723,17 +725,81 @@ async function release(deps: RemoveDeps, v: Removed): Promise<boolean> {
   return false;
 }
 
-/** The checkout is git's top level at `path` and shares the project's repository (its common dir). */
-async function checkoutOf(git: GitRunner, path: string, projectPath: string): Promise<boolean> {
-  const args = ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"];
-  const [own, project] = await Promise.all([git(args, path), git(["rev-parse", "--path-format=absolute", "--git-common-dir"], projectPath)]);
-  if (own.code !== 0 || project.code !== 0) return false;
+/** The project's git directory, shared by all its worktrees (absolute); null when `projectPath` is no repository. */
+async function projectGitDir(git: GitRunner, projectPath: string): Promise<string | null> {
+  const found = await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], projectPath);
+  return found.code === 0 ? found.stdout.trim() : null;
+}
+
+/** The alternates line that lends a checkout the project's objects. */
+function projectObjects(gitDir: string): string {
+  return join(gitDir, "objects");
+}
+
+/**
+ * What git's top level at `path` is: a "checkout", a repository of its own that borrows this project's objects
+ * (addCheckout), or a "worktree" of the project (a checkout made before 2026-12-21, whose services are released
+ * before it is recreated); null when it is neither.
+ */
+async function slotKind(git: GitRunner, path: string, projectPath: string): Promise<"checkout" | "worktree" | null> {
+  const [own, gitDir] = await Promise.all([git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], path), projectGitDir(git, projectPath)]);
+  if (own.code !== 0 || gitDir === null) return null;
   const [top, common] = own.stdout.trim().split("\n");
   try {
-    return realpathSync(top!) === realpathSync(path) && realpathSync(common!) === realpathSync(project.stdout.trim());
+    if (realpathSync(top!) !== realpathSync(path)) return null;
+    if (realpathSync(common!) === realpathSync(gitDir)) return "worktree";
+    if (realpathSync(common!) !== realpathSync(join(path, ".git"))) return null;
+    return readFileSync(join(path, ".git", "objects", "info", "alternates"), "utf8").split("\n").includes(projectObjects(gitDir)) ? "checkout" : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** "<what> failed: <git's words>", for a checkout step that did not work. */
+function gitFailed(what: string, result: { code: number; stderr: string }): string {
+  return `${what} failed: ${result.stderr.trim() || `exit ${result.code}`}`;
+}
+
+/**
+ * Make the checkout's refs exactly the project's as they are now: the base every step judges against
+ * (docs/notes/2026-12-21-an-auto-merge-vh.md). A fetch in the project after this (a worker's, the daemon's)
+ * moves the project's origin/main, never the checkout's. Null when copied; else why not.
+ */
+async function copyProjectRefs(git: GitRunner, path: string, projectPath: string): Promise<string | null> {
+  // A remote's HEAD is a symbolic ref (src/verify/changed.ts reads origin's default branch from it), which a fetch
+  // would copy as a plain one: it is left out here and set as a symbolic ref below.
+  const copied = await git(["fetch", "--quiet", "--no-tags", "--prune", "--no-write-fetch-head", projectPath, "+refs/*:refs/*", "^refs/remotes/*/HEAD"], path);
+  if (copied.code !== 0) return gitFailed(`copying ${projectPath}'s refs`, copied);
+  const listed = await git(["for-each-ref", "--format=%(refname) %(symref)", "refs/remotes"], projectPath);
+  if (listed.code !== 0) return gitFailed(`listing ${projectPath}'s remote refs`, listed);
+  for (const line of listed.stdout.split("\n")) {
+    const [name, target] = line.trim().split(" ");
+    if (!name || !target) continue;
+    const set = await git(["symbolic-ref", name, target], path);
+    if (set.code !== 0) return gitFailed(`setting ${name}`, set);
+  }
+  return null;
+}
+
+/**
+ * A verification checkout at `path` (empty or absent), detached at `head`: a repository of its own that borrows the
+ * project's objects (alternates) and config (an include), with a copy of the project's refs taken now. Not a worktree
+ * of the project, whose refs every fetch there moves while the steps run. Null when made; else why not.
+ */
+export async function addCheckout(git: GitRunner, path: string, projectPath: string, head: string): Promise<string | null> {
+  const gitDir = await projectGitDir(git, projectPath);
+  if (gitDir === null) return `${projectPath} is not a git repository`;
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  // No template: no sample hooks to copy, and no hook from a user's template directory runs at the steps' git calls.
+  const made = await git(["init", "--quiet", "--template="], path);
+  if (made.code !== 0) return gitFailed("git init", made);
+  writeFileSync(join(path, ".git", "objects", "info", "alternates"), `${projectObjects(gitDir)}\n`);
+  const configured = await git(["config", "--local", "include.path", join(gitDir, "config")], path);
+  if (configured.code !== 0) return gitFailed(`including ${projectPath}'s git config`, configured);
+  // Detached first: a fetch into the branch an unborn HEAD names is refused.
+  const checkedOut = await git(["checkout", "--quiet", "--force", "--detach", head], path);
+  if (checkedOut.code !== 0) return gitFailed(`git checkout of ${head.slice(0, 8)}`, checkedOut);
+  return copyProjectRefs(git, path, projectPath);
 }
 
 /** Exactly a fresh checkout of `head`: HEAD there, and git sees no change, no untracked and no ignored file. */
@@ -750,25 +816,23 @@ function makeWritable(path: string): void {
   if (stat.isDirectory()) for (const entry of readdirSync(path)) makeWritable(join(path, entry));
 }
 
-/** Remove whatever is at the slot and check the head out there afresh, under the repository's worktree lock. Null when added; else why not. */
+/**
+ * Remove whatever is at the slot and check the head out there afresh (addCheckout), under the repository's worktree
+ * lock: the prune drops a slot that was a worktree of the project (made before 2026-12-21). Null when added; else why not.
+ */
 async function recreateSlot(deps: RemoveDeps, v: Removed & { head_sha: string }): Promise<string | null> {
   const slot = v.worktree_path;
   return withRepoLock(v.project_path, async () => {
     if (existsSync(slot)) {
-      await deps.git(["worktree", "remove", "--force", slot], v.project_path);
-      if (existsSync(slot)) {
-        try {
-          makeWritable(slot);
-          rmSync(slot, { recursive: true, force: true });
-        } catch (error) {
-          return `removing it failed: ${(error as Error).message}`;
-        }
+      try {
+        makeWritable(slot);
+        rmSync(slot, { recursive: true, force: true });
+      } catch (error) {
+        return `removing it failed: ${(error as Error).message}`;
       }
     }
     await deps.git(["worktree", "prune"], v.project_path);
-    mkdirSync(dirname(slot), { recursive: true, mode: 0o700 });
-    const added = await deps.git(["worktree", "add", "--detach", slot, v.head_sha], v.project_path);
-    return added.code === 0 ? null : `git worktree add failed: ${added.stderr.trim() || added.stdout.trim()}`;
+    return addCheckout(deps.git, slot, v.project_path, v.head_sha);
   });
 }
 
@@ -781,23 +845,24 @@ function leavesSlot(deps: Pick<VerifyDeps, "db" | "root">, v: Pick<Verification,
 }
 
 /**
- * Make the verification's slot exactly a fresh checkout of its head. A slot of this project:
- * unless its recorded state says its services were released, they are released (by the commands of
+ * Make the verification's slot exactly a fresh checkout of its head. A slot of this project (a checkout,
+ * or a worktree of the project made before 2026-12-21): unless its recorded state says its services were released, they are released (by the commands of
  * the tree that started them); then this verification records the slot released, as its user, and
- * resets it: a forced checkout of the head and `git clean -ffdx`; anything else there, or a reset that
- * does not come out clean, is recreated once. Null when the slot is ready and proven clean; else why
+ * resets a checkout: a forced checkout of the head, `git clean -ffdx` and a fresh copy of the project's refs; anything
+ * else there (a worktree of the project included, once released), or a reset that does not come out clean, is recreated once
+ * (addCheckout). Null when the slot is ready and proven clean; else why
  * the verification must not use it.
  */
 async function prepareSlot(deps: VerifyDeps, v: Verification): Promise<string | null> {
   const slot = v.worktree_path;
   if (!ownPath(deps.root, slot, "wt")) return `${slot} is not a verification checkout (a symlink in its path?)`;
-  const checkout = existsSync(slot) && (await checkoutOf(deps.git, slot, v.project_path));
-  if (checkout && slotState(deps.db, slot)?.services !== "released" && !(await release(deps, v))) return "its release commands failed, so the previous verify's services may still run";
+  const kind = existsSync(slot) ? await slotKind(deps.git, slot, v.project_path) : null;
+  if (kind !== null && slotState(deps.db, slot)?.services !== "released" && !(await release(deps, v))) return "its release commands failed, so the previous verify's services may still run";
   recordSlotState(deps.db, v, "released", deps.now());
-  if (checkout) {
+  if (kind === "checkout") {
     const checkedOut = await deps.git(["checkout", "--quiet", "--force", "--detach", v.head_sha], slot);
     if (checkedOut.code === 0) await deps.git(["clean", "-ffdxq"], slot);
-    if (checkedOut.code === 0 && (await cleanAt(deps.git, slot, v.head_sha))) return null;
+    if (checkedOut.code === 0 && (await copyProjectRefs(deps.git, slot, v.project_path)) === null && (await cleanAt(deps.git, slot, v.head_sha))) return null;
   }
   const failed = await recreateSlot(deps, v);
   if (failed) return failed;
@@ -815,19 +880,14 @@ function fallBack(deps: VerifyDeps, v: Verification, why: string): Verification 
   return { ...v, worktree_path: own };
 }
 
+/** Remove the checkout's directory, then prune: a checkout made before 2026-12-21 was a worktree of the project, and prune drops its record. */
 async function removeWorktreeLocked(deps: RemoveDeps, v: Removed): Promise<void> {
-  if (!existsSync(v.worktree_path)) {
-    await deps.git(["worktree", "prune"], v.project_path);
-    return;
-  }
-  const removed = await deps.git(["worktree", "remove", "--force", v.worktree_path], v.project_path);
   if (existsSync(v.worktree_path)) {
     if (!ownPath(deps.root, v.worktree_path, "wt")) {
       deps.log(`verify ${v.id}: not removing ${v.worktree_path}: it is not a verification worktree`);
       return;
     }
     rmSync(v.worktree_path, { recursive: true, force: true });
-    if (removed.code !== 0) deps.log(`verify ${v.id}: git worktree remove failed (${removed.stderr.trim()}); removed the directory`);
   }
   await deps.git(["worktree", "prune"], v.project_path);
 }
@@ -977,7 +1037,7 @@ async function resumeInSlot(deps: VerifyDeps, v: Verification, steps: VerifyStep
   if (!fromId) return false;
   const from = getVerification(deps.db, fromId);
   const usable = from !== null && from.worktree_path === v.worktree_path && ownPath(deps.root, v.worktree_path, "wt") && existsSync(v.worktree_path);
-  if (!usable || !(await checkoutOf(deps.git, v.worktree_path, v.project_path))) {
+  if (!usable || (await slotKind(deps.git, v.worktree_path, v.project_path)) !== "checkout") {
     dropResume(deps, v, steps, fromId, `the worktree of ${fromId} is gone`);
     return false;
   }
@@ -1086,7 +1146,7 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
   try {
     mkdirSync(v.dir, { recursive: true, mode: 0o700 });
     const missing = await ensureHead(deps, v, plan);
-    // Shutdown kills the setup's git (its fetch or worktree add): that failure is the stop, not the head's.
+    // Shutdown kills the setup's git (its fetch or checkout): that failure is the stop, not the head's.
     if (halted()) return halt();
     if (missing) return finish({ state: "error", detail: missing, binary: null });
     // Before the slot is touched: a reused pass runs nothing there.
@@ -1103,11 +1163,10 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
       else v = fallBack(deps, v, unusable);
     }
     if (!worktreeAdded) {
-      // One worktree change at a time per repository: concurrent adds collide in git itself.
-      const added = await withRepoLock(v.project_path, () => deps.git(["worktree", "add", "--detach", v.worktree_path, v.head_sha], v.project_path));
-      worktreeAdded = added.code === 0;
+      const failed = await addCheckout(deps.git, v.worktree_path, v.project_path, v.head_sha);
+      worktreeAdded = failed === null;
       if (halted()) return halt();
-      if (!worktreeAdded) return finish({ state: "error", detail: `git worktree add failed: ${added.stderr.trim() || added.stdout.trim()}`, binary: null });
+      if (failed !== null) return finish({ state: "error", detail: `checking out ${v.head_sha.slice(0, 8)} failed: ${failed}`, binary: null });
     }
     const childEnv = stepEnv(env, plan.path);
     const deadlines = stepDeadlines(deps.db, v.project_id, steps.map((s) => s.name), plan.stepTimeoutMs ?? null);

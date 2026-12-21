@@ -23,6 +23,7 @@ import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../
 import { activateStage, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
+import { waitDeadlines } from "../reconcile/wait-deadlines.ts";
 import { GoCacheTrimmer, type GoCacheTrimResult } from "./go-cache.ts";
 import { checkHost, dockerHoldFor, HOST_DISK_ITEM, HOST_DISK_RELEASE_GB, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
 import { freeHeldWorkers, fullPools, liveCounts, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
@@ -43,7 +44,10 @@ import { createRound, isReading, latestRound, roundLenses } from "../panel/store
  * run waiting for a grant is a row, and its worker hears of the grant as a
  * steer (or, not yet launched, is launched by it).
  *
- * Grant order is "drain before fill": stages closer to shipping first (fewest
+ * Grant order: a run waiting past the wait registry's capacity deadline
+ * (`[waits] capacity_min`, src/reconcile/wait-deadlines.ts) goes first, oldest
+ * first, so newer short work cannot starve a long workflow's early stage.
+ * The rest drain before they fill: stages closer to shipping first (fewest
  * stages left), then project priority, then age. A run that cannot be granted
  * is skipped, so a run that needs a free pool is never held up by one that
  * waits for a full pool. The host check runs before any grant that takes a
@@ -88,6 +92,28 @@ interface Candidate {
   remaining: number;
   priority: number;
   since: number;
+  startedAt: number;
+}
+
+/** What grant order ranks a waiting run by. */
+export type GrantRank = Pick<Candidate, "remaining" | "priority" | "since" | "startedAt">;
+
+/**
+ * Grant order (see the class doc): a run waiting past the wait registry's capacity
+ * deadline first, oldest first; the rest drain before they fill. The scheduler grants
+ * in this order and `flowryn capacity` lists in it.
+ */
+export function grantOrder(config: FlowrynConfig, now: number): (a: GrantRank, b: GrantRank) => number {
+  const overdueSince = now - waitDeadlines(config).capacity;
+  return (a, b) => {
+    const aOverdue = a.since <= overdueSince;
+    return (
+      Number(b.since <= overdueSince) - Number(aOverdue) ||
+      (aOverdue ? 0 : a.remaining - b.remaining || a.priority - b.priority) ||
+      a.since - b.since ||
+      a.startedAt - b.startedAt
+    );
+  };
 }
 
 export interface HostState {
@@ -466,9 +492,9 @@ export class Scheduler {
       .filter((run) => !this.relaunching.has(run.id) && !this.deps.isLaunching(run.id) && !this.backingOff(run.id, t) && !heldByEscalation(db, run.id))
       .map((run) => {
         const pos = positionOf(db, run, run.kind);
-        return { run, pos, needs: neededPools(db, run, pos), remaining: pos.def.stages.length - 1 - pos.index, priority: run.priority, since: run.waiting_since ?? t };
+        return { run, pos, needs: neededPools(db, run, pos), remaining: pos.def.stages.length - 1 - pos.index, priority: run.priority, since: run.waiting_since ?? t, startedAt: run.started_at };
       })
-      .toSorted((a, b) => a.remaining - b.remaining || a.priority - b.priority || a.since - b.since || a.run.started_at - b.run.started_at);
+      .toSorted(grantOrder(this.deps.config(), t));
   }
 
   private async grant(): Promise<void> {
