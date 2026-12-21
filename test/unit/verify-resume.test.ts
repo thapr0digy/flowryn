@@ -8,7 +8,7 @@ import { grantJobLease } from "../../src/sched/pools.ts";
 import type { VerifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { insertRequest } from "../../src/verify/queue.ts";
-import { initialSteps, recoverVerifications, runVerification, slotPath, stopVerifications, type VerifyDeps } from "../../src/verify/runner.ts";
+import { addCheckout, initialSteps, recoverVerifications, runVerification, slotPath, stopVerifications, type VerifyDeps } from "../../src/verify/runner.ts";
 import { admitRequest } from "../../src/verify/start.ts";
 import { getVerification, insertVerification, recordSlotState, STOPPED_MID_RUN, type Verification } from "../../src/verify/store.ts";
 
@@ -135,7 +135,9 @@ describe("a verification a stop cut off", () => {
     // It ran in the slot it resumed, which stays, cleaned of what the steps built.
     expect(done.worktree_path).toBe(first.worktree_path);
     expect(existsSync(join(done.worktree_path, "built"))).toBe(false);
-    expect(git(f.repo, ["worktree", "list", "--porcelain"]).split("\n").filter((l) => l.startsWith("worktree ") && l.endsWith("/slots/web/0"))).toHaveLength(1);
+    // A repository of its own (docs/notes/2026-12-21-an-auto-merge-vh.md): not a worktree of the project.
+    expect(git(f.repo, ["worktree", "list", "--porcelain"])).not.toContain("/slots/web/0");
+    expect(git(done.worktree_path, ["rev-parse", "--absolute-git-dir"])).toEndWith("/slots/web/0/.git");
   }, 30_000);
 
   test("a resumed pass is never reused: its kept steps ran against the base as it was before the stop", async () => {
@@ -170,7 +172,7 @@ describe("a verification a stop cut off", () => {
     recordSlotState(f.db, v, "may_run", Date.now());
     mkdirSync(v.dir, { recursive: true });
     writeFileSync(join(v.dir, v.steps[0]!.log), "first step's output\n");
-    git(f.repo, ["worktree", "add", "--detach", v.worktree_path, f.head]);
+    expect(await addCheckout(f.deps.git, v.worktree_path, f.repo, f.head)).toBeNull();
     writeFileSync(join(v.worktree_path, "built"), "");
     expect(await recoverVerifications(f.deps)).toBe(1);
     expect(getVerification(f.db, v.id)).toMatchObject({ state: "error", detail: STOPPED_MID_RUN });

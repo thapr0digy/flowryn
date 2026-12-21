@@ -448,7 +448,8 @@ describe("split on red (docs/notes/2026-11-21-landing-batches-one-27.md \"Split 
     expect((db.query("SELECT task_id FROM merges ORDER BY requested_at, rowid").all() as { task_id: string }[]).map((m) => m.task_id)).toEqual(["t1", "t2", "t3", "t4", "t5", "t7", "t8"]);
     expect(sh(primary, ["ls-tree", "--name-only", "main"]).split("\n")).not.toContain("f6.txt");
     for (const s of all) expect(sh(s.wt, ["rev-parse", "HEAD"])).toBe(s.head);
-  });
+    // Seven real verifies, each in a checkout of its own (docs/notes/2026-12-21-an-auto-merge-vh.md): about 3 s on a loaded host.
+  }, 15_000);
 
   test("two bad branches: both go back to their workers, the other six land, nothing is held", async () => {
     const all = ships(8);
@@ -458,7 +459,7 @@ describe("split on red (docs/notes/2026-11-21-landing-batches-one-27.md \"Split 
     expect(all.map((s) => runState(s))).toEqual(["landed", "running", "landed", "landed", "landed", "landed", "running", "landed"]);
     expect([row(all[1]!).reason, row(all[6]!).reason]).toEqual(["culprit", "culprit"]);
     expect(openHeld()).toEqual([]);
-  });
+  }, 15_000);
 
   test("all bad: one baseline of main (nothing landed since the split began), then every branch goes back", async () => {
     const all = ships(4);

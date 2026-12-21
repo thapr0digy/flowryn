@@ -9,6 +9,7 @@ import { grantJobLease } from "../../src/sched/pools.ts";
 import type { VerifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { insertRequest } from "../../src/verify/queue.ts";
+import { behindBaseOnly } from "../../src/verify/route.ts";
 import { initialSteps, ownPath, pruneDirs, recoverVerifications, runVerification, slotPath, stopVerifications, type VerifyDeps } from "../../src/verify/runner.ts";
 import { admitRequest } from "../../src/verify/start.ts";
 import { getVerification, insertVerification, type Verification } from "../../src/verify/store.ts";
@@ -346,6 +347,64 @@ describe("slot checkouts", () => {
     pruneDirs(f.deps, "web", 0);
     expect(existsSync(v.dir)).toBe(false);
     expect(existsSync(v.worktree_path)).toBe(true);
+  }, 30_000);
+});
+
+/**
+ * A verify judges its head against the base it started with (docs/notes/2026-12-21-an-auto-merge-vh.md): any fetch
+ * in the project (a worker's, the daemon's) moves the project's origin/main, and a slot that shared the project's
+ * refs saw it move between two steps. A gate as appsec-signal's `base-merged`, then a step that moves the project's
+ * origin/main as a concurrent fetch would.
+ */
+const GUARD = 'git merge-base --is-ancestor origin/main HEAD || { echo "make lint-changed: HEAD lacks $(git rev-list --count HEAD..origin/main) commits of origin/main: git merge origin/main (never rebase), then rerun" >&2; exit 2; }';
+
+/** A commit after `two` on no branch: main as another PR's landing moved it. */
+function landed(f: Fixture): string {
+  return git(f.repo, ["commit-tree", `${f.two}^{tree}`, "-p", f.two, "-m", "landed"]);
+}
+
+describe("the base a verify judges against", () => {
+  test("origin/main moving in the project while the verify runs does not fail the gate", async () => {
+    const f = fixture();
+    git(f.repo, ["update-ref", "refs/remotes/origin/main", f.two]);
+    git(f.repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    const moved = landed(f);
+    // origin/HEAD stays the symbolic ref that names origin's default branch (src/verify/changed.ts reads it).
+    const symbolic = 'test "$(git symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main';
+    const v = await f.run(f.admit([GUARD, `git -C '${f.repo}' update-ref refs/remotes/origin/main ${moved}`, GUARD, symbolic], f.two));
+    expect(v.steps.map((s) => s.state)).toEqual(["passed", "passed", "passed", "passed"]);
+    expect(v.state).toBe("passed");
+    // The project's own ref moved; the verify's copy stayed at the base it started with.
+    expect(git(f.repo, ["rev-parse", "refs/remotes/origin/main"])).toBe(moved);
+  }, 30_000);
+
+  test("a head behind origin/main when the verify starts still fails the gate, with the line the auto-merge reads", async () => {
+    const f = fixture();
+    git(f.repo, ["update-ref", "refs/remotes/origin/main", landed(f)]);
+    const v = await f.run(f.admit([GUARD], f.two));
+    expect(v.state).toBe("failed");
+    expect(behindBaseOnly(v, "main")).toBe(true);
+  }, 30_000);
+
+  test("a reused slot takes the project's refs as they are at its next start", async () => {
+    const f = fixture();
+    git(f.repo, ["update-ref", "refs/remotes/origin/main", f.one]);
+    expect((await f.run(f.admit([GUARD], f.two))).state).toBe("passed");
+    git(f.repo, ["update-ref", "refs/remotes/origin/main", landed(f)]);
+    const next = await f.run(f.admit([GUARD], f.two, 2));
+    expect(next).toMatchObject({ state: "failed", worktree_path: slotPath(f.root, "web", 0) });
+  }, 30_000);
+
+  test("a slot made before this change, a worktree of the project, is recreated as a repository of its own", async () => {
+    const f = fixture();
+    const slot = slotPath(f.root, "web", 0);
+    mkdirSync(join(f.root, "slots", "web"), { recursive: true });
+    git(f.repo, ["worktree", "add", "--detach", slot, f.one]);
+    git(f.repo, ["update-ref", "refs/remotes/origin/main", f.two]);
+    const moved = landed(f);
+    const v = await f.run(f.admit([`git -C '${f.repo}' update-ref refs/remotes/origin/main ${moved}`, GUARD, SEES_NOTHING], f.two));
+    expect(v).toMatchObject({ state: "passed", worktree_path: slot });
+    expect(git(f.repo, ["worktree", "list", "--porcelain"])).not.toContain(slot);
   }, 30_000);
 });
 
