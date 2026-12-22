@@ -198,16 +198,35 @@ describe("a red check two PRs share", () => {
     expect(getRun(db, "r-b2")!.held_at).not.toBeNull();
   });
 
-  test("a PR held for two failures and linked to one waits only for the other, until it is linked to both", () => {
+  test("two PRs held for the same two failures, each linked as the fix of one, are both released and sent back; a third stays held", () => {
     const both = [failure(UI, POSTURE_LOG), failure("unit", OWN_LOG)];
-    for (const task of ["a1", "b2", "a1"]) observe(task, [UI, "unit"], both);
+    for (const task of ["a1", "b2", "c3", "a1"]) observe(task, [UI, "unit"], both);
+    for (const task of ["a1", "b2", "c3"]) expect(getRun(db, `r-${task}`)!.held_at).not.toBeNull();
     tx(db, () => linkFix(db, 1, "a1", "leader", clock));
-    const reason = getRun(db, "r-a1")!.held_reason;
-    expect(reason).toContain("a fix for sf2 lands");
-    expect(reason).not.toContain("task:a1");
-    tx(db, () => linkFix(db, 2, "a1", "leader", clock));
     expect(getRun(db, "r-a1")!.held_at).toBeNull();
-    expect(getRun(db, "r-b2")!.held_reason).toContain("resume when: task:a1");
+    tx(db, () => linkFix(db, 2, "c3", "leader", clock));
+    expect(getRun(db, "r-c3")!.held_at).toBeNull();
+    for (const task of ["a1", "c3"]) {
+      expect(observe(task, [UI, "unit"], both, head(task), undefined, [], true).nudged).toBe(true);
+      expect(getRun(db, `r-${task}`)!.held_at).toBeNull();
+      expect(getRun(db, `r-${task}`)!.state).toBe("running");
+    }
+    expect(openItems("checks_held").map((i) => i.task_id)).toEqual(["b2"]);
+    expect(getRun(db, "r-b2")!.held_at).not.toBeNull();
+  });
+
+  test("a linked fix held for another failure is released once the check it fixes reads red too", () => {
+    const both = [failure(UI, POSTURE_LOG), failure("unit", OWN_LOG)];
+    for (const task of ["a1", "b2"]) observe(task, [UI, "unit"], both);
+    tx(db, () => linkFix(db, 1, "c3", "leader", clock));
+    observe("c3", ["unit"], [failure("unit", OWN_LOG)], head("c3"), undefined, [UI], true);
+    expect(getRun(db, "r-c3")!.held_at).not.toBeNull();
+    expect(tx(db, () => settleSharedFailures(db, [], clock))).toEqual([]);
+
+    observe("c3", [UI, "unit"], both, head("c3"), undefined, [], true);
+    expect(tx(db, () => settleSharedFailures(db, [], clock))).toEqual(["r-c3"]);
+    expect(observe("c3", [UI, "unit"], both, head("c3"), undefined, [], true).nudged).toBe(true);
+    expect(getRun(db, "r-c3")!.state).toBe("running");
   });
 
   test("a fix recorded as waiting on itself before this rule is released by the next settle, the others are not", () => {
