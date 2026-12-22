@@ -23,7 +23,7 @@ import { MAIN_CI_EVENT } from "../watch/main-ci.ts";
  *   two for one failure;
  * - a delivered PR whose only red checks are shared failures is held for them (by the daemon, `--until task:<fix>`
  *   once a fix is linked) with a checks_held info line, instead of a checks_red item that sends it back; a PR with
- *   a red check of its own is handled as before;
+ *   a red check of its own is handled as before, and so is the linked fix's own PR red on the failure it fixes;
  * - when the fix task lands (or main reads green again after the failure was on main), each held PR is released and
  *   sent back to merge origin/main, so its checks run again on the new head; a green run auto-merges as any
  *   delivery does. Holding never merges anything.
@@ -236,10 +236,16 @@ function recordedRedAt(db: Db, runId: string, prUrl: string, head: string, red: 
   return last?.head === head && last.red === JSON.stringify(red);
 }
 
+/** Whether the run's task is the failure's linked fix: its own red check there is its own, never held waiting on itself. */
+function isOwnFix(run: RunWithPolicy, failure: SharedFailureRow): boolean {
+  return failure.fix_task === run.task_id;
+}
+
 /**
  * A delivered PR's red checks, as applyPrObservation reads them (src/reconcile/delivery.ts): records their
  * signatures and returns the shared failure behind each red check that is one (sharedFor). A check with no
- * signature, or one this PR's diff touches, is never shared for it. Call inside a transaction.
+ * signature, one this PR's diff touches, or one whose shared failure is linked to this PR's own task as its fix, is
+ * never shared for it. Call inside a transaction.
  */
 export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head: string, red: readonly string[], failures: readonly RedCheckFailure[], now: number): SharedChecks {
   const ofRed = failures.filter((f) => red.includes(f.check));
@@ -259,7 +265,7 @@ export function sharedRedChecks(db: Db, run: RunWithPolicy, prUrl: string, head:
   for (const f of ofRed) {
     if (f.touched) continue;
     const verdict = sharedFor(db, run, prUrl, f, now);
-    if (verdict) (verdict.kind === "open" ? checks.shared : checks.needsMain).set(f.check, verdict.failure);
+    if (verdict && !isOwnFix(run, verdict.failure)) (verdict.kind === "open" ? checks.shared : checks.needsMain).set(f.check, verdict.failure);
   }
   return checks;
 }

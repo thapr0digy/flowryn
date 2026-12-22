@@ -158,6 +158,26 @@ describe("a red check two PRs share", () => {
     expect(openItems("shared_failure")).toHaveLength(1);
   });
 
+  test("the linked fix's own PR red on the failures it fixes is not held on them: its red is its own, others stay held", () => {
+    const unit = failure("unit", OWN_LOG);
+    for (const task of ["a1", "b2"]) observe(task, [UI, "unit"], [failure(UI, POSTURE_LOG), unit]);
+    observe("a1", [UI, "unit"], [failure(UI, POSTURE_LOG), unit]);
+    expect(sharedRows().map((r) => r.id)).toEqual([1, 2]);
+    tx(db, () => {
+      linkFix(db, 1, "fix9", "leader", clock);
+      linkFix(db, 2, "fix9", "leader", clock);
+    });
+
+    tx(db, () => db.query("UPDATE runs SET state = 'ready', stage = 'ship' WHERE id = 'r-fix9'").run());
+    observe("fix9", [UI, "unit"], [failure(UI, POSTURE_LOG), unit]);
+    expect(getRun(db, "r-fix9")!.held_at).toBeNull();
+    expect(openItems("checks_held").map((i) => i.task_id)).not.toContain("fix9");
+    const red = openItems("checks_red").filter((i) => i.task_id === "fix9");
+    expect(red).toHaveLength(1);
+    expect(red[0]!.line).not.toContain("as main's");
+    for (const task of ["a1", "b2"]) expect(getRun(db, `r-${task}`)!.held_reason).toContain("resume when: task:fix9");
+  });
+
   test("a red check with no readable signature is the PR's own", () => {
     observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
     observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
