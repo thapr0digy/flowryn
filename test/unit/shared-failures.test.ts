@@ -178,6 +178,48 @@ describe("a red check two PRs share", () => {
     for (const task of ["a1", "b2"]) expect(getRun(db, `r-${task}`)!.held_reason).toContain("resume when: task:fix9");
   });
 
+  test("a PR already held when it is linked as the fix is released, and its next red read sends it back; the other stays held for it", () => {
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    expect(getRun(db, "r-a1")!.held_at).not.toBeNull();
+
+    tx(db, () => linkFix(db, 1, "a1", "leader", clock));
+    expect(getRun(db, "r-a1")!.held_at).toBeNull();
+    expect(openItems("checks_held").map((i) => i.task_id)).toEqual(["b2"]);
+    expect(getRun(db, "r-b2")!.held_reason).toContain("resume when: task:a1");
+
+    expect(observe("a1", [UI], [failure(UI, POSTURE_LOG)], head("a1"), undefined, [], true).nudged).toBe(true);
+    const run = getRun(db, "r-a1")!;
+    expect(run.held_at).toBeNull();
+    expect(run.state).toBe("running");
+    expect(run.stage_note).toContain("has failing checks at");
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(1);
+    expect(getRun(db, "r-b2")!.held_at).not.toBeNull();
+  });
+
+  test("a PR held for two failures and linked to one waits only for the other, until it is linked to both", () => {
+    const both = [failure(UI, POSTURE_LOG), failure("unit", OWN_LOG)];
+    for (const task of ["a1", "b2", "a1"]) observe(task, [UI, "unit"], both);
+    tx(db, () => linkFix(db, 1, "a1", "leader", clock));
+    const reason = getRun(db, "r-a1")!.held_reason;
+    expect(reason).toContain("a fix for sf2 lands");
+    expect(reason).not.toContain("task:a1");
+    tx(db, () => linkFix(db, 2, "a1", "leader", clock));
+    expect(getRun(db, "r-a1")!.held_at).toBeNull();
+    expect(getRun(db, "r-b2")!.held_reason).toContain("resume when: task:a1");
+  });
+
+  test("a fix recorded as waiting on itself before this rule is released by the next settle, the others are not", () => {
+    for (const task of ["a1", "b2", "a1"]) observe(task, [UI], [failure(UI, POSTURE_LOG)]);
+    db.query("UPDATE shared_failures SET fix_task = 'a1' WHERE id = 1").run();
+    expect(tx(db, () => settleSharedFailures(db, [], clock))).toEqual(["r-a1"]);
+    expect(getRun(db, "r-a1")!.held_at).toBeNull();
+    expect(getRun(db, "r-b2")!.held_at).not.toBeNull();
+    expect(sharedRows()[0]!.state).toBe("open");
+    expect(tx(db, () => settleSharedFailures(db, [], clock))).toEqual([]);
+  });
+
   test("a red check with no readable signature is the PR's own", () => {
     observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
     observe("b2", [UI], [failure(UI, POSTURE_LOG)]);

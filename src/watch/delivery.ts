@@ -555,13 +555,14 @@ export class DeliveryWatcher {
 
   /**
    * Shared red checks whose fix landed, or that main read green past (src/reconcile/shared-failures.ts): the PRs held
-   * for them are released and sent back to merge origin/main; the scheduler grants their stages.
+   * for them are released and sent back to merge origin/main; a linked fix held for its own failure is released too.
+   * The scheduler grants their stages.
    */
   private settleSharedFailures(): void {
     const { db, now } = this.deps;
     const released = tx(db, () => settleSharedFailures(db, readSnapshot(db, "backlog")?.tasks ?? null, now()));
     if (released.length === 0) return;
-    this.deps.log(`delivery watcher: shared red check fixed; released ${released.join(", ")}`);
+    this.deps.log(`delivery watcher: released from a shared red check: ${released.join(", ")}`);
     for (const runId of released) this.deps.notifySteer?.(runId);
     this.deps.kickScheduler();
   }

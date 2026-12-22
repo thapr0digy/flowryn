@@ -23,7 +23,8 @@ import { MAIN_CI_EVENT } from "../watch/main-ci.ts";
  *   two for one failure;
  * - a delivered PR whose only red checks are shared failures is held for them (by the daemon, `--until task:<fix>`
  *   once a fix is linked) with a checks_held info line, instead of a checks_red item that sends it back; a PR with
- *   a red check of its own is handled as before, and so is the linked fix's own PR red on the failure it fixes;
+ *   a red check of its own is handled as before, and so is the linked fix's own PR red on the failure it fixes (held
+ *   for it before the link, it is released: releaseOwnFix);
  * - when the fix task lands (or main reads green again after the failure was on main), each held PR is released and
  *   sent back to merge origin/main, so its checks run again on the new head; a green run auto-merges as any
  *   delivery does. Holding never merges anything.
@@ -395,6 +396,32 @@ function fixShared(db: Db, failure: SharedFailureRow, fixedBy: string, now: numb
   return released;
 }
 
+/**
+ * Lift the failure's hold from its own linked fix, held for it before the link, so its red checks take the normal path
+ * at the next read. A run still held for another shared failure stays held for that one. Returns the runs released.
+ * Call inside a transaction.
+ */
+function releaseOwnFix(db: Db, failure: SharedFailureRow, now: number): string[] {
+  const own = db
+    .query("SELECT h.run_id FROM shared_failure_holds h JOIN runs r ON r.id = h.run_id WHERE h.failure_id = ?1 AND h.released_at IS NULL AND r.task_id = ?2")
+    .all(failure.id, failure.fix_task) as { run_id: string }[];
+  const released: string[] = [];
+  for (const { run_id } of own) {
+    const run = getRunWithPolicy(db, run_id);
+    if (!run || isTerminal(run.state) || !heldBySharedFailure(db, run_id)) continue;
+    db.query("UPDATE shared_failure_holds SET released_at = ?3 WHERE failure_id = ?1 AND run_id = ?2").run(failure.id, run_id, now);
+    if (holdsOf(db, run_id).length > 0) {
+      rewordSharedHold(db, run_id, now);
+      continue;
+    }
+    const text = `Your task is the linked fix of main's shared red check ${sharedName(failure.id)} (${labelOf(failure, 100)}), so that red check is yours to fix; carry on.`;
+    releaseRun(db, run, text, SHARED_HOLD_BY, now, { steer: run.state !== "ready" });
+    resolveRunItems(db, run_id, ["checks_held"], LINKED_EVENT, now);
+    released.push(run_id);
+  }
+  return released;
+}
+
 /** The run's PR's recorded red checks, named for the worker, and the head they were read at (null when none is recorded). */
 function redRecord(db: Db, runId: string, failure: SharedFailureRow): { checks: string; head: string | null } {
   const rows = db.query("SELECT check_name, head_sha FROM check_failures WHERE run_id = ?1 ORDER BY check_name").all(runId) as { check_name: string; head_sha: string }[];
@@ -445,19 +472,20 @@ function fixItems(db: Db, failureId: number): string[] {
 
 /**
  * Release what a fix unblocks: each open shared failure whose fix task has landed, or that was seen on main and main
- * has read green since, is fixed (fixShared). Returns the runs released, for the scheduler. Call inside a transaction.
+ * has read green since, is fixed (fixShared); any other lets go of its own fix (releaseOwnFix). Returns the runs released, for the scheduler. Call inside a transaction.
  */
 export function settleSharedFailures(db: Db, backlog: BacklogTask[] | null, now: number): string[] {
   const open = db.query("SELECT * FROM shared_failures WHERE state = 'open' ORDER BY id").all() as SharedFailureRow[];
   return open.flatMap((row) => {
     if (row.fix_task && hasLanded(db, row.fix_task, backlog)) return fixShared(db, row, `its fix ${row.fix_task} landed`, now);
     const green = row.on_main === 1 ? mainGreenSince(db, row.project_id, row.first_seen) : null;
-    return green ? fixShared(db, row, `main read green at ${green.slice(0, 8)}`, now) : [];
+    return green ? fixShared(db, row, `main read green at ${green.slice(0, 8)}`, now) : releaseOwnFix(db, row, now);
   });
 }
 
 /**
- * Link a fix task to an open shared failure: its fix item closes, and the runs held for it wait for `task:<fix>`.
+ * Link a fix task to an open shared failure: its fix item closes, the fix's own run is no longer held for it, and the
+ * other runs held for it wait for `task:<fix>`.
  * Call inside a transaction.
  */
 export function linkFix(db: Db, failureId: number, task: string, by: string, now: number): SharedFailureRow {
@@ -470,11 +498,13 @@ export function linkFix(db: Db, failureId: number, task: string, by: string, now
   db.query("UPDATE shared_failures SET fix_task = ?2 WHERE id = ?1").run(failureId, task);
   appendEvent(db, { source: "cli", kind: LINKED_EVENT, taskId: task, payload: { failure: failureId, project: row.project_id, fix: task, was: row.fix_task, by }, ts: now });
   for (const item of fixItems(db, failureId)) resolveItem(db, item, LINKED_EVENT, now);
+  const linked = getShared(db, failureId)!;
+  releaseOwnFix(db, linked, now);
   const held = db.query("SELECT run_id FROM shared_failure_holds WHERE failure_id = ?1 AND released_at IS NULL").all(failureId) as { run_id: string }[];
   for (const { run_id } of held) {
     if (heldBySharedFailure(db, run_id)) rewordSharedHold(db, run_id, now);
   }
-  return getShared(db, failureId)!;
+  return linked;
 }
 
 /** One line per open shared failure the lens sees, for `flowryn fleet` and the briefing: its fix and the PRs held behind it. */
