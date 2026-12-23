@@ -1,4 +1,5 @@
 import type { Reply } from "../../api/envelope.ts";
+import { HOOK_TIMEOUTS } from "../../api/hook-timeouts.ts";
 import { stringArg, type CliIo, type VerbSpec } from "../../api/verbs.ts";
 import { homedir } from "node:os";
 import { defaultConfig, loadConfig, type FlowrynConfig } from "../../config/config.ts";
@@ -34,7 +35,6 @@ import { HARNESS_IDS } from "../../harness/types.ts";
  * session until its next turn ends.
  */
 
-const HOOK_TIMEOUTS = { connectMs: 300, replyMs: 2_000 };
 /** The daemon answers a waiter within its wait_poll_ms; this only bounds a hung connection. */
 const WAITER_TIMEOUTS = { connectMs: 300, replyMs: 120_000 };
 const WAITER_RETRY_MS = 2_000;

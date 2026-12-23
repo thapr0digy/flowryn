@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openItem } from "../../src/attention/items.ts";
@@ -236,5 +236,43 @@ describe("reconciler", () => {
     reconciler.stop();
 
     expect((db.query("SELECT state FROM items WHERE kind = 'blocked_prompt' AND run_id = 'r1'").get() as { state: string }).state).toBe("resolved");
+  });
+
+  test("a steady tick reads Docker's labels beside a run pass that is still reading panes, not after it", async () => {
+    const db = deadRunDb();
+    const dir = dirs.at(-1)!;
+    const docker = join(dir, "docker");
+    writeFileSync(docker, "#!/bin/sh\nprintf 'c1\\tqa-1\\tr1\\tproj\\n'\n");
+    chmodSync(docker, 0o755);
+    // A loaded host with a full fleet: the pass's pane reads have not answered yet.
+    const paneRead = Promise.withResolvers<void>();
+    const runtime = {
+      processes: (paneId: string) => paneRead.promise.then(() => ({ paneId, shellPid: 1, foregroundGroup: 1, processes: [] })),
+      snapshotPanes: () => Promise.resolve([]),
+      agentStatus: () => Promise.resolve(null),
+    } as unknown as TerminalRuntime;
+    const reconciler = new Reconciler({
+      db,
+      runtime: () => runtime,
+      hostsInUse: () => [runtime],
+      launch: () => {},
+      isLaunching: () => false,
+      bus: { notify() {} } as unknown as SteerBus,
+      timing: () => DEFAULT_TIMING,
+      log: () => {},
+      now: Date.now,
+      ps: () => Promise.resolve(""),
+      docker: () => docker,
+    });
+    const evidence = () => db.query("SELECT value FROM run_evidence WHERE run_id = 'r1' AND source = 'docker'").get() as { value: string } | null;
+
+    reconciler.schedule(undefined, "steady");
+    for (let waited = 0; !evidence() && waited < 5_000; waited += 20) await Bun.sleep(20);
+    const process = db.query("SELECT 1 FROM run_evidence WHERE run_id = 'r1' AND source = 'process'").get();
+    paneRead.resolve();
+    await reconciler.stop();
+
+    expect(process).toBeNull();
+    expect(JSON.parse(evidence()?.value ?? "null")).toEqual({ containers: ["qa-1"], environments: 1, leased: 0 });
   });
 });

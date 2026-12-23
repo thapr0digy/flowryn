@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isAtOrUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
+import { hookReplyDeadline } from "../api/hook-timeouts.ts";
 import { intArg, stringArg, type Args, type HandlerCtx, type HandlerResult, type VerbSpec } from "../api/verbs.ts";
 import * as leader from "../leader/hooks.ts";
 import { closeDismissedPromptExplanations } from "../attention/explanations.ts";
@@ -96,7 +97,7 @@ function hookFlags() {
     harness: { type: "string" as const, help: "claude or pi" },
     input: { type: "string" as const, help: "the hook's JSON input" },
     waiter: { type: "string" as const, help: "a waiter's id (a ULID minted when it was armed)" },
-    "started-at": { type: "int" as const, help: "when the hook process started (ms); a digest it cannot hand over in time is not carried" },
+    "started-at": { type: "int" as const, help: "when the hook process started (ms); a digest it cannot hand over in time is not carried, nor does a late Stop continue the turn" },
     toolkit: { type: "string" as const, help: "the toolkit rule the hook process denied this tool call by (JSON), for the toolkit.denied event" },
     login: { type: "string" as const, help: "a leader's session start: the login folder in the hook's own environment (JSON {config_dir, agent_dir})" },
   };
@@ -678,8 +679,12 @@ const stop = signalVerb("stop", "Hook: a turn ended; may continue it with a pend
   ctx.fleet.urgent.tools.clear(run.id);
   // Pi settled: an urgent steer it queued into the turn and never showed the model (its abort dropped it) goes again, idle.
   if (harness === "pi") loseUnseenUrgent(ctx.db, run, ctx.now());
+  // A Stop answered after its hook process gave up (a loaded host) reaches no harness: the turn has ended, so nothing
+  // may continue it. A steer stays due and rings once the worker is idle; a hold or a reminder waits for the next turn end.
+  const deadline = hookReplyDeadline(intArg(args, "started-at"));
+  const late = deadline !== null && ctx.now() >= deadline;
   const used = ctx.fleet.continuations.get(run.id) ?? 0;
-  if (harness === "claude" && used < MAX_CONTINUATIONS) {
+  if (harness === "claude" && used < MAX_CONTINUATIONS && !late) {
     const steer = takeSteer(ctx, run, "stop");
     if (steer) {
       ctx.fleet.continuations.set(run.id, used + 1);
@@ -688,13 +693,13 @@ const stop = signalVerb("stop", "Hook: a turn ended; may continue it with a pend
     }
   }
   // No steer taken: a Claude worker's own background Bash job still running holds the turn open (bounded; Pi has no background tool).
-  const hold = harness === "claude" && ctx.fleet.turnEndGuard() ? holdTurnEnd(ctx.db, run, ctx.now()) : null;
+  const hold = harness === "claude" && ctx.fleet.turnEndGuard() && !late ? holdTurnEnd(ctx.db, run, ctx.now()) : null;
   if (hold !== null) {
     markBusy(ctx, run, "held");
     return { data: { run: run.id, hold: true, context: hold } };
   }
   // The turn-end guard may continue it once per episode (Claude) or follow it up (Pi).
-  const reminder = !ctx.fleet.turnEndGuard() ? null : guardTurnEnd(
+  const reminder = !ctx.fleet.turnEndGuard() || late ? null : guardTurnEnd(
     ctx.db,
     run,
     {

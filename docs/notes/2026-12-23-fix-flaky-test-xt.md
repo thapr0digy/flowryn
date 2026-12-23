@@ -1,4 +1,4 @@
-# Three load flakes: the usage probe's order, the Pi gate confirm's wait, and the capacity drain
+# Three load flakes: the usage probe's order, the Pi gate confirm's wait, a late worker Stop and the Docker scan
 
 - Status: done
 
@@ -20,7 +20,23 @@ The Pi leader's `flowryn_gate_pass` tool asks `hook gate-summary` first. Hooks w
 
 The fix: `merge-summary`, `gate-summary` and `approval-key` (the Pi confirm tools' hooks) wait 60 s, like a CLI verb (`CONFIRM_TOOL_TIMEOUTS` in `src/cli/commands/hook.ts`). You asked for the call and are waiting on it. The other hooks keep the 2 s wait.
 
+## A worker's Stop answered too late lost its steer for the busy lease
+
+`capacity.test.ts` "24 ships against 20 worker slots" timed out waiting for "2 delivered". Stressed 5 at once, it failed 4 of 10 runs, also at "Docker evidence for the QA runs". Both times one worker never started its next stage.
+
+The scheduler starts a stage with a steer, and a worker that just ended its turn after `stage done` often gets it on its Stop. The daemon answered that Stop with the steer, recorded it as rung, and marked the run busy ("continued", a 10-minute lease). But the hook process had already given up after its 2 s wait, so the harness ended the turn and the worker sat idle. No later hook came to notice the loss, and the idle waiter delivers nothing to a run the daemon thinks is busy. A real Claude worker on a loaded host does the same.
+
+The fix: the hook's 2 s wait is now shared with the daemon (`src/api/hook-timeouts.ts`). A worker's Stop handled at or after its hook process's start plus that wait is a plain turn end. No steer, background hold or turn-end reminder continues it, and the run goes idle. The steer stays due, and the idle waiter delivers it. The leader's digest already has the same rule (`digestDeadline`, race 2 in `races.test.ts`).
+
+## Docker evidence waited behind every run's pane read
+
+With that fixed, the same stress still failed 1 run in 10 at "Docker evidence for the QA runs". The reconciler read Docker's labels only at the end of a full pass. A full pass reads each open run's pane, process and status in turn. With 24 runs on a loaded host (load average 60 to 80) that took over 20 s, so the five QA containers went unseen past the test's 15 s.
+
+The fix: each steady tick starts the Docker scan beside the run pass (`scanDockerBeside` in `src/reconcile/reconciler.ts`). Only one scan runs at a time, and `stop()` waits for it. The scan needs nothing the run pass reads: a run judged dead later gets its leftover P1 on a later tick. The interval is still `[reconcile] pass_ms`, but a large fleet no longer delays it.
+
 ## Tests
 
 - `test/unit/account-capacity.test.ts` "a pause that expires while a pass awaits another account's checks gives its probe to the oldest waiting run": the pause expires while another account's quota read runs. On the old scheduler the newer run takes the probe (`r2:fresh` launched).
 - `test/integration/m5-exit.test.ts` "the flowryn_gate_pass confirm waits out a daemon slower than a hook's 2 s": the daemon is stopped (SIGSTOP) for 3 s during the confirm. On the old timeouts the tool answers `Flowryn is not reachable`.
+- `test/integration/races.test.ts` "2w. a silent hook timeout on a worker's Stop": a Stop whose hook process started 40 s ago carries no steer and leaves the run idle with the steer unrung. A Stop on time then carries it. On the old handler the late Stop carries the steer (`Received: "m1"`).
+- `test/unit/reconciler.test.ts` "a steady tick reads Docker's labels beside a run pass that is still reading panes": a pass blocked in a pane read still gets the run's Docker evidence. On the old pass nothing is recorded.
