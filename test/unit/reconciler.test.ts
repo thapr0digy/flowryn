@@ -239,7 +239,12 @@ describe("reconciler", () => {
     expect((db.query("SELECT state FROM items WHERE kind = 'blocked_prompt' AND run_id = 'r1'").get() as { state: string }).state).toBe("resolved");
   });
 
-  test("a steady tick reads Docker's labels beside a run pass that is still reading panes, not after it", async () => {
+  test.each([
+    { name: "steady tick", ask: (r: Reconciler) => r.schedule(undefined, "steady") },
+    { name: "reconnect", ask: (r: Reconciler) => r.schedule(undefined, "reconnect") },
+    { name: "kick", ask: (r: Reconciler) => r.schedule() },
+    { name: "startup pass", ask: (r: Reconciler) => void r.passNow("startup") },
+  ])("a $name reads Docker's labels beside a run pass that is still reading panes, not after it", async ({ ask }) => {
     const db = deadRunDb();
     const dir = dirs.at(-1)!;
     const docker = dockerScript(dir, dir);
@@ -266,7 +271,7 @@ describe("reconciler", () => {
     });
     const evidence = () => db.query("SELECT value FROM run_evidence WHERE run_id = 'r1' AND source = 'docker'").get() as { value: string } | null;
 
-    reconciler.schedule(undefined, "steady");
+    ask(reconciler);
     for (let waited = 0; !evidence() && waited < 5_000; waited += 20) await Bun.sleep(20);
     const process = db.query("SELECT 1 FROM run_evidence WHERE run_id = 'r1' AND source = 'process'").get();
     paneRead.resolve();

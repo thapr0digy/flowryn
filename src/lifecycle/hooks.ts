@@ -97,7 +97,7 @@ function hookFlags() {
     harness: { type: "string" as const, help: "claude or pi" },
     input: { type: "string" as const, help: "the hook's JSON input" },
     waiter: { type: "string" as const, help: "a waiter's id (a ULID minted when it was armed)" },
-    "started-at": { type: "int" as const, help: "when the hook process started (ms); a digest it cannot hand over in time is not carried, nor does a late Stop continue the turn" },
+    "started-at": { type: "int" as const, help: "when the hook process started (ms); a digest or steer it cannot hand over in time is not carried, nor does a late Stop continue the turn" },
     toolkit: { type: "string" as const, help: "the toolkit rule the hook process denied this tool call by (JSON), for the toolkit.denied event" },
     login: { type: "string" as const, help: "a leader's session start: the login folder in the hook's own environment (JSON {config_dir, agent_dir})" },
   };
@@ -154,8 +154,15 @@ function markIdle(ctx: HandlerCtx, run: RunWithPolicy, signal: string): void {
   closeDismissedPromptExplanations(ctx.db, run.id, `hook ${signal}`, "hook", now);
 }
 
-/** Take the first due steer and mark it rung, carried into a busy turn. Call inside the transaction. */
-function takeSteer(ctx: HandlerCtx, run: RunWithPolicy, path: RingPath) {
+/** The hook process has given up on this reply (a loaded host): nothing it carries reaches the harness. */
+function replyTooLate(ctx: HandlerCtx, args: Args): boolean {
+  const deadline = hookReplyDeadline(intArg(args, "started-at"));
+  return deadline !== null && ctx.now() >= deadline;
+}
+
+/** Take the first due steer and mark it rung, carried into a busy turn; a late reply leaves it due. Call inside the transaction. */
+function takeSteer(ctx: HandlerCtx, run: RunWithPolicy, args: Args, path: RingPath) {
+  if (replyTooLate(ctx, args)) return null;
   const due = dueSteers(ctx.db, run.id, ctx.now(), ctx.fleet.timing())[0];
   if (!due) return null;
   markRung(ctx.db, due, run, path, ctx.now(), false, ctx.fleet.timing());
@@ -548,7 +555,7 @@ function preToolBody(ctx: HandlerCtx, run: RunWithPolicy, args: Args): HandlerRe
   if (denied) recordToolkitDenied(ctx.db, denied, { runId: run.id, taskId: run.task_id, harness: harnessOf(args), toolName: toolNameOf(args) }, ctx.now());
   const tool = mainTool(args);
   if (tool === null) return { data: { run: run.id } };
-  const urgent = dueUrgent(ctx.db, run.id, ctx.now(), ctx.fleet.timing());
+  const urgent = replyTooLate(ctx, args) ? null : dueUrgent(ctx.db, run.id, ctx.now(), ctx.fleet.timing());
   if (urgent) {
     markRung(ctx.db, urgent, run, "pre-tool", ctx.now(), false, ctx.fleet.timing());
     return { data: { run: run.id, steer: urgent.id, permission: "deny", reason: urgentBlockLine(urgent.id, urgent.body, urgent.end_turn === 1) } };
@@ -588,7 +595,7 @@ const postTool = signalVerb(
     const input = parseInput(args);
     const background = backgroundStartOf(input);
     if (background) recordBackgroundStart(ctx.db, run, background, typeof input.transcript_path === "string" ? input.transcript_path : null, ctx.now());
-    const steer = takeSteer(ctx, run, "post-tool");
+    const steer = takeSteer(ctx, run, args, "post-tool");
     return { data: steer ? { run: run.id, steer: steer.id, context: steerLine(steer.id, steer.body, steer.end_turn === 1) } : { run: run.id } };
   },
   (ctx, input, _args, prepared) => leader.postToolUse(ctx, input, prepared as leader.AskFacts | null),
@@ -681,11 +688,10 @@ const stop = signalVerb("stop", "Hook: a turn ended; may continue it with a pend
   if (harness === "pi") loseUnseenUrgent(ctx.db, run, ctx.now());
   // A Stop answered after its hook process gave up (a loaded host) reaches no harness: the turn has ended, so nothing
   // may continue it. A steer stays due and rings once the worker is idle; a hold or a reminder waits for the next turn end.
-  const deadline = hookReplyDeadline(intArg(args, "started-at"));
-  const late = deadline !== null && ctx.now() >= deadline;
+  const late = replyTooLate(ctx, args);
   const used = ctx.fleet.continuations.get(run.id) ?? 0;
-  if (harness === "claude" && used < MAX_CONTINUATIONS && !late) {
-    const steer = takeSteer(ctx, run, "stop");
+  if (harness === "claude" && used < MAX_CONTINUATIONS) {
+    const steer = takeSteer(ctx, run, args, "stop");
     if (steer) {
       ctx.fleet.continuations.set(run.id, used + 1);
       markBusy(ctx, run, "continued");

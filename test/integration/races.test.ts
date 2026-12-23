@@ -135,6 +135,33 @@ describe("design section 9 races", () => {
     T,
   );
 
+  test.each([
+    { name: "post-tool", urgent: false },
+    { name: "pre-tool", urgent: true },
+  ])(
+    "2x. a silent hook timeout on a worker's $name: the steer is not rung, and the next hook in time carries it",
+    async ({ name, urgent }) => {
+      env = await makeLeaderEnv();
+      const w = env.worker;
+      const steer = env.withDb((db) => tx(db, () => createSteer(db, getRun(db, w.runId)!, "FLOWRYN-MARK-R2x start the ship stage", Date.now(), null, urgent).id));
+      const row = () => env!.withDb((db) => db.query("SELECT rings, ring_state FROM messages WHERE id = ?1").get(steer) as { rings: number; ring_state: string | null });
+      const tool = { tool_name: "Bash", tool_use_id: "toolu_1" };
+      await hook(env, w.token, "prompt");
+      const before = row();
+      const late = await hook(env, w.token, name, tool, { "started-at": Date.now() - 40_000 });
+      expect(late.steer).toBeUndefined();
+      expect(late.permission).toBeUndefined();
+      expect(late.context).toBeUndefined();
+      expect(row()).toEqual(before);
+      expect(before.rings).toBe(0);
+      const onTime = await hook(env, w.token, name, tool, { "started-at": Date.now() });
+      expect(onTime.steer).toBe(steer);
+      expect(String(urgent ? onTime.reason : onTime.context)).toContain("FLOWRYN-MARK-R2x");
+      expect(row().rings).toBe(1);
+    },
+    T,
+  );
+
   test(
     "3. a P0 through both continuation and waiter: the per-item delivery lease keeps it single",
     async () => {

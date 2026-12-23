@@ -158,7 +158,7 @@ export class Reconciler {
   /** Ask for a look at one run (or all) soon; calls within the debounce window coalesce. */
   schedule(runId?: string, reason: PassReason = "kick"): void {
     if (this.stopped) return;
-    if (!runId && reason === "steady") this.scanDockerBeside();
+    if (!runId) this.scanDockerBeside();
     if (runId) this.queued.add(runId);
     else this.queuedAll = this.queuedAll ?? reason;
     if (this.timer) return;
@@ -193,6 +193,7 @@ export class Reconciler {
   /** A full pass now, serialized with scheduled passes so no two passes ever overlap. */
   async passNow(reason: PassReason): Promise<void> {
     if (this.stopped) return;
+    this.scanDockerBeside();
     this.queuedAll = this.queuedAll ?? reason;
     if (this.timer) {
       clearTimeout(this.timer);
@@ -661,9 +662,9 @@ export class Reconciler {
   }
 
   /**
-   * Every steady tick reads Docker's labels beside the run pass, not after it: the pass reads each open run's pane
+   * Every full pass asked for reads Docker's labels beside the run pass, not after it: the pass reads each open run's pane
    * and process in turn, which with a full fleet on a loaded host takes longer than a tick, and the scan needs
-   * none of it. One scan at a time; a tick that finds one under way skips.
+   * none of it. One scan at a time; a request that finds one under way skips.
    */
   private scanDockerBeside(): void {
     if (this.dockerScan) return;
