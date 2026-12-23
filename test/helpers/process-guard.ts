@@ -77,12 +77,17 @@ export function readPsTable(run: PsRun = runPs): PsRow[] | null {
   return rows.length > 0 ? rows : null;
 }
 
-/** The command line of each of these processes still running; one that exited is absent. */
-export function commandsOf(pids: readonly number[], run: PsRun = runPs): Map<number, string> {
+/**
+ * The command line of each of these processes still running; one that exited is absent. Null when
+ * ps cannot answer (cut off by its deadline): a failed read never reads as "exited".
+ */
+export function commandsOf(pids: readonly number[], run: PsRun = runPs): Map<number, string> | null {
   const commands = new Map<number, string>();
   if (pids.length === 0) return commands;
+  const read = run(["-o", "pid=,command=", "-p", pids.join(",")]);
   // ps exits 1 when any pid is gone: its output still lists the rest.
-  for (const line of run(["-o", "pid=,command=", "-p", pids.join(",")]).stdout.split("\n")) {
+  if (read.exitCode !== 0 && read.exitCode !== 1) return null;
+  for (const line of read.stdout.split("\n")) {
     const match = /^\s*(\d+)\s+(.*)$/.exec(line);
     if (match) commands.set(Number(match[1]), match[2]!.trim());
   }
@@ -248,14 +253,20 @@ export function sweepStaleStates(exists: (pid: number) => boolean = pidExists, d
 
 export const REAPER = join(import.meta.dir, "reaper.ts");
 
-/** Is the recorded reaper alive, this process's child, and running the reaper? */
-export function reaperRunning(rows: PsRow[], state: GuardState): boolean {
+/**
+ * Is the recorded reaper alive, this process's child, and running the reaper? A command read that
+ * fails keeps the recorded child as the reaper: a second reaper is worse than trusting the state file.
+ */
+export function reaperRunning(rows: PsRow[], state: GuardState, run: PsRun = runPs): boolean {
   const row = rows.find((r) => r.pid === state.reaper);
-  return row !== undefined && row.ppid === state.parent && (commandsOf([row.pid]).get(row.pid) ?? "").includes(REAPER);
+  if (row === undefined || row.ppid !== state.parent) return false;
+  const commands = commandsOf([row.pid], run);
+  return commands === null || (commands.get(row.pid) ?? "").includes(REAPER);
 }
 
-/** Each row as one line of a report, with its command read now (a process that exited since says so). */
-export function describeRows(rows: readonly PsRow[]): string[] {
-  const commands = commandsOf(rows.map((row) => row.pid));
-  return rows.map((row) => `pid ${row.pid} (ppid ${row.ppid}, started ${row.start}): ${commands.get(row.pid) ?? "(exited)"}`);
+/** Each row as one line of a report, with its command read now (a process that exited since says so; an unread one says that). */
+export function describeRows(rows: readonly PsRow[], run: PsRun = runPs): string[] {
+  const commands = commandsOf(rows.map((row) => row.pid), run);
+  const commandOf = (pid: number) => (commands === null ? "(command unread: ps did not answer)" : (commands.get(pid) ?? "(exited)"));
+  return rows.map((row) => `pid ${row.pid} (ppid ${row.ppid}, started ${row.start}): ${commandOf(row.pid)}`);
 }

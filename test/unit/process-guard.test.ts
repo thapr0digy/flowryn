@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commandsOf, describeRows, descendants, parsePsTable, pidExists, readPsTable, REAPER, signalIfSame, survivors, sweepStaleStates, track, type PsRow, type PsRun, type Tracked } from "../helpers/process-guard.ts";
+import { commandsOf, describeRows, descendants, parsePsTable, pidExists, readPsTable, REAPER, reaperRunning, signalIfSame, survivors, sweepStaleStates, track, type PsRow, type PsRun, type Tracked } from "../helpers/process-guard.ts";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const FIXTURE = "./test/fixtures/process-guard/leaks.fixture.ts";
 
 const row = (pid: number, ppid: number, start = "Sat Nov 21 10:00:00 2026"): PsRow => ({ pid, ppid, start });
+/** A ps call its deadline killed. */
+const cutOff: PsRun = () => ({ exitCode: null, stdout: "", pid: 99 });
 
 function alive(pid: number): boolean {
   try {
@@ -52,8 +54,19 @@ describe("the process table", () => {
     expect(calls).toEqual([["-axo", "pid=,ppid=,stat=,lstart="]]);
     expect(commandsOf([412, 413], fake)).toEqual(new Map([[412, "sleep 30"]]));
     expect(calls[1]).toEqual(["-o", "pid=,command=", "-p", "412,413"]);
-    expect(commandsOf([], fake).size).toBe(0);
+    expect(commandsOf([], fake)!.size).toBe(0);
     expect(calls).toHaveLength(2);
+  });
+
+  test("a command read ps did not answer (cut off by its deadline) never reads as exited: a report says it is unread, and the recorded reaper stays the reaper", () => {
+    expect(commandsOf([412], cutOff)).toBeNull();
+    expect(describeRows([row(412, 1)], cutOff)).toEqual(["pid 412 (ppid 1, started Sat Nov 21 10:00:00 2026): (command unread: ps did not answer)"]);
+    const state = { parent: 10, reaper: 11, tracked: [] };
+    expect(reaperRunning([row(11, 10)], state, cutOff)).toBe(true);
+    // A read that answers still decides: another command at that pid is not the reaper.
+    expect(reaperRunning([row(11, 10)], state, () => ({ exitCode: 0, stdout: "11 sleep 30\n", pid: 99 }))).toBe(false);
+    expect(reaperRunning([row(11, 10)], state, () => ({ exitCode: 0, stdout: `11 bun ${REAPER} 10\n`, pid: 99 }))).toBe(true);
+    expect(reaperRunning([row(11, 1)], state, cutOff)).toBe(false);
   });
 
   test("a report names each row's command, read live; a process gone since says so", async () => {
