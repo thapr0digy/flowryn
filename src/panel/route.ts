@@ -9,7 +9,7 @@ import { positionOf, requestStage } from "../lifecycle/stages.ts";
 import { plural } from "../util/plural.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { NOT_A_PROBLEM_CITES } from "./merge.ts";
-import { getRound, notReported, reviewers, roundFindings, roundLenses, skippedLenses, type FindingRow, type RoundRow } from "./store.ts";
+import { getRound, notReported, reviewers, roundFindings, roundLenses, skippedLenses, wasRead, type FindingRow, type RoundRow } from "./store.ts";
 import { findingLine } from "./view.ts";
 
 /**
@@ -43,11 +43,10 @@ function fileOf(round: RoundRow): string {
 }
 
 /**
- * The note that starts the next stage: what the panel found, and the minor findings the PR body carries. `unread`:
- * why the panel read nothing (a small change, an empty or unreadable diff).
+ * The note that starts the next stage: what the panel found, and the minor findings the PR body carries; or why no
+ * lens read the change (a small change, an empty or unreadable diff, every lens skipped or failed).
  */
-function passedNote(db: Db, round: RoundRow, findings: readonly FindingRow[], unread: string | null): string {
-  if (unread !== null) return `${who(db, round)} did not read the change${at(round)}: ${unread}.`;
+function passedNote(db: Db, round: RoundRow, findings: readonly FindingRow[]): string {
   const missing = notReported(db, round.id);
   const skipped = skippedLenses(db, round.id);
   const note = [
@@ -57,6 +56,7 @@ function passedNote(db: Db, round: RoundRow, findings: readonly FindingRow[], un
   ]
     .filter((n) => n !== null)
     .join("; ");
+  if (!wasRead(db, round.id)) return `${who(db, round)} did not read the change${at(round)}: ${note}.`;
   const noted = note ? ` (${note})` : "";
   if (findings.length === 0) return `${who(db, round)} found no problem${at(round)}${noted}.`;
   return [
@@ -113,7 +113,7 @@ export function routeSendBack(db: Db, round: RoundRow, now: number, unread: stri
     void appendEvent(db, { source: "daemon", kind: "panel.routed", runId: run.id, taskId: run.task_id, payload: { round: round.id, stage: round.stage, to, majors: majors.length, minors: findings.length - majors.length, ...extra }, ts: now });
   if (majors.length === 0) {
     const next = pos.def.stages[pos.index + 1]!;
-    requestStage(db, run, pos.def, pos.index + 1, passedNote(db, current, findings, unread), now);
+    requestStage(db, run, pos.def, pos.index + 1, passedNote(db, current, findings), now);
     event(next.id, unread !== null ? { unread } : {});
     return;
   }

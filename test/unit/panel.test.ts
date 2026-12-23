@@ -574,7 +574,7 @@ describe("answers", () => {
     expect(steps).toContain("not-a-problem needs why: a not-a-problem why cites the file:line that shows it");
     // The task file says the same, so a fresh session or a reread after a compaction finds the findings.
     expect(taskFileText(db, run(), config, stageTextContext(db, config, run()).delivery, false)).toContain("2 findings in /r/panel/review-r1/findings.md");
-    expect(panelInstructions({ lenses: ["security"], head: null, findings: 0, file: null, notReported: [], note: null })).toBe("The review panel (security) found nothing. Leave the stage as usual.");
+    expect(panelInstructions({ lenses: ["security"], read: true, head: null, findings: 0, file: null, notReported: [], note: null })).toBe("The review panel (security) found nothing. Leave the stage as usual.");
   });
 
   test("fleet lists a reading round, then a settled one with unanswered findings; show lists the findings and answers", () => {
@@ -806,7 +806,20 @@ describe("the runner", () => {
     expect(getRound(db, round.id)!.state).toBe("settled");
     expect(roundLenses(db, round.id).map((l) => [l.lens, l.state])).toEqual([["design-rules", "skipped"], ["tests", "skipped"], ["lead", "skipped"]]);
     expect(panelView(db, TASK, (t) => t)[0]!.lenses).toContain("lead (lead): skipped: every lens whose findings it joins was skipped");
-    expect(panelInstructions(stageTextContext(db, loadConfig(h.home).config, run()).panel)).toStartWith("The review panel found nothing");
+    expect(panelInstructions(stageTextContext(db, loadConfig(h.home).config, run()).panel)).toStartWith("The review panel did not read the change at headsha. Not run, as the change has nothing for them: design-rules (skipped: ");
+  });
+
+  test("every lens failed: the steer says the panel did not read the change, never that it found nothing", async () => {
+    const d = deps(async () => result("", { code: 1, stderr: "boom" }), fakeGit("+x\n").git);
+    const round = enterReview();
+    for (let i = 0; i < 3; i++) {
+      await drainPanels(d);
+      await settledPanels();
+    }
+    expect(getRound(db, round.id)!.state).toBe("settled");
+    const steer = panelInstructions(stageTextContext(db, loadConfig(h.home).config, run()).panel);
+    expect(steer).toContain("did not read the change at headsha. Lenses that did not report: security (");
+    expect(steer).not.toContain("found nothing");
   });
 
   test("a symlink the worker planted in its report directory is never followed: its target stays as it was", async () => {
@@ -1195,6 +1208,15 @@ describe("the runner", () => {
       expect(liveCounts(db).worker ?? 0).toBe(0);
     });
 
+    test("a send-back panel whose every lens is skipped goes on to ship saying it did not read the change", async () => {
+      const wf: WorkflowDef = { ...FIX, stages: FIX.stages.map((s) => (s.id === "review" ? { ...s, fanout: s.fanout!.map((l) => ({ ...l, when_changed: ["ui/**"] })) } : s)) };
+      db.query("UPDATE runs SET workflow_def = ?2 WHERE id = ?1").run(RUN, JSON.stringify(wf));
+      tx(db, () => requestStage(db, run(), wf, 1, null, 1_000));
+      expect(await drainPanels(deps(nothingFound, fakeGit(BIG, ["src/cache.ts"]).git))).toBe(0);
+      expect(run()).toMatchObject({ stage: "ship", stage_state: "waiting" });
+      expect(run().stage_note).toStartWith("The review panel did not read the change at headsha: not run: maintainability (skipped: none of the 1 file");
+    });
+
     test("a docs-only change skips the panel, however long", async () => {
       const docs = `diff --git a/docs/notes/x.md b/docs/notes/x.md\n--- a/docs/notes/x.md\n+++ b/docs/notes/x.md\n@@ -0,0 +1,40 @@\n${"+words\n".repeat(40)}`;
       const skipped = await roundWith([MAJOR], docs);
@@ -1241,7 +1263,7 @@ describe("the runner", () => {
         await settledPanels();
       }
       expect(run().stage).toBe("ship");
-      expect(run().stage_note).toContain("did not report: maintainability");
+      expect(run().stage_note).toStartWith("The review panel (maintainability) did not read the change at head000: did not report: maintainability (");
       expect(db.query("SELECT 1 FROM items WHERE kind = 'panel_failed'").get()).not.toBeNull();
     });
   });

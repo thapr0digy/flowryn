@@ -32,13 +32,13 @@ stages = [
 - The fleet line while it reads: `2 of 4 lenses ended; running tests 40s, maintainability 40s; skipped design-rules` (a skip counts apart).
 - The builder's steer: `The review panel (security, tests, maintainability) found nothing. Not run, as the change has nothing for them: design-rules (...)`; the findings file's Notes list it.
 - Events: `panel.round_prepared` and `panel.settled` carry `skipped`. A skip is not a lens that did not report: no `panel_failed` item.
-- Every reviewer skipped (only possible without a security lens): the lead is skipped too, and the round settles with no call.
+- Every reviewer skipped (only possible without a security lens): the lead is skipped too, and the round settles with no call. The steer, or a send-back panel's note, says the panel did not read the change, never that it found nothing; so it does when every lens failed.
 - The changed files cannot be read: every lens runs; `panel.round_prepared` carries `changed_files_unknown` and the daemon log says why.
 - Stored as `panel_lenses.state = 'skipped'` (migration 87 widens the CHECK), reason in `reason` and `notes`.
 
 ## Measuring it
 
-`flowryn timings <project> --since 30d` has a `review_panel` section beside `design_panel` (one tally, `src/panel/report.ts`): per reviewer lens, rounds `read`, `failed`, `skipped`, `rounds_with` a finding (`any`, `blocker`, `major`, `minor`, from the lens's own reply), merged findings and how they were answered, and `cost_usd`.
+`flowryn timings <project> --since 30d` has a `review_panel` section beside `design_panel` (one tally, `src/panel/report.ts`): per reviewer lens, rounds `read`, `failed`, `skipped`, `rounds_with` a finding (`any`, `blocker`, `major`, `minor`, from the lens's own reply), merged findings and how they were answered, and `cost_usd`. A round settled before any lens was asked (a small change, an empty or unreadable diff) is not counted.
 
 The 30 days before this change, signal-ui (299 settled change rounds, each with its stored diff):
 

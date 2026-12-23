@@ -57,9 +57,9 @@ afterEach(() => {
 });
 
 /** A settled panel round: design rounds carry their read design; each lens and finding as given. */
-function round(id: string, opts: { design: boolean; at: number; gate?: string | null; lenses: [string, string][]; findings: { lenses: string[]; finding: string; answer: string | null; why?: string }[] }): void {
+function round(id: string, opts: { design: boolean; at: number; head?: string | null; gate?: string | null; lenses: [string, string][]; findings: { lenses: string[]; finding: string; answer: string | null; why?: string }[] }): void {
   tx(db, () => {
-    db.query("INSERT INTO panel_rounds (id, run_id, task_id, stage, round_no, state, created_at, settled_at, design, gate_id) VALUES (?1, ?2, ?3, ?4, ?5, 'settled', ?6, ?6, ?7, ?8)").run(
+    db.query("INSERT INTO panel_rounds (id, run_id, task_id, stage, round_no, state, created_at, settled_at, design, gate_id, head_sha) VALUES (?1, ?2, ?3, ?4, ?5, 'settled', ?6, ?6, ?7, ?8, ?9)").run(
       id,
       RUN,
       TASK,
@@ -68,6 +68,7 @@ function round(id: string, opts: { design: boolean; at: number; gate?: string | 
       opts.at,
       opts.design ? JSON.stringify({ page: "/x/design.html", spec: null, digest: "d" }) : null,
       opts.gate ?? null,
+      opts.head === undefined ? "head0001" : opts.head,
     );
     for (const [lens, state] of opts.lenses) db.query("INSERT INTO panel_lenses (round_id, lens, role, def, state) VALUES (?1, ?2, 'reviewer', '{}', ?3)").run(id, lens, state);
     opts.findings.forEach((f, i) =>
@@ -289,6 +290,10 @@ describe("whether the panel pays off", () => {
       { lens: "design-rules", read: 1, failed: 0, skipped: 1, rounds_with: { any: 1, blocker: 0, major: 1, minor: 1 }, findings: 0, fixed: 0, not_a_problem: 0, unanswered: 0, cost_usd: 1 },
       { lens: "tests", read: 1, failed: 1, skipped: 0, rounds_with: { any: 1, blocker: 0, major: 1, minor: 0 }, findings: 1, fixed: 1, not_a_problem: 0, unanswered: 0, cost_usd: 0.7 },
     ]);
+    // A round settled before any lens was asked (a small change) is not a review: the report stays the same.
+    round("pr9", { design: false, at: 30, head: null, lenses: [["maintainability", "queued"]], findings: [] });
+    expect(reviewPanelReport(db, "web", 0)).toEqual(report);
+    expect(reviewPanelReport(db, "web", 30)).toBeNull();
     // Design rounds are the design panel's, never counted here.
     expect(designPanelReport(db, "web", 0)).toBeNull();
     expect(reviewPanelReport(db, "web", 1_000)).toBeNull();

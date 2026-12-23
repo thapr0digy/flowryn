@@ -215,12 +215,12 @@ describe("a design round", () => {
     const before = designPanelInstructions(STAGE, null, false);
     expect(before).toContain("Before your review opens, the design panel (design-rules, nothing-hidden, code-truth, claims) tries to break your design");
     expect(designPanelInstructions(STAGE, null, true)).toContain("end your turn: a steer brings its findings");
-    const waiting = designPanelInstructions(STAGE, { lenses: ["design-rules"], head: null, findings: 2, file: "/r/findings.md", notReported: [{ lens: "claims", reason: "no reply within 600 s" }], note: null }, false);
+    const waiting = designPanelInstructions(STAGE, { lenses: ["design-rules"], read: true, head: null, findings: 2, file: "/r/findings.md", notReported: [{ lens: "claims", reason: "no reply within 600 s" }], note: null }, false);
     expect(waiting).toContain("2 findings in /r/findings.md");
     expect(waiting).toContain("claims (no reply within 600 s)");
     expect(waiting).toContain("fixed needs the page, spec or a mockup revised since the panel read it");
     expect(waiting).toContain("--answers-file <your answers>");
-    expect(designPanelInstructions(STAGE, { lenses: [], head: null, findings: 0, file: null, notReported: [], note: null }, false)).toContain("found nothing in your design");
+    expect(designPanelInstructions(STAGE, { lenses: [], read: true, head: null, findings: 0, file: null, notReported: [], note: null }, false)).toContain("found nothing in your design");
     // The stage text carries the paragraph, before the gate's.
     const text = stageInstructions(positionOf(db, run(), "ship"), stageTextContext(db, loadConfig(h.home).config, run()));
     expect(text.indexOf("Before your review opens")).toBeGreaterThan(0);

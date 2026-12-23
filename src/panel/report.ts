@@ -42,12 +42,15 @@ export interface ReviewPanelReport {
   lenses: LensTally[];
 }
 
-/** Settled rounds of the project created at or after `since`, oldest first: the design panel's, or those that read a change. */
+/**
+ * Settled rounds of the project created at or after `since`, oldest first: the design panel's, or a change's. A round
+ * settled before it was prepared (a small change, an empty or unreadable diff) has no head and is left out: no lens was asked.
+ */
 function settledRounds(db: Db, project: string, since: number, design: boolean): RoundRow[] {
   return db
     .query(
       `SELECT r.* FROM panel_rounds r JOIN task_policy p ON p.task_id = r.task_id
-       WHERE p.project_id = ?1 AND (r.design IS NOT NULL) = ?3 AND r.state = 'settled' AND r.created_at >= ?2
+       WHERE p.project_id = ?1 AND (r.design IS NOT NULL) = ?3 AND r.state = 'settled' AND r.head_sha IS NOT NULL AND r.created_at >= ?2
        ORDER BY r.created_at, r.id`,
     )
     .all(project, since, design ? 1 : 0) as RoundRow[];
@@ -115,7 +118,7 @@ export function designPanelReport(db: Db, project: string, since: number): Desig
   return { designs, lenses, gate: gateLine(db, rounds) };
 }
 
-/** The project's review panel tally since `since`: the rounds that read a change; null when none settled in the window. */
+/** The project's review panel tally since `since`: the rounds prepared for its lenses; null when none settled in the window. */
 export function reviewPanelReport(db: Db, project: string, since: number): ReviewPanelReport | null {
   const rounds = settledRounds(db, project, since, false);
   if (rounds.length === 0) return null;
