@@ -133,6 +133,8 @@ export class Reconciler {
   private readonly queued = new Set<string>();
   private queuedAll: PassReason | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** The Docker label scan under way, if any (scanDockerBeside). */
+  private dockerScan: Promise<void> | null = null;
   private running: Promise<void> | null = null;
   private stopped = false;
 
@@ -150,11 +152,13 @@ export class Reconciler {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     while (this.running) await this.running.catch(() => undefined);
+    await this.dockerScan;
   }
 
   /** Ask for a look at one run (or all) soon; calls within the debounce window coalesce. */
   schedule(runId?: string, reason: PassReason = "kick"): void {
     if (this.stopped) return;
+    if (!runId) this.scanDockerBeside();
     if (runId) this.queued.add(runId);
     else this.queuedAll = this.queuedAll ?? reason;
     if (this.timer) return;
@@ -189,6 +193,7 @@ export class Reconciler {
   /** A full pass now, serialized with scheduled passes so no two passes ever overlap. */
   async passNow(reason: PassReason): Promise<void> {
     if (this.stopped) return;
+    this.scanDockerBeside();
     this.queuedAll = this.queuedAll ?? reason;
     if (this.timer) {
       clearTimeout(this.timer);
@@ -205,8 +210,6 @@ export class Reconciler {
     const stats = await this.passRuns(runs.map((r) => r.id), reason);
     if (this.stopped) return;
     await this.scanOrphans();
-    if (this.stopped) return;
-    await this.scanDocker();
     if (this.stopped) return;
     await this.checkBacklog();
     if (this.stopped) return;
@@ -656,6 +659,20 @@ export class Reconciler {
     if (result && result.opened.length + result.resolved.length > 0) {
       log(`reconcile: invariant: ${result.opened.length} divergence(s) opened (${result.opened.join(",") || "-"}), ${result.resolved.length} settled (${result.resolved.join(",") || "-"})`);
     }
+  }
+
+  /**
+   * Every full pass asked for reads Docker's labels beside the run pass, not after it: the pass reads each open run's pane
+   * and process in turn, which with a full fleet on a loaded host takes longer than a tick, and the scan needs
+   * none of it. One scan at a time; a request that finds one under way skips.
+   */
+  private scanDockerBeside(): void {
+    if (this.dockerScan) return;
+    this.dockerScan = this.scanDocker()
+      .catch((error: unknown) => this.deps.log(`reconcile: docker: ${(error as Error).stack ?? String(error)}`))
+      .finally(() => {
+        this.dockerScan = null;
+      });
   }
 
   /** Docker label evidence (design section 11): environments beyond a run's lease, and containers left without one. */

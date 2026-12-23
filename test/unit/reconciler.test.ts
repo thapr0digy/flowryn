@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openItem } from "../../src/attention/items.ts";
@@ -13,6 +13,7 @@ import { Reconciler } from "../../src/reconcile/reconciler.ts";
 import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
 import type { HostKey } from "../../src/runtime/terminal-backend.ts";
 import { PsUnavailable } from "../../src/runtime/proc.ts";
+import { dockerScript } from "../helpers/fleet-env.ts";
 
 const dirs: string[] = [];
 const dbs: Db[] = [];
@@ -236,5 +237,47 @@ describe("reconciler", () => {
     reconciler.stop();
 
     expect((db.query("SELECT state FROM items WHERE kind = 'blocked_prompt' AND run_id = 'r1'").get() as { state: string }).state).toBe("resolved");
+  });
+
+  test.each([
+    { name: "steady tick", ask: (r: Reconciler) => r.schedule(undefined, "steady") },
+    { name: "reconnect", ask: (r: Reconciler) => r.schedule(undefined, "reconnect") },
+    { name: "kick", ask: (r: Reconciler) => r.schedule() },
+    { name: "startup pass", ask: (r: Reconciler) => void r.passNow("startup") },
+  ])("a $name reads Docker's labels beside a run pass that is still reading panes, not after it", async ({ ask }) => {
+    const db = deadRunDb();
+    const dir = dirs.at(-1)!;
+    const docker = dockerScript(dir, dir);
+    writeFileSync(join(dir, "docker-ps.txt"), "c1\tqa-1\tr1\tproj\n");
+    // A loaded host with a full fleet: the pass's pane reads have not answered yet.
+    const paneRead = Promise.withResolvers<void>();
+    const runtime = {
+      processes: (paneId: string) => paneRead.promise.then(() => ({ paneId, shellPid: 1, foregroundGroup: 1, processes: [] })),
+      snapshotPanes: () => Promise.resolve([]),
+      agentStatus: () => Promise.resolve(null),
+    } as unknown as TerminalRuntime;
+    const reconciler = new Reconciler({
+      db,
+      runtime: () => runtime,
+      hostsInUse: () => [runtime],
+      launch: () => {},
+      isLaunching: () => false,
+      bus: { notify() {} } as unknown as SteerBus,
+      timing: () => DEFAULT_TIMING,
+      log: () => {},
+      now: Date.now,
+      ps: () => Promise.resolve(""),
+      docker: () => docker,
+    });
+    const evidence = () => db.query("SELECT value FROM run_evidence WHERE run_id = 'r1' AND source = 'docker'").get() as { value: string } | null;
+
+    ask(reconciler);
+    for (let waited = 0; !evidence() && waited < 5_000; waited += 20) await Bun.sleep(20);
+    const process = db.query("SELECT 1 FROM run_evidence WHERE run_id = 'r1' AND source = 'process'").get();
+    paneRead.resolve();
+    await reconciler.stop();
+
+    expect(process).toBeNull();
+    expect(JSON.parse(evidence()?.value ?? "null")).toEqual({ containers: ["qa-1"], environments: 1, leased: 0 });
   });
 });

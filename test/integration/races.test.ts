@@ -6,6 +6,8 @@ import { loadConfig } from "../../src/config/config.ts";
 import { spoolDir } from "../../src/config/paths.ts";
 import { tx } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
+import { getRun } from "../../src/lifecycle/runs.ts";
+import { createSteer } from "../../src/lifecycle/steers.ts";
 import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
@@ -104,6 +106,59 @@ describe("design section 9 races", () => {
       expect(String(retry.context)).toContain("FLOWRYN-MARK-R2");
       await hook(env, opened.token, "stop");
       expect(presentations(env, item).map((p) => `${p.path}:${p.state}`)).toEqual(["digest:lost", "digest:presented"]);
+    },
+    T,
+  );
+
+  test(
+    "2w. a silent hook timeout on a worker's Stop: a steer it answers too late is not carried, the turn ends, and the steer stays due",
+    async () => {
+      env = await makeLeaderEnv();
+      const w = env.worker;
+      const steer = env.withDb((db) => tx(db, () => createSteer(db, getRun(db, w.runId)!, "FLOWRYN-MARK-R2w start the ship stage", Date.now()).id));
+      // Not liveness: this env's worker has no process, so the daemon's startup pass may read it dead at any point here.
+      const run = () => env!.withDb((db) => db.query("SELECT busy_until, idle_since FROM runs WHERE id = ?1").get(w.runId) as { busy_until: number | null; idle_since: number | null });
+      const rings = () => env!.withDb((db) => (db.query("SELECT rings FROM messages WHERE id = ?1").get(steer) as { rings: number }).rings);
+      await hook(env, w.token, "prompt");
+      // The hook process started 40 s ago: past its own wait, it already gave up, and the harness ended the turn.
+      const late = await hook(env, w.token, "stop", {}, { "started-at": Date.now() - 40_000 });
+      expect(late.steer).toBeUndefined();
+      expect(late.context).toBeUndefined();
+      expect(rings()).toBe(0);
+      expect(run()).toEqual({ busy_until: null, idle_since: expect.any(Number) });
+      // A Stop answered in time carries it.
+      await hook(env, w.token, "prompt");
+      const onTime = await hook(env, w.token, "stop", {}, { "started-at": Date.now() });
+      expect(onTime.steer).toBe(steer);
+      expect(String(onTime.context)).toContain("FLOWRYN-MARK-R2w");
+      expect(rings()).toBe(1);
+    },
+    T,
+  );
+
+  test.each([
+    { name: "post-tool", urgent: false },
+    { name: "pre-tool", urgent: true },
+  ])(
+    "2x. a silent hook timeout on a worker's $name: the steer is not rung, and the next hook in time carries it",
+    async ({ name, urgent }) => {
+      env = await makeLeaderEnv();
+      const w = env.worker;
+      const steer = env.withDb((db) => tx(db, () => createSteer(db, getRun(db, w.runId)!, "FLOWRYN-MARK-R2x start the ship stage", Date.now(), null, urgent).id));
+      const row = () => env!.withDb((db) => db.query("SELECT rings, ring_state FROM messages WHERE id = ?1").get(steer) as { rings: number; ring_state: string | null });
+      const tool = { tool_name: "Bash", tool_use_id: "toolu_1" };
+      await hook(env, w.token, "prompt");
+      const before = row();
+      const late = await hook(env, w.token, name, tool, { "started-at": Date.now() - 40_000 });
+      expect(late.steer).toBeUndefined();
+      expect(late.permission).toBeUndefined();
+      expect(late.context).toBeUndefined();
+      expect(row()).toEqual(before);
+      expect(before.rings).toBe(0);
+      const onTime = await hook(env, w.token, name, tool, { "started-at": Date.now() });
+      expect(onTime.steer).toBe(steer);
+      expect(String(urgent ? onTime.reason : onTime.context)).toContain("FLOWRYN-MARK-R2x");
+      expect(row().rings).toBe(1);
     },
     T,
   );

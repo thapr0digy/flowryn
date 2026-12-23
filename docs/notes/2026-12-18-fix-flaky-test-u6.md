@@ -4,7 +4,7 @@
 
 In verify v2691 two tests failed side by side under `FLOWRYN_TEST_JOBS=8` and then passed 3 of 3 alone:
 
-- `test/integration/races.test.ts` "8. Pi nextTurn never delivers while idle". The log shows `fail --body-file - failed: {"ok":true,"spooled":…}`. The worker CLI waits 2 s for a reply (`WORKER_TIMEOUTS`, `src/cli/client.ts`), then spools the call and exits 75. The leader env's `workerCall` treated that as a failure.
+- `test/integration/races.test.ts` "8. Pi nextTurn never delivers while idle". The log shows `fail --body-file - failed: {"ok":true,"spooled":…}`. The worker CLI waits 2 s for a reply (`WORKER_TIMEOUTS`, `src/api/worker-timeouts.ts`), then spools the call and exits 75. The leader env's `workerCall` treated that as a failure.
 - `test/integration/urgent.test.ts` "a permission dialog is open". No `steer.preempt_deferred` was recorded within the test's fixed 3 s sleep.
 
 Both tests failed at the same moment, in two different daemons. So the cause was a machine stall: each daemon answered nothing for more than 2 s. Neither failure came from the behaviour under test. Alone, and with 12 CPU burners beside 5 copies of the serial group, neither failure reproduced in 40 runs.

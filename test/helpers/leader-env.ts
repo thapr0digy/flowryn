@@ -161,7 +161,7 @@ export async function makeLeaderEnv(options: LeaderEnvOptions = {}): Promise<Lea
 
   const workerCall = async (args: string[], body: string): Promise<Record<string, unknown>> => {
     const result = await cliJson(h, args, { env: { FLOWRYN_TOKEN: worker.token, FLOWRYN_RUN: worker.runId }, stdin: body });
-    // A daemon too slow to answer within a worker call's 2 s (a loaded machine, src/cli/client.ts WORKER_TIMEOUTS) makes
+    // A daemon too slow to answer within a worker call's 2 s (a loaded machine, src/api/worker-timeouts.ts WORKER_TIMEOUTS) makes
     // the CLI spool the call. The request it sent still applies once the daemon reads it, and stores its reply.
     if (result.code === EXIT.spooled) return lateReply(args, String(result.reply.spooled));
     if (result.code !== 0) throw new Error(`${args.join(" ")} failed: ${JSON.stringify(result.reply)}`);

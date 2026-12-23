@@ -4,6 +4,7 @@ import { awaySuggestion, endAutoAway, expireAway, getAway, takePendingBrief } fr
 import { composeBriefing, composeReturnBrief, fleetWork, readOnlyBanner } from "../attention/briefing.ts";
 import { acceptOffer, carry, confirmTurn, loseCarried, offer, releaseOffer, startedTurnsLastHour, type PresentationPath } from "../attention/presentations.ts";
 import { FOLLOW_UP_KINDS, isQuestionItem, QUESTION_KINDS, RELAY_KINDS, type ItemKind } from "../attention/items.ts";
+import { hookReplyDeadline } from "../api/worker-timeouts.ts";
 import {
   composeDigest,
   digestCandidates,
@@ -495,7 +496,7 @@ export function sessionStart(ctx: HandlerCtx, input: LeaderHookInput, prepared: 
  * longer than the budget). Null when the start is unknown.
  */
 export function digestDeadline(ctx: HandlerCtx, startedAt: number | undefined): number | null {
-  return startedAt === undefined ? null : startedAt + ctx.attention.timing().digest_budget_ms;
+  return hookReplyDeadline(startedAt, ctx.attention.timing().digest_budget_ms);
 }
 
 /**

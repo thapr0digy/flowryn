@@ -1,4 +1,5 @@
 import type { Reply } from "../../api/envelope.ts";
+import { WORKER_TIMEOUTS } from "../../api/worker-timeouts.ts";
 import { stringArg, type CliIo, type VerbSpec } from "../../api/verbs.ts";
 import { homedir } from "node:os";
 import { defaultConfig, loadConfig, type FlowrynConfig } from "../../config/config.ts";
@@ -34,7 +35,6 @@ import { HARNESS_IDS } from "../../harness/types.ts";
  * session until its next turn ends.
  */
 
-const HOOK_TIMEOUTS = { connectMs: 300, replyMs: 2_000 };
 /** The daemon answers a waiter within its wait_poll_ms; this only bounds a hung connection. */
 const WAITER_TIMEOUTS = { connectMs: 300, replyMs: 120_000 };
 const WAITER_RETRY_MS = 2_000;
@@ -277,7 +277,7 @@ type ReloadStatus = { at: string; outcome: "accepted" | "rejected"; error: strin
 
 /** The daemon's last reload (null: none since it started), or undefined when it does not answer. */
 async function lastReload(io: CliIo): Promise<ReloadStatus | null | undefined> {
-  const reply = await call(io, CONFIG_VERB, {}, HOOK_TIMEOUTS).catch(() => null);
+  const reply = await call(io, CONFIG_VERB, {}, WORKER_TIMEOUTS).catch(() => null);
   if (!reply?.ok) return undefined;
   return ((reply.data ?? {}) as { reload?: ReloadStatus | null }).reload ?? null;
 }
@@ -292,7 +292,7 @@ async function reloadAfterConfigWrite(io: CliIo, harness: Harness, raw: string):
   // Only the home and the config's path: every post-tool runs this, so it does not parse config.toml.
   if (!toolCall || !writesConfig(toolCall, { home: io.env.HOME ?? homedir(), config: configPath(flowrynHome(io.env)) })) return null;
   const before = await lastReload(io);
-  const pinged = before === undefined ? null : await call(io, PING_VERB, {}, HOOK_TIMEOUTS).catch(() => null);
+  const pinged = before === undefined ? null : await call(io, PING_VERB, {}, WORKER_TIMEOUTS).catch(() => null);
   const pid = pinged?.ok ? (pinged.data as { pid?: unknown } | undefined)?.pid : null;
   if (typeof pid !== "number") return `${RELOAD_PREFIX} the daemon is not answering, so it reads the file when it next starts (flowryn daemon status)`;
   try {
@@ -329,8 +329,13 @@ async function pushFacts(command: string, cwd: string, home: string): Promise<Pu
   return { pushedPaths: paths };
 }
 
-/** Hooks that read GitHub before they answer (the Pi merge confirm) wait longer than a busy-signal hook. */
-const SLOW_HOOKS: Record<string, { connectMs: number; replyMs: number }> = { "merge-summary": { connectMs: 300, replyMs: 60_000 } };
+/**
+ * The Pi leader's confirm tools (flowryn_merge, flowryn_gate_pass, flowryn_decide) wait for the daemon's answer like a
+ * CLI verb, not a busy-signal hook: you asked for the call and wait on it, so a daemon slowed by a loaded host must not
+ * read as unreachable. The merge summary also reads GitHub before it answers.
+ */
+const CONFIRM_TOOL_TIMEOUTS = { connectMs: 300, replyMs: 60_000 };
+const SLOW_HOOKS: Record<string, { connectMs: number; replyMs: number }> = { "merge-summary": CONFIRM_TOOL_TIMEOUTS, "gate-summary": CONFIRM_TOOL_TIMEOUTS, "approval-key": CONFIRM_TOOL_TIMEOUTS };
 
 function signalHook(name: string, summary: string): VerbSpec {
   return {
@@ -349,7 +354,7 @@ function signalHook(name: string, summary: string): VerbSpec {
       // A leader's session start reports the login folder this process runs on, for the daemon's check (src/leader/login.ts).
       const login = name === "session-start" ? { login: JSON.stringify({ config_dir: io.env.CLAUDE_CONFIG_DIR ?? null, agent_dir: io.env.PI_CODING_AGENT_DIR ?? null }) } : {};
       const reloaded = name === "post-tool" && harness === "claude" && !io.json ? await reloadAfterConfigWrite(io, harness, input) : null;
-      const reply = await call(io, `hook.${name}`, { harness, input, "started-at": processStart(), ...toolkit, ...login }, SLOW_HOOKS[name] ?? HOOK_TIMEOUTS).catch(() => null);
+      const reply = await call(io, `hook.${name}`, { harness, input, "started-at": processStart(), ...toolkit, ...login }, SLOW_HOOKS[name] ?? WORKER_TIMEOUTS).catch(() => null);
       if (reloaded !== null) {
         const steer = reply?.ok && typeof (reply.data as Record<string, unknown> | undefined)?.context === "string" ? `\n\n${(reply.data as { context: string }).context}` : "";
         io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: reloaded + steer } }) + "\n");
@@ -416,7 +421,7 @@ const toolCheck: VerbSpec = {
     }
     // Only the tool's name goes to the daemon: the event never holds the command.
     const named = JSON.stringify({ tool_name: (JSON.parse(input) as { tool_name?: unknown }).tool_name });
-    await call(io, "hook.tool-denied", { harness, input: named, toolkit: JSON.stringify({ rule: verdict.rule, tool: verdict.tool }) }, HOOK_TIMEOUTS).catch(() => null);
+    await call(io, "hook.tool-denied", { harness, input: named, toolkit: JSON.stringify({ rule: verdict.rule, tool: verdict.tool }) }, WORKER_TIMEOUTS).catch(() => null);
     io.stdout(JSON.stringify({ block: true, reason: verdict.reason, rule: verdict.rule }) + "\n");
     return 0;
   },

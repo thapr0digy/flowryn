@@ -275,7 +275,7 @@ export class Scheduler {
       const mine = candidates[at]!;
       if (candidates.slice(0, at).some((c) => c.needs.some((pool) => mine.needs.includes(pool)))) return false;
       const config = this.deps.config();
-      return this.tryGrant(mine, config, newPass(), false);
+      return this.tryGrant(mine, config, newPass(this.deps.now()), false);
     });
   }
 
@@ -448,9 +448,9 @@ export class Scheduler {
   }
 
   /** Why new runs on the account wait (its usage pause, its quota floor), or null when it may take one now. */
-  private async accountHold(account: Account, runId: string | null, fresh: boolean): Promise<{ usage: "open" | "probe"; refusal: null } | { usage: null; refusal: (overflow: string | null) => Refusal }> {
+  private async accountHold(account: Account, runId: string | null, fresh: boolean, pass: GrantPass): Promise<{ usage: "open" | "probe"; refusal: null } | { usage: null; refusal: (overflow: string | null) => Refusal }> {
     const { db, now } = this.deps;
-    const usage = usageGate(db, now(), account.id, runId);
+    const usage = usageGate(db, pass.at, account.id, runId);
     if (usage === "paused") return { usage: null, refusal: (overflow) => usageRefusal(db, account.id, now(), overflow) };
     // Under the quota floor a new run waits; a live run's next stage, a resume or a relaunch drains.
     if (fresh && (await this.quotaHeld(account))) return { usage: null, refusal: (overflow) => quotaRefusal(db, account.id, overflow) };
@@ -468,7 +468,7 @@ export class Scheduler {
       if (!target) continue;
       // A task's own Pi model goes with it, so a target that spends another provider cannot take the run.
       if (model !== null && !modelFits(model, target)) continue;
-      if (usageGate(this.deps.db, this.deps.now(), target.id, null) !== "open") continue;
+      if (usageGate(this.deps.db, pass.at, target.id, null) !== "open") continue;
       if (await this.quotaHeld(target)) continue;
       if (await this.signedOut(target, pass)) continue;
       return target;
@@ -508,7 +508,7 @@ export class Scheduler {
     const config = this.deps.config();
     // Reviews, decisions and merges waiting on you or the leader (docs/notes/2026-10-29-why-waiting-covers-fy.md), then the sweep.
     await this.explainWaits();
-    const pass = newPass();
+    const pass = newPass(this.deps.now());
     this.forgetDroppedAccounts(config);
     // A low reading or a signed-out login is checked again while nothing waits on it, so a reset or a sign-in lifts it.
     for (const [id, state] of quotaStates(this.deps.db)) {
@@ -571,7 +571,7 @@ export class Scheduler {
         const out = await this.signedOut(account, pass);
         if (out) return this.refuse(c, out);
       }
-      const hold = await this.accountHold(account, c.run.id, firstLaunch);
+      const hold = await this.accountHold(account, c.run.id, firstLaunch, pass);
       if (hold.refusal) {
         // Overflow moves only a run's first launch: a resume, a relaunch or a fresh stage keeps its account's session store.
         const target = firstLaunch && account.overflow.length > 0 ? await this.overflowTarget(account, config, pass, c.run.model_pin) : null;
@@ -817,7 +817,7 @@ export class Scheduler {
       )
       .all() as StartablePhase[];
     if (phases.length === 0) return 0;
-    const pass = newPass();
+    const pass = newPass(this.deps.now());
     const backlog = readSnapshot(db, "backlog")?.tasks ?? null;
     let started = 0;
     for (const phase of phases) {
@@ -841,7 +841,7 @@ export class Scheduler {
         continue;
       }
       // A phase's run is a fresh launch: a held account overflows if it can, else the phase waits unstarted.
-      const hold = await this.accountHold(account, null, true);
+      const hold = await this.accountHold(account, null, true, pass);
       let moved: { from: string; why: string } | null = null;
       if (hold.refusal) {
         const target = account.overflow.length > 0 ? await this.overflowTarget(account, config, pass, pins.model) : null;
@@ -1027,14 +1027,21 @@ export class Scheduler {
   }
 }
 
-/** What one grant pass reads once: the host check and each account's sign-in. */
+/**
+ * What one grant pass reads once: the host check, each account's sign-in, and
+ * the clock its usage gates are read at. One clock for the whole pass, so a
+ * pause that expires while the pass awaits one run's checks never hands its
+ * probe to a later run in the same pass while an older one was held: the
+ * oldest waiting run probes on the next pass.
+ */
 interface GrantPass {
   host: HostVerdict | null;
   signIns: Map<string, Promise<string | null>>;
+  at: number;
 }
 
-function newPass(): GrantPass {
-  return { host: null, signIns: new Map() };
+function newPass(at: number): GrantPass {
+  return { host: null, signIns: new Map(), at };
 }
 
 /**
