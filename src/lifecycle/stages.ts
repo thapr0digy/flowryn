@@ -39,7 +39,7 @@ import { briefsConfig } from "../config/briefs.ts";
 import { pinDesign, readDesignSpec, requireSpecLinked, specAsShown, type DesignSpec } from "./design-spec.ts";
 import { checkHandoff, HANDOFF_REQUIRED_SKILL, handoffNote, premiseHint, recordHandoff, startedUnderRichBriefs } from "./handoffs.ts";
 import { premiseOwed, statePremise } from "./premise.ts";
-import { designPanelLine, designPanelSection, findingLine } from "../panel/view.ts";
+import { designPanelLine, designPanelSection, designUnread, findingLine } from "../panel/view.ts";
 import { NOT_A_PROBLEM_CITES, uncheckedNote } from "../panel/merge.ts";
 import {
   createRound,
@@ -250,6 +250,9 @@ export function designPanelInstructions(stage: StageDef, panel: PanelText | null
   const missing = panel.notReported.length > 0 ? ` Lenses that did not report (the review page says so): ${panel.notReported.map((l) => `${l.lens} (${l.reason})`).join("; ")}.` : "";
   const note = panel.note ? ` ${panel.note}.` : "";
   const again = "run the same stage done again (with --plan-file and --questions-file if you had them)";
+  if (!panel.read) {
+    return `The design panel (${lenses.join(", ")}) did not read your design: ${designUnread(panel.notReported, panel.note)}. Nothing in it was checked; the review page and its attention line say so. To open the review, ${again}.`;
+  }
   if (panel.findings === 0) return `The design panel (${lenses.join(", ")}) found nothing in your design.${missing}${note} To open the review, ${again}.`;
   return [
     `The design panel (${lenses.join(", ")}) read your design: ${panel.findings} finding${panel.findings === 1 ? "" : "s"} in ${panel.file ? `${panel.file} (also listed by $FLOWRYN_BIN stage show)` : "$FLOWRYN_BIN stage show"}.${missing}${note}`,

@@ -190,7 +190,10 @@ describe("a design round", () => {
 
   test("a finding that names no check is kept, shown as such, and counted in the steer's note", () => {
     const round = sentRound();
-    tx(db, () => settleRound(db, round, [finding(), { ...finding(), id: "f2", check: undefined }, { ...finding(), id: "f3", check: undefined }], null, 2_000, false));
+    tx(db, () => {
+      db.query("UPDATE panel_lenses SET state = 'done', findings = '[]' WHERE round_id = ?1").run(round.id);
+      settleRound(db, round, [finding(), { ...finding(), id: "f2", check: undefined }, { ...finding(), id: "f3", check: undefined }], null, 2_000, false);
+    });
     expect(roundFindings(db, round.id).map((f) => [f.id, f.next_check])).toEqual([["f1", "none; extend the marks test"], ["f2", null], ["f3", null]]);
     expect(designPanelSection(db, round)).toContain("Check that would catch it: the lens named none");
     const panel = panelText(db, run(), STAGE);
@@ -202,13 +205,64 @@ describe("a design round", () => {
     const round = sentRound();
     tx(db, () => {
       db.query("UPDATE panel_lenses SET state = 'failed', reason = 'no reply within 600 s' WHERE round_id = ?1 AND lens = 'claims'").run(round.id);
+      db.query("UPDATE panel_lenses SET state = 'done', findings = '[]' WHERE round_id = ?1 AND lens != 'claims'").run(round.id);
       settleRound(db, round, [finding(), { ...finding(), id: "f2" }], null, 2_000, true);
       recordAnswers(db, getRound(db, round.id)!, [{ id: "f1", answer: "fixed", why: "moved" }, { id: "f2", answer: "not-a-problem", why: "one tap" }], "digest-2", 3_000);
     });
     expect(designPanelLine(db, round)).toBe(`2 design panel findings answered (1 fixed), claims did not report: flowryn show ${TASK}`);
     const quiet = sentRound(4_000);
-    tx(db, () => settleRound(db, quiet, [], null, 5_000, false));
+    tx(db, () => {
+      db.query("UPDATE panel_lenses SET state = 'done', findings = '[]' WHERE round_id = ?1").run(quiet.id);
+      settleRound(db, quiet, [], null, 5_000, false);
+    });
     expect(designPanelLine(db, quiet)).toBe(`design panel found nothing: flowryn show ${TASK}`);
+  });
+
+  describe("a panel that read nothing never says it found nothing", () => {
+    const outputs = (round: { id: string }) => {
+      const settled = getRound(db, round.id)!;
+      return { steer: designPanelInstructions(STAGE, panelText(db, run(), STAGE), false), line: designPanelLine(db, settled), page: designPanelSection(db, settled) };
+    };
+
+    test("every lens failed: each output names the failed lenses with their reasons, once per reason", () => {
+      const round = sentRound();
+      tx(db, () => {
+        db.query("UPDATE panel_lenses SET state = 'failed', reason = 'no reply within 600 s' WHERE round_id = ?1 AND lens != 'claims'").run(round.id);
+        db.query("UPDATE panel_lenses SET state = 'failed', reason = 'exit 1' WHERE round_id = ?1 AND lens = 'claims'").run(round.id);
+        settleRound(db, round, [], null, 2_000, true);
+      });
+      const why = "design-rules, nothing-hidden, code-truth: no reply within 600 s; claims: exit 1";
+      const { steer, line, page } = outputs(round);
+      expect(steer).toStartWith(`The design panel (design-rules, nothing-hidden, code-truth, claims) did not read your design: ${why}. Nothing in it was checked;`);
+      expect(line).toBe(`design panel did not read the design (${why}): flowryn show ${TASK}`);
+      expect(page).toContain("<summary>Panel findings (not reviewed: no lens read the design)</summary>");
+      expect(page).toContain(`<strong>Not reviewed:</strong> no lens read this design (${why}).`);
+      for (const text of [steer, line, page]) expect(text).not.toMatch(/found nothing|none found/);
+    });
+
+    test("the design copy is gone before any lens ran: each output says so", () => {
+      const round = sentRound();
+      tx(db, () => settleRound(db, round, [], "the design panel's copy of the design is gone", 2_000, true));
+      const { steer, line, page } = outputs(round);
+      expect(steer).toContain("did not read your design: the design panel's copy of the design is gone.");
+      expect(line).toBe(`design panel did not read the design (the design panel's copy of the design is gone): flowryn show ${TASK}`);
+      expect(page).toContain("no lens read this design (the design panel's copy of the design is gone)");
+      for (const text of [steer, line, page]) expect(text).not.toMatch(/found nothing|none found/);
+    });
+
+    test("one lens read and found nothing: still found nothing, with the others named as not reporting", () => {
+      const round = sentRound();
+      tx(db, () => {
+        db.query("UPDATE panel_lenses SET state = 'failed', reason = 'no reply within 600 s' WHERE round_id = ?1 AND lens != 'claims'").run(round.id);
+        db.query("UPDATE panel_lenses SET state = 'done', findings = '[]' WHERE round_id = ?1 AND lens = 'claims'").run(round.id);
+        settleRound(db, round, [], null, 2_000, true);
+      });
+      const { steer, line, page } = outputs(round);
+      expect(steer).toContain("found nothing in your design. Lenses that did not report");
+      expect(line).toBe(`design panel found nothing, design-rules, nothing-hidden, code-truth did not report: flowryn show ${TASK}`);
+      expect(page).toContain("<summary>Panel findings (none found; 3 lenses did not report)</summary>");
+      expect(page).toContain("The lenses that reported found nothing.");
+    });
   });
 
   test("the stage's steps say what happens before the design is sent, while it is read, and once findings wait", () => {
