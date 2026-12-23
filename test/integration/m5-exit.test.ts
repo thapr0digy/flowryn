@@ -195,4 +195,28 @@ describe("M5 exit: a two-phase feature, phase 2 by itself", () => {
     },
     { timeout: 180_000 },
   );
+
+  test(
+    "Pi leader: the flowryn_gate_pass confirm waits out a daemon slower than a hook's 2 s, and never reads it as unreachable",
+    async () => {
+      env = await makeShipEnv({ mode: "local-only" });
+      const e = env;
+      const leader = await e.pi();
+      await leader.start();
+      // What a loaded host does to the daemon: no answer for longer than a busy-signal hook waits (2 s).
+      const pid = e.fleet.daemon.pid;
+      process.kill(pid, "SIGSTOP");
+      const resume = setTimeout(() => process.kill(pid, "SIGCONT"), 3_000);
+      let reply: string;
+      try {
+        reply = await leader.callTool("flowryn_gate_pass", { task: "web-no-such-task-zz" }, false);
+      } finally {
+        clearTimeout(resume);
+        process.kill(pid, "SIGCONT");
+      }
+      expect(reply).toStartWith("Cannot pass a gate of web-no-such-task-zz:");
+      expect(leader.confirms).toEqual([]);
+    },
+    { timeout: 60_000 },
+  );
 });

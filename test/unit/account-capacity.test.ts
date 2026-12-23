@@ -199,6 +199,30 @@ describe("the usage pause's one probe, under a grant's awaits", () => {
     expect(usageProbes()).toEqual(["r1"]);
     for (const id of ["r2", "r3"]) expect(reasons(id)).toEqual([["capacity.usage_limit", "the usage limit on account work-a: run r1 probes it first"]]);
   });
+
+  test("a pause that expires while a pass awaits another account's checks gives its probe to the oldest waiting run, never a later one in that pass", async () => {
+    // Expires at 960_000. r1 waits longest on work-a; r0 on work-b is granted between it and r2.
+    tx(db, () => noteUsageLimit(db, "work-a", "worker t0", "rate_limit", 900_000, BACKOFF));
+    for (const [id, account, at] of [["r1", "work-a", 1], ["r0", "work-b", 2], ["r2", "work-a", 3]] as const) waiting(id, account, "fresh", at);
+    let clock = 950_000;
+    const s = stand();
+    const sched = scheduler(s, false, () => clock);
+    const deps = (sched as unknown as { deps: { quota: (a: Account) => Promise<unknown> } }).deps;
+    const read = deps.quota;
+    // r0's quota read is slow (a loaded host): the pause expires while the pass waits on it.
+    deps.quota = async (account) => {
+      if (account.id === "work-b") clock = 1_000_000;
+      return read(account);
+    };
+    await sched.passNow();
+    expect(s.launches).toEqual(["r0:fresh"]);
+    expect(usageProbes()).toEqual([]);
+    await sched.passNow();
+    sched.stop();
+    expect(s.launches).toEqual(["r0:fresh", "r1:fresh"]);
+    expect(usageProbes()).toEqual(["r1"]);
+    expect(reasons("r2")).toEqual([["capacity.usage_limit", "the usage limit on account work-a: run r1 probes it first"]]);
+  });
 });
 
 describe("a login quota-axi cannot read", () => {
