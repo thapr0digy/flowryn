@@ -151,7 +151,7 @@ export interface StageTextContext {
 /** What the builder's steer says of a settled review panel round (docs/notes/2026-11-28-phase-fan-out-p9.md). */
 export interface PanelText {
   lenses: string[];
-  /** Whether any of them read the change to the end. */
+  /** Whether any of them read the change or design to the end. */
   read: boolean;
   head: string | null;
   findings: number;
