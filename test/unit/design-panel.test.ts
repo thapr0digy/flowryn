@@ -240,6 +240,20 @@ describe("a design round", () => {
       for (const text of [steer, line, page]) expect(text).not.toMatch(/found nothing|none found/);
     });
 
+    test("every lens failed and the findings file was not written: each output gives the lens failures as the reason, not the file", () => {
+      const round = sentRound();
+      const fileNote = `the report directory /${"deep/".repeat(40)} resolves elsewhere (a symlink), so the findings file was not written`;
+      tx(db, () => {
+        db.query("UPDATE panel_lenses SET state = 'failed', reason = 'no reply within 600 s' WHERE round_id = ?1").run(round.id);
+        settleRound(db, round, [], fileNote, 2_000, true);
+      });
+      const why = "design-rules, nothing-hidden, code-truth, claims: no reply within 600 s";
+      const { steer, line, page } = outputs(round);
+      expect(steer).toContain(`did not read your design: ${why}. Nothing in it was checked;`);
+      expect(line).toBe(`design panel did not read the design (${why}): flowryn show ${TASK}`);
+      expect(page).toContain(`no lens read this design (${why}).`);
+    });
+
     test("the design copy is gone before any lens ran: each output says so", () => {
       const round = sentRound();
       tx(db, () => settleRound(db, round, [], "the design panel's copy of the design is gone", 2_000, true));

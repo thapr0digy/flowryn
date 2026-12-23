@@ -109,14 +109,15 @@ function designTally(db: Db, round: Pick<RoundRow, "id">): { findings: FindingRo
 }
 
 /**
- * Why no lens read the design, for the steer, the gate_ready line and the page: the round's note (the design's copy gone
- * before any lens ran), then the failed lenses grouped by reason, so a reason every lens shares is said once.
+ * Why no lens read the design, for the steer, the gate_ready line and the page: the failed lenses grouped by reason, so
+ * a reason every lens shares is said once. The round's note is the reason only when no lens failed (the design's copy
+ * gone before any ran); beside failed lenses it is about the findings file, not about why nothing was read.
  */
 export function designUnread(missing: Missing, note: string | null): string {
+  if (missing.length === 0) return note ?? "no lens reported";
   const byReason = new Map<string, string[]>();
   for (const m of missing) byReason.set(m.reason, [...(byReason.get(m.reason) ?? []), m.lens]);
-  const failed = [...byReason].map(([reason, lenses]) => `${lenses.join(", ")}: ${reason}`);
-  return [note, ...failed].filter((part) => part !== null).join("; ") || "no lens reported";
+  return [...byReason].map(([reason, lenses]) => `${lenses.join(", ")}: ${reason}`).join("; ");
 }
 
 /** The gate_ready line's cut of why the panel read nothing. */
