@@ -477,7 +477,8 @@ describe("while the user is away, a user-kept design review is the leader's to d
     refusedFor(() => ({ role: "worker", runId, taskId }));
     covered({ awayBy: SCHEDULE_AWAY_BY, consent: true });
     refusedFor(() => ({ role: "reader", session: leader() }));
-  });
+    // Twelve fresh homes in one test: past bun's 5 s default on a loaded host (verify v3349).
+  }, 30_000);
 
   test("assumption: a pass naming a grant that is not the one in force is refused at the gate itself", () => {
     covered({ away: false });
