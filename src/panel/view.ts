@@ -1,8 +1,8 @@
 import type { Db } from "../db/db.ts";
 import { durationLabel as span } from "../util/age.ts";
-import { escapeHtml } from "../util/sanitize.ts";
+import { escapeHtml, sanitizeLine } from "../util/sanitize.ts";
 import type { CheckedFinding } from "./merge.ts";
-import { checkerOf, ended, notReported, reviewers, roundFindings, roundLenses, roundsOfTask, type FindingRow, type LensRow, type RoundRow } from "./store.ts";
+import { checkerOf, ended, notReported, reviewers, roundFindings, roundLenses, roundsOfTask, wasRead, type FindingRow, type LensRow, type RoundRow } from "./store.ts";
 
 /**
  * How review panels show (docs/notes/2026-11-28-phase-fan-out-p9.md): one fleet line per round that is still
@@ -100,17 +100,37 @@ export function roundOfGate(db: Db, gateId: string): RoundRow | null {
   return db.query("SELECT * FROM panel_rounds WHERE gate_id = ?1 ORDER BY round_no DESC LIMIT 1").get(gateId) as RoundRow | null;
 }
 
-function designTally(db: Db, round: Pick<RoundRow, "id">): { findings: FindingRow[]; missing: { lens: string; reason: string }[]; fixed: number } {
+type Missing = { lens: string; reason: string }[];
+
+/** `wasRead` is the one rule for read; `designUnread` is why, when no lens read the design. */
+function designTally(db: Db, round: Pick<RoundRow, "id">): { findings: FindingRow[]; missing: Missing; fixed: number; read: boolean } {
   const findings = roundFindings(db, round.id);
-  return { findings, missing: notReported(db, round.id), fixed: findings.filter((f) => f.answer === "fixed").length };
+  return { findings, missing: notReported(db, round.id), fixed: findings.filter((f) => f.answer === "fixed").length, read: wasRead(db, round.id) };
 }
+
+/**
+ * Why no lens read the design, for the steer, the gate_ready line and the page: the failed lenses grouped by reason, so
+ * a reason every lens shares is said once. The round's note is the reason only when no lens failed (the design's copy
+ * gone before any ran); beside failed lenses it is about the findings file, not about why nothing was read.
+ */
+export function designUnread(missing: Missing, note: string | null): string {
+  if (missing.length === 0) return note ?? "no lens reported";
+  const byReason = new Map<string, string[]>();
+  for (const m of missing) byReason.set(m.reason, [...(byReason.get(m.reason) ?? []), m.lens]);
+  return [...byReason].map(([reason, lenses]) => `${lenses.join(", ")}: ${reason}`).join("; ");
+}
+
+/** The gate_ready line's cut of why the panel read nothing. */
+const MAX_UNREAD_CHARS = 160;
 
 /**
  * The design review's gate_ready clause: what its panel round found and how it was answered, pointing at `flowryn show`,
  * so a review whose page has no daemon copy (file://, without the findings section) still leads the reviewer to them.
+ * A round no lens read says so and why, never "found nothing".
  */
-export function designPanelLine(db: Db, round: Pick<RoundRow, "id" | "task_id">): string {
-  const { findings, missing, fixed } = designTally(db, round);
+export function designPanelLine(db: Db, round: Pick<RoundRow, "id" | "task_id" | "note">): string {
+  const { findings, missing, fixed, read } = designTally(db, round);
+  if (!read) return `design panel did not read the design (${sanitizeLine(designUnread(missing, round.note), MAX_UNREAD_CHARS)}): flowryn show ${round.task_id}`;
   const found = findings.length === 0 ? "design panel found nothing" : `${findings.length} design panel finding${findings.length === 1 ? "" : "s"} answered (${fixed} fixed)`;
   const unread = missing.length > 0 ? `, ${missing.map((m) => m.lens).join(", ")} did not report` : "";
   return `${found}${unread}: flowryn show ${round.task_id}`;
@@ -121,10 +141,18 @@ export function designPanelLine(db: Db, round: Pick<RoundRow, "id" | "task_id">)
  * who read the design, what did not report and why, and each finding with the designer's answer. Every word from a
  * lens or the worker is escaped. Empty without a round (a gate no design panel round opened).
  */
-export function designPanelSection(db: Db, round: Pick<RoundRow, "id"> | null): string {
+export function designPanelSection(db: Db, round: Pick<RoundRow, "id" | "note"> | null): string {
   if (!round) return "";
   const lenses = reviewers(roundLenses(db, round.id)).map((l) => l.lens);
-  const { findings, missing, fixed } = designTally(db, round);
+  const { findings, missing, fixed, read } = designTally(db, round);
+  if (!read) {
+    return [
+      `<details data-section="panel-findings"><summary>Panel findings (not reviewed: no lens read the design)</summary>`,
+      `<p>Before this review, read-only lenses (${escapeHtml(lenses.join(", "))}) were to try to break the design.</p>`,
+      `<p><strong>Not reviewed:</strong> no lens read this design (${escapeHtml(designUnread(missing, round.note))}). Nothing in it was checked by the panel.</p>`,
+      "</details>",
+    ].join("\n");
+  }
   const counts = findings.length === 0 ? "none found" : `${findings.length}: ${fixed} fixed, ${findings.length - fixed} not a problem`;
   const unread = missing.length > 0 ? `; ${missing.length} lens${missing.length === 1 ? "" : "es"} did not report` : "";
   const items = findings.map((f) => {

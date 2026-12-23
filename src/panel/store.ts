@@ -325,7 +325,7 @@ export function notReported(db: Db, roundId: string): { lens: string; reason: st
     .map((l) => ({ lens: l.role === "lead" ? `${l.lens} (lead)` : l.lens, reason: l.reason ?? l.state }));
 }
 
-/** Whether any reviewer read the round's change to the end; when none did, no message may say the panel found nothing. */
+/** Whether any reviewer read the round's change or design to the end; when none did, no message may say the panel found nothing. */
 export function wasRead(db: Db, roundId: string): boolean {
   return reviewers(roundLenses(db, roundId)).some((l) => l.state === "done");
 }
