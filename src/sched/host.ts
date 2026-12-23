@@ -149,7 +149,7 @@ export type Held = Pick<HostVerdict, "reason" | "problems"> & { holds?: readonly
 export const MEM_FREE_HOLD_PCT = 20;
 /** ...until it is back over this one. */
 export const MEM_FREE_RELEASE_PCT = 25;
-/** The Docker VM's CPU pressure ("some" avg60, percent) over this holds new starts (one DB-heavy step alone read 25-28% on 8 vCPUs)... */
+/** The Docker VM's CPU pressure ("some" avg60, percent) over this holds heavy starts (one DB-heavy step alone read 25-28% on 8 vCPUs)... */
 export const VM_CPU_HOLD_PCT = 30;
 /** ...until it is back under this one. */
 export const VM_CPU_RELEASE_PCT = 20;

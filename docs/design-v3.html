@@ -924,7 +924,7 @@ default = "plan"       # plan | manual
     <div class="card card-border"><div class="card-body py-4 space-y-2">
       <h3 class="card-title text-base">Capacity pools</h3>
       <ul class="list-disc ml-5 space-y-1 opacity-90">
-        <li>Each stage names the pools it needs. The scheduler starts a stage only when every pool has a free slot and the host check passes. Slots are rows in <code>pool_leases</code>, tied to run and stage.</li>
+        <li>Each stage names the pools it needs. The scheduler starts a stage only when every pool has a free slot and the host check passes; a ship's last stage has a small exception to both (docs/notes/2026-12-23-finished-work-lands-8u.md). Slots are rows in <code>pool_leases</code>, tied to run and stage.</li>
         <li>Slots are released at stage end or run end. The reconciler also releases them when a run dies. A leak is impossible because no process holds a slot, only a row.</li>
         <li>A waiting worker is never held in a blocking call. It ends its turn, and the daemon wakes it with a steer when the slot is granted.</li>
         <li>Grant order is "drain before fill": stages closer to shipping first, then project priority, then age. A run waiting past its capacity deadline goes first, oldest first, so a long workflow's early stage is not starved. With the caps above, about 15 workers build while 5 validate, and QA never exceeds 5 Docker environments.</li>
@@ -1400,7 +1400,7 @@ p0_coalesce_s = 60</code></pre>
       <tr><td>Harness updated to an untested version</td><td>Version check before launch</td><td>Dispatch on that harness refused until contracts pass</td><td>P1 with the doctor command</td></tr>
       <tr><td>Old CLI in an old worker</td><td>Protocol check</td><td>Exit 76 with the path to use</td><td>Nothing</td></tr>
       <tr><td>Database corrupt</td><td>Integrity check at startup</td><td>Daemon refuses to start; <code>flowryn doctor --restore</code> from the nightly backup</td><td>A launchd log line and a notification</td></tr>
-      <tr><td>Host under memory or CPU pressure</td><td>Host check before each grant</td><td>No new slots granted; running work continues</td><td>P1 if work waits over 30 min</td></tr>
+      <tr><td>Host under memory or CPU pressure</td><td>Host check before each grant</td><td>No new slots granted to a start that waits on what failed; running work continues</td><td>P1 if work waits over 30 min</td></tr>
       <tr><td>Docker environments left by a dead run</td><td>Labeled containers with no live lease</td><td>Leases released; containers listed, never removed automatically</td><td>P1 with the list</td></tr>
       <tr><td>Laptop sleeps</td><td>Heartbeat gap</td><td>Lease not taken over while the holder process lives; waiters re-arm</td><td>Nothing</td></tr>
     </tbody>
