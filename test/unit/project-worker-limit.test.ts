@@ -211,13 +211,12 @@ describe("the scheduler's grant", () => {
     expect(reasons("r2")).toEqual([["capacity.project_full", "project web is at its worker limit (1/1)"]]);
   });
 
-  test("a ship stage's resume goes one over the project's limit; a second waits (docs/notes/2026-12-23-finished-work-lands-8u.md)", async () => {
+  test("a ship stage's resume waits at the project's limit: the ship reserve is only over the shared pool (docs/notes/2026-12-23-finished-work-lands-8u.md)", async () => {
     holding("r1");
     waiting("r2", { workflow: "auto", stage: "ship", launch: "resume" });
-    waiting("r3", { workflow: "auto", stage: "ship", launch: "resume", at: 2 });
-    expect(await pass()).toEqual(["r2:resume"]);
-    expect(projectWorkerHolders(db, "web")).toEqual(["t1", "t2"]);
-    expect(reasons("r3")).toEqual([["capacity.project_full", "project web is at its worker limit (2/1)"]]);
+    expect(await pass()).toEqual([]);
+    expect(projectWorkerHolders(db, "web")).toEqual(["t1"]);
+    expect(reasons("r2")).toEqual([["capacity.project_full", "project web is at its worker limit (1/1)"]]);
   });
 
   test("assumption: a limit lowered below what runs stops nothing; it only holds new starts", async () => {

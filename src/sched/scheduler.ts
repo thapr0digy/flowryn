@@ -560,9 +560,9 @@ export class Scheduler {
     const panel = this.panelHold(c);
     if (panel) return this.refuse(c, panel);
     const firstLaunch = c.run.pending_launch === "fresh";
-    // Refusals name the configured limits (a ship on the reserve reads "worker 2/1"); the checks use the grant's own.
     const limit = projectLimit(config, c.run.project_id);
-    const grant = grantLimits(config, c.run, c.pos);
+    // Refusals name the configured caps (a ship on the reserve reads "worker 2/1"); the checks use the grant's own.
+    const grant = grantLimits(db, config, c.run, c.pos);
     let account = capacityAccount(config, c.run.account, c.run.harness);
     // An account config no longer has: the launch refuses it with why, so nothing is held here.
     let moved: { from: string; why: string } | null = null;
@@ -596,7 +596,7 @@ export class Scheduler {
       if (full.length > 0) return this.refuse(c, poolsRefusal(db, capacity.pools, full, now()));
       // A worker slot also counts against the project's own limit; a live worker's next stage keeps its slot, so it is never held here,
       // unless it trades a research slot for a worker one (neededPools), which is held like any start.
-      if (limit && projectAtLimit(db, grant.limit, c.needs)) return this.refuse(c, projectLimitRefusal(db, limit, now()));
+      if (limit && projectAtLimit(db, limit, c.needs)) return this.refuse(c, projectLimitRefusal(db, limit, now()));
     }
     let activated;
     try {

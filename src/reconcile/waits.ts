@@ -278,7 +278,7 @@ function runWaits(db: Db, config: FlowrynConfig, deadlines: Record<WaitKind, num
     const what = `${phase ? `${phase} (${run.task_id})` : run.task_id}, stage ${run.stage}`;
     if (kind === "host") {
       const waiting = getRunWithPolicy(db, run.id);
-      const weight = waiting ? grantWeight(waiting, positionOf(db, waiting, waiting.kind)) : "heavy";
+      const weight = waiting ? grantWeight(db, waiting, positionOf(db, waiting, waiting.kind)) : "heavy";
       return { key: `run:${run.id}`, kind, task_id: run.task_id, run_id: run.id, since: run.waiting_since, due: run.waiting_since + deadlines.host, what, ...hostCause(db, config, weight) };
     }
     let captain: string | null = null;

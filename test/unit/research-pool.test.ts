@@ -9,9 +9,10 @@ import { capacityConfig, DEFAULT_WORKFLOWS, workflowsConfig, type StageDef } fro
 import { contractRevision } from "../../src/contracts/revision.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { sendBack } from "../../src/lifecycle/send-back.ts";
 import { grantWeight, neededPools, positionOf, slotPool } from "../../src/lifecycle/stages.ts";
 import { holdsFor, hostNeeds, type HostHold, type HostVerdict } from "../../src/sched/host.ts";
-import { FREED_WHILE_HELD, freeHeldWorkers, MOVED_TO_WORKER, releaseLeases, workerSlot, workersToRetire } from "../../src/sched/pools.ts";
+import { FREED_AT_DELIVERY, FREED_WHILE_HELD, freeHeldWorkers, MOVED_TO_WORKER, releaseLeases, workerSlot, workersToRetire } from "../../src/sched/pools.ts";
 import { Scheduler } from "../../src/sched/scheduler.ts";
 import { hostRefusal } from "../../src/sched/wait-reasons.ts";
 
@@ -223,12 +224,27 @@ describe("the scheduler's grant", () => {
     holding("r1", "worker", { kind: "ship", stage: "build" });
     waiting("r2", { ...shipResume, delivery: "no-mistakes" });
     waiting("r3", { kind: "ship", workflow: "scout", stage: "investigate", launch: "resume" });
-    expect(grantWeight(run("r3"), positionOf(db, run("r3"), "ship"))).toBe("heavy");
+    expect(grantWeight(db, run("r3"), positionOf(db, run("r3"), "ship"))).toBe("heavy");
     expect(await pass(failing("swap_out"))).toEqual([]);
     expect(rules("r2")).toEqual(["capacity.host_check"]);
     expect(rules("r3")).toEqual(["capacity.host_check"]);
     expect(await pass()).toEqual([]);
     expect(rules("r3")).toEqual(["capacity.pools_full"]);
+  });
+
+  test("a delivered ship sent back to fix its work waits for the host check and a slot under the cap, as a build does", async () => {
+    holding("r1", "worker", { kind: "ship", stage: "build" });
+    holding("r2", "worker", { kind: "ship", stage: "ship" });
+    tx(db, () => {
+      releaseLeases(db, "r2", "t2", { keepWorker: false }, FREED_AT_DELIVERY, now());
+      db.query("UPDATE runs SET state = 'ready', stage_state = 'done' WHERE id = 'r2'").run();
+      sendBack(db, run("r2"), { text: "Fix the failing test.", feedback: "verify failed", why: "verify failed", event: { source: "daemon", kind: "verify.sent_back", payload: {} } }, now());
+    });
+    expect(await pass(failing("load"))).toEqual([]);
+    expect(rules("r2")).toEqual(["capacity.host_check"]);
+    expect(await pass()).toEqual([]);
+    expect(rules("r2")).toEqual(["capacity.pools_full"]);
+    expect(workerLeases()).toBe(1);
   });
 
   test("a research slot does not count toward the project's worker limit", async () => {
@@ -271,7 +287,7 @@ describe("moving from research to building", () => {
   test("assumption: the trade takes the host check a build start takes", async () => {
     holding("r1", "research", { kind: "ship", workflow: "auto", stage: "build" });
     tx(db, () => db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = 1 WHERE id = 'r1'").run());
-    expect(grantWeight(run("r1"), positionOf(db, run("r1"), "ship"))).toBe("heavy");
+    expect(grantWeight(db, run("r1"), positionOf(db, run("r1"), "ship"))).toBe("heavy");
     expect(await pass(failing("vm_cpu"))).toEqual([]);
     expect(liveSlots("r1")).toEqual(["research"]);
   });
@@ -321,7 +337,7 @@ describe("host holds and config", () => {
   test("assumption: a host wait's unblock line, needs included, stays under the 200 characters an explanation keeps", () => {
     const cfg = capacityConfig(parseConfig(CONFIG(), HOME)).host;
     expect(hostNeeds(cfg)).not.toContain("research");
-    for (const weight of ["heavy", "research"] as const) {
+    for (const weight of ["heavy", "light", "research"] as const) {
       for (const { action } of hostRefusal(null, cfg, failing("memory"), now(), weight).unblock) expect(action.length).toBeLessThanOrEqual(200);
     }
   });

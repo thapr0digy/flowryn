@@ -22,7 +22,8 @@ import { runBounded } from "../runtime/bounded.ts";
  * prints), the rate macOS swaps out (vm_stat's Swapouts counter between two
  * readings) and a CPU-starved Docker VM (`colima ssh -- cat
  * /proc/pressure/cpu`, "some" avg60). Swap-out holds only after two windows
- * in a row over its line, and only heavy grants (verdictFor, GrantWeight).
+ * in a row over its line. Load, swap-out and the VM's CPU hold only heavy
+ * grants (verdictFor, GrantWeight).
  * Swap used (`sysctl vm.swapusage`) is
  * shown but never held on: macOS keeps swapped pages long after the pressure
  * that wrote them, so it reads high on a healthy host. Every limit is
@@ -179,9 +180,10 @@ export const SWAP_HOLD_WINDOWS = 2;
 /**
  * What a grant weighs on the host. A light one starts at most one Claude session that loads nothing (the last ship
  * stage of a direct-PR or local-only run: it pushes, opens or updates a PR and hands it on); a heavy one does (a
- * verify, a build or QA stage, a no-mistakes pipeline). A research one starts a scout's or a design's worker on a
- * research slot: one Claude session with no builds, tests or Docker. Light and research grants wait only on memory
- * and a failed reading (SESSION_HOLDS), not on load, swap-out, the Docker VM's CPU or a low Mac disk.
+ * verify, a build or QA stage, a ship sent back to fix its delivery, a no-mistakes pipeline). A research one starts
+ * a scout's or a design's worker on a research slot: one Claude session with no builds, tests or Docker. Light and
+ * research grants wait only on memory and a failed reading (SESSION_HOLDS), not on load, swap-out, the Docker VM's
+ * CPU or a low Mac disk.
  */
 export type GrantWeight = "light" | "heavy" | "research";
 
@@ -471,10 +473,11 @@ export function verdictFor(verdict: HostVerdict, weight: GrantWeight): HostVerdi
 
 /** What the host check needs, for `flowryn capacity`, doctor and the wait reasons. */
 export function hostNeeds(cfg: HostCheckConfig): string {
-  const base = `${cfg.min_free_mem_gb} GB free, load per core under ${cfg.max_load_per_core}`;
-  if (!cfg.pressure) return base;
+  const memory = `${cfg.min_free_mem_gb} GB free`;
+  const load = `load per core under ${cfg.max_load_per_core}`;
+  if (!cfg.pressure) return `${memory}; heavy starts: ${load}`;
   // Kept under the 200 characters a wait's unblock action shows (src/attention/explanations.ts).
-  return `${base}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%, Docker VM CPU under ${VM_CPU_HOLD_PCT}%; heavy starts: swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s, Mac disk over ${HOST_DISK_HOLD_GB} GB free`;
+  return `${memory}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%; heavy starts: ${load}, Docker VM CPU under ${VM_CPU_HOLD_PCT}%, swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s, Mac disk over ${HOST_DISK_HOLD_GB} GB free`;
 }
 
 /** What `sample` read, for `flowryn capacity` and doctor: every reading it has, in the order the check judges them. */

@@ -33,11 +33,11 @@ function waitReason(ctx: CapacityFacts, run: RunWithPolicy, pos: StagePos, needs
   const untested = run.pending_launch ? unverifiedVersion(ctx.db, run.harness) : null;
   if (untested) return `${run.harness} ${untested} has no passing contract`;
   if (needs.length === 0) return "next pass";
-  const grant = grantLimits(ctx.config, run, pos);
+  const grant = grantLimits(ctx.db, ctx.config, run, pos);
   const full = fullPools(ctx.db, grant.caps, needs);
   if (full.length > 0) return `full: ${full.join(", ")}`;
   const limit = projectLimit(ctx.config, run.project_id);
-  if (projectAtLimit(ctx.db, grant.limit, needs)) return `project ${limit!.project} at its worker limit (${projectWorkerHolders(ctx.db, limit!.project).length}/${limit!.max})`;
+  if (projectAtLimit(ctx.db, limit, needs)) return `project ${limit!.project} at its worker limit (${projectWorkerHolders(ctx.db, limit!.project).length}/${limit!.max})`;
   if (host?.ok === false && (grant.weight === "heavy" || holdsFor(host, grant.weight).length > 0)) return "host check";
   if (dockerHoldFor(host, needs)) return "Docker VM disk";
   return "next pass";

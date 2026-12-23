@@ -32,9 +32,9 @@ export class OverCapacity extends Error {}
 export class ProjectAtLimit extends OverCapacity {}
 
 /**
- * Worker slots a light grant (a ship's last stage, GrantWeight) may take over `[capacity] worker` and its project's
- * `max_workers`, so finished work lands while builds fill the pool (src/lifecycle/stages.ts grantLimits). One: more
- * sessions over the cap on a busy host is what the cap and the host check exist to stop.
+ * Worker slots a light grant (a ship's last stage, GrantWeight) may take over `[capacity] worker`, so finished work
+ * lands while builds fill the pool (src/lifecycle/stages.ts grantLimits). One: more sessions over the cap on a busy
+ * host is what the cap and the host check exist to stop.
  */
 export const SHIP_RESERVE = 1;
 

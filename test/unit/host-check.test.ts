@@ -29,6 +29,7 @@ import {
   type HostVerdict,
 } from "../../src/sched/host.ts";
 import type { StageDef } from "../../src/config/workflows.ts";
+import { migrate, openDb } from "../../src/db/db.ts";
 import { grantWeight, type StagePos } from "../../src/lifecycle/stages.ts";
 
 // The memory free level, the swap-out rate and Docker VM CPU pressure in the host check
@@ -331,8 +332,8 @@ describe("the probe and the stated needs", () => {
   });
 
   test("the needs name the memory free level, swap-out, VM pressure and the Mac disk only while pressure is on", () => {
-    expect(hostNeeds(HOST)).toBe("8 GB free, load per core under 1.5, system-wide memory free over 20%, Docker VM CPU under 30%; heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free");
-    expect(hostNeeds({ ...HOST, pressure: false })).toBe("8 GB free, load per core under 1.5");
+    expect(hostNeeds(HOST)).toBe("8 GB free, system-wide memory free over 20%; heavy starts: load per core under 1.5, Docker VM CPU under 30%, swap-out under 5 MB/s, Mac disk over 15 GB free");
+    expect(hostNeeds({ ...HOST, pressure: false })).toBe("8 GB free; heavy starts: load per core under 1.5");
   });
 
   test("the readings name every value the sample has", () => {
@@ -375,14 +376,16 @@ describe("light grants", () => {
   test("only a ship's last stage after stages before it, on a direct-PR or local-only run, is light, whatever launch it waits for", () => {
     const stage = { id: "ship", skill: null, gate: "merge", pools: [], fresh: false } as StageDef;
     const last = { last: true, index: 2, stage } as StagePos;
-    const ship = { kind: "ship" as const, delivery_mode: "direct-PR" };
-    expect(grantWeight(ship, last)).toBe("light");
-    expect(grantWeight({ ...ship, delivery_mode: "local-only" }, last)).toBe("light");
-    expect(grantWeight({ ...ship, delivery_mode: "no-mistakes" }, last)).toBe("heavy");
+    const ship = { id: "r1", kind: "ship" as const, delivery_mode: "direct-PR" };
+    const db = openDb(":memory:");
+    migrate(db);
+    expect(grantWeight(db, ship, last)).toBe("light");
+    expect(grantWeight(db, { ...ship, delivery_mode: "local-only" }, last)).toBe("light");
+    expect(grantWeight(db, { ...ship, delivery_mode: "no-mistakes" }, last)).toBe("heavy");
     // A one-stage ship workflow's only stage is the whole task, build and tests included.
-    expect(grantWeight(ship, { last: true, index: 0, stage } as StagePos)).toBe("heavy");
-    expect(grantWeight(ship, { last: false, index: 1, stage } as StagePos)).toBe("heavy");
+    expect(grantWeight(db, ship, { last: true, index: 0, stage } as StagePos)).toBe("heavy");
+    expect(grantWeight(db, ship, { last: false, index: 1, stage } as StagePos)).toBe("heavy");
     // A scout's stage, or a design stage, is research (slotPool): see test/unit/research-pool.test.ts.
-    expect(grantWeight({ ...ship, kind: "scout" }, last)).toBe("research");
+    expect(grantWeight(db, { ...ship, kind: "scout" }, last)).toBe("research");
   });
 });

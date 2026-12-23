@@ -510,36 +510,31 @@ export function neededPools(db: Db, run: Pick<RunWithPolicy, "id" | "kind" | "st
  * How heavy the run's grant is on the host (src/sched/host.ts GrantWeight): light for a ship's last stage after
  * stages before it, on a direct-PR or local-only run, whatever launch it waits for: its worker pushes, opens or
  * updates the PR and hands it on (its verify, if any, is a job with its own host check). Research for a research
- * stage (slotPool), whose grant is at most its research slot. A one-stage ship workflow's only stage (the whole
- * task, build and tests), a no-mistakes ship (its pipeline runs here) and every other stage are heavy.
+ * stage (slotPool), whose grant is at most its research slot. A ship sent back to its last stage (stageUnchanged: it
+ * fixes, builds and tests), a one-stage ship workflow's only stage (the whole task), a no-mistakes ship (its
+ * pipeline runs here) and every other stage are heavy.
  */
-export function grantWeight(run: Pick<RunWithPolicy, "kind" | "delivery_mode">, pos: StagePos): GrantWeight {
+export function grantWeight(db: Db, run: Pick<RunWithPolicy, "id" | "kind" | "delivery_mode">, pos: StagePos): GrantWeight {
   if (slotPool(run, pos) === RESEARCH_POOL) return "research";
-  return run.kind === "ship" && pos.last && pos.index > 0 && run.delivery_mode !== "no-mistakes" ? "light" : "heavy";
+  const ships = run.kind === "ship" && pos.last && pos.index > 0 && run.delivery_mode !== "no-mistakes";
+  return ships && !stageUnchanged(db, run.id, pos.stage.id) ? "light" : "heavy";
 }
 
-/** What a grant is judged against: its weight, the pool caps and the project's worker limit, a light grant's with the ship reserve added. */
+/** What a grant is judged against: its weight and the pool caps, a light grant's with the ship reserve added. */
 export interface GrantLimits {
   weight: GrantWeight;
   caps: Record<string, number>;
-  limit: ProjectLimit | null;
 }
 
 /**
  * The one place a grant's limits are read, by the scheduler's checks, its transaction and `flowryn capacity`, so
  * they never disagree (docs/notes/2026-12-23-finished-work-lands-8u.md): a light grant may take SHIP_RESERVE worker
- * slots over `[capacity] worker` and over its project's `max_workers`; every other grant gets the configured ones.
+ * slots over `[capacity] worker`; every other grant gets the configured caps. A project's `max_workers` holds for both.
  */
-export function grantLimits(config: FlowrynConfig, run: Pick<RunWithPolicy, "kind" | "delivery_mode" | "project_id">, pos: StagePos): GrantLimits {
-  const weight = grantWeight(run, pos);
+export function grantLimits(db: Db, config: FlowrynConfig, run: Pick<RunWithPolicy, "id" | "kind" | "delivery_mode">, pos: StagePos): GrantLimits {
+  const weight = grantWeight(db, run, pos);
   const pools = capacityConfig(config).pools;
-  const limit = projectLimit(config, run.project_id);
-  if (weight !== "light") return { weight, caps: pools, limit };
-  return {
-    weight,
-    caps: { ...pools, [WORKER_POOL]: (pools[WORKER_POOL] ?? 0) + SHIP_RESERVE },
-    limit: limit && { ...limit, max: limit.max + SHIP_RESERVE },
-  };
+  return { weight, caps: weight === "light" ? { ...pools, [WORKER_POOL]: (pools[WORKER_POOL] ?? 0) + SHIP_RESERVE } : pools };
 }
 
 /** Was this stage requested again from itself (a send-back, review changes, a nudge)? Then the worker's task file already holds its steps. */
@@ -568,8 +563,8 @@ export interface Activated {
  */
 export function activateStage(db: Db, config: FlowrynConfig, run: RunWithPolicy, now: number, opts: { steer?: boolean } = {}): Activated {
   const pos = positionOf(db, run, run.kind);
-  const { caps, limit } = grantLimits(config, run, pos);
-  grantLeases(db, run.id, run.task_id, pos.stage.id, neededPools(db, run, pos), caps, now, limit);
+  const { caps } = grantLimits(db, config, run, pos);
+  grantLeases(db, run.id, run.task_id, pos.stage.id, neededPools(db, run, pos), caps, now, projectLimit(config, run.project_id));
   const launch = run.pending_launch;
   const starting = run.stage_state === "waiting";
   // A fresh launch reads its stage from the task file, and a fresh stage worker or a relaunched one its note too: the launcher clears it.
