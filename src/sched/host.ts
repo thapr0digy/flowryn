@@ -8,8 +8,9 @@ import { runBounded } from "../runtime/bounded.ts";
 /**
  * The host check (design section 11): before any new grant, the host must
  * have at least min_free_mem_gb available and a 1-minute load average per
- * core of at most max_load_per_core. When it fails, no new slot is granted and
- * running work continues (section 16).
+ * core of at most max_load_per_core. When it fails, no new slot is granted to
+ * a grant that waits on what failed (holdsFor) and running work continues
+ * (section 16).
  *
  * macOS keeps most free memory as inactive (file cache it drops on demand),
  * so "available" is free + inactive + speculative pages from vm_stat, not

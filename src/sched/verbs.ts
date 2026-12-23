@@ -1,13 +1,14 @@
 import { FlowrynError } from "../api/errors.ts";
 import { unresolvedLine } from "../attention/explanations.ts";
 import { stringArg, type ReadCtx, type VerbSpec } from "../api/verbs.ts";
+import type { Db } from "../db/db.ts";
 import { capacityConfig, projectWorkerLimits, WORKER_POOL } from "../config/workflows.ts";
-import { taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { getRunWithPolicy, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { unverifiedVersion } from "../lifecycle/harness-gate.ts";
-import { grantLimits, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
+import { grantLimits, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { ageLabel as age } from "../util/age.ts";
-import { fullPools, liveCounts, liveJobLeases, projectAtLimit, projectWorkerHolders, SHIP_RESERVE } from "./pools.ts";
+import { fullPools, liveCounts, liveJobLeases, overCapRunLeases, projectAtLimit, projectWorkerHolders, SHIP_RESERVE } from "./pools.ts";
 import { grantOrder, hostState, type HostState } from "./scheduler.ts";
 import { dockerHoldFor, holdsFor, hostNeeds, hostReadings, type HostReadingAt } from "./host.ts";
 import { overrideQuota, quotaHolds, quotaLine, quotaState, quotaStates, type QuotaState } from "./quota.ts";
@@ -43,9 +44,19 @@ function waitReason(ctx: CapacityFacts, run: RunWithPolicy, pos: StagePos, needs
   return "next pass";
 }
 
-/** The ship reserve (SHIP_RESERVE): free while worker leases leave it, else in use with the pool's honest count. */
-function shipSlotLine(used: number, cap: number): string {
-  return used < cap + SHIP_RESERVE ? `free: a ship stage may take ${SHIP_RESERVE} ${WORKER_POOL} slot over the cap` : `in use: ${WORKER_POOL} ${used}/${cap}`;
+/** Whether a light grant (a ship's last stage) holds a worker slot over the cap. */
+function shipHoldsReserve(db: Db, cap: number): boolean {
+  return overCapRunLeases(db, WORKER_POOL, cap).some((lease) => {
+    const run = getRunWithPolicy(db, lease.run_id);
+    return run !== null && grantWeight(db, run, positionOf(db, { ...run, stage: lease.stage }, run.kind)) === "light";
+  });
+}
+
+/** The ship reserve (SHIP_RESERVE): free, in use by a ship stage, or not to be had while other work (a review panel's borrowed slot) is over the cap. */
+function shipSlotLine(db: Db, used: number, cap: number): string {
+  if (used < cap + SHIP_RESERVE) return `free: a ship stage may take ${SHIP_RESERVE} ${WORKER_POOL} slot over the cap`;
+  if (shipHoldsReserve(db, cap)) return `in use: ${WORKER_POOL} ${used}/${cap}`;
+  return `not in use, but a ship stage waits: other work is over the cap (${WORKER_POOL} ${used}/${cap})`;
 }
 
 /** What the capacity view reads: the verb's context, or the dashboard's (src/dashboard/status.ts). */
@@ -101,7 +112,7 @@ export function capacityView(ctx: CapacityFacts, lens: ScopeLens): CapacityView 
     }));
   const data: Record<string, unknown> = {
     pools: Object.entries(cfg.pools).map(([pool, cap]) => ({ pool, used: counts[pool] ?? 0, cap })),
-    ...(cfg.pools[WORKER_POOL] !== undefined ? { ship_slot: shipSlotLine(counts[WORKER_POOL] ?? 0, cfg.pools[WORKER_POOL]) } : {}),
+    ...(cfg.pools[WORKER_POOL] !== undefined ? { ship_slot: shipSlotLine(ctx.db, counts[WORKER_POOL] ?? 0, cfg.pools[WORKER_POOL]) } : {}),
     ...(limits.length > 0 ? { projects: limits.map((l) => ({ project: l.project, workers: projectWorkerHolders(ctx.db, l.project).length, max: l.max })) } : {}),
     host: host
       ? `${host.ok ? "ok" : `blocked: ${host.reason}`} (since ${age(ctx.now, host.since)} ago; needs ${hostNeeds(cfg.host)})`

@@ -57,6 +57,19 @@ export function liveCounts(db: Db): Record<string, number> {
   return Object.fromEntries(rows.map((r) => [r.pool, r.n]));
 }
 
+/** The runs' leases granted past the pool's cap, among its live leases oldest grant first; a job over the cap (grantJobLease) takes a place but is not listed. */
+export function overCapRunLeases(db: Db, pool: string, cap: number): Pick<LeaseRow, "run_id" | "stage">[] {
+  const rows = db
+    .query(
+      `SELECT run_id, stage FROM (
+         SELECT run_id, stage, granted_at FROM pool_leases WHERE pool = ?1 AND released_at IS NULL
+         UNION ALL SELECT NULL, NULL, granted_at FROM job_leases WHERE pool = ?1 AND released_at IS NULL)
+       ORDER BY granted_at, run_id IS NOT NULL LIMIT -1 OFFSET ?2`,
+    )
+    .all(pool, cap) as { run_id: string | null; stage: string | null }[];
+  return rows.filter((r): r is Pick<LeaseRow, "run_id" | "stage"> => r.run_id !== null);
+}
+
 export function runLeases(db: Db, runId: string): LeaseRow[] {
   return db.query("SELECT * FROM pool_leases WHERE run_id = ?1 AND released_at IS NULL ORDER BY id").all(runId) as LeaseRow[];
 }

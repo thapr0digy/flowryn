@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parseConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { SEES_ALL as ALL } from "../../src/leader/scope.ts";
+import { grantJobLease } from "../../src/sched/pools.ts";
 import { capacityView } from "../../src/sched/verbs.ts";
 
 /**
@@ -58,20 +59,32 @@ describe("the capacity view's waiting runs", () => {
 });
 
 const view = () => capacityView({ db, config: parseConfig("[capacity]\nworker = 1\n", "/tmp/fw-cap-order"), now: NOW }, ALL).data;
-const holdWorker = (task: string) => db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('worker', ?1, 'build', 1)").run(`r-${task}`);
+const holdWorker = (task: string, stage: "build" | "ship", grantedAt: number) => db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('worker', ?1, ?2, ?3)").run(`r-${task}`, stage, grantedAt);
+const borrowForLens = (grantedAt: number) => tx(db, () => grantJobLease(db, { kind: "panel", id: "p1:lens", taskId: null }, "worker", { worker: 1 }, grantedAt, true));
 const why = (task: string) => (view().waiting as { task: string; why: string }[]).find((w) => w.task === task)?.why;
 
 describe("the ship reserve in the capacity view (docs/notes/2026-12-23-finished-work-lands-8u.md)", () => {
   test("the worker pool keeps its honest count; ship_slot reads free, then in use", () => {
     waiting("t-build", "build", 5);
-    holdWorker("t-build");
+    holdWorker("t-build", "build", 1);
     waiting("t-ship", "ship", 1);
     waiting("t-next", "build", 2);
     expect(view().ship_slot).toBe("free: a ship stage may take 1 worker slot over the cap");
     expect(why("t-ship")).toBe("next pass");
     expect(why("t-next")).toBe("full: worker");
-    holdWorker("t-ship");
+    holdWorker("t-ship", "ship", 2);
     expect((view().pools as { pool: string; used: number; cap: number }[]).find((p) => p.pool === "worker")).toEqual({ pool: "worker", used: 2, cap: 1 });
     expect(view().ship_slot).toBe("in use: worker 2/1");
+    borrowForLens(3);
+    expect(view().ship_slot).toBe("in use: worker 3/1");
+  });
+
+  test("a review panel's borrowed slot is not the reserve in use, even beside a ship on a slot under the cap; a ship waits meanwhile", () => {
+    waiting("t-ship", "ship", 5);
+    holdWorker("t-ship", "ship", 1);
+    borrowForLens(2);
+    waiting("t-next", "ship", 1);
+    expect(view().ship_slot).toBe("not in use, but a ship stage waits: other work is over the cap (worker 2/1)");
+    expect(why("t-next")).toBe("full: worker");
   });
 });
