@@ -12,7 +12,8 @@ import { summarize, type PullRequest } from "../../src/forge/types.ts";
 import { gatedCommands } from "../../src/leader/hooks.ts";
 import { ATTEMPT_WINDOW_MS, ChallengeStore, findAttempt, insertApproval, matchAttempt, recordAttempt, voidPendingAttempts } from "../../src/policy/approvals.ts";
 import { runCleanup } from "../../src/policy/cleanup.ts";
-import { pidExists, psRunner } from "../../src/runtime/proc.ts";
+import { pidExists, psRunner, readIdentities } from "../../src/runtime/proc.ts";
+import { waitUntil } from "../helpers/harness.ts";
 import { ulid } from "../../src/util/ulid.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { checkGate, chooseApproval, DAEMON_CALLER, type MergeFacts } from "../../src/policy/merge.ts";
@@ -456,6 +457,7 @@ describe("a cleanup whose worktree is already gone", () => {
   });
 
   // docs/notes/2026-12-21-a-process-a-jk.md: the run's marked processes are reaped wherever they run.
+  // Its own timeout: two bun starts, a git repository and the reap's ps and grace passes take about 2 s idle, far more under load.
   test("with the run's marker, a marked process outside the worktree is reaped and recorded; an unmarked one is not", async () => {
     const { primary, worktree } = abandonedBranch();
     const runId = `r${ulid()}`;
@@ -479,7 +481,9 @@ describe("a cleanup whose worktree is already gone", () => {
       }
     };
     try {
-      await Bun.sleep(200);
+      // Each sleeper is a forked sh until it execs bun, which can take seconds under load: wait until ps names both bun.
+      const execdBun = async () => [...(await readIdentities([marked, unmarked])).values()].filter((p) => p.exe === process.execPath).length === 2;
+      await waitUntil(execdBun, 20_000, "both sleepers to exec bun");
       const outcome = await runCleanup(
         { guard: { mode: "local-only", kind: "ship", worktree, branch: "fm/x", defaultBranch: "main", repo: null, recordedPrUrl: null, discardApproved: true }, primary, marker: { runId, helpers: [], homes: [worktree] } },
         {
@@ -502,7 +506,7 @@ describe("a cleanup whose worktree is already gone", () => {
       stop(marked);
       stop(unmarked);
     }
-  });
+  }, 30_000);
 });
 
 describe("M4 config", () => {
