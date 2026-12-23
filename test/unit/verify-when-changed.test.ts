@@ -7,10 +7,10 @@ import { parseConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { grantJobLease } from "../../src/sched/pools.ts";
-import { anyMatches, changedSinceBase, compileGlob } from "../../src/verify/changed.ts";
+import { anyMatches, changedSinceBase, changeGate, compileGlob } from "../../src/verify/changed.ts";
 import { verifyConfig, type VerifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
-import { changeGate, initialSteps, runVerification, type VerifyDeps } from "../../src/verify/runner.ts";
+import { initialSteps, runVerification, type VerifyDeps } from "../../src/verify/runner.ts";
 import { getVerification, insertVerification, type Verification } from "../../src/verify/store.ts";
 
 /**

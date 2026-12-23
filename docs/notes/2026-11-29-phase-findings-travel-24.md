@@ -29,15 +29,15 @@ Only the task's own design counts. A plan's design spans its phases, and its fin
 ```
 design_panel:
   designs: 3 designs read by the panel (4 rounds); 1 lens call did not report
-  lenses[4]{lens,read,failed,findings,fixed,not_a_problem,unanswered}:
-    claims,3,1,2,2,0,0
-    code-truth,4,0,1,1,0,0
-    design-rules,4,0,5,1,3,1
-    nothing-hidden,4,0,3,3,0,0
+  lenses[4]{lens,read,failed,skipped,rounds_with{any,blocker,major,minor},findings,fixed,not_a_problem,unanswered,cost_usd}:
+    claims,3,1,0,2,0,1,1,2,2,0,0,2.1
+    code-truth,4,0,0,1,0,1,0,1,1,0,0,3.05
+    design-rules,4,0,0,3,0,2,3,5,1,3,1,2.8
+    nothing-hidden,4,0,0,2,1,1,1,3,3,0,0,2.6
   gate: 4 design reviews opened after the panel: 1 sent back by a person (2 changes), 0 by the gate validator, 3 passed
 ```
 
-A finding two lenses both raised counts for each. The gate line covers the reviews a panel round's answers opened (`panel_rounds.gate_id`). A pass a person reopened with `gate reopen` counts as sent back by a person, not as passed. A lens whose findings are mostly not-a-problem, or that finds nothing, is the one to trim. Changes a person still sends back after the panel are what it missed.
+The columns are the `review_panel` section's too (docs/notes/2026-12-23-review-panels-run-hs.md explains them); `skipped` is always 0 here, since a design panel takes no `when_changed`. A finding two lenses both raised counts for each. The gate line covers the reviews a panel round's answers opened (`panel_rounds.gate_id`). A pass a person reopened with `gate reopen` counts as sent back by a person, not as passed. A lens whose findings are mostly not-a-problem, or that finds nothing, is the one to trim. Changes a person still sends back after the panel are what it missed.
 
 ## Choices, and why
 

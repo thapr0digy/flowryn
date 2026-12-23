@@ -17,7 +17,8 @@ import { applyLeadGroups, mergeFindings, NOT_A_PROBLEM_CITES, type CheckedFindin
  */
 
 export type RoundState = "queued" | "running" | "settled" | "cancelled";
-export type LensState = "queued" | "running" | "done" | "failed" | "cancelled";
+/** `skipped`: the change touched no file its `when_changed` names, so it never ran; its reason says so. */
+export type LensState = "queued" | "running" | "done" | "failed" | "cancelled" | "skipped";
 export const ANSWERS = ["fixed", "not-a-problem"] as const;
 export type Answer = (typeof ANSWERS)[number];
 
@@ -187,10 +188,42 @@ export function setDesign(db: Db, round: Pick<RoundRow, "id" | "run_id" | "task_
   appendEvent(db, { source: "cli", kind: "panel.design_sent", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, digest: design.digest }, ts: now });
 }
 
-/** The round's head, base and diff stat, and its report directory (or the note on why it has none), recorded once before its first lens starts. */
-export function prepareRound(db: Db, round: RoundRow, prepared: { head: string; base: string; stat: string; dir: string | null; note: string | null }, now: number): void {
+/** A lens the change gave nothing to read (its `when_changed` matched no changed file), with why. */
+export interface SkippedLens {
+  lens: string;
+  reason: string;
+}
+
+export interface PreparedRound {
+  head: string;
+  base: string;
+  stat: string;
+  dir: string | null;
+  note: string | null;
+  /** Lenses that will not run, each with why; its reason is also its note, so the findings file lists it. */
+  skipped?: readonly SkippedLens[];
+  /** Why the changed files could not be read, so every conditioned lens runs; null or absent when they were read or not needed. */
+  changedError?: string | null;
+}
+
+/**
+ * The round's head, base and diff stat, its report directory (or the note on why it has none), and the lenses it skips,
+ * recorded once before its first lens starts.
+ */
+export function prepareRound(db: Db, round: RoundRow, prepared: PreparedRound, now: number): void {
   db.query("UPDATE panel_rounds SET head_sha = ?2, base_sha = ?3, diff_stat = ?4, dir = ?5, note = ?6 WHERE id = ?1 AND state = 'queued'").run(round.id, prepared.head, prepared.base, prepared.stat, prepared.dir, prepared.note);
-  appendEvent(db, { source: "daemon", kind: "panel.round_prepared", runId: round.run_id, taskId: round.task_id, payload: { round: round.id, head: prepared.head }, ts: now });
+  const skip = db.query("UPDATE panel_lenses SET state = 'skipped', reason = ?3, notes = ?4, ended_at = ?5 WHERE round_id = ?1 AND lens = ?2 AND state = 'queued'");
+  const skipped = prepared.skipped ?? [];
+  for (const s of skipped) skip.run(round.id, s.lens, s.reason, JSON.stringify([s.reason]), now);
+  const payload = { round: round.id, head: prepared.head, ...(skipped.length > 0 ? { skipped: skipped.map((s) => s.lens) } : {}), ...(prepared.changedError ? { changed_files_unknown: prepared.changedError } : {}) };
+  appendEvent(db, { source: "daemon", kind: "panel.round_prepared", runId: round.run_id, taskId: round.task_id, payload, ts: now });
+}
+
+/** The round's skipped lenses, with why, in the stage's order. */
+export function skippedLenses(db: Db, roundId: string): SkippedLens[] {
+  return roundLenses(db, roundId)
+    .filter((l) => l.state === "skipped")
+    .map((l) => ({ lens: l.role === "lead" ? `${l.lens} (lead)` : l.lens, reason: l.reason ?? "skipped" }));
 }
 
 /** Take a worker slot for the lens and mark it running. Throws OverCapacity (taking nothing) when the pool is full, unless `overCap` (grantJobLease). */
@@ -243,7 +276,7 @@ export function reviewers<T extends Pick<LensRow, "role">>(lenses: readonly T[])
   return lenses.filter((l) => l.role === "reviewer");
 }
 
-export const ended = (l: Pick<LensRow, "state">): boolean => l.state === "done" || l.state === "failed" || l.state === "cancelled";
+export const ended = (l: Pick<LensRow, "state">): boolean => l.state === "done" || l.state === "failed" || l.state === "cancelled" || l.state === "skipped";
 
 /**
  * The reviewers have ended and their serious proven findings wait to be tried: the round's one checker, queued. It starts
@@ -292,6 +325,11 @@ export function notReported(db: Db, roundId: string): { lens: string; reason: st
     .map((l) => ({ lens: l.role === "lead" ? `${l.lens} (lead)` : l.lens, reason: l.reason ?? l.state }));
 }
 
+/** Whether any reviewer read the round's change to the end; when none did, no message may say the panel found nothing. */
+export function wasRead(db: Db, roundId: string): boolean {
+  return reviewers(roundLenses(db, roundId)).some((l) => l.state === "done");
+}
+
 /** Every lens's notes (malformed findings dropped, a cut list). */
 export function lensNotes(db: Db, roundId: string): string[] {
   return roundLenses(db, roundId).flatMap((l) => (l.notes ? (JSON.parse(l.notes) as string[]).map((n) => `${l.lens}: ${n}`) : []));
@@ -318,11 +356,11 @@ export function settleRound(db: Db, round: RoundRow, findings: readonly MergedFi
     kind: "panel.settled",
     runId: round.run_id,
     taskId: round.task_id,
-    payload: { round: round.id, stage: round.stage, findings: findings.length, by_lens: Object.fromEntries(reviewers(lenses).map((l) => [l.lens, l.state === "done" && l.findings ? (JSON.parse(l.findings) as unknown[]).length : null])), not_reported: missing.map((m) => m.lens), cost_usd: cost, ...tried, ...(note ? { note } : {}) },
+    payload: { round: round.id, stage: round.stage, findings: findings.length, by_lens: Object.fromEntries(reviewers(lenses).map((l) => [l.lens, l.state === "done" && l.findings ? (JSON.parse(l.findings) as unknown[]).length : null])), not_reported: missing.map((m) => m.lens), skipped: skippedLenses(db, round.id).map((s) => s.lens), cost_usd: cost, ...tried, ...(note ? { note } : {}) },
     ts: now,
   });
   if (warn) {
-    const all = missing.length > 0 && missing.length === lenses.length;
+    const all = missing.length > 0 && missing.length === lenses.filter((l) => l.state !== "skipped").length;
     const what = note ?? (all ? `the panel did not report (every lens failed: ${missing.map((m) => `${m.lens}, ${m.reason}`).join("; ")})` : `lenses that did not report: ${missing.map((m) => `${m.lens} (${m.reason})`).join("; ")}`);
     const after = current.design !== null ? "the design's review page names what was not read" : "the stage went on";
     openItem(db, { kind: "panel_failed", eventSeq: event.seq, taskId: round.task_id, runId: round.run_id, line: `${current.design !== null ? "Design" : "Review"} panel for ${round.task_id} (stage ${round.stage}) is partial: ${what}; ${after}. flowryn show ${round.task_id}`, now });
