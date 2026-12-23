@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { descendants, parsePsTable, pidExists, readPsTable, REAPER, signalIfSame, survivors, sweepStaleStates, track, type PsRow, type Tracked } from "../helpers/process-guard.ts";
+import { commandsOf, describeRows, descendants, parsePsTable, pidExists, readPsTable, REAPER, reaperRunning, signalIfSame, survivors, sweepStaleStates, track, type PsRow, type PsRun, type Tracked } from "../helpers/process-guard.ts";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
 const FIXTURE = "./test/fixtures/process-guard/leaks.fixture.ts";
 
-const row = (pid: number, ppid: number, start = "Sat Nov 21 10:00:00 2026", command = `cmd-${pid}`): PsRow => ({ pid, ppid, start, command });
+const row = (pid: number, ppid: number, start = "Sat Nov 21 10:00:00 2026"): PsRow => ({ pid, ppid, start });
+/** A ps call its deadline killed. */
+const cutOff: PsRun = () => ({ exitCode: null, stdout: "", pid: 99 });
 
 function alive(pid: number): boolean {
   try {
@@ -28,21 +30,56 @@ async function waitFor(check: () => boolean, ms: number, what: string): Promise<
 
 /** A nested bun test's reaper is gone (it exits once its test process has), so this file's own guard never counts it. */
 async function reaperGone(testPid: number): Promise<void> {
-  await waitFor(() => !(readPsTable() ?? []).some((r) => r.command.includes(REAPER) && r.command.endsWith(` ${testPid}`)), 15_000, `the reaper of ${testPid} to exit`);
+  const running = () => Bun.spawnSync(["/usr/bin/pgrep", "-f", `${REAPER} ${testPid}$`], { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+  await waitFor(() => !running(), 15_000, `the reaper of ${testPid} to exit`);
 }
 
 describe("the process table", () => {
-  test("reads ps rows with a space-padded day and a command with spaces", () => {
-    const rows = parsePsTable("  412     1 Ss   Sat Nov  7 09:05:01 2026     /bin/sh -c while [ ! -f go ]; do sleep 0.05; done\n 9 412 S+ Sat Nov 21 10:00:00 2026 sleep 1\nnot a row\n");
+  test("reads ps rows with a space-padded day", () => {
+    const rows = parsePsTable("  412     1 Ss   Sat Nov  7 09:05:01 2026\n 9 412 S+ Sat Nov 21 10:00:00 2026 \nnot a row\n");
     expect(rows).toEqual([
-      { pid: 412, ppid: 1, start: "Sat Nov 7 09:05:01 2026", command: "/bin/sh -c while [ ! -f go ]; do sleep 0.05; done" },
-      { pid: 9, ppid: 412, start: "Sat Nov 21 10:00:00 2026", command: "sleep 1" },
+      { pid: 412, ppid: 1, start: "Sat Nov 7 09:05:01 2026" },
+      { pid: 9, ppid: 412, start: "Sat Nov 21 10:00:00 2026" },
     ]);
+  });
+
+  // The v3350 flake: a file's teardown failed when the table read, which read every process's command, passed its 5 s cap under load.
+  test("the table read asks ps for the kernel's process list alone, never a command (which reads every process's memory); commands are read only for the rows a report names", () => {
+    const calls: string[][] = [];
+    const fake: PsRun = (args) => {
+      calls.push(args);
+      return args[0] === "-axo" ? { exitCode: 0, stdout: "  412     1 Ss   Sat Nov  7 09:05:01 2026\n", pid: 99 } : { exitCode: 1, stdout: "  412 sleep 30\n", pid: 99 };
+    };
+    expect(readPsTable(fake)).toEqual([{ pid: 412, ppid: 1, start: "Sat Nov 7 09:05:01 2026" }]);
+    expect(calls).toEqual([["-axo", "pid=,ppid=,stat=,lstart="]]);
+    expect(commandsOf([412, 413], fake)).toEqual(new Map([[412, "sleep 30"]]));
+    expect(calls[1]).toEqual(["-o", "pid=,command=", "-p", "412,413"]);
+    expect(commandsOf([], fake)!.size).toBe(0);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a command read ps did not answer (cut off by its deadline) never reads as exited: a report says it is unread, and the recorded reaper stays the reaper", () => {
+    expect(commandsOf([412], cutOff)).toBeNull();
+    expect(describeRows([row(412, 1)], cutOff)).toEqual(["pid 412 (ppid 1, started Sat Nov 21 10:00:00 2026): (command unread: ps did not answer)"]);
+    const state = { parent: 10, reaper: 11, tracked: [] };
+    expect(reaperRunning([row(11, 10)], state, cutOff)).toBe(true);
+    // A read that answers still decides: another command at that pid is not the reaper.
+    expect(reaperRunning([row(11, 10)], state, () => ({ exitCode: 0, stdout: "11 sleep 30\n", pid: 99 }))).toBe(false);
+    expect(reaperRunning([row(11, 10)], state, () => ({ exitCode: 0, stdout: `11 bun ${REAPER} 10\n`, pid: 99 }))).toBe(true);
+    expect(reaperRunning([row(11, 1)], state, cutOff)).toBe(false);
+  });
+
+  test("a report names each row's command, read live; a process gone since says so", async () => {
+    const child = Bun.spawn(["true"]);
+    await child.exited;
+    const lines = describeRows([row(process.pid, process.ppid), row(child.pid, process.pid)]);
+    expect(lines[0]).toContain("bun");
+    expect(lines[1]).toEndWith(": (exited)");
   });
 
   // The v2546 flake: one zombie no teardown could end failed every later file of its bun worker.
   test("a zombie (exited, not yet waited for) is not in the table: it is no leak, and no signal ends it", async () => {
-    expect(parsePsTable(" 17270 13950 Z    Mon Dec 14 19:43:26 2026 <defunct>\n 13950 1 S Mon Dec 14 19:42:00 2026 bun test\n").map((r) => r.pid)).toEqual([13950]);
+    expect(parsePsTable(" 17270 13950 Z    Mon Dec 14 19:43:26 2026\n 13950 1 S Mon Dec 14 19:42:00 2026\n").map((r) => r.pid)).toEqual([13950]);
     // A real zombie: perl's child exits and perl, still running, never waits for it.
     const parent = Bun.spawn(["perl", "-e", '$| = 1; my $pid = fork(); if ($pid == 0) { exit 0 } print "$pid\\n"; sleep 30'], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
     try {
@@ -85,13 +122,13 @@ describe("what the guard remembers", () => {
   });
 
   test("survivors are only remembered processes: never an unrelated adopted process, never a reused pid", () => {
-    const tracked: Tracked[] = [{ pid: 12, start: "Sat Nov 21 10:00:00 2026", command: "sleep 600" }, { pid: 30, start: "Sat Nov 21 10:00:00 2026", command: "sh" }];
+    const tracked: Tracked[] = [{ pid: 12, start: "Sat Nov 21 10:00:00 2026" }, { pid: 30, start: "Sat Nov 21 10:00:00 2026" }];
     const rows = [
-      row(12, 1, "Sat Nov 21 10:00:00 2026", "sleep 600"),
+      row(12, 1, "Sat Nov 21 10:00:00 2026"),
       // pid 30 exited and was reused by another process: another start time.
-      row(30, 1, "Sat Nov 21 11:30:00 2026", "/usr/local/bin/claude"),
+      row(30, 1, "Sat Nov 21 11:30:00 2026"),
       // The user's own Claude session, adopted by launchd like the leak, but never seen under the test process.
-      row(77, 1, "Sat Nov 21 09:00:00 2026", "claude --version"),
+      row(77, 1, "Sat Nov 21 09:00:00 2026"),
     ];
     expect(survivors(tracked, rows).map((r) => r.pid)).toEqual([12]);
   });
@@ -105,11 +142,11 @@ describe("what the guard remembers", () => {
       const parent = live.find((r) => r.pid === process.ppid)!;
       const sent: number[] = [];
       const targets: Tracked[] = [
-        { pid: own.pid, start: own.start, command: own.command },
+        { pid: own.pid, start: own.start },
         // This test process's parent with a start time it does not have: a reused pid.
-        { pid: parent.pid, start: "Thu Jan  1 00:00:00 1970", command: parent.command },
+        { pid: parent.pid, start: "Thu Jan  1 00:00:00 1970" },
         // launchd, recorded with a start time it does not have.
-        { pid: 1, start: "Thu Jan  1 00:00:00 1970", command: "launchd" },
+        { pid: 1, start: "Thu Jan  1 00:00:00 1970" },
       ];
       expect(signalIfSame(targets, "SIGTERM", (pid) => sent.push(pid))).toEqual([mine.pid]);
       expect(sent).toEqual([mine.pid]);
