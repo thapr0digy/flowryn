@@ -9,10 +9,11 @@ import type { RequestTimeouts } from "../transport/unix.ts";
 export const WORKER_TIMEOUTS: RequestTimeouts = { connectMs: 300, replyMs: 2_000 };
 
 /**
- * When a hook process that started at `startedAt` stops waiting for its reply,
- * at the latest: its own wait starts after the process has started, so this
- * errs early. Null when the start is unknown (an older CLI).
+ * When a hook process that started at `startedAt` can no longer use a reply:
+ * `budgetMs` after its start (by default the hook's own reply wait; its wait
+ * starts after the process has started, so this errs early). Null when the
+ * start is unknown (an older CLI).
  */
-export function hookReplyDeadline(startedAt: number | undefined): number | null {
-  return startedAt === undefined ? null : startedAt + WORKER_TIMEOUTS.replyMs;
+export function hookReplyDeadline(startedAt: number | undefined, budgetMs: number = WORKER_TIMEOUTS.replyMs): number | null {
+  return startedAt === undefined ? null : startedAt + budgetMs;
 }
