@@ -26,7 +26,7 @@ The fix: `merge-summary`, `gate-summary` and `approval-key` (the Pi confirm tool
 
 The scheduler starts a stage with a steer, and a worker that just ended its turn after `stage done` often gets it on its Stop. The daemon answered that Stop with the steer, recorded it as rung, and marked the run busy ("continued", a 10-minute lease). But the hook process had already given up after its 2 s wait, so the harness ended the turn and the worker sat idle. No later hook came to notice the loss, and the idle waiter delivers nothing to a run the daemon thinks is busy. A real Claude worker on a loaded host does the same.
 
-The fix: the hook's 2 s wait is now shared with the daemon (`src/api/hook-timeouts.ts`). A worker's Stop handled at or after its hook process's start plus that wait is a plain turn end. No steer, background hold or turn-end reminder continues it, and the run goes idle. The steer stays due, and the idle waiter delivers it. The leader's digest already has the same rule (`digestDeadline`, race 2 in `races.test.ts`).
+The fix: the hook's 2 s wait (`WORKER_TIMEOUTS`, moved from `src/cli/client.ts` to `src/api/worker-timeouts.ts`) is now shared with the daemon. A worker's Stop handled at or after its hook process's start plus that wait is a plain turn end. No steer, background hold or turn-end reminder continues it, and the run goes idle. The steer stays due, and the idle waiter delivers it. The leader's digest already has the same rule (`digestDeadline`, race 2 in `races.test.ts`).
 
 ## Docker evidence waited behind every run's pane read
 

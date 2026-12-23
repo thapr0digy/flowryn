@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isAtOrUnder } from "../runtime/paths.ts";
 import { FlowrynError } from "../api/errors.ts";
-import { hookReplyDeadline } from "../api/hook-timeouts.ts";
+import { hookReplyDeadline } from "../api/worker-timeouts.ts";
 import { intArg, stringArg, type Args, type HandlerCtx, type HandlerResult, type VerbSpec } from "../api/verbs.ts";
 import * as leader from "../leader/hooks.ts";
 import { closeDismissedPromptExplanations } from "../attention/explanations.ts";

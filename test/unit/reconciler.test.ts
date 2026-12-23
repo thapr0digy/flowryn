@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openItem } from "../../src/attention/items.ts";
@@ -13,6 +13,7 @@ import { Reconciler } from "../../src/reconcile/reconciler.ts";
 import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
 import type { HostKey } from "../../src/runtime/terminal-backend.ts";
 import { PsUnavailable } from "../../src/runtime/proc.ts";
+import { dockerScript } from "../helpers/fleet-env.ts";
 
 const dirs: string[] = [];
 const dbs: Db[] = [];
@@ -241,9 +242,8 @@ describe("reconciler", () => {
   test("a steady tick reads Docker's labels beside a run pass that is still reading panes, not after it", async () => {
     const db = deadRunDb();
     const dir = dirs.at(-1)!;
-    const docker = join(dir, "docker");
-    writeFileSync(docker, "#!/bin/sh\nprintf 'c1\\tqa-1\\tr1\\tproj\\n'\n");
-    chmodSync(docker, 0o755);
+    const docker = dockerScript(dir, dir);
+    writeFileSync(join(dir, "docker-ps.txt"), "c1\tqa-1\tr1\tproj\n");
     // A loaded host with a full fleet: the pass's pane reads have not answered yet.
     const paneRead = Promise.withResolvers<void>();
     const runtime = {

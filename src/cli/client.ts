@@ -8,6 +8,7 @@ import { enforceScope } from "../leader/scope.ts";
 import { errorReply, okReply, type Envelope, type Reply } from "../api/envelope.ts";
 import { EXIT, FlowrynError, toErrorBody, type ErrorBody, type ExitCode } from "../api/errors.ts";
 import { writeSpoolFile } from "../api/spool.ts";
+import { WORKER_TIMEOUTS } from "../api/worker-timeouts.ts";
 import { validateArgs, type CliIo, type VerbSpec } from "../api/verbs.ts";
 import { request, TransportError, type RequestTimeouts } from "../transport/unix.ts";
 import { ulid } from "../util/ulid.ts";
@@ -15,8 +16,6 @@ import { PROTO } from "../version.ts";
 import { notHumanReason } from "./human.ts";
 import { exitCodeOf, renderReply } from "./render.ts";
 
-/** Worker verbs and hooks: 300 ms connect, 2 s reply, then spool or step aside (design section 12). */
-export const WORKER_TIMEOUTS: RequestTimeouts = { connectMs: 300, replyMs: 2_000 };
 /** Leader and human verbs may wait for git or the journal, so they get longer. */
 export const LEADER_TIMEOUTS: RequestTimeouts = { connectMs: 1_000, replyMs: 30_000 };
 
