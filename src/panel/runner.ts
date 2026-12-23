@@ -22,6 +22,7 @@ import type { HostVerdict } from "../sched/host.ts";
 import { fullPools, OverCapacity, workerSlot } from "../sched/pools.ts";
 import { usageGate } from "../sched/usage.ts";
 import { CHECKER_CONTRACT, CHECKER_REPLY, DESIGN_LENS_CONTRACT, DESIGN_LENS_REPLY, LEAD_CONTRACT, LENS_REPLY, lensContract, lensText, replyRuleFor } from "../skills/lenses.ts";
+import { changeGate, filesSince } from "../verify/changed.ts";
 import { block, cut, MAX_DIFF_BYTES, prDiff, smallChange } from "../verify/review.ts";
 import { WORKER_POOL } from "../config/workflows.ts";
 import { applyVerdicts, checkable, findingsMarkdown, parseCheckerReply, parseCite, parseLensReply, uncheckedNote, type CheckedFinding, type LensFinding, type MergedFinding } from "./merge.ts";
@@ -54,6 +55,7 @@ import {
   type LensEnd,
   type LensRow,
   type RoundRow,
+  type SkippedLens,
 } from "./store.ts";
 
 /**
@@ -281,9 +283,34 @@ async function prepare(deps: PanelDeps, run: RunWithPolicy, round: RoundRow): Pr
   } catch (error) {
     return settle(`the round's diff could not be kept: ${(error as Error).message}`, true);
   }
+  const gated = await lensesToSkip(deps, run, round, diff.base, run.base_branch ?? project.default_branch);
   const report = makeReportDir(deps.config(), round);
-  tx(db, () => prepareRound(db, round, { head: head.stdout.trim(), base: diff.base, stat: diff.stat, dir: report.dir, note: report.note }, deps.now()));
+  tx(db, () => prepareRound(db, round, { head: head.stdout.trim(), base: diff.base, stat: diff.stat, dir: report.dir, note: report.note, ...gated }, deps.now()));
   return true;
+}
+
+/**
+ * The lenses this change gives nothing to read (docs/notes/2026-12-23-review-panels-run-hs.md): each reviewer whose
+ * `when_changed` matches no file changed since `base` (the merge base the lenses' diff starts from), judged by the
+ * verify steps' own gate; and the lead too when every reviewer is skipped, since it only joins their findings. The
+ * changed files are read only when a reviewer has globs; when they cannot be read, every lens runs and the error is kept.
+ */
+async function lensesToSkip(deps: PanelDeps, run: RunWithPolicy, round: RoundRow, base: string, branch: string): Promise<{ skipped: SkippedLens[]; changedError: string | null }> {
+  const lenses = roundLenses(deps.db, round.id);
+  const readers = reviewers(lenses);
+  if (!readers.some((l) => lensDefOf(l).when_changed?.length)) return { skipped: [], changedError: null };
+  const changed = await filesSince(deps.git, run.worktree_path, base, branch);
+  if ("error" in changed) {
+    deps.log(`panel: ${round.id} runs every lens, since the changed files are unknown: ${changed.error}`);
+    return { skipped: [], changedError: changed.error };
+  }
+  const skipped: SkippedLens[] = readers.flatMap((l) => {
+    const gate = changeGate(lensDefOf(l), changed);
+    return "skip" in gate ? [{ lens: l.lens, reason: gate.skip }] : [];
+  });
+  const lead = lenses.find((l) => l.role === "lead");
+  if (lead && skipped.length === readers.length) skipped.push({ lens: lead.lens, reason: "skipped: every lens whose findings it joins was skipped" });
+  return { skipped, changedError: null };
 }
 
 /** The round's report directory, or null with why: it could not be made, or it resolves elsewhere (a symlink). */

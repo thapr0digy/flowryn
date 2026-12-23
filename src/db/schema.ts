@@ -1599,6 +1599,24 @@ DROP INDEX verify_queue_verification;
 CREATE INDEX verify_queue_follows ON verify_queue(verification_id, state, rank, requested_at);
 `;
 
+/**
+ * Migration 87 (docs/notes/2026-12-23-review-panels-run-hs.md): a review lens whose `when_changed` globs match no file
+ * the change touched is recorded `skipped`, with why in its reason. SQLite cannot widen a CHECK in place, so the table is
+ * rebuilt with the same columns, key and rows; nothing references it.
+ */
+const PANEL_LENS_SKIPPED_SQL = /* sql */ `
+CREATE TABLE panel_lenses_skipped (
+  round_id TEXT NOT NULL REFERENCES panel_rounds(id), lens TEXT NOT NULL, def TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('queued','running','done','failed','cancelled','skipped')),
+  attempts INTEGER NOT NULL DEFAULT 0, reason TEXT, findings TEXT, notes TEXT, cost_usd REAL, started_at INTEGER, ended_at INTEGER,
+  role TEXT NOT NULL DEFAULT 'reviewer' CHECK (role IN ('reviewer','lead','checker')),
+  PRIMARY KEY (round_id, lens));
+INSERT INTO panel_lenses_skipped (round_id, lens, def, state, attempts, reason, findings, notes, cost_usd, started_at, ended_at, role)
+  SELECT round_id, lens, def, state, attempts, reason, findings, notes, cost_usd, started_at, ended_at, role FROM panel_lenses ORDER BY rowid;
+DROP TABLE panel_lenses;
+ALTER TABLE panel_lenses_skipped RENAME TO panel_lenses;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1686,6 +1704,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 84, name: "review-facts", sql: REVIEW_FACTS_SQL },
   { version: 85, name: "panel-checker", sql: PANEL_CHECKER_SQL },
   { version: 86, name: "verify-queue-follows", sql: VERIFY_QUEUE_FOLLOWS_SQL },
+  { version: 87, name: "panel-lens-skipped", sql: PANEL_LENS_SKIPPED_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

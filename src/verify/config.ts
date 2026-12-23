@@ -5,7 +5,7 @@ import { table, type FlowrynConfig } from "../config/config.ts";
 import { HARNESS_IDS, type HarnessId } from "../harness/types.ts";
 import { parseRelease } from "../lifecycle/release.ts";
 import { isRecord } from "../util/record.ts";
-import { compileGlob } from "./changed.ts";
+import { GlobListError, readGlobList } from "./changed.ts";
 
 /**
  * A project's verify steps, from config.toml `[projects.<id>]`: the commands
@@ -167,19 +167,14 @@ function readStep(raw: unknown, where: string): ReadStep | null {
   for (const key of Object.keys(entry)) if (!STEP_KEYS.has(key)) throw new FlowrynError("config_invalid", `${where} verify: a step table takes ${[...STEP_KEYS].join(", ")}, not ${key}`);
   if (!isStep(entry.run)) throw new FlowrynError("config_invalid", `${where} verify: a step table needs run, the command`);
   const rerun = readRerun(entry.rerun_failed, entry.run, where);
-  const globs = entry.when_changed;
-  if (globs === undefined) return { run: entry.run, when: null, rerun };
-  if (!Array.isArray(globs) || globs.length === 0 || !globs.every((g) => typeof g === "string")) {
-    throw new FlowrynError("config_invalid", `${where} verify: when_changed of "${entry.run}" must be a non-empty list of globs`);
+  if (entry.when_changed === undefined) return { run: entry.run, when: null, rerun };
+  try {
+    return { run: entry.run, when: readGlobList(entry.when_changed), rerun };
+  } catch (error) {
+    if (!(error instanceof GlobListError)) throw error;
+    const what = error.glob === null ? "when_changed" : `when_changed glob "${error.glob}"`;
+    throw new FlowrynError("config_invalid", `${where} verify: ${what} of "${entry.run}" ${error.message}`);
   }
-  for (const glob of globs as string[]) {
-    try {
-      compileGlob(glob);
-    } catch (error) {
-      throw new FlowrynError("config_invalid", `${where} verify: when_changed glob "${glob}" of "${entry.run}" ${(error as Error).message}`);
-    }
-  }
-  return { run: entry.run, when: [...(globs as string[])], rerun };
 }
 
 /**
