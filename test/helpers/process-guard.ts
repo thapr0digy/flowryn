@@ -39,8 +39,11 @@ export type Tracked = Pick<PsRow, "pid" | "start">;
 /** One ps call: its exit code (null when its deadline killed it), its output and its own pid. */
 export type PsRun = (args: string[]) => { exitCode: number | null; stdout: string; pid: number };
 
+/** One ps call is killed after this long. */
+export const PS_DEADLINE_MS = 5_000;
+
 const runPs: PsRun = (args) => {
-  const read = Bun.spawnSync(["/bin/ps", ...args], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C" }, timeout: 5_000 });
+  const read = Bun.spawnSync(["/bin/ps", ...args], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C" }, timeout: PS_DEADLINE_MS });
   return { exitCode: read.exitCode, stdout: read.stdout.toString(), pid: read.pid };
 };
 
