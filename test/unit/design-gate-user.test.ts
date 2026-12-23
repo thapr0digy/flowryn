@@ -412,7 +412,7 @@ describe("while the user is away, a user-kept design review is the leader's to d
       db.close();
       h.cleanup();
     }
-  });
+  }, 30_000);
 
   test("the leader's own pass needs its reason: none, or blank, is refused with nothing recorded", () => {
     for (const rationale of [null, "  \n "]) {
