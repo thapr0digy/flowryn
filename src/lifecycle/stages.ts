@@ -510,14 +510,22 @@ export function neededPools(db: Db, run: Pick<RunWithPolicy, "id" | "kind" | "st
  * How heavy the run's grant is on the host (src/sched/host.ts GrantWeight): light for a ship's last stage after
  * stages before it, on a direct-PR or local-only run, whatever launch it waits for: its worker pushes, opens or
  * updates the PR and hands it on (its verify, if any, is a job with its own host check). Research for a research
- * stage (slotPool), whose grant is at most its research slot. A ship sent back to its last stage (stageUnchanged: it
+ * stage (slotPool), whose grant is at most its research slot. A ship sent back after its delivery (wasSentBack: it
  * fixes, builds and tests), a one-stage ship workflow's only stage (the whole task), a no-mistakes ship (its
  * pipeline runs here) and every other stage are heavy.
  */
 export function grantWeight(db: Db, run: Pick<RunWithPolicy, "id" | "kind" | "delivery_mode">, pos: StagePos): GrantWeight {
   if (slotPool(run, pos) === RESEARCH_POOL) return "research";
   const ships = run.kind === "ship" && pos.last && pos.index > 0 && run.delivery_mode !== "no-mistakes";
-  return ships && !stageUnchanged(db, run.id, pos.stage.id) ? "light" : "heavy";
+  return ships && !wasSentBack(db, run.id) ? "light" : "heavy";
+}
+
+/** Appended by sendBack (src/lifecycle/send-back.ts) beside its cause's own event: `cause` is that event's kind, `launch` how the worker comes back. */
+export const RUN_SENT_BACK_KIND = "run.sent_back";
+
+/** Whether the run was sent back after a delivery: from then on it stays at its last stage, fixing its work. */
+function wasSentBack(db: Db, runId: string): boolean {
+  return db.query("SELECT 1 FROM events WHERE run_id = ?1 AND kind = ?2 LIMIT 1").get(runId, RUN_SENT_BACK_KIND) !== null;
 }
 
 /** What a grant is judged against: its weight and the pool caps, a light grant's with the ship reserve added. */

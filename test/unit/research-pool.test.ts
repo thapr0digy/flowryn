@@ -9,11 +9,14 @@ import { capacityConfig, DEFAULT_WORKFLOWS, workflowsConfig, type StageDef } fro
 import { contractRevision } from "../../src/contracts/revision.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { onSafeguardStop } from "../../src/lifecycle/safeguard.ts";
 import { sendBack } from "../../src/lifecycle/send-back.ts";
 import { grantWeight, neededPools, positionOf, slotPool } from "../../src/lifecycle/stages.ts";
 import { holdsFor, hostNeeds, type HostHold, type HostVerdict } from "../../src/sched/host.ts";
 import { FREED_AT_DELIVERY, FREED_WHILE_HELD, freeHeldWorkers, MOVED_TO_WORKER, releaseLeases, workerSlot, workersToRetire } from "../../src/sched/pools.ts";
 import { Scheduler } from "../../src/sched/scheduler.ts";
+import { capacityView } from "../../src/sched/verbs.ts";
+import { SEES_ALL } from "../../src/leader/scope.ts";
 import { hostRefusal } from "../../src/sched/wait-reasons.ts";
 
 /**
@@ -245,6 +248,21 @@ describe("the scheduler's grant", () => {
     expect(await pass()).toEqual([]);
     expect(rules("r2")).toEqual(["capacity.pools_full"]);
     expect(workerLeases()).toBe(1);
+  });
+
+  test("a ship moved to its safeguard account still ships: it holds the reserve, and takes it again if its worker dies", async () => {
+    const config = parseConfig(CONFIG('[accounts.claude-defense]\nharness = "claude"\n[projects.web]\nsafeguard_account = "claude-defense"\n'), HOME);
+    holding("r1", "worker", { kind: "ship", stage: "build" });
+    holding("r2", "worker", { kind: "ship", stage: "ship" });
+    db.query("UPDATE pool_leases SET stage = 'ship', granted_at = 1 WHERE run_id = 'r2'").run();
+    db.query("UPDATE runs SET state = 'running' WHERE id = 'r2'").run();
+    const facts = { screen: null, commits: [], changes: [], report: null };
+    expect(tx(db, () => onSafeguardStop(db, config, run("r2"), { via: "turn_end", facts, launching: false, source: "hook" }, now()))).toEqual({ action: "moved", to: "claude-defense" });
+    expect(capacityView({ db, config, now: now() }, SEES_ALL).data.ship_slot).toBe("in use: worker 2/1");
+    tx(db, () => releaseLeases(db, "r2", "t2", { keepWorker: false }, "the worker exited", now()));
+    await pass(failing("load", "swap_out"), config);
+    expect(liveSlots("r2")).toEqual(["worker"]);
+    expect(workerLeases()).toBe(2);
   });
 
   test("a research slot does not count toward the project's worker limit", async () => {
