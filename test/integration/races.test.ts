@@ -116,7 +116,8 @@ describe("design section 9 races", () => {
       env = await makeLeaderEnv();
       const w = env.worker;
       const steer = env.withDb((db) => tx(db, () => createSteer(db, getRun(db, w.runId)!, "FLOWRYN-MARK-R2w start the ship stage", Date.now()).id));
-      const run = () => env!.withDb((db) => db.query("SELECT liveness, busy_until FROM runs WHERE id = ?1").get(w.runId) as { liveness: string; busy_until: number | null });
+      // Not liveness: this env's worker has no process, so the daemon's startup pass may read it dead at any point here.
+      const run = () => env!.withDb((db) => db.query("SELECT busy_until, idle_since FROM runs WHERE id = ?1").get(w.runId) as { busy_until: number | null; idle_since: number | null });
       const rings = () => env!.withDb((db) => (db.query("SELECT rings FROM messages WHERE id = ?1").get(steer) as { rings: number }).rings);
       await hook(env, w.token, "prompt");
       // The hook process started 40 s ago: past its own wait, it already gave up, and the harness ended the turn.
@@ -124,7 +125,7 @@ describe("design section 9 races", () => {
       expect(late.steer).toBeUndefined();
       expect(late.context).toBeUndefined();
       expect(rings()).toBe(0);
-      expect(run()).toMatchObject({ liveness: "idle", busy_until: null });
+      expect(run()).toEqual({ busy_until: null, idle_since: expect.any(Number) });
       // A Stop answered in time carries it.
       await hook(env, w.token, "prompt");
       const onTime = await hook(env, w.token, "stop", {}, { "started-at": Date.now() });

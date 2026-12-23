@@ -52,7 +52,7 @@ M5 builds section 17's "M5 · Workflows, capacity, autonomy" of [`design-v3.html
 
 ## Docker label evidence
 
-- The visual QA skill tells a worker to label every container `flowryn.run=$FLOWRYN_RUN`, one compose project per environment. The reconciler runs `docker ps --filter label=flowryn.run` on its steady pass (`src/reconcile/docker.ts`; `docker` joins `[tools]`) and records rank-2 evidence per run. An environment is one compose project; a container outside compose counts on its own.
+- The visual QA skill tells a worker to label every container `flowryn.run=$FLOWRYN_RUN`, one compose project per environment. The reconciler runs `docker ps --filter label=flowryn.run` beside every full pass (`src/reconcile/docker.ts`; `docker` joins `[tools]`) and records rank-2 evidence per run. An environment is one compose project; a container outside compose counts on its own.
 - A live run running more environments than its `docker_env` leases is a divergence. Containers of a run that ended, died or holds no environment lease (a worker that left its QA containers up after `stage done`) are listed in one P1 `docker_leftover` with the `docker rm -f` line; nothing is removed automatically (section 16). Containers labelled for a run this home does not know are not judged. No Docker, or a daemon that does not answer, is skipped.
 
 ## The Claude usage limit

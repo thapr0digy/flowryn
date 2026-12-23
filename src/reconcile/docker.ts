@@ -9,7 +9,7 @@ import { openDivergence } from "./divergence.ts";
 /**
  * Docker label evidence (design sections 11 and 16). A worker labels every
  * container it starts `flowryn.run=<run id>`; the reconciler lists them with
- * `docker ps --filter label=flowryn.run` on its pass. An environment is one
+ * `docker ps --filter label=flowryn.run` beside every full pass. An environment is one
  * compose project (a container outside compose counts as one on its own).
  * A live run running more environments than its docker_env leases allow is
  * a divergence; containers of a run that ended, or holds no lease, are
