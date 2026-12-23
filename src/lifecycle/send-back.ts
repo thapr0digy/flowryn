@@ -7,10 +7,7 @@ import { voidApprovals } from "../policy/approvals.ts";
 import { workerFreedAtDelivery, workerSlot } from "../sched/pools.ts";
 import { deliveredOf } from "./delivery.ts";
 import type { RunRow, RunWithPolicy } from "./runs.ts";
-import { closeMergeGate, positionOf, requestStage } from "./stages.ts";
-
-/** Appended by sendBack beside its cause's own event: `cause` is that event's kind, `launch` how the worker comes back. */
-export const RUN_SENT_BACK_KIND = "run.sent_back";
+import { closeMergeGate, positionOf, requestStage, RUN_SENT_BACK_KIND } from "./stages.ts";
 
 /**
  * The launch a run sent back to work needs, or null while its worker holds its slot and carries on.

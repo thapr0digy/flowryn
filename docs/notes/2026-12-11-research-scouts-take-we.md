@@ -44,12 +44,12 @@ A research grant (`GrantWeight` "research", `src/sched/host.ts`) waits only on `
 
 - By kind and stage skill, not a stage config key: the code can decide it, and a key is one more thing to get wrong in a `[workflows]` table.
 - Design stages count as research: a design neither commits code nor tests, and the trade to a worker slot is needed anyway for a promoted scout.
-- Not the existing "light" weight: light still waits on Docker VM CPU and load, the holds that kept the scout waiting.
+- Not the existing "light" weight: light then still waited on Docker VM CPU and load, the holds that kept the scout waiting. Since 2026-12-23 both share the same holds (`SESSION_HOLDS`, docs/notes/2026-12-23-finished-work-lands-8u.md); they stay two weights because only a light grant may take the ship reserve.
 - No migration (`pool_leases.pool` is text), no `PROTO` bump (`flowryn capacity` only gains a pool row), no contract revision (`stage_waiting` on `stage begin` already exists).
 - Design-panel lenses stay jobs on the worker pool; with that pool full, a run holding either slot, research included, lends it to one lens at a time (`src/panel/runner.ts`), so a design panel never waits on build capacity.
 
 ## Tests
 
-- `test/unit/research-pool.test.ts`: which stages are research; a scout starts with the worker pool full and Docker CPU, swap-out, load and disk over their lines; a ship in that state waits; a research start still waits on memory, system memory free and a failed reading; the research cap holds and frees; research slots do not count toward `max_workers`; design to build trades the slot in one grant (both events), waits holding research with no worker slot free, and takes the heavy host check; a promoted scout needs a worker slot to build first; no trade back; keep, free and retire paths; the hold filter, the needs' length, the config key and the stage pools refusal.
+- `test/unit/research-pool.test.ts`: which stages are research; a scout starts with the worker pool full and Docker CPU, swap-out, load and disk over their lines; a ship's build in that state waits; a research start still waits on memory, system memory free and a failed reading; the research cap holds and frees; research slots do not count toward `max_workers`; design to build trades the slot in one grant (both events), waits holding research with no worker slot free, and takes the heavy host check; a promoted scout needs a worker slot to build first; no trade back; keep, free and retire paths; the hold filter, the needs' length, the config key and the stage pools refusal.
 - `test/unit/panel.test.ts`: with the worker pool full, a run holding a research slot starts one lens over the cap.
 - `test/unit/project-worker-limit.test.ts`, `test/unit/host-check.test.ts`, `test/unit/workflows.test.ts`: updated to the rule (a scout no longer counts toward a project's limit; a scout's grant weighs research; the default pools include research).

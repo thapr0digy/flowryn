@@ -5,7 +5,7 @@ import { normalizedTitle } from "../journal/diff.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { designPanelReport, reviewPanelReport, type DesignPanelReport, type ReviewPanelReport } from "../panel/report.ts";
-import { RUN_SENT_BACK_KIND } from "../lifecycle/send-back.ts";
+import { RUN_SENT_BACK_KIND } from "../lifecycle/stages.ts";
 import { SENT_BACK_KIND } from "../verify/route.ts";
 import { reuseTally } from "../verify/store.ts";
 import { firstSeqAtOrAfter, formatDuration, parseSince, percentile } from "./stats.ts";

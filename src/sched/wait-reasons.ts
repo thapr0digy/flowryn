@@ -93,7 +93,7 @@ export function harnessRefusalOf(check: Exclude<HarnessCheck, { state: "verified
 
 /**
  * The host check's refusal. It names the reason recorded when the holds began (stable while they last, so the
- * explanation is not rewritten each check), without swap-out for a light grant, which does not wait on it.
+ * explanation is not rewritten each check), without the holds a light or research grant does not wait on (holdsFor).
  */
 export function hostRefusal(host: HostState | null, cfg: HostCheckConfig, verdict: HostVerdict, now: number, weight: GrantWeight): Refusal {
   const since = host?.since ?? now;
@@ -104,7 +104,7 @@ export function hostRefusal(host: HostState | null, cfg: HostCheckConfig, verdic
     facts: [
       { name: "host check", value: held, at: since },
       ...(host?.free_mem_gb != null ? [{ name: "free memory", value: `${host.free_mem_gb} GB (needs ${cfg.min_free_mem_gb})`, at: since }] : []),
-      ...(host?.load_per_core != null ? [{ name: "load per core", value: `${host.load_per_core} (under ${cfg.max_load_per_core})`, at: since }] : []),
+      ...(weight === "heavy" && host?.load_per_core != null ? [{ name: "load per core", value: `${host.load_per_core} (under ${cfg.max_load_per_core})`, at: since }] : []),
     ],
     unblock: [{ by: "flowryn", action: `grants once the host check passes (${hostNeeds(cfg)})` }],
   };

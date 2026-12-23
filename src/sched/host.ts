@@ -8,8 +8,9 @@ import { runBounded } from "../runtime/bounded.ts";
 /**
  * The host check (design section 11): before any new grant, the host must
  * have at least min_free_mem_gb available and a 1-minute load average per
- * core of at most max_load_per_core. When it fails, no new slot is granted and
- * running work continues (section 16).
+ * core of at most max_load_per_core. When it fails, no new slot is granted to
+ * a grant that waits on what failed (holdsFor) and running work continues
+ * (section 16).
  *
  * macOS keeps most free memory as inactive (file cache it drops on demand),
  * so "available" is free + inactive + speculative pages from vm_stat, not
@@ -22,7 +23,8 @@ import { runBounded } from "../runtime/bounded.ts";
  * prints), the rate macOS swaps out (vm_stat's Swapouts counter between two
  * readings) and a CPU-starved Docker VM (`colima ssh -- cat
  * /proc/pressure/cpu`, "some" avg60). Swap-out holds only after two windows
- * in a row over its line, and only heavy grants (verdictFor, GrantWeight).
+ * in a row over its line. Load, swap-out and the VM's CPU hold only heavy
+ * grants (verdictFor, GrantWeight).
  * Swap used (`sysctl vm.swapusage`) is
  * shown but never held on: macOS keeps swapped pages long after the pressure
  * that wrote them, so it reads high on a healthy host. Every limit is
@@ -45,10 +47,12 @@ import { runBounded } from "../runtime/bounded.ts";
 export type HostHold = "memory" | "load" | "mem_free" | "swap_out" | "vm_cpu" | "disk" | "probe";
 /** The holds `pressure` adds, in the order judgeHost checks them; fixed limits, so no config key names them. */
 export const PRESSURE_HOLDS = ["mem_free", "swap_out", "vm_cpu", "disk"] as const satisfies readonly HostHold[];
-/** The holds a light grant does not wait on (GrantWeight): neither swapping nor a low disk is made worse by a push. */
-const HEAVY_ONLY_HOLDS: readonly HostHold[] = ["swap_out", "disk"];
-/** The only holds a research grant waits on: memory a Claude session needs, and a reading that failed (docs/notes/2026-12-11-research-scouts-take-we.md). */
-const RESEARCH_HOLDS: readonly HostHold[] = ["memory", "mem_free", "probe"];
+/**
+ * The only holds a grant that starts at most one Claude session and no build (a light or a research one) waits on:
+ * memory the session needs, and a reading that failed (docs/notes/2026-12-11-research-scouts-take-we.md,
+ * docs/notes/2026-12-23-finished-work-lands-8u.md).
+ */
+const SESSION_HOLDS: readonly HostHold[] = ["memory", "mem_free", "probe"];
 
 /** Host swap: the swap-out rate macOS writes now (held on) and the swap in use (shown only). */
 export interface SwapReading {
@@ -145,7 +149,7 @@ export type Held = Pick<HostVerdict, "reason" | "problems"> & { holds?: readonly
 export const MEM_FREE_HOLD_PCT = 20;
 /** ...until it is back over this one. */
 export const MEM_FREE_RELEASE_PCT = 25;
-/** The Docker VM's CPU pressure ("some" avg60, percent) over this holds new starts (one DB-heavy step alone read 25-28% on 8 vCPUs)... */
+/** The Docker VM's CPU pressure ("some" avg60, percent) over this holds heavy starts (one DB-heavy step alone read 25-28% on 8 vCPUs)... */
 export const VM_CPU_HOLD_PCT = 30;
 /** ...until it is back under this one. */
 export const VM_CPU_RELEASE_PCT = 20;
@@ -175,11 +179,12 @@ export const SWAP_WINDOW_MS = 30_000;
 export const SWAP_HOLD_WINDOWS = 2;
 
 /**
- * What a grant weighs on the host. A light one starts nothing that loads it (the ship stage of a direct-PR or
- * local-only run whose worker carries on: it pushes and opens a PR); a heavy one does (a verify, a build or QA
- * stage, a no-mistakes pipeline, a worker launch). A light grant does not wait on swap-out or a low Mac disk; every other hold applies.
- * A research one starts a scout's or a design's worker on a research slot: one Claude session with no builds, tests
- * or Docker, so it waits only on memory and a failed reading (RESEARCH_HOLDS).
+ * What a grant weighs on the host. A light one starts at most one Claude session that loads nothing (the last ship
+ * stage of a direct-PR or local-only run: it pushes, opens or updates a PR and hands it on); a heavy one does (a
+ * verify, a build or QA stage, a ship sent back to fix its delivery, a no-mistakes pipeline). A research one starts
+ * a scout's or a design's worker on a research slot: one Claude session with no builds, tests or Docker. Light and
+ * research grants wait only on memory and a failed reading (SESSION_HOLDS), not on load, swap-out, the Docker VM's
+ * CPU or a low Mac disk.
  */
 export type GrantWeight = "light" | "heavy" | "research";
 
@@ -447,15 +452,13 @@ export function problemOf(held: Held, what: HostHold): string {
   return held.problems?.[what] ?? what;
 }
 
-/** The holds a grant of `weight` waits on: a light grant does not wait on swap-out or a low Mac disk, a research one only on memory and a failed reading. */
+/** The holds a grant of `weight` waits on: a heavy grant every one, a light or research one only memory and a failed reading (SESSION_HOLDS). */
 export function holdsFor(held: Held, weight: GrantWeight): HostHold[] {
   const all = held.holds ?? [];
-  if (weight === "light") return all.filter((what) => !HEAVY_ONLY_HOLDS.includes(what));
-  if (weight === "research") return all.filter((what) => RESEARCH_HOLDS.includes(what));
-  return [...all];
+  return weight === "heavy" ? [...all] : all.filter((what) => SESSION_HOLDS.includes(what));
 }
 
-/** Why a grant of `weight` waits on `held`: its whole reason, or for a light grant the problems of the holds it waits on. */
+/** Why a grant of `weight` waits on `held`: its whole reason, or for a light or research grant the problems of the holds it waits on. */
 export function reasonFor(held: Held, weight: GrantWeight): string {
   const holds = holdsFor(held, weight);
   if (holds.length === (held.holds ?? []).length) return held.reason;
@@ -471,10 +474,11 @@ export function verdictFor(verdict: HostVerdict, weight: GrantWeight): HostVerdi
 
 /** What the host check needs, for `flowryn capacity`, doctor and the wait reasons. */
 export function hostNeeds(cfg: HostCheckConfig): string {
-  const base = `${cfg.min_free_mem_gb} GB free, load per core under ${cfg.max_load_per_core}`;
-  if (!cfg.pressure) return base;
+  const memory = `${cfg.min_free_mem_gb} GB free`;
+  const load = `load per core under ${cfg.max_load_per_core}`;
+  if (!cfg.pressure) return `${memory}; heavy starts: ${load}`;
   // Kept under the 200 characters a wait's unblock action shows (src/attention/explanations.ts).
-  return `${base}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%, Docker VM CPU under ${VM_CPU_HOLD_PCT}%; heavy starts: swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s, Mac disk over ${HOST_DISK_HOLD_GB} GB free`;
+  return `${memory}, system-wide memory free over ${MEM_FREE_HOLD_PCT}%; heavy starts: ${load}, Docker VM CPU under ${VM_CPU_HOLD_PCT}%, swap-out under ${SWAP_OUT_HOLD_MB_S} MB/s, Mac disk over ${HOST_DISK_HOLD_GB} GB free`;
 }
 
 /** What `sample` read, for `flowryn capacity` and doctor: every reading it has, in the order the check judges them. */
