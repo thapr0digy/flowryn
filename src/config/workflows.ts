@@ -259,7 +259,7 @@ export const DEFAULT_POOLS: Record<string, number> = { worker: 8, validation: 2,
 export interface HostCheckConfig {
   /** No new grant while the host has less memory available than this (GB). */
   min_free_mem_gb: number;
-  /** No new grant while the 1-minute load average per core is above this. */
+  /** No new heavy grant (GrantWeight, src/sched/host.ts) while the 1-minute load average per core is above this. */
   max_load_per_core: number;
   /**
    * A command that prints {"free_mem_gb": n, "load_per_core": n} (and, optionally,

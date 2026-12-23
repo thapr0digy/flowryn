@@ -594,6 +594,7 @@ test("a run's host wait leaves swap-out out for a light grant (a direct-PR ship 
     db.query("UPDATE runs SET stage = 'ship' WHERE id = 'r1'").run();
     db.query("UPDATE task_policy SET delivery_mode = 'no-mistakes' WHERE task_id = 't1'").run();
     const why = hostRefusal(state as HostState, DEFAULT_HOST, { ...state, sample: null } as HostVerdict, 1_000, "light");
+    expect(why.facts.map((f) => f.name)).toEqual(["host check", "free memory"]);
     explain(db, { run: { id: "r1", task_id: "t1", stage: "ship" }, kind: "capacity", ...why, source: "daemon", now: 1_000 });
   });
   const cfg = config(FLOOR_8);

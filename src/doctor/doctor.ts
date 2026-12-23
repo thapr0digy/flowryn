@@ -613,7 +613,7 @@ export function policyCheck(config: FlowrynConfig): Check | null {
   }
 }
 
-/** The capacity host check against this machine now (design section 11): a host that fails it starts no worker. */
+/** The capacity host check against this machine now (design section 11): a host that fails it holds heavy starts, and every start on memory or a failed reading. */
 async function hostCheckNow(config: FlowrynConfig): Promise<Check> {
   let host;
   try {
@@ -626,7 +626,7 @@ async function hostCheckNow(config: FlowrynConfig): Promise<Check> {
   const now = verdict.sample ? hostReadings(verdict.sample) : verdict.reason;
   const unknown = verdict.sample?.notes.length ? `; not holding on: ${verdict.sample.notes.join("; ")}` : "";
   if (verdict.ok) return { check: "host check", status: "ok", detail: `${now}; needs ${hostNeeds(host)}${unknown}; pools: ${pools}` };
-  return { check: "host check", status: "warn", detail: `fails now (${verdict.reason}): no new worker or stage starts while it fails; lower [capacity.host] min_free_mem_gb or max_load_per_core, or set pressure = false, if this machine never has that room${unknown}` };
+  return { check: "host check", status: "warn", detail: `fails now (${verdict.reason}): heavy starts wait while it fails (a ship's last stage and a research stage wait only on memory or a failed reading); lower [capacity.host] min_free_mem_gb or max_load_per_core, or set pressure = false, if this machine never has that room${unknown}` };
 }
 
 /**

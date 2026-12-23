@@ -58,7 +58,7 @@ The trust rule runs on every pass while the worker has not started; dedupe keeps
 | `capacity.usage_limit` | pause since, until, who hit it | flowryn: lets one Claude run probe after HH:MM; captain: `flowryn capacity resume --harness claude` |
 | `capacity.quota_floor` | quota percent, floor, window resets at (observed when the verdict last changed) | flowryn: starts it once a reading is at or over the floor; captain: `flowryn capacity resume --harness claude` |
 | `capacity.harness_unverified` | harness and version, or why it is missing | flowryn: an automatic contract check is running/queued (when one is); captain: `flowryn doctor --contracts --harness H` (or `flowryn init` for a missing harness) |
-| `capacity.host_check` | the host verdict's reason, free memory and load (as recorded when it flipped) | flowryn: grants once the host check passes (its thresholds) |
+| `capacity.host_check` | the host verdict's reason, free memory and, for a heavy start, load (as recorded when it flipped) | flowryn: grants once the host check passes (its thresholds) |
 | `capacity.pools_full` | each full pool: used/cap and what holds it (tasks, and jobs such as `verify v3`) | flowryn: grants when a slot in the pool frees (a holder's stage, run or job ends); captain: raise `[capacity] <pool>` in config.toml |
 | `capacity.project_full` | the project's workers, used/max and the tasks holding them | flowryn: grants when one of the project's workers ends; captain: raise `[projects.<id>] max_workers` in config.toml (docs/notes/2026-10-26-a-cap-on-dt.md) |
 

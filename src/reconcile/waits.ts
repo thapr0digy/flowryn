@@ -241,8 +241,8 @@ export function hostCause(db: Db, config: FlowrynConfig, weight: GrantWeight): {
     parts.push(`${host.free_mem_gb} GB free memory, under the ${floors.min_free_mem_gb} GB floor ([capacity.host] min_free_mem_gb)`);
     keys.push("min_free_mem_gb");
   }
-  // A research grant does not wait on load (holdsFor), so its cause never names it.
-  if (host?.load_per_core != null && floors && host.load_per_core > floors.max_load_per_core && weight !== "research") {
+  // Only a heavy grant waits on load (holdsFor), so a light or research one's cause never names it.
+  if (host?.load_per_core != null && floors && host.load_per_core > floors.max_load_per_core && weight === "heavy") {
     parts.push(`load ${host.load_per_core} per core, over the ${floors.max_load_per_core} limit ([capacity.host] max_load_per_core)`);
     keys.push("max_load_per_core");
   }
@@ -278,7 +278,7 @@ function runWaits(db: Db, config: FlowrynConfig, deadlines: Record<WaitKind, num
     const what = `${phase ? `${phase} (${run.task_id})` : run.task_id}, stage ${run.stage}`;
     if (kind === "host") {
       const waiting = getRunWithPolicy(db, run.id);
-      const weight = waiting ? grantWeight(waiting, positionOf(db, waiting, waiting.kind)) : "heavy";
+      const weight = waiting ? grantWeight(db, waiting, positionOf(db, waiting, waiting.kind)) : "heavy";
       return { key: `run:${run.id}`, kind, task_id: run.task_id, run_id: run.id, since: run.waiting_since, due: run.waiting_since + deadlines.host, what, ...hostCause(db, config, weight) };
     }
     let captain: string | null = null;

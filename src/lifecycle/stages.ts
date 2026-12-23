@@ -15,7 +15,7 @@ import { getMeta, setMeta, tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { deliveryLines, type ContractDelivery } from "../harness/contract-text.ts";
 import type { GrantWeight } from "../sched/host.ts";
-import { grantLeases, releaseLeases, runLeases, workerSlot, type ProjectLimit } from "../sched/pools.ts";
+import { grantLeases, releaseLeases, runLeases, SHIP_RESERVE, workerSlot, type ProjectLimit } from "../sched/pools.ts";
 import { answersProblems, DESIGN_TEMPLATE_FILE, designPageProblems } from "../skills/design-template.ts";
 import { QA_CHECKLIST, QA_CHECKLIST_MAX_BYTES, QA_PAGE_MAX_BYTES, QA_TEMPLATE_FILE, qaChecklistProblems, qaNothingVisible, qaPageProblems } from "../skills/qa-template.ts";
 import { skillPath } from "../skills/stages.ts";
@@ -517,14 +517,42 @@ export function neededPools(db: Db, run: Pick<RunWithPolicy, "id" | "kind" | "st
 }
 
 /**
- * How heavy the run's grant is on the host (src/sched/host.ts GrantWeight): light only for a ship's last stage
- * on a direct-PR or local-only run that launches no worker, which pushes and opens a PR (its verify, if any, is a
- * job with its own host check); research for a research stage (slotPool), whose grant is at most its research slot.
- * A launch, a no-mistakes ship (its pipeline runs here) and every other stage are heavy.
+ * How heavy the run's grant is on the host (src/sched/host.ts GrantWeight): light for a ship's last stage after
+ * stages before it, on a direct-PR or local-only run, whatever launch it waits for: its worker pushes, opens or
+ * updates the PR and hands it on (its verify, if any, is a job with its own host check). Research for a research
+ * stage (slotPool), whose grant is at most its research slot. A ship sent back after its delivery (wasSentBack: it
+ * fixes, builds and tests), a one-stage ship workflow's only stage (the whole task), a no-mistakes ship (its
+ * pipeline runs here) and every other stage are heavy.
  */
-export function grantWeight(run: Pick<RunWithPolicy, "kind" | "delivery_mode" | "pending_launch">, pos: StagePos): GrantWeight {
+export function grantWeight(db: Db, run: Pick<RunWithPolicy, "id" | "kind" | "delivery_mode">, pos: StagePos): GrantWeight {
   if (slotPool(run, pos) === RESEARCH_POOL) return "research";
-  return run.kind === "ship" && pos.last && run.delivery_mode !== "no-mistakes" && !run.pending_launch ? "light" : "heavy";
+  const ships = run.kind === "ship" && pos.last && pos.index > 0 && run.delivery_mode !== "no-mistakes";
+  return ships && !wasSentBack(db, run.id) ? "light" : "heavy";
+}
+
+/** Appended by sendBack (src/lifecycle/send-back.ts) beside its cause's own event: `cause` is that event's kind, `launch` how the worker comes back. */
+export const RUN_SENT_BACK_KIND = "run.sent_back";
+
+/** Whether the run was sent back after a delivery: from then on it stays at its last stage, fixing its work. */
+function wasSentBack(db: Db, runId: string): boolean {
+  return db.query("SELECT 1 FROM events WHERE run_id = ?1 AND kind = ?2 LIMIT 1").get(runId, RUN_SENT_BACK_KIND) !== null;
+}
+
+/** What a grant is judged against: its weight and the pool caps, a light grant's with the ship reserve added. */
+export interface GrantLimits {
+  weight: GrantWeight;
+  caps: Record<string, number>;
+}
+
+/**
+ * The one place a grant's limits are read, by the scheduler's checks, its transaction and `flowryn capacity`, so
+ * they never disagree (docs/notes/2026-12-23-finished-work-lands-8u.md): a light grant may take SHIP_RESERVE worker
+ * slots over `[capacity] worker`; every other grant gets the configured caps. A project's `max_workers` holds for both.
+ */
+export function grantLimits(db: Db, config: FlowrynConfig, run: Pick<RunWithPolicy, "id" | "kind" | "delivery_mode">, pos: StagePos): GrantLimits {
+  const weight = grantWeight(db, run, pos);
+  const pools = capacityConfig(config).pools;
+  return { weight, caps: weight === "light" ? { ...pools, [WORKER_POOL]: (pools[WORKER_POOL] ?? 0) + SHIP_RESERVE } : pools };
 }
 
 /** Was this stage requested again from itself (a send-back, review changes, a nudge)? Then the worker's task file already holds its steps. */
@@ -553,7 +581,7 @@ export interface Activated {
  */
 export function activateStage(db: Db, config: FlowrynConfig, run: RunWithPolicy, now: number, opts: { steer?: boolean } = {}): Activated {
   const pos = positionOf(db, run, run.kind);
-  const caps = capacityConfig(config).pools;
+  const { caps } = grantLimits(db, config, run, pos);
   grantLeases(db, run.id, run.task_id, pos.stage.id, neededPools(db, run, pos), caps, now, projectLimit(config, run.project_id));
   const launch = run.pending_launch;
   const starting = run.stage_state === "waiting";

@@ -25,7 +25,7 @@ When the hold starts (the recorded host state did not hold on `disk`), the sched
 
 ## Where it shows
 
-`flowryn capacity` host_readings and `flowryn doctor` add `Mac disk N GB free`; the stated needs end `heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free`. That line was reworded (Docker VM "CPU pressure" to "CPU") to stay within the 200 characters a wait's unblock action shows.
+`flowryn capacity` host_readings and `flowryn doctor` add `Mac disk N GB free`; the stated needs end `swap-out under 5 MB/s, Mac disk over 15 GB free`. That line was reworded (Docker VM "CPU pressure" to "CPU") to stay within the 200 characters a wait's unblock action shows.
 
 ## Tests
 

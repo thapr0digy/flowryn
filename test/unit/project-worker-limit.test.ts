@@ -48,20 +48,23 @@ interface RunSeed {
   /** The launch the run waits for; null: a live worker waiting for its next stage. */
   launch?: "fresh" | "resume" | null;
   at?: number;
+  /** The one-stage scout workflow by default, whose only stage is never a light grant. */
+  workflow?: string;
+  stage?: string;
 }
 
 /** A run waiting for a grant: a first launch by default. */
 function waiting(run: string, seed: RunSeed = {}): void {
   // A ship by default: a scout's worker slot is a research one, which no project limit counts.
-  const { project = "web", kind = "ship", launch = "fresh", at = 1 } = seed;
+  const { project = "web", kind = "ship", launch = "fresh", at = 1, workflow = "scout", stage = "scout" } = seed;
   const task = run.replace("r", "t");
   tx(db, () => {
-    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, ?2, ?3, 'local-only', 0, 'scout', 0)").run(task, project, kind);
+    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, ?2, ?3, 'local-only', 0, ?4, 0)").run(task, project, kind, workflow);
     db.query(
       `INSERT INTO runs (id, task_id, harness, harness_version, model, state, liveness, workflow, stage, agent_session, worktree_path, branch, base_sha,
          token_hash, started_at, updated_at, stage_state, waiting_since, pending_launch)
-       VALUES (?1, ?2, 'claude', '1', 'opus', 'launching', ?5, 'scout', 'scout', 'sess', ?3, 'b', 'abc', 'h', ?4, ?4, 'waiting', ?4, ?6)`,
-    ).run(run, task, join(dir, task), at, launch === null ? "busy" : "starting", launch);
+       VALUES (?1, ?2, 'claude', '1', 'opus', 'launching', ?5, ?7, ?8, 'sess', ?3, 'b', 'abc', 'h', ?4, ?4, 'waiting', ?4, ?6)`,
+    ).run(run, task, join(dir, task), at, launch === null ? "busy" : "starting", launch, workflow, stage);
   });
 }
 
@@ -205,6 +208,14 @@ describe("the scheduler's grant", () => {
     holding("r1");
     waiting("r2", { launch: "resume" });
     expect(await pass()).toEqual([]);
+    expect(reasons("r2")).toEqual([["capacity.project_full", "project web is at its worker limit (1/1)"]]);
+  });
+
+  test("a ship stage's resume waits at the project's limit: the ship reserve is only over the shared pool (docs/notes/2026-12-23-finished-work-lands-8u.md)", async () => {
+    holding("r1");
+    waiting("r2", { workflow: "auto", stage: "ship", launch: "resume" });
+    expect(await pass()).toEqual([]);
+    expect(projectWorkerHolders(db, "web")).toEqual(["t1"]);
     expect(reasons("r2")).toEqual([["capacity.project_full", "project web is at its worker limit (1/1)"]]);
   });
 

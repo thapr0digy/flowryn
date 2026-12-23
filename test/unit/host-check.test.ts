@@ -29,6 +29,7 @@ import {
   type HostVerdict,
 } from "../../src/sched/host.ts";
 import type { StageDef } from "../../src/config/workflows.ts";
+import { migrate, openDb } from "../../src/db/db.ts";
 import { grantWeight, type StagePos } from "../../src/lifecycle/stages.ts";
 
 // The memory free level, the swap-out rate and Docker VM CPU pressure in the host check
@@ -331,8 +332,8 @@ describe("the probe and the stated needs", () => {
   });
 
   test("the needs name the memory free level, swap-out, VM pressure and the Mac disk only while pressure is on", () => {
-    expect(hostNeeds(HOST)).toBe("8 GB free, load per core under 1.5, system-wide memory free over 20%, Docker VM CPU under 30%; heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free");
-    expect(hostNeeds({ ...HOST, pressure: false })).toBe("8 GB free, load per core under 1.5");
+    expect(hostNeeds(HOST)).toBe("8 GB free, system-wide memory free over 20%; heavy starts: load per core under 1.5, Docker VM CPU under 30%, swap-out under 5 MB/s, Mac disk over 15 GB free");
+    expect(hostNeeds({ ...HOST, pressure: false })).toBe("8 GB free; heavy starts: load per core under 1.5");
   });
 
   test("the readings name every value the sample has", () => {
@@ -350,33 +351,41 @@ describe("light grants", () => {
     expect(verdictFor(swapOnly, "heavy")).toBe(swapOnly);
   });
 
-  test("every other hold still holds a light grant, named by each hold's own problem", () => {
+  test("a light grant does not wait on load, swap-out or the Docker VM's CPU; a heavy one does", () => {
     const swapAndLoad = judgeHost({ ...swapOut(153.6), load_per_core: 2.57, vm_cpu: { some_avg60: 40.8, at: 0, note: null } }, HOST);
     expect(swapAndLoad).toMatchObject({ holds: ["load", "swap_out", "vm_cpu"], reason: "load 2.57 per core, over 1.5; swapping out 153.6 MB/s, over 5 MB/s; Docker VM CPU pressure 40.8% (some avg60), over 30%" });
-    expect(verdictFor(swapAndLoad, "light")).toMatchObject({ ok: false, holds: ["load", "vm_cpu"], reason: "load 2.57 per core, over 1.5; Docker VM CPU pressure 40.8% (some avg60), over 30%" });
+    expect(verdictFor(swapAndLoad, "light")).toMatchObject({ ok: true, holds: [], reason: "ok" });
     expect(reasonFor(swapAndLoad, "heavy")).toBe(swapAndLoad.reason);
+  });
+
+  test("memory, the memory free level and a failed reading still hold a light grant, named by each hold's own problem", () => {
     const probeFailed: HostVerdict = { ok: false, sample: null, reason: "the host probe /x failed", holds: ["probe"] };
     expect(verdictFor(probeFailed, "light")).toBe(probeFailed);
+    const lowAndLoaded = judgeHost({ ...memFree(15), load_per_core: 2.57 }, HOST);
+    expect(verdictFor(lowAndLoaded, "light")).toMatchObject({ ok: false, holds: ["mem_free"], reason: "system-wide memory free 15%, under 20%" });
+    expect(verdictFor(judgeHost(sample({ free_mem_gb: 2 }), HOST), "light")).toMatchObject({ ok: false, holds: ["memory"] });
   });
 
   test("the reason for a light grant comes from the problems, not from the reason's wording", () => {
     const recorded = { reason: "anything; at all", holds: ["swap_out", "mem_free"] as const, problems: { swap_out: "s; with a separator", mem_free: "m; also one" } };
     expect(reasonFor(recorded, "light")).toBe("m; also one");
     expect(reasonFor(recorded, "heavy")).toBe("anything; at all");
-    expect(reasonFor({ reason: "older state", holds: ["swap_out", "load"] }, "light")).toBe("load");
+    expect(reasonFor({ reason: "older state", holds: ["swap_out", "memory"] }, "light")).toBe("memory");
   });
 
-  test("only a ship's last stage on a direct-PR or local-only run that launches no worker is light", () => {
+  test("only a ship's last stage after stages before it, on a direct-PR or local-only run, is light, whatever launch it waits for", () => {
     const stage = { id: "ship", skill: null, gate: "merge", pools: [], fresh: false } as StageDef;
-    const last = { last: true, stage } as StagePos;
-    const ship = { kind: "ship" as const, delivery_mode: "direct-PR", pending_launch: null };
-    expect(grantWeight(ship, last)).toBe("light");
-    expect(grantWeight({ ...ship, delivery_mode: "local-only" }, last)).toBe("light");
-    expect(grantWeight({ ...ship, delivery_mode: "no-mistakes" }, last)).toBe("heavy");
-    expect(grantWeight({ ...ship, pending_launch: "stage" }, last)).toBe("heavy");
-    expect(grantWeight({ ...ship, pending_launch: "fresh" }, last)).toBe("heavy");
-    expect(grantWeight(ship, { last: false, stage } as StagePos)).toBe("heavy");
+    const last = { last: true, index: 2, stage } as StagePos;
+    const ship = { id: "r1", kind: "ship" as const, delivery_mode: "direct-PR" };
+    const db = openDb(":memory:");
+    migrate(db);
+    expect(grantWeight(db, ship, last)).toBe("light");
+    expect(grantWeight(db, { ...ship, delivery_mode: "local-only" }, last)).toBe("light");
+    expect(grantWeight(db, { ...ship, delivery_mode: "no-mistakes" }, last)).toBe("heavy");
+    // A one-stage ship workflow's only stage is the whole task, build and tests included.
+    expect(grantWeight(db, ship, { last: true, index: 0, stage } as StagePos)).toBe("heavy");
+    expect(grantWeight(db, ship, { last: false, index: 1, stage } as StagePos)).toBe("heavy");
     // A scout's stage, or a design stage, is research (slotPool): see test/unit/research-pool.test.ts.
-    expect(grantWeight({ ...ship, kind: "scout" }, last)).toBe("research");
+    expect(grantWeight(db, { ...ship, kind: "scout" }, last)).toBe("research");
   });
 });
