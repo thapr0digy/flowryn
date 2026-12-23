@@ -17,7 +17,7 @@ import { TASK_ENDED, type RunState } from "../lifecycle/runs.ts";
 import { failedReleases, projectRelease, runRelease } from "../lifecycle/release.ts";
 import type { FlowrynConfig } from "../config/config.ts";
 import { globalLawsPath } from "../config/paths.ts";
-import { anyMatches, baseKey, changedSinceBase, commitTree, type ChangedFiles } from "./changed.ts";
+import { baseKey, changedSinceBase, changeGate, commitTree } from "./changed.ts";
 import { BUILT_IN_STEPS, DEFAULT_VERIFY_TIMEOUT_MIN, FAILS_BEFORE_STEP, LAWS_STEP, REVIEW_STEP, type ReviewConfig, type VerifyItem } from "./config.ts";
 import { checkFailsBefore, type FailsBeforeResult } from "./fails-before.ts";
 import { checkLaws, lawsSummary, readGlobalLaws, type LawResult, type LawsOutcome } from "./laws.ts";
@@ -310,15 +310,6 @@ export function initialSteps(items: readonly VerifyItem[], whenChanged: readonly
     }
   });
   return steps;
-}
-
-/** A conditioned step's fate once the changed files are known: skip it (with why), or run it (with a note when the files are unknown). */
-export function changeGate(step: Pick<VerifyStep, "when_changed">, changed: ChangedFiles | null): { skip: string } | { note: string | null } {
-  if (!step.when_changed || step.when_changed.length === 0 || changed === null) return { note: null };
-  if ("error" in changed) return { note: `ran: the changed files are unknown (${changed.error})` };
-  if (anyMatches(step.when_changed, changed.files)) return { note: null };
-  const globs = step.when_changed.join(", ");
-  return { skip: `skipped: none of the ${changed.files.length} file${changed.files.length === 1 ? "" : "s"} changed against ${changed.base} matches its when_changed (${globs})` };
 }
 
 /**

@@ -4,7 +4,7 @@ import type { Db } from "../db/db.ts";
 import { normalizedTitle } from "../journal/diff.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import { getProject } from "../lifecycle/projects.ts";
-import { designPanelReport, type DesignPanelReport } from "../panel/report.ts";
+import { designPanelReport, reviewPanelReport, type DesignPanelReport, type ReviewPanelReport } from "../panel/report.ts";
 import { RUN_SENT_BACK_KIND } from "../lifecycle/stages.ts";
 import { SENT_BACK_KIND } from "../verify/route.ts";
 import { reuseTally } from "../verify/store.ts";
@@ -16,7 +16,7 @@ import { firstSeqAtOrAfter, formatDuration, parseSince, percentile } from "./sta
  * and to pushed, with medians and p90s. Read only, from the event log: only
  * event kinds, timestamps, the stage name, a send-back's cause and launch, and
  * a conflict send-back's file paths are read, never other payload.
- * The `design_panel` section (src/panel/report.ts) counts from the panel and gate tables,
+ * The `design_panel` and `review_panel` sections (src/panel/report.ts) count from the panel and gate tables,
  * and `verify_reuse` (src/verify/store.ts reuseTally) from the verifications table.
  */
 
@@ -301,6 +301,8 @@ export interface TimingsReport {
   send_backs: string;
   /** Whether the design panel pays off (src/panel/report.ts); only when a design round settled in the window. */
   design_panel?: DesignPanelReport;
+  /** Per lens, whether the review panel of a change pays off (src/panel/report.ts); only when such a round settled in the window. */
+  review_panel?: ReviewPanelReport;
   /** How often a verify reused a pass at the same tree (docs/notes/2026-11-25-skip-a-batch-z7.md); only when a verify finished in the window. */
   verify_reuse?: string;
   /** Paths that keep conflicting (docs/notes/2026-12-02-fewer-send-backs-uv.md); only when some did. */
@@ -331,6 +333,7 @@ export function timingsReport(ctx: ReadCtx, project: string, sinceText: string, 
   if (!withPush) gaps.push(`no ${PUSHED_KIND} events: landed→pushed is left out`);
   // Design panels read only ship tasks' designs; a scout-only report has none to count.
   const designPanel = kind === "scout" ? null : designPanelReport(ctx.db, project, since);
+  const reviewPanel = kind === "scout" ? null : reviewPanelReport(ctx.db, project, since);
   const verifyReuse = verifyReuseLine(ctx.db, project, since);
   const hotspots = kind === "scout" ? null : conflictHotspots(ctx.db, runs.map((r) => r.run), since);
   return {
@@ -339,6 +342,7 @@ export function timingsReport(ctx: ReadCtx, project: string, sinceText: string, 
     summary,
     send_backs,
     ...(designPanel ? { design_panel: designPanel } : {}),
+    ...(reviewPanel ? { review_panel: reviewPanel } : {}),
     ...(verifyReuse ? { verify_reuse: verifyReuse } : {}),
     ...(hotspots ? { conflict_hotspots: hotspots } : {}),
     gaps,

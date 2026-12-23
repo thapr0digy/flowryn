@@ -5,6 +5,7 @@ import { HARNESS_IDS, type HarnessId } from "../harness/types.ts";
 import type { FlowrynConfig } from "./config.ts";
 import { checkEffort, checkModelName, NO_PINS, overPins, STAGE_EFFORT_LEVELS, type ModelPins } from "./model-choice.ts";
 import { toAbsolute } from "./paths.ts";
+import { GlobListError, readGlobList } from "../verify/changed.ts";
 
 /**
  * Typed views of the config sections M5 owns (design section 11): the
@@ -76,6 +77,11 @@ export interface LensDef {
   lead: boolean;
   max_usd: number;
   timeout_ms: number;
+  /**
+   * A review lens runs only when a file the change touched matches one of these globs, else the round records it
+   * skipped with why (docs/notes/2026-12-23-review-panels-run-hs.md). Absent: it always runs.
+   */
+  when_changed?: string[];
 }
 
 /** The lens defaults: the verify review step's cap and deadline. */
@@ -513,7 +519,7 @@ export function parseFanout(value: unknown, where: string): LensDef[] {
 
 function parseLens(raw: unknown, where: string): LensDef {
   const t = table(raw, where);
-  unknownKeys(t, ["lens", "skill", "model", "lead", "max_usd", "timeout_min"], where);
+  unknownKeys(t, ["lens", "skill", "model", "lead", "max_usd", "timeout_min", "when_changed"], where);
   if (typeof t.lens !== "string" || !LENS_NAME.test(t.lens)) throw new FlowrynError("config_invalid", `${where} lens must be a name such as security (lowercase letters, digits, dashes)`);
   if (t.lens === CHECKER_LENS) throw new FlowrynError("config_invalid", `${where} lens ${CHECKER_LENS} is the name of the panel's own checker; pick another`);
   const skill = t.skill ?? null;
@@ -523,7 +529,27 @@ function parseLens(raw: unknown, where: string): LensDef {
   if (maxUsd > LENS_MAX_USD_LIMIT) throw new FlowrynError("config_invalid", `${where} max_usd is at most ${LENS_MAX_USD_LIMIT}`);
   const minutes = t.timeout_min ?? LENS_TIMEOUT_MIN;
   if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > LENS_TIMEOUT_MIN_LIMIT) throw new FlowrynError("config_invalid", `${where} timeout_min must be a whole number from 1 to ${LENS_TIMEOUT_MIN_LIMIT}`);
-  return lensDef(t.lens, { skill: skill as string | null, model: stageModelOf(t.model, where), lead: t.lead === true, max_usd: maxUsd, timeout_ms: minutes * 60_000 });
+  const whenChanged = lensWhenChanged(t, t.lens, skill as string | null, where);
+  return lensDef(t.lens, { skill: skill as string | null, model: stageModelOf(t.model, where), lead: t.lead === true, max_usd: maxUsd, timeout_ms: minutes * 60_000, ...(whenChanged ? { when_changed: whenChanged } : {}) });
+}
+
+/** The security lens's built-in name and skill: it never takes `when_changed`, since no project marks its sensitive paths. */
+const SECURITY_LENS = "security";
+
+/**
+ * A lens's `when_changed` globs, or null when it has none. Refused on the security lens (it reads every change) and
+ * on a lead (it joins other lenses' findings, not files).
+ */
+function lensWhenChanged(t: Record<string, unknown>, lens: string, skill: string | null, where: string): string[] | null {
+  if (t.when_changed === undefined) return null;
+  if (lens === SECURITY_LENS || skill === `lens-${SECURITY_LENS}`) throw new FlowrynError("config_invalid", `${where} when_changed: the security lens reads every change, so it is never skipped`);
+  if (t.lead === true) throw new FlowrynError("config_invalid", `${where} when_changed: a lead joins the other lenses' findings, not files, so it is never skipped on its own`);
+  try {
+    return readGlobList(t.when_changed);
+  } catch (error) {
+    if (!(error instanceof GlobListError)) throw error;
+    throw new FlowrynError("config_invalid", `${where} when_changed ${error.glob === null ? "" : `glob "${error.glob}" `}${error.message}`);
+  }
 }
 
 /** A stage's `model`: a Claude model name, checked as `review_model` is. */
@@ -553,6 +579,8 @@ export function checkWorkflow(wf: WorkflowDef): void {
     if (s.fanout && i === wf.stages.length - 1) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: the last stage ends in a delivery; put the fan-out on a stage before it`);
     // A design panel reads its own stage's design page, so only it may be first.
     if (s.fanout && i === 0 && !readsDesign(s)) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: a review panel reads earlier stages' work, so it cannot be the first stage`);
+    const conditioned = readsDesign(s) ? s.fanout!.find((l) => l.when_changed) : undefined;
+    if (conditioned) throw new FlowrynError("config_invalid", `[workflows.${wf.id}] ${s.id}: lens ${conditioned.lens} has when_changed, but a design panel reads a design, not a change`);
     if (isVerifier(s)) checkVerifier(wf, s, i);
     if (s.send_back) checkSendBack(wf, s, i);
   });
