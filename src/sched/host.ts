@@ -45,10 +45,12 @@ import { runBounded } from "../runtime/bounded.ts";
 export type HostHold = "memory" | "load" | "mem_free" | "swap_out" | "vm_cpu" | "disk" | "probe";
 /** The holds `pressure` adds, in the order judgeHost checks them; fixed limits, so no config key names them. */
 export const PRESSURE_HOLDS = ["mem_free", "swap_out", "vm_cpu", "disk"] as const satisfies readonly HostHold[];
-/** The holds a light grant does not wait on (GrantWeight): neither swapping nor a low disk is made worse by a push. */
-const HEAVY_ONLY_HOLDS: readonly HostHold[] = ["swap_out", "disk"];
-/** The only holds a research grant waits on: memory a Claude session needs, and a reading that failed (docs/notes/2026-12-11-research-scouts-take-we.md). */
-const RESEARCH_HOLDS: readonly HostHold[] = ["memory", "mem_free", "probe"];
+/**
+ * The only holds a grant that starts at most one Claude session and no build (a light or a research one) waits on:
+ * memory the session needs, and a reading that failed (docs/notes/2026-12-11-research-scouts-take-we.md,
+ * docs/notes/2026-12-23-finished-work-lands-8u.md).
+ */
+const SESSION_HOLDS: readonly HostHold[] = ["memory", "mem_free", "probe"];
 
 /** Host swap: the swap-out rate macOS writes now (held on) and the swap in use (shown only). */
 export interface SwapReading {
@@ -175,11 +177,11 @@ export const SWAP_WINDOW_MS = 30_000;
 export const SWAP_HOLD_WINDOWS = 2;
 
 /**
- * What a grant weighs on the host. A light one starts nothing that loads it (the ship stage of a direct-PR or
- * local-only run whose worker carries on: it pushes and opens a PR); a heavy one does (a verify, a build or QA
- * stage, a no-mistakes pipeline, a worker launch). A light grant does not wait on swap-out or a low Mac disk; every other hold applies.
- * A research one starts a scout's or a design's worker on a research slot: one Claude session with no builds, tests
- * or Docker, so it waits only on memory and a failed reading (RESEARCH_HOLDS).
+ * What a grant weighs on the host. A light one starts at most one Claude session that loads nothing (the last ship
+ * stage of a direct-PR or local-only run: it pushes, opens or updates a PR and hands it on); a heavy one does (a
+ * verify, a build or QA stage, a no-mistakes pipeline). A research one starts a scout's or a design's worker on a
+ * research slot: one Claude session with no builds, tests or Docker. Light and research grants wait only on memory
+ * and a failed reading (SESSION_HOLDS), not on load, swap-out, the Docker VM's CPU or a low Mac disk.
  */
 export type GrantWeight = "light" | "heavy" | "research";
 
@@ -447,15 +449,13 @@ export function problemOf(held: Held, what: HostHold): string {
   return held.problems?.[what] ?? what;
 }
 
-/** The holds a grant of `weight` waits on: a light grant does not wait on swap-out or a low Mac disk, a research one only on memory and a failed reading. */
+/** The holds a grant of `weight` waits on: a heavy grant every one, a light or research one only memory and a failed reading (SESSION_HOLDS). */
 export function holdsFor(held: Held, weight: GrantWeight): HostHold[] {
   const all = held.holds ?? [];
-  if (weight === "light") return all.filter((what) => !HEAVY_ONLY_HOLDS.includes(what));
-  if (weight === "research") return all.filter((what) => RESEARCH_HOLDS.includes(what));
-  return [...all];
+  return weight === "heavy" ? [...all] : all.filter((what) => SESSION_HOLDS.includes(what));
 }
 
-/** Why a grant of `weight` waits on `held`: its whole reason, or for a light grant the problems of the holds it waits on. */
+/** Why a grant of `weight` waits on `held`: its whole reason, or for a light or research grant the problems of the holds it waits on. */
 export function reasonFor(held: Held, weight: GrantWeight): string {
   const holds = holdsFor(held, weight);
   if (holds.length === (held.holds ?? []).length) return held.reason;

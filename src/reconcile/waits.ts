@@ -241,8 +241,8 @@ export function hostCause(db: Db, config: FlowrynConfig, weight: GrantWeight): {
     parts.push(`${host.free_mem_gb} GB free memory, under the ${floors.min_free_mem_gb} GB floor ([capacity.host] min_free_mem_gb)`);
     keys.push("min_free_mem_gb");
   }
-  // A research grant does not wait on load (holdsFor), so its cause never names it.
-  if (host?.load_per_core != null && floors && host.load_per_core > floors.max_load_per_core && weight !== "research") {
+  // Only a heavy grant waits on load (holdsFor), so a light or research one's cause never names it.
+  if (host?.load_per_core != null && floors && host.load_per_core > floors.max_load_per_core && weight === "heavy") {
     parts.push(`load ${host.load_per_core} per core, over the ${floors.max_load_per_core} limit ([capacity.host] max_load_per_core)`);
     keys.push("max_load_per_core");
   }

@@ -56,3 +56,22 @@ describe("the capacity view's waiting runs", () => {
     expect(order()).toEqual(["t-far", "t-near"]);
   });
 });
+
+const view = () => capacityView({ db, config: parseConfig("[capacity]\nworker = 1\n", "/tmp/fw-cap-order"), now: NOW }, ALL).data;
+const holdWorker = (task: string) => db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('worker', ?1, 'build', 1)").run(`r-${task}`);
+const why = (task: string) => (view().waiting as { task: string; why: string }[]).find((w) => w.task === task)?.why;
+
+describe("the ship reserve in the capacity view (docs/notes/2026-12-23-finished-work-lands-8u.md)", () => {
+  test("the worker pool keeps its honest count; ship_slot reads free, then in use", () => {
+    waiting("t-build", "build", 5);
+    holdWorker("t-build");
+    waiting("t-ship", "ship", 1);
+    waiting("t-next", "build", 2);
+    expect(view().ship_slot).toBe("free: a ship stage may take 1 worker slot over the cap");
+    expect(why("t-ship")).toBe("next pass");
+    expect(why("t-next")).toBe("full: worker");
+    holdWorker("t-ship");
+    expect((view().pools as { pool: string; used: number; cap: number }[]).find((p) => p.pool === "worker")).toEqual({ pool: "worker", used: 2, cap: 1 });
+    expect(view().ship_slot).toBe("in use: worker 2/1");
+  });
+});

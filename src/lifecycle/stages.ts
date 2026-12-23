@@ -15,7 +15,7 @@ import { getMeta, setMeta, tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { deliveryLines, type ContractDelivery } from "../harness/contract-text.ts";
 import type { GrantWeight } from "../sched/host.ts";
-import { grantLeases, releaseLeases, runLeases, workerSlot, type ProjectLimit } from "../sched/pools.ts";
+import { grantLeases, releaseLeases, runLeases, SHIP_RESERVE, workerSlot, type ProjectLimit } from "../sched/pools.ts";
 import { answersProblems, DESIGN_TEMPLATE_FILE, designPageProblems } from "../skills/design-template.ts";
 import { QA_CHECKLIST, QA_CHECKLIST_MAX_BYTES, QA_PAGE_MAX_BYTES, QA_TEMPLATE_FILE, qaChecklistProblems, qaNothingVisible, qaPageProblems } from "../skills/qa-template.ts";
 import { skillPath } from "../skills/stages.ts";
@@ -507,14 +507,39 @@ export function neededPools(db: Db, run: Pick<RunWithPolicy, "id" | "kind" | "st
 }
 
 /**
- * How heavy the run's grant is on the host (src/sched/host.ts GrantWeight): light only for a ship's last stage
- * on a direct-PR or local-only run that launches no worker, which pushes and opens a PR (its verify, if any, is a
- * job with its own host check); research for a research stage (slotPool), whose grant is at most its research slot.
- * A launch, a no-mistakes ship (its pipeline runs here) and every other stage are heavy.
+ * How heavy the run's grant is on the host (src/sched/host.ts GrantWeight): light for a ship's last stage after
+ * stages before it, on a direct-PR or local-only run, whatever launch it waits for: its worker pushes, opens or
+ * updates the PR and hands it on (its verify, if any, is a job with its own host check). Research for a research
+ * stage (slotPool), whose grant is at most its research slot. A one-stage ship workflow's only stage (the whole
+ * task, build and tests), a no-mistakes ship (its pipeline runs here) and every other stage are heavy.
  */
-export function grantWeight(run: Pick<RunWithPolicy, "kind" | "delivery_mode" | "pending_launch">, pos: StagePos): GrantWeight {
+export function grantWeight(run: Pick<RunWithPolicy, "kind" | "delivery_mode">, pos: StagePos): GrantWeight {
   if (slotPool(run, pos) === RESEARCH_POOL) return "research";
-  return run.kind === "ship" && pos.last && run.delivery_mode !== "no-mistakes" && !run.pending_launch ? "light" : "heavy";
+  return run.kind === "ship" && pos.last && pos.index > 0 && run.delivery_mode !== "no-mistakes" ? "light" : "heavy";
+}
+
+/** What a grant is judged against: its weight, the pool caps and the project's worker limit, a light grant's with the ship reserve added. */
+export interface GrantLimits {
+  weight: GrantWeight;
+  caps: Record<string, number>;
+  limit: ProjectLimit | null;
+}
+
+/**
+ * The one place a grant's limits are read, by the scheduler's checks, its transaction and `flowryn capacity`, so
+ * they never disagree (docs/notes/2026-12-23-finished-work-lands-8u.md): a light grant may take SHIP_RESERVE worker
+ * slots over `[capacity] worker` and over its project's `max_workers`; every other grant gets the configured ones.
+ */
+export function grantLimits(config: FlowrynConfig, run: Pick<RunWithPolicy, "kind" | "delivery_mode" | "project_id">, pos: StagePos): GrantLimits {
+  const weight = grantWeight(run, pos);
+  const pools = capacityConfig(config).pools;
+  const limit = projectLimit(config, run.project_id);
+  if (weight !== "light") return { weight, caps: pools, limit };
+  return {
+    weight,
+    caps: { ...pools, [WORKER_POOL]: (pools[WORKER_POOL] ?? 0) + SHIP_RESERVE },
+    limit: limit && { ...limit, max: limit.max + SHIP_RESERVE },
+  };
 }
 
 /** Was this stage requested again from itself (a send-back, review changes, a nudge)? Then the worker's task file already holds its steps. */
@@ -543,8 +568,8 @@ export interface Activated {
  */
 export function activateStage(db: Db, config: FlowrynConfig, run: RunWithPolicy, now: number, opts: { steer?: boolean } = {}): Activated {
   const pos = positionOf(db, run, run.kind);
-  const caps = capacityConfig(config).pools;
-  grantLeases(db, run.id, run.task_id, pos.stage.id, neededPools(db, run, pos), caps, now, projectLimit(config, run.project_id));
+  const { caps, limit } = grantLimits(config, run, pos);
+  grantLeases(db, run.id, run.task_id, pos.stage.id, neededPools(db, run, pos), caps, now, limit);
   const launch = run.pending_launch;
   const starting = run.stage_state === "waiting";
   // A fresh launch reads its stage from the task file, and a fresh stage worker or a relaunched one its note too: the launcher clears it.

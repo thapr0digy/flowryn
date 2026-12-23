@@ -20,7 +20,7 @@ import { shownPhase, type PhaseRow } from "../lifecycle/plans.ts";
 import { phaseReadiness } from "../lifecycle/stacks.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
-import { activateStage, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
+import { activateStage, grantLimits, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
 import { waitDeadlines } from "../reconcile/wait-deadlines.ts";
@@ -52,6 +52,8 @@ import { createRound, isReading, latestRound, roundLenses } from "../panel/store
  * is skipped, so a run that needs a free pool is never held up by one that
  * waits for a full pool. The host check runs before any grant that takes a
  * new slot; while it fails, nothing new is granted and running work carries on.
+ * The exception is a light grant, a ship's last stage (src/lifecycle/stages.ts grantLimits): it waits only on
+ * memory and a failed reading, and may take one worker slot over the cap (SHIP_RESERVE), so finished work lands.
  */
 
 export interface SchedulerDeps {
@@ -558,7 +560,9 @@ export class Scheduler {
     const panel = this.panelHold(c);
     if (panel) return this.refuse(c, panel);
     const firstLaunch = c.run.pending_launch === "fresh";
+    // Refusals name the configured limits (a ship on the reserve reads "worker 2/1"); the checks use the grant's own.
     const limit = projectLimit(config, c.run.project_id);
+    const grant = grantLimits(config, c.run, c.pos);
     let account = capacityAccount(config, c.run.account, c.run.harness);
     // An account config no longer has: the launch refuses it with why, so nothing is held here.
     let moved: { from: string; why: string } | null = null;
@@ -585,15 +589,14 @@ export class Scheduler {
     }
     if (c.needs.length > 0) {
       pass.host ??= await this.hostVerdict(capacity.host);
-      const weight = grantWeight(c.run, c.pos);
-      if (!verdictFor(pass.host, weight).ok) return this.refuse(c, hostRefusal(hostState(db), capacity.host, pass.host, now(), weight));
+      if (!verdictFor(pass.host, grant.weight).ok) return this.refuse(c, hostRefusal(hostState(db), capacity.host, pass.host, now(), grant.weight));
       const dockerHold = dockerHoldFor(pass.host, c.needs);
       if (dockerHold) return this.refuse(c, dockerDiskRefusal(hostState(db), dockerHold, now()));
-      const full = fullPools(db, capacity.pools, c.needs);
+      const full = fullPools(db, grant.caps, c.needs);
       if (full.length > 0) return this.refuse(c, poolsRefusal(db, capacity.pools, full, now()));
       // A worker slot also counts against the project's own limit; a live worker's next stage keeps its slot, so it is never held here,
       // unless it trades a research slot for a worker one (neededPools), which is held like any start.
-      if (limit && projectAtLimit(db, limit, c.needs)) return this.refuse(c, projectLimitRefusal(db, limit, now()));
+      if (limit && projectAtLimit(db, grant.limit, c.needs)) return this.refuse(c, projectLimitRefusal(db, limit, now()));
     }
     let activated;
     try {
@@ -629,7 +632,7 @@ export class Scheduler {
       });
     } catch (error) {
       if (error instanceof ProjectAtLimit && limit) return this.refuse(c, projectLimitRefusal(db, limit, now()));
-      if (error instanceof OverCapacity) return this.refuse(c, poolsRefusal(db, capacity.pools, fullPools(db, capacity.pools, c.needs), now()));
+      if (error instanceof OverCapacity) return this.refuse(c, poolsRefusal(db, capacity.pools, fullPools(db, grant.caps, c.needs), now()));
       throw error;
     }
     if (!activated) return false;

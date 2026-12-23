@@ -367,7 +367,7 @@ describe("capacity: a scheduler wait", () => {
     expect(JSON.parse(open[0]!.unblock)).toEqual([{ by: "flowryn", action: "grants once the host check passes (2 GB free, load per core under 1.25, system-wide memory free over 20%, Docker VM CPU under 30%; heavy starts: swap-out under 5 MB/s, Mac disk over 15 GB free)" }]);
   });
 
-  test("swap-out holds a heavy stage start but not a direct ship stage; a light grant's wait names only the holds it waits on", async () => {
+  test("swap-out and load hold a heavy stage start but not a direct ship stage; a light grant's wait names only the holds it waits on", async () => {
     const clock = 5_000_000;
     const def = JSON.stringify(workflowFor(parseConfig(CONFIG, HOME), "gpuship", "ship"));
     db.query("UPDATE runs SET workflow = 'gpuship', workflow_def = ?2, stage = 'ship', stage_state = 'waiting', waiting_since = ?1 WHERE id IN ('r1', 'r3')").run(clock, def);
@@ -383,13 +383,19 @@ describe("capacity: a scheduler wait", () => {
 
     tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: true }, "test", clock));
     db.query("UPDATE runs SET stage_state = 'waiting' WHERE id = 'r1'").run();
-    const problems = { load: "load 2.57 per core, over 1.25", swap_out: "swapping out 153.6 MB/s, over 5 MB/s" };
-    const loaded: HostVerdict = { ok: false, sample: null, reason: `${problems.load}; ${problems.swap_out}`, holds: ["load", "swap_out"], problems };
-    const s2 = scheduler({ now: () => clock + 60_000, host: loaded });
+    const problems = { memory: "3.1 GB available, under 8 GB", load: "load 2.57 per core, over 1.25", swap_out: "swapping out 153.6 MB/s, over 5 MB/s" };
+    const short: HostVerdict = { ok: false, sample: null, reason: `${problems.memory}; ${problems.load}; ${problems.swap_out}`, holds: ["memory", "load", "swap_out"], problems };
+    const s2 = scheduler({ now: () => clock + 60_000, host: short });
     await s2.passNow();
     s2.stop();
     expect(stageState("r1")).toBe("waiting");
-    expect(openExplanations(db, "r1").map((r) => r.reason)).toEqual(["the host check fails: load 2.57 per core, over 1.25"]);
+    expect(openExplanations(db, "r1").map((r) => r.reason)).toEqual(["the host check fails: 3.1 GB available, under 8 GB"]);
+
+    const loaded: HostVerdict = { ok: false, sample: null, reason: `${problems.load}; ${problems.swap_out}`, holds: ["load", "swap_out"], problems };
+    const s3 = scheduler({ now: () => clock + 120_000, host: loaded });
+    await s3.passNow();
+    s3.stop();
+    expect(stageState("r1")).toBe("active");
   });
 
   test("a nearly full Docker VM disk holds a docker_env stage, names what frees it, and lets other work start", async () => {

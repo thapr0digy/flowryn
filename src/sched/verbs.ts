@@ -4,12 +4,12 @@ import { stringArg, type ReadCtx, type VerbSpec } from "../api/verbs.ts";
 import { capacityConfig, projectWorkerLimits, WORKER_POOL } from "../config/workflows.ts";
 import { taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { unverifiedVersion } from "../lifecycle/harness-gate.ts";
-import { neededPools, positionOf, projectLimit } from "../lifecycle/stages.ts";
+import { grantLimits, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { ageLabel as age } from "../util/age.ts";
-import { fullPools, liveCounts, liveJobLeases, projectAtLimit, projectWorkerHolders } from "./pools.ts";
+import { fullPools, liveCounts, liveJobLeases, projectAtLimit, projectWorkerHolders, SHIP_RESERVE } from "./pools.ts";
 import { grantOrder, hostState, type HostState } from "./scheduler.ts";
-import { dockerHoldFor, hostNeeds, hostReadings, type HostReadingAt } from "./host.ts";
+import { dockerHoldFor, holdsFor, hostNeeds, hostReadings, type HostReadingAt } from "./host.ts";
 import { overrideQuota, quotaHolds, quotaLine, quotaState, quotaStates, type QuotaState } from "./quota.ts";
 import { clearUsageLimit, resumeCommand, usageGate, usagePause, usagePauses, type UsagePause } from "./usage.ts";
 import { signedOutAccounts } from "./signed-out.ts";
@@ -22,7 +22,7 @@ import { lensFor, type ScopeLens } from "../leader/scope.ts";
 const MAX_WAITING_ROWS = 20;
 
 /** Why a waiting run has no grant yet, as the scheduler would see it now. */
-function waitReason(ctx: CapacityFacts, run: RunWithPolicy, needs: string[], caps: Record<string, number>, host: HostState | null, signedOut: string[]): string {
+function waitReason(ctx: CapacityFacts, run: RunWithPolicy, pos: StagePos, needs: string[], host: HostState | null, signedOut: string[]): string {
   const account = run.account ?? run.harness;
   if (run.pending_launch && signedOut.includes(account)) return `${account} signed out`;
   if (usageGate(ctx.db, ctx.now, account, run.id) === "paused") return `${account} usage limit`;
@@ -33,13 +33,19 @@ function waitReason(ctx: CapacityFacts, run: RunWithPolicy, needs: string[], cap
   const untested = run.pending_launch ? unverifiedVersion(ctx.db, run.harness) : null;
   if (untested) return `${run.harness} ${untested} has no passing contract`;
   if (needs.length === 0) return "next pass";
-  const full = fullPools(ctx.db, caps, needs);
+  const grant = grantLimits(ctx.config, run, pos);
+  const full = fullPools(ctx.db, grant.caps, needs);
   if (full.length > 0) return `full: ${full.join(", ")}`;
   const limit = projectLimit(ctx.config, run.project_id);
-  if (projectAtLimit(ctx.db, limit, needs)) return `project ${limit!.project} at its worker limit (${projectWorkerHolders(ctx.db, limit!.project).length}/${limit!.max})`;
-  if (host?.ok === false) return "host check";
+  if (projectAtLimit(ctx.db, grant.limit, needs)) return `project ${limit!.project} at its worker limit (${projectWorkerHolders(ctx.db, limit!.project).length}/${limit!.max})`;
+  if (host?.ok === false && (grant.weight === "heavy" || holdsFor(host, grant.weight).length > 0)) return "host check";
   if (dockerHoldFor(host, needs)) return "Docker VM disk";
   return "next pass";
+}
+
+/** The ship reserve (SHIP_RESERVE): free while worker leases leave it, else in use with the pool's honest count. */
+function shipSlotLine(used: number, cap: number): string {
+  return used < cap + SHIP_RESERVE ? `free: a ship stage may take ${SHIP_RESERVE} ${WORKER_POOL} slot over the cap` : `in use: ${WORKER_POOL} ${used}/${cap}`;
 }
 
 /** What the capacity view reads: the verb's context, or the dashboard's (src/dashboard/status.ts). */
@@ -90,11 +96,12 @@ export function capacityView(ctx: CapacityFacts, lens: ScopeLens): CapacityView 
       stage: w.pos.stage.id,
       needs: w.needs.join(" ") || "-",
       waited: w.run.waiting_since ? age(ctx.now, w.run.waiting_since) : "-",
-      why: waitReason(ctx, w.run, w.needs, cfg.pools, host, signedOut),
+      why: waitReason(ctx, w.run, w.pos, w.needs, host, signedOut),
       title: sanitizeLine(taskTitle(ctx.db, w.run.task_id), 60),
     }));
   const data: Record<string, unknown> = {
     pools: Object.entries(cfg.pools).map(([pool, cap]) => ({ pool, used: counts[pool] ?? 0, cap })),
+    ...(cfg.pools[WORKER_POOL] !== undefined ? { ship_slot: shipSlotLine(counts[WORKER_POOL] ?? 0, cfg.pools[WORKER_POOL]) } : {}),
     ...(limits.length > 0 ? { projects: limits.map((l) => ({ project: l.project, workers: projectWorkerHolders(ctx.db, l.project).length, max: l.max })) } : {}),
     host: host
       ? `${host.ok ? "ok" : `blocked: ${host.reason}`} (since ${age(ctx.now, host.since)} ago; needs ${hostNeeds(cfg.host)})`

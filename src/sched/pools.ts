@@ -31,6 +31,13 @@ export class OverCapacity extends Error {}
 /** A grant refused by the project's own worker limit, `[projects.<id>] max_workers`, not by a shared pool. */
 export class ProjectAtLimit extends OverCapacity {}
 
+/**
+ * Worker slots a light grant (a ship's last stage, GrantWeight) may take over `[capacity] worker` and its project's
+ * `max_workers`, so finished work lands while builds fill the pool (src/lifecycle/stages.ts grantLimits). One: more
+ * sessions over the cap on a busy host is what the cap and the host check exist to stop.
+ */
+export const SHIP_RESERVE = 1;
+
 /** A project's worker limit as a grant applies it. */
 export interface ProjectLimit {
   project: string;

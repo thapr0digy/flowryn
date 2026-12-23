@@ -44,7 +44,7 @@ A research grant (`GrantWeight` "research", `src/sched/host.ts`) waits only on `
 
 - By kind and stage skill, not a stage config key: the code can decide it, and a key is one more thing to get wrong in a `[workflows]` table.
 - Design stages count as research: a design neither commits code nor tests, and the trade to a worker slot is needed anyway for a promoted scout.
-- Not the existing "light" weight: light still waits on Docker VM CPU and load, the holds that kept the scout waiting.
+- Not the existing "light" weight: light then still waited on Docker VM CPU and load, the holds that kept the scout waiting. Since 2026-12-23 both share the same holds (`SESSION_HOLDS`, docs/notes/2026-12-23-finished-work-lands-8u.md); they stay two weights because only a light grant may take the ship reserve.
 - No migration (`pool_leases.pool` is text), no `PROTO` bump (`flowryn capacity` only gains a pool row), no contract revision (`stage_waiting` on `stage begin` already exists).
 - Design-panel lenses stay jobs on the worker pool; with that pool full, a run holding either slot, research included, lends it to one lens at a time (`src/panel/runner.ts`), so a design panel never waits on build capacity.
 
