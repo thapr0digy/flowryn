@@ -56,6 +56,7 @@ import {
   roundFindings,
   roundLenses,
   setDesign,
+  skippedLenses,
   type RoundRow,
 } from "../panel/store.ts";
 import { sha256Hex } from "../util/hash.ts";
@@ -153,6 +154,8 @@ export interface PanelText {
   findings: number;
   file: string | null;
   notReported: { lens: string; reason: string }[];
+  /** Lenses the change gave nothing to read (docs/notes/2026-12-23-review-panels-run-hs.md), with why; not in `lenses`. */
+  skipped?: { lens: string; reason: string }[];
   note: string | null;
 }
 
@@ -217,9 +220,11 @@ export function verifierText(db: Db, run: Pick<RunRow, "id">, stage: StageDef): 
 export function panelInstructions(panel: PanelText | null | undefined): string {
   if (!panel) return "The review panel is reading your work; a steer brings its findings.";
   const at = panel.head ? ` at ${panel.head.slice(0, 7)}` : "";
-  const missing = panel.notReported.length > 0 ? ` Lenses that did not report: ${panel.notReported.map((l) => `${l.lens} (${l.reason})`).join("; ")}.` : "";
+  const notRead = panel.notReported.length > 0 ? ` Lenses that did not report: ${panel.notReported.map((l) => `${l.lens} (${l.reason})`).join("; ")}.` : "";
+  const skipped = panel.skipped?.length ? ` Not run, as the change has nothing for them: ${panel.skipped.map((l) => `${l.lens} (${l.reason})`).join("; ")}.` : "";
+  const missing = `${notRead}${skipped}`;
   const note = panel.note ? ` ${panel.note}.` : "";
-  const who = `The review panel (${panel.lenses.join(", ")})`;
+  const who = panel.lenses.length > 0 ? `The review panel (${panel.lenses.join(", ")})` : "The review panel";
   if (panel.findings === 0) return `${who} found nothing${at}.${missing}${note} Leave the stage as usual.`;
   return [
     `${who} read your work${at}: ${panel.findings} finding${panel.findings === 1 ? "" : "s"} in ${panel.file ? `${panel.file} (also listed by $FLOWRYN_BIN stage show)` : "$FLOWRYN_BIN stage show"}.${missing}${note}`,
@@ -263,11 +268,12 @@ export function panelText(db: Db, run: Pick<RunRow, "id" | "stage">, stage: Stag
   const findings = roundFindings(db, round.id);
   const unchecked = round.design !== null ? uncheckedNote(findings.map((f) => ({ id: f.id, check: f.next_check }))) : null;
   return {
-    lenses: reviewers(roundLenses(db, round.id)).map((l) => l.lens),
+    lenses: reviewers(roundLenses(db, round.id)).filter((l) => l.state !== "skipped").map((l) => l.lens),
     head: round.head_sha,
     findings: findings.length,
     file: round.dir ? join(round.dir, "findings.md") : null,
     notReported: notReported(db, round.id),
+    skipped: skippedLenses(db, round.id),
     note: [round.note, unchecked].filter((n) => n !== null).join("; ") || null,
   };
 }

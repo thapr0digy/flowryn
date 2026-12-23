@@ -75,7 +75,46 @@ export function anyMatches(globs: readonly string[], paths: readonly string[]): 
   return paths.some((path) => compiled.some((re) => re.test(path)));
 }
 
+/** Why a `when_changed` value is refused: `glob` names the malformed glob, null when the value is not a non-empty list of globs. */
+export class GlobListError extends Error {
+  constructor(
+    readonly glob: string | null,
+    why: string,
+    cause?: unknown,
+  ) {
+    super(why, { cause });
+  }
+}
+
+/**
+ * A `when_changed` value as written in config (a verify step's or a review lens's): a non-empty list of well-formed
+ * globs. Throws GlobListError; the caller words its own config error around it.
+ */
+export function readGlobList(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length === 0 || !raw.every((g) => typeof g === "string")) throw new GlobListError(null, "must be a non-empty list of globs");
+  for (const glob of raw as string[]) {
+    try {
+      compileGlob(glob);
+    } catch (error) {
+      throw new GlobListError(glob, (error as Error).message, error);
+    }
+  }
+  return [...(raw as string[])];
+}
+
 export type ChangedFiles = { files: string[]; base: string } | { error: string };
+
+/**
+ * Whether something conditioned on `when_changed` (a verify step, a review lens) runs, once the changed files are known:
+ * skip it (with why), or run it (with a note when the files are unknown). Null `changed`: the files were not read, so it runs.
+ */
+export function changeGate(item: { when_changed?: readonly string[] }, changed: ChangedFiles | null): { skip: string } | { note: string | null } {
+  if (!item.when_changed || item.when_changed.length === 0 || changed === null) return { note: null };
+  if ("error" in changed) return { note: `ran: the changed files are unknown (${changed.error})` };
+  if (anyMatches(item.when_changed, changed.files)) return { note: null };
+  const globs = item.when_changed.join(", ");
+  return { skip: `skipped: none of the ${changed.files.length} file${changed.files.length === 1 ? "" : "s"} changed against ${changed.base} matches its when_changed (${globs})` };
+}
 
 const ORIGIN = "refs/remotes/origin/";
 

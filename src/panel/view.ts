@@ -2,7 +2,7 @@ import type { Db } from "../db/db.ts";
 import { durationLabel as span } from "../util/age.ts";
 import { escapeHtml } from "../util/sanitize.ts";
 import type { CheckedFinding } from "./merge.ts";
-import { checkerOf, notReported, reviewers, roundFindings, roundLenses, roundsOfTask, type FindingRow, type LensRow, type RoundRow } from "./store.ts";
+import { checkerOf, ended, notReported, reviewers, roundFindings, roundLenses, roundsOfTask, type FindingRow, type LensRow, type RoundRow } from "./store.ts";
 
 /**
  * How review panels show (docs/notes/2026-11-28-phase-fan-out-p9.md): one fleet line per round that is still
@@ -11,14 +11,22 @@ import { checkerOf, notReported, reviewers, roundFindings, roundLenses, roundsOf
  */
 
 /**
- * How far a round's lenses are: "2 of 4 lenses ended; running security 60s; waiting tests". With `now` each running lens
- * shows how long it has run (fleet); without it the text stays the same while lenses run (the stage's wait reason).
+ * How far a round's lenses are: "2 of 4 lenses ended; running security 60s; waiting tests; skipped design-rules". A
+ * skipped lens counts apart from the ones that read. With `now` each running lens shows how long it has run (fleet);
+ * without it the text stays the same while lenses run (the stage's wait reason).
  */
 export function lensSummary(lenses: readonly Pick<LensRow, "lens" | "state" | "started_at">[], now?: number): string {
-  const ended = lenses.filter((l) => l.state === "done" || l.state === "failed" || l.state === "cancelled").length;
-  const running = lenses.filter((l) => l.state === "running").map((l) => `${l.lens} ${now !== undefined && l.started_at !== null ? span(now - l.started_at) : ""}`.trim());
-  const queued = lenses.filter((l) => l.state === "queued").map((l) => l.lens);
-  return [`${ended} of ${lenses.length} lenses ended`, ...(running.length > 0 ? [`running ${running.join(", ")}`] : []), ...(queued.length > 0 ? [`waiting ${queued.join(", ")}`] : [])].join("; ");
+  const skipped = lenses.filter((l) => l.state === "skipped").map((l) => l.lens);
+  const reading = lenses.filter((l) => l.state !== "skipped");
+  const done = reading.filter(ended).length;
+  const running = reading.filter((l) => l.state === "running").map((l) => `${l.lens} ${now !== undefined && l.started_at !== null ? span(now - l.started_at) : ""}`.trim());
+  const queued = reading.filter((l) => l.state === "queued").map((l) => l.lens);
+  return [
+    `${done} of ${reading.length} lenses ended`,
+    ...(running.length > 0 ? [`running ${running.join(", ")}`] : []),
+    ...(queued.length > 0 ? [`waiting ${queued.join(", ")}`] : []),
+    ...(skipped.length > 0 ? [`skipped ${skipped.join(", ")}`] : []),
+  ].join("; ");
 }
 
 /** Rounds reading now, and settled rounds of live runs still at that stage with unanswered findings. */
@@ -54,6 +62,9 @@ export function findingLine(f: FindingRow, line: (text: string, max: number) => 
  * checker: how many it tried and disproved), its spend, and why it did not finish.
  */
 function memberLine(l: LensRow, disproved: readonly CheckedFinding[], line: (text: string, max: number) => string): string {
+  const name = `${l.lens}${l.role === "lead" ? " (lead)" : ""}`;
+  // Its reason reads "skipped: none of the 4 files changed against main matches its when_changed (ui/**)".
+  if (l.state === "skipped") return `${name}: ${line(l.reason ?? "skipped", 200)}`;
   let counts = "";
   if (l.state === "done" && l.findings && l.role === "reviewer") {
     const mine = disproved.filter((d) => d.lenses.includes(l.lens)).length;
@@ -64,7 +75,7 @@ function memberLine(l: LensRow, disproved: readonly CheckedFinding[], line: (tex
   const cost = l.cost_usd !== null ? `, $${l.cost_usd.toFixed(2)}` : "";
   const why = l.reason && l.state !== "done" ? ` (${line(l.reason, 80)})` : "";
   const dropsNothing = l.role === "checker" && (l.state === "failed" || l.state === "cancelled") ? ", nothing dropped" : "";
-  return `${l.lens}${l.role === "lead" ? " (lead)" : ""}: ${l.state}${counts}${cost}${why}${dropsNothing}`;
+  return `${name}: ${l.state}${counts}${cost}${why}${dropsNothing}`;
 }
 
 /** A task's rounds for `show`, newest first: each lens's state, count and spend; each finding with its answer; what the checker dropped. */

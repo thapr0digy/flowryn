@@ -99,6 +99,24 @@ describe("the fanout stage key", () => {
     expect(refused(() => workflow('{ id = "build" },\n{ id = "ship", gate = "merge", fanout = "review-panel" }'))).toContain("put the fan-out on a stage before it");
     expect(refused(() => workflow('{ id = "review", fanout = "review-panel" },\n{ id = "ship", gate = "merge" }'))).toContain("cannot be the first stage");
   });
+
+  test("a lens table takes when_changed globs, kept on its frozen def; without them it has none and always runs", () => {
+    const review = workflow(around('{ id = "review", fanout = [ { lens = "security" }, { lens = "design-rules", when_changed = ["ui/**", "DESIGN.md"] } ] }')).stages[1]!;
+    expect(review.fanout!.map((l) => l.when_changed)).toEqual([undefined, ["ui/**", "DESIGN.md"]]);
+    expect(JSON.parse(JSON.stringify(review)).fanout[1].when_changed).toEqual(["ui/**", "DESIGN.md"]);
+  });
+
+  test("when_changed is refused when malformed, on the security lens, on a lead, and on a design panel", () => {
+    const at = (fanout: string) => refused(() => workflow(around(`{ id = "review", fanout = ${fanout} }`)));
+    expect(at('[ { lens = "tests", when_changed = [] } ]')).toContain("lens 1 when_changed must be a non-empty list of globs");
+    expect(at('[ { lens = "tests", when_changed = "src/**" } ]')).toContain("when_changed must be a non-empty list of globs");
+    expect(at('[ { lens = "tests", when_changed = ["/abs/**"] } ]')).toContain('when_changed glob "/abs/**" is absolute');
+    expect(at('[ { lens = "security", when_changed = ["src/**"] } ]')).toContain("the security lens reads every change, so it is never skipped");
+    expect(at('[ { lens = "sec", skill = "lens-security", when_changed = ["src/**"] } ]')).toContain("the security lens reads every change");
+    expect(at('[ { lens = "tests" }, { lens = "lead", lead = true, when_changed = ["src/**"] } ]')).toContain("a lead joins the other lenses' findings");
+    const design = '{ id = "design", skill = "flowryn-design", gate = "review", fanout = [ { lens = "claims", when_changed = ["ui/**"] } ] },\n{ id = "build" },\n{ id = "ship", gate = "merge" }';
+    expect(refused(() => workflow(design))).toContain("lens claims has when_changed, but a design panel reads a design, not a change");
+  });
 });
 
 describe("reading a lens's reply", () => {
@@ -582,13 +600,15 @@ describe("the runner", () => {
   }
   const claude = (text: string, cost = 0.25) => JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text, total_cost_usd: cost, num_turns: 1 });
 
-  function fakeGit(diff: string): { git: GitRunner; calls: string[][] } {
+  /** `files`: what `git diff --name-only` lists (a string is git's failure message). */
+  function fakeGit(diff: string, files: string[] | string = ["src/db.ts"]): { git: GitRunner; calls: string[][] } {
     const calls: string[][] = [];
     const ok = (stdout: string): GitResult => ({ code: 0, stdout, stderr: "" }) as GitResult;
     const git: GitRunner = async (args) => {
       calls.push(args);
       if (args[0] === "rev-parse") return ok("headsha123\n");
       if (args[0] === "merge-base") return ok("basesha456\n");
+      if (args[0] === "diff" && args.includes("--name-only")) return typeof files === "string" ? ({ code: 128, stdout: "", stderr: files } as GitResult) : ok(files.map((f) => `${f}\0`).join(""));
       if (args[0] === "diff" && args.includes("--shortstat")) return ok(" 1 file changed, 2 insertions(+)\n");
       if (args[0] === "diff") return ok(diff);
       if (args[0] === "show" && args[1] === "basesha456:DESIGN.md") return ok("Use --accent for links.\n");
@@ -698,6 +718,95 @@ describe("the runner", () => {
     expect(contracts.security).toContain("Lens: security.");
     // The checker starts through the same grant as the four lenses.
     expect(kinds().filter((k) => k === "panel.lens_started")).toHaveLength(5);
+  });
+
+  /** The fixture panel with design-rules reading only UI changes, and an optional lead; the run is frozen on it. */
+  function enterConditioned(opts: { lead?: boolean; lenses?: readonly LensDef[] } = {}): RoundRow {
+    const base = opts.lenses ?? PANEL.map((l) => (l.lens === "design-rules" ? { ...l, when_changed: ["ui/**", "DESIGN.md"] } : l));
+    const fanout = [...base, ...(opts.lead ? [{ lens: "lead", skill: null, model: null, lead: true, max_usd: 2, timeout_ms: 600_000 }] : [])];
+    const wf: WorkflowDef = { ...WF, stages: WF.stages.map((s) => (s.id === "review" ? { ...s, fanout } : s)) };
+    db.query("UPDATE runs SET workflow_def = ?2 WHERE id = ?1").run(RUN, JSON.stringify(wf));
+    tx(db, () => requestStage(db, run(), wf, 1, null, 1_000));
+    return latestRound(db, RUN, "review")!;
+  }
+
+  const nothingFound = async (_argv: string[], _opts: BoundedOptions) => result(claude('{"findings": []}'));
+
+  test("a change with no ui files skips design-rules: recorded skipped with why, the others run, and show, the fleet line, the findings file and the steer say so", async () => {
+    const asked: string[] = [];
+    const d = deps(async (argv, opts) => {
+      asked.push(lensOf(opts));
+      return nothingFound(argv, opts);
+    }, fakeGit("+x\n", ["internal/scan/run.go", "internal/scan/run_test.go"]).git);
+    const round = enterConditioned();
+    expect(await drainPanels(d)).toBe(3);
+    const reason = "skipped: none of the 2 files changed against main matches its when_changed (ui/**, DESIGN.md)";
+    expect(roundLenses(db, round.id).find((l) => l.lens === "design-rules")).toMatchObject({ state: "skipped", reason, attempts: 0 });
+    expect(panelLines(db, Date.now(), () => true)[0]).toContain("skipped design-rules");
+    await settledPanels();
+    expect(await drainPanels(d)).toBe(0);
+    expect(asked.toSorted()).toEqual(["maintainability", "security", "tests"]);
+    const settled = getRound(db, round.id)!;
+    expect(settled.state).toBe("settled");
+    expect(panelView(db, TASK, (t) => t)[0]!.lenses).toContain(`design-rules: ${reason}`);
+    expect(readFileSync(join(settled.dir!, "findings.md"), "utf8")).toContain(`- design-rules: ${reason}`);
+    const steer = panelInstructions(stageTextContext(db, loadConfig(h.home).config, run()).panel);
+    expect(steer).toContain("The review panel (security, tests, maintainability) found nothing");
+    expect(steer).toContain(`Not run, as the change has nothing for them: design-rules (${reason})`);
+    // A skip is not a lens that failed to report: no panel_failed item, and the events name it.
+    expect(db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'panel_failed'").get()).toEqual({ n: 0 });
+    const payload = (kind: string) => JSON.parse((db.query("SELECT payload FROM events WHERE kind = ?1").get(kind) as { payload: string }).payload);
+    expect(payload("panel.round_prepared").skipped).toEqual(["design-rules"]);
+    expect(payload("panel.settled")).toMatchObject({ skipped: ["design-rules"], not_reported: [] });
+  });
+
+  test("a ui change runs design-rules", async () => {
+    const asked: string[] = [];
+    const d = deps(async (argv, opts) => {
+      asked.push(lensOf(opts));
+      return nothingFound(argv, opts);
+    }, fakeGit("+x\n", ["internal/scan/run.go", "ui/static/app.css"]).git);
+    const round = enterConditioned();
+    expect(await drainPanels(d)).toBe(4);
+    await settledPanels();
+    expect(asked).toContain("design-rules");
+    expect(roundLenses(db, round.id).every((l) => l.state === "done")).toBe(true);
+  });
+
+  test("a panel without when_changed never reads the changed files", async () => {
+    const { git, calls } = fakeGit("+x\n", "should not be called");
+    enterReview();
+    expect(await drainPanels(deps(nothingFound, git))).toBe(4);
+    await settledPanels();
+    expect(calls.some((c) => c.includes("--name-only"))).toBe(false);
+  });
+
+  test("changed files that cannot be read run every lens, and the round's event says why", async () => {
+    const logged: string[] = [];
+    const d = deps(nothingFound, fakeGit("+x\n", "fatal: bad object").git, { log: (m) => logged.push(m) });
+    const round = enterConditioned();
+    expect(await drainPanels(d)).toBe(4);
+    await settledPanels();
+    expect(roundLenses(db, round.id).some((l) => l.state === "skipped")).toBe(false);
+    const prepared = JSON.parse((db.query("SELECT payload FROM events WHERE kind = 'panel.round_prepared'").get() as { payload: string }).payload);
+    expect(prepared.changed_files_unknown).toContain("fatal: bad object");
+    expect(logged.join("\n")).toContain("runs every lens, since the changed files are unknown");
+  });
+
+  test("every reviewer skipped: the lead is skipped too and the round settles without a call", async () => {
+    let calls = 0;
+    const d = deps(async (argv, opts) => {
+      calls++;
+      return nothingFound(argv, opts);
+    }, fakeGit("+x\n", ["internal/scan/run.go"]).git);
+    const uiOnly = (["design-rules", "tests"] as const).map((lens) => ({ lens, skill: null, model: null, lead: false, max_usd: 2, timeout_ms: 600_000, when_changed: ["ui/**"] }));
+    const round = enterConditioned({ lead: true, lenses: uiOnly });
+    expect(await drainPanels(d)).toBe(0);
+    expect(calls).toBe(0);
+    expect(getRound(db, round.id)!.state).toBe("settled");
+    expect(roundLenses(db, round.id).map((l) => [l.lens, l.state])).toEqual([["design-rules", "skipped"], ["tests", "skipped"], ["lead", "skipped"]]);
+    expect(panelView(db, TASK, (t) => t)[0]!.lenses).toContain("lead (lead): skipped: every lens whose findings it joins was skipped");
+    expect(panelInstructions(stageTextContext(db, loadConfig(h.home).config, run()).panel)).toStartWith("The review panel found nothing");
   });
 
   test("a symlink the worker planted in its report directory is never followed: its target stays as it was", async () => {

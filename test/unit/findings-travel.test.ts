@@ -11,7 +11,7 @@ import { appendEvent } from "../../src/db/events.ts";
 import { taskFileText } from "../../src/lifecycle/launcher.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { QA_SKILL, stageTextContext } from "../../src/lifecycle/stages.ts";
-import { designPanelReport } from "../../src/panel/report.ts";
+import { designPanelReport, reviewPanelReport } from "../../src/panel/report.ts";
 import { missingDesignClaims, qaChecklistProblems } from "../../src/skills/qa-template.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 
@@ -249,11 +249,13 @@ describe("whether the panel pays off", () => {
     seedDesign();
     const report = designPanelReport(db, "web", 0)!;
     expect(report.designs).toBe("1 design read by the panel (2 rounds); 1 lens call did not report");
+    // The seeded lens rows carry no reply or spend: only the answered findings count.
+    const quiet = { skipped: 0, rounds_with: { any: 0, blocker: 0, major: 0, minor: 0 }, cost_usd: 0 };
     expect(report.lenses).toEqual([
-      { lens: "claims", read: 0, failed: 1, findings: 0, fixed: 0, not_a_problem: 0, unanswered: 0 },
-      { lens: "code-truth", read: 1, failed: 0, findings: 1, fixed: 1, not_a_problem: 0, unanswered: 0 },
-      { lens: "design-rules", read: 2, failed: 0, findings: 2, fixed: 0, not_a_problem: 1, unanswered: 1 },
-      { lens: "nothing-hidden", read: 2, failed: 0, findings: 2, fixed: 2, not_a_problem: 0, unanswered: 0 },
+      { lens: "claims", read: 0, failed: 1, findings: 0, fixed: 0, not_a_problem: 0, unanswered: 0, ...quiet },
+      { lens: "code-truth", read: 1, failed: 0, findings: 1, fixed: 1, not_a_problem: 0, unanswered: 0, ...quiet },
+      { lens: "design-rules", read: 2, failed: 0, findings: 2, fixed: 0, not_a_problem: 1, unanswered: 1, ...quiet },
+      { lens: "nothing-hidden", read: 2, failed: 0, findings: 2, fixed: 2, not_a_problem: 0, unanswered: 0, ...quiet },
     ]);
     // g1 (a person, two asks) and g2 (the validator) were opened by the panel's rounds; g6 had no panel round.
     expect(report.gate).toBe("2 design reviews opened after the panel: 1 sent back by a person (2 changes), 1 by the gate validator, 0 passed");
@@ -266,5 +268,29 @@ describe("whether the panel pays off", () => {
     // Outside the window, or for another project: nothing to report.
     expect(designPanelReport(db, "web", 1_000)).toBeNull();
     expect(designPanelReport(db, "other", 0)).toBeNull();
+  });
+
+  test("the review panel report counts per lens the rounds it ran, skipped and raised a finding in by severity, and its spend", () => {
+    const reply = (...severities: string[]) => JSON.stringify(severities.map((severity, i) => ({ lens: "x", file: "a.go", line: i + 1, severity, finding: "f", evidence: "e" })));
+    const lens = (roundId: string, name: string, state: string, findings: string | null, cost: number | null, role = "reviewer") =>
+      db.query("INSERT INTO panel_lenses (round_id, lens, role, def, state, findings, cost_usd) VALUES (?1, ?2, ?3, '{}', ?4, ?5, ?6)").run(roundId, name, role, state, findings, cost);
+    round("pr7", { design: false, at: 10, lenses: [], findings: [{ lenses: ["tests"], finding: "untested branch", answer: "fixed" }] });
+    round("pr8", { design: false, at: 20, lenses: [], findings: [] });
+    tx(db, () => {
+      lens("pr7", "design-rules", "done", reply("major", "minor"), 1.004);
+      lens("pr7", "tests", "done", reply("major"), 0.5);
+      lens("pr7", "lead", "done", '"[]"', 0.3, "lead");
+      lens("pr8", "design-rules", "skipped", null, null);
+      lens("pr8", "tests", "failed", null, 0.2);
+    });
+    const report = reviewPanelReport(db, "web", 0)!;
+    expect(report.changes).toBe("1 task reviewed by the panel (2 rounds); 1 lens call skipped by when_changed; 1 lens call did not report");
+    expect(report.lenses).toEqual([
+      { lens: "design-rules", read: 1, failed: 0, skipped: 1, rounds_with: { any: 1, blocker: 0, major: 1, minor: 1 }, findings: 0, fixed: 0, not_a_problem: 0, unanswered: 0, cost_usd: 1 },
+      { lens: "tests", read: 1, failed: 1, skipped: 0, rounds_with: { any: 1, blocker: 0, major: 1, minor: 0 }, findings: 1, fixed: 1, not_a_problem: 0, unanswered: 0, cost_usd: 0.7 },
+    ]);
+    // Design rounds are the design panel's, never counted here.
+    expect(designPanelReport(db, "web", 0)).toBeNull();
+    expect(reviewPanelReport(db, "web", 1_000)).toBeNull();
   });
 });
