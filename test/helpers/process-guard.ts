@@ -17,21 +17,32 @@ import { join } from "node:path";
  * whole system, so a reused pid or the user's own Claude sessions are safe.
  */
 
-/** One row of `ps -axo pid=,ppid=,stat=,lstart=,command=` whose process has not exited (see parsePsTable). */
+/**
+ * The columns of the table read: the kernel's process list alone, one sysctl. Never `command`: ps
+ * reads each process's arguments from its memory, every process on the machine, which under load
+ * and swap took past the read's 5 s cap (verify v3350) while each test process's reaper paid it
+ * every second. A command is read only for the few processes a report names (commandsOf).
+ */
+export const TABLE_COLUMNS = "pid=,ppid=,stat=,lstart=";
+
+/** One row of the table read whose process has not exited (see parsePsTable). */
 export interface PsRow {
   pid: number;
   ppid: number;
   /** ps lstart, whitespace folded: with the pid, the identity (pids are reused, start times are not, to the second). */
   start: string;
-  command: string;
 }
 
 /** A process seen under the test process. */
-export interface Tracked {
-  pid: number;
-  start: string;
-  command: string;
-}
+export type Tracked = Pick<PsRow, "pid" | "start">;
+
+/** One ps call: its exit code (null when its deadline killed it), its output and its own pid. */
+export type PsRun = (args: string[]) => { exitCode: number | null; stdout: string; pid: number };
+
+const runPs: PsRun = (args) => {
+  const read = Bun.spawnSync(["/bin/ps", ...args], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C" }, timeout: 5_000 });
+  return { exitCode: read.exitCode, stdout: read.stdout.toString(), pid: read.pid };
+};
 
 /** The sidecar's file: who the reaper is and what it remembers. */
 export interface GuardState {
@@ -41,7 +52,7 @@ export interface GuardState {
   tracked: Tracked[];
 }
 
-const ROW = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/;
+const ROW = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s*$/;
 
 /**
  * The rows of processes that have not exited. A zombie (stat Z, `<defunct>`) is left out: it has
@@ -52,18 +63,30 @@ export function parsePsTable(text: string): PsRow[] {
   const rows: PsRow[] = [];
   for (const line of text.split("\n")) {
     const match = ROW.exec(line);
-    if (match && !match[3]!.startsWith("Z")) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), start: match[4]!.replace(/\s+/g, " "), command: match[5]!.trim() });
+    if (match && !match[3]!.startsWith("Z")) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), start: match[4]!.replace(/\s+/g, " ") });
   }
   return rows;
 }
 
 /** The whole process table, or null when ps cannot answer (a failed read never reads as "nothing alive"). */
-export function readPsTable(): PsRow[] | null {
-  const read = Bun.spawnSync(["/bin/ps", "-axo", "pid=,ppid=,stat=,lstart=,command="], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C" }, timeout: 5_000 });
+export function readPsTable(run: PsRun = runPs): PsRow[] | null {
+  const read = run(["-axo", TABLE_COLUMNS]);
   if (read.exitCode !== 0) return null;
   // ps lists itself, a child of this process: never a leak.
-  const rows = parsePsTable(read.stdout.toString()).filter((row) => row.pid !== read.pid);
+  const rows = parsePsTable(read.stdout).filter((row) => row.pid !== read.pid);
   return rows.length > 0 ? rows : null;
+}
+
+/** The command line of each of these processes still running; one that exited is absent. */
+export function commandsOf(pids: readonly number[], run: PsRun = runPs): Map<number, string> {
+  const commands = new Map<number, string>();
+  if (pids.length === 0) return commands;
+  // ps exits 1 when any pid is gone: its output still lists the rest.
+  for (const line of run(["-o", "pid=,command=", "-p", pids.join(",")]).stdout.split("\n")) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (match) commands.set(Number(match[1]), match[2]!.trim());
+  }
+  return commands;
 }
 
 export function key(p: { pid: number; start: string }): string {
@@ -104,7 +127,7 @@ export function track(tracked: Map<string, Tracked>, rows: PsRow[], root: number
   for (const row of descendants(rows, root, exclude)) {
     const k = key(row);
     if (tracked.has(k)) continue;
-    tracked.set(k, { pid: row.pid, start: row.start, command: row.command });
+    tracked.set(k, { pid: row.pid, start: row.start });
     changed = true;
   }
   return changed;
@@ -228,10 +251,11 @@ export const REAPER = join(import.meta.dir, "reaper.ts");
 /** Is the recorded reaper alive, this process's child, and running the reaper? */
 export function reaperRunning(rows: PsRow[], state: GuardState): boolean {
   const row = rows.find((r) => r.pid === state.reaper);
-  return row !== undefined && row.ppid === state.parent && row.command.includes(REAPER);
+  return row !== undefined && row.ppid === state.parent && (commandsOf([row.pid]).get(row.pid) ?? "").includes(REAPER);
 }
 
-/** A row as one line of a report. */
-export function describeRow(row: PsRow): string {
-  return `pid ${row.pid} (ppid ${row.ppid}, started ${row.start}): ${row.command}`;
+/** Each row as one line of a report, with its command read now (a process that exited since says so). */
+export function describeRows(rows: readonly PsRow[]): string[] {
+  const commands = commandsOf(rows.map((row) => row.pid));
+  return rows.map((row) => `pid ${row.pid} (ppid ${row.ppid}, started ${row.start}): ${commands.get(row.pid) ?? "(exited)"}`);
 }

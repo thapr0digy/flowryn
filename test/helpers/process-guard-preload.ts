@@ -8,7 +8,7 @@
  * still alive, and ends it.
  */
 import { afterAll } from "bun:test";
-import { describeRow, descendants, endTracked, readPsTable, readState, REAPER, reaperRunning, survivors, sweepStaleStates, writeState, type PsRow } from "./process-guard.ts";
+import { describeRows, descendants, endTracked, readPsTable, readState, REAPER, reaperRunning, survivors, sweepStaleStates, writeState, type PsRow } from "./process-guard.ts";
 
 /** Teardown may end a process without waiting for it: this long for stragglers to exit before they count. */
 const SETTLE_MS = 3_000;
@@ -48,8 +48,9 @@ afterAll(async () => {
     if (Date.now() >= deadline) break;
     await Bun.sleep(100);
   }
+  // Their commands are read before they are ended.
+  const lines = describeRows(leaks).map((line) => `  ${line}`).join("\n");
   const outlived = await endTracked(leaks, END_GRACE_MS);
-  const lines = leaks.map((row) => `  ${describeRow(row)}`).join("\n");
   const note = outlived.length > 0 ? `; ${outlived.length} outlived SIGKILL` : "; they have been ended";
   throw new Error(`process guard: ${leaks.length} process(es) the tests started outlived their teardown${note}. Kill each process a test starts, with its children, in its teardown:\n${lines}`);
 }, SETTLE_MS + END_GRACE_MS + 5_000);
