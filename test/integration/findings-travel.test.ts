@@ -103,7 +103,7 @@ describe("design findings travel into the build", () => {
       // The payoff report counts the round, the lens that found it, the fix and the review that passed.
       const timings = (await f.json(["timings", "web"])).reply.data as { design_panel?: { designs: string; lenses: Record<string, unknown>[]; gate: string } };
       expect(timings.design_panel?.designs).toBe("1 design read by the panel (1 round)");
-      expect(timings.design_panel?.lenses).toContainEqual({ lens: "nothing-hidden", read: 1, failed: 0, findings: 1, fixed: 1, not_a_problem: 0, unanswered: 0 });
+      expect(timings.design_panel?.lenses).toContainEqual({ lens: "nothing-hidden", read: 1, failed: 0, skipped: 0, rounds_with: { any: 1, blocker: 1, major: 0, minor: 0 }, findings: 1, fixed: 1, not_a_problem: 0, unanswered: 0, cost_usd: 0.01 });
       expect(timings.design_panel?.gate).toBe("1 design review opened after the panel: 0 sent back by a person (0 changes), 1 passed");
     },
     { timeout: 150_000 },
