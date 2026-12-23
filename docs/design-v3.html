@@ -1294,7 +1294,7 @@ CREATE TABLE harness_contracts (harness TEXT NOT NULL, version TEXT NOT NULL,
       <tr><td><strong>Never adopt by label</strong></td><td>Reattach needs pane, worktree and process identity to all match.</td><td class="own">reconcile</td></tr>
       <tr><td><strong>Forced removal gated</strong></td><td>Herdr <code>worktree.remove</code> with <code>force</code> only after the guard allowed a discard.</td><td class="own">runtime/herdr + policy</td></tr>
       <tr><td><strong>Human-bound gates</strong></td><td>A review gate passes only with an approval record (action <code>gate</code>) from a human channel; a worker's claim is never a pass.</td><td class="own">policy/merge + lifecycle</td></tr>
-      <tr><td><strong>Capacity caps</strong></td><td>Live pool leases never exceed a pool's cap. A stage starts only after its grant. The reconciler releases the leases of dead runs and flags containers beyond a run's lease.</td><td class="own">sched + reconcile</td></tr>
+      <tr><td><strong>Capacity caps</strong></td><td>Live pool leases never exceed a pool's cap, but for the worker pool's bounded exception for a ship's last stage (section 11). A stage starts only after its grant. The reconciler releases the leases of dead runs and flags containers beyond a run's lease.</td><td class="own">sched + reconcile</td></tr>
       <tr><td><strong>Untrusted worker text</strong></td><td>Sanitized, truncated and quoted before any digest.</td><td class="own">attention</td></tr>
     </tbody>
   </table>
