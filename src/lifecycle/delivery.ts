@@ -4,7 +4,7 @@ import { tx } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { findOpenRunItem, itemLines, openItem, resolveRunItems } from "../attention/items.ts";
 import { canonicalPrUrl, parsePrUrl, repoOf } from "../forge/github.ts";
-import { checksLine, isForgeNotFound, type ChecksSummary, type Forge, type PullRequest, type RepoRef } from "../forge/types.ts";
+import { checksLine, isForgeNotFound, type ChecksSummary, type Forge, type PrRef, type PullRequest, type RepoRef } from "../forge/types.ts";
 import { recordIntent } from "../journal/journal.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { isRoutineMerge, voidApprovals } from "../policy/approvals.ts";
@@ -140,6 +140,37 @@ export interface DeliveryDeps {
   forge: Forge;
   webUrl: string;
   now(): number;
+  /** The wait between PR re-reads while GitHub catches up with a push; tests pass one that does not wait. */
+  sleep?(ms: number): Promise<void>;
+}
+
+/** GitHub's PR head lags a push by a few seconds: the waits before each re-read (6 s in all, docs/notes/2026-12-24-intent-ur.md). */
+export const PR_HEAD_LAG_WAITS_MS = [1_000, 2_000, 3_000] as const;
+
+/**
+ * When GitHub still reports a PR head that is an ancestor of the pushed
+ * branch head, re-read the PR until it reports the pushed head or the waits
+ * run out. Returns the latest PR read and whether the old head was GitHub lag.
+ * It only waits: the gate still accepts only the head GitHub itself reports.
+ */
+async function awaitPushedHead(deps: DeliveryDeps, run: RunWithPolicy, ref: PrRef, pr: PullRequest, onRemote: string | null): Promise<{ pr: PullRequest; lagging: boolean }> {
+  if (!onRemote || onRemote === pr.headSha) return { pr, lagging: false };
+  const ancestor = await deps.git(["merge-base", "--is-ancestor", pr.headSha, onRemote], run.worktree_path);
+  if (ancestor.code !== 0) return { pr, lagging: false };
+  const sleep = deps.sleep ?? ((ms: number) => Bun.sleep(ms));
+  let latest = pr;
+  for (const ms of PR_HEAD_LAG_WAITS_MS) {
+    await sleep(ms);
+    try {
+      // Fresh: the first read was conditional, and GitHub can answer it from a stale cache.
+      latest = await deps.forge.pull(ref, { fresh: true });
+    } catch {
+      // The first read proved GitHub answers; a failed re-read ends the wait with the lag refusal, which says to deliver again.
+      break;
+    }
+    if (latest.headSha === onRemote) break;
+  }
+  return { pr: latest, lagging: true };
 }
 
 function refuse(message: string, help?: string): never {
@@ -187,9 +218,16 @@ export async function verifyPrDelivery(deps: DeliveryDeps, run: RunWithPolicy, p
   if (pr.state === "open") {
     requireTicketTitle(deps.db, run, pr, url);
     const onRemote = await remoteHead(deps.git, run.worktree_path, pr.headRef);
+    const read = await awaitPushedHead(deps, run, ref, pr, onRemote);
+    pr = read.pr;
     if (onRemote !== pr.headSha) {
-      diverge(deps, run, `deliver named ${url} at ${pr.headSha.slice(0, 8)}, which is not the head of ${pr.headRef} on the remote (${onRemote?.slice(0, 8) ?? "absent"})`);
-      throw new FlowrynError("head_not_on_remote", `the PR head ${pr.headSha.slice(0, 8)} is not what the remote has for ${pr.headRef} (${onRemote?.slice(0, 8) ?? "no such branch"})`, "push your branch, then deliver again");
+      const reported = pr.headSha.slice(0, 8);
+      const pushed = onRemote?.slice(0, 8) ?? "no such branch";
+      diverge(deps, run, `deliver named ${url} at ${reported}, which is not the head of ${pr.headRef} on the remote (${onRemote?.slice(0, 8) ?? "absent"})`);
+      const fix = read.lagging
+        ? `GitHub still reports ${reported} for ${url}, an ancestor of your pushed ${pushed}: GitHub has not caught up with your push yet; deliver again in a minute`
+        : "push your branch, then deliver again";
+      throw new FlowrynError("head_not_on_remote", `the PR head ${reported} is not what the remote has for ${pr.headRef} (${pushed})`, fix);
     }
   }
   const local = await out(deps.git, run.worktree_path, ["rev-parse", "HEAD"]);

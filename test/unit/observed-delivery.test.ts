@@ -14,7 +14,7 @@ import type { ChecksSummary, Forge, PullRequest } from "../../src/forge/types.ts
 import { Journal } from "../../src/journal/journal.ts";
 import { BacklogWatcher } from "../../src/journal/watcher.ts";
 import { inertLavish } from "../../src/lavish/services.ts";
-import { deliveredOf, recordDelivery } from "../../src/lifecycle/delivery.ts";
+import { deliveredOf, PR_HEAD_LAG_WAITS_MS, recordDelivery } from "../../src/lifecycle/delivery.ts";
 import { inertFleet } from "../../src/lifecycle/fleet-services.ts";
 import { deliveryBasis, deliveryTransition, staleBasis } from "../../src/lifecycle/observed.ts";
 import { requestCancel } from "../../src/lifecycle/operations.ts";
@@ -132,6 +132,13 @@ const git: GitRunner = async (args) => {
   return gate ? gate.hold(answer) : answer();
 };
 
+/** The deliver gate's waits for GitHub to show a push: recorded, never really slept; `onWait` runs after each (GitHub catching up). */
+const lag = { waits: [] as number[], onWait: () => {} };
+const sleep = async (ms: number): Promise<void> => {
+  lag.waits.push(ms);
+  lag.onWait();
+};
+
 /** What the next no-mistakes status read prints, and a barrier it parks on. */
 const nm = { text: "run: null\n", gate: null as Barrier | null };
 
@@ -146,6 +153,7 @@ beforeEach(() => {
   github.pullGate = github.checksGate = github.mergeGate = null;
   Object.assign(repo, { head: HEAD_A, remote: HEAD_A, onDefault: true, gate: null });
   Object.assign(nm, { text: "run: null\n", gate: null });
+  Object.assign(lag, { waits: [], onWait: () => {} });
   runToken = mintToken("run");
   tx(db, () => {
     db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES ('web', 'https://github.com/acme/web', ?1, 'main', 'no-mistakes')").run(dir);
@@ -171,7 +179,7 @@ beforeEach(() => {
     runTool: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
     fleet: inertFleet(),
     attention: inertAttention(),
-    delivery: inertDelivery({ forge: () => forge, git, cleanup: (runId) => {
+    delivery: inertDelivery({ forge: () => forge, git, sleep, cleanup: (runId) => {
         cleaned.push(runId);
         return Promise.reject(new Error("no cleanup runner in this test"));
       },
@@ -524,11 +532,52 @@ describe("merge: a proven merge after the run ended", () => {
   });
 });
 
+/** GitHub still reports HEAD_A for the PR after the worker pushed HEAD_B (a merge on top of it). */
+function pushedAheadOfGitHub(): void {
+  repo.head = repo.remote = HEAD_B;
+}
+
+function divergences(): string[] {
+  return (db.query("SELECT summary FROM divergences WHERE run_id = 'r1'").all() as { summary: string }[]).map((r) => r.summary);
+}
+
 describe("deliver: the named-head gate's reads", () => {
   test("control: a delivery verified at its head is recorded", async () => {
     const reply = await call("deliver", { pr: PR_URL }, "worker");
     expect(reply.ok).toBe(true);
     expect(deliveredOf(db, "t1")!.head).toBe(HEAD_A);
+  });
+
+  test("GitHub lag that clears on a re-read: accepted at the pushed head, no divergence", async () => {
+    pushedAheadOfGitHub();
+    lag.onWait = () => (github.pr = pr(HEAD_B));
+    const reply = await call("deliver", { pr: PR_URL }, "worker");
+    expect(reply.ok).toBe(true);
+    expect(deliveredOf(db, "t1")!.head).toBe(HEAD_B);
+    expect(lag.waits).toEqual([PR_HEAD_LAG_WAITS_MS[0]]);
+    expect(divergences()).toEqual([]);
+  });
+
+  test("GitHub lag that never clears: refused, naming both heads and that GitHub has not caught up, with a divergence", async () => {
+    pushedAheadOfGitHub();
+    const reply = await call("deliver", { pr: PR_URL }, "worker");
+    expect(reply.error).toMatchObject({ code: "head_not_on_remote" });
+    const help = (reply.error as { help?: string }).help ?? "";
+    expect(help).toContain(HEAD_A.slice(0, 8));
+    expect(help).toContain(HEAD_B.slice(0, 8));
+    expect(help).toContain("GitHub has not caught up with your push yet; deliver again in a minute");
+    expect(lag.waits).toEqual([...PR_HEAD_LAG_WAITS_MS]);
+    expect(divergences()).toHaveLength(1);
+    expect(deliveredOf(db, "t1")).toBeNull();
+  });
+
+  test("a PR head that is not an ancestor of the pushed head: today's refusal at once, with a divergence", async () => {
+    pushedAheadOfGitHub();
+    repo.onDefault = false;
+    const reply = await call("deliver", { pr: PR_URL }, "worker");
+    expect(reply.error).toMatchObject({ code: "head_not_on_remote", help: "push your branch, then deliver again" });
+    expect(lag.waits).toEqual([]);
+    expect(divergences()).toHaveLength(1);
   });
 
   test("a newer delivery commits while an older one is verified: the newer stands", async () => {

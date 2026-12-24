@@ -26,6 +26,8 @@ export interface DeliveryServices {
   watch(runId?: string): void;
   /** Merge requests this daemon is executing, so a replayed call never asks GitHub twice. */
   inFlight: Set<string>;
+  /** The deliver gate's wait for GitHub to show a push (`DeliveryDeps.sleep`); unset, it really waits. Tests pass one that does not. */
+  sleep?(ms: number): Promise<void>;
 }
 
 export function inertDelivery(overrides: Partial<DeliveryServices> = {}): DeliveryServices {
