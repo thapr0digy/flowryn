@@ -554,7 +554,7 @@ const deliver: VerbSpec = {
     if (run.state !== "ready") deliveryStages(ctx.db, run, small);
     if (asked.kind === "report") return { report: collectReport(ctx, run, asked.path), small };
     const project = getProject(ctx.db, run.project_id)!;
-    const deps = { db: ctx.db, git: ctx.delivery.git, forge: ctx.delivery.forge(), webUrl: ctx.delivery.github().web_url, now: ctx.now };
+    const deps = { db: ctx.db, git: ctx.delivery.git, forge: ctx.delivery.forge(), webUrl: ctx.delivery.github().web_url, now: ctx.now, sleep: ctx.delivery.sleep };
     const seen = deliveryBasis(ctx.db, run.id);
     // A run that passed a draft review lands that file as approved (src/lifecycle/draft.ts).
     await requireApprovedDraft(ctx.db, deps.git, run, project.default_branch);
