@@ -384,7 +384,7 @@ describe("a verify that failed only because main moved", () => {
     expect(events(BASE_MERGED_KIND)).toEqual([]);
   });
 
-  test(`after ${MAX_BASE_MERGES} merges of main for a task the next behind-main failure is sent back as today`, async () => {
+  test(`after ${MAX_BASE_MERGES} merges of main for a task the next behind-main failure steers the worker to merge main`, async () => {
     mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
     const row = delivered();
     tx(db, () => {
@@ -392,8 +392,8 @@ describe("a verify that failed only because main moved", () => {
     });
     failVerify(row, { [GATE]: behindLine(1) });
     await merger().auto.pass();
-    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
-    expect(events("verify.sent_back")).toEqual([expect.objectContaining({ step: GATE, base_merge: `after ${MAX_BASE_MERGES} merges of origin/main for this task` })]);
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(events("verify.sent_back")).toEqual([expect.objectContaining({ step: GATE, behind_base: "main", base_merge: `after ${MAX_BASE_MERGES} merges of origin/main for this task` })]);
     expect(originHead()).toBe(head);
   });
 
@@ -407,22 +407,23 @@ describe("a verify that failed only because main moved", () => {
     expect(originHead()).toBe(head);
   });
 
-  test("a head that already holds main takes today's route, saying why", async () => {
+  test("a head that already holds main takes today's route, saying why: git, not the gate's line, decides", async () => {
     const row = delivered();
     failVerify(row, { [GATE]: behindLine(2) });
     await merger().auto.pass();
     expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
     expect(events("verify.sent_back")).toEqual([expect.objectContaining({ base_merge: "the head already holds origin/main" })]);
+    expect(events("verify.sent_back")[0]).not.toHaveProperty("behind_base");
   });
 
-  test("a worktree with uncommitted changes is not moved: today's route, saying why", async () => {
+  test("a worktree with uncommitted changes is not moved: the worker is steered to merge main, saying why", async () => {
     mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
     const row = delivered();
     failVerify(row, { [GATE]: behindLine(1) });
     writeFileSync(join(wt, "b.txt"), "half-done\n");
     await merger().auto.pass();
-    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
-    expect(events("verify.sent_back")).toEqual([expect.objectContaining({ base_merge: "the worktree has 1 uncommitted change(s)" })]);
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(events("verify.sent_back")).toEqual([expect.objectContaining({ behind_base: "main", base_merge: "the worktree has 1 uncommitted change(s)" })]);
     expect(originHead()).toBe(head);
   });
 

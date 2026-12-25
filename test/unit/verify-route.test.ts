@@ -17,7 +17,7 @@ import { verifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { getRequest, insertRequest, markStarted } from "../../src/verify/queue.ts";
 import { admitRequest } from "../../src/verify/start.ts";
-import { cleanTail, MAX_VERIFY_SEND_BACKS, routeManualVerifies } from "../../src/verify/route.ts";
+import { cleanTail, MAX_BEHIND_BASE_STEERS, MAX_VERIFY_SEND_BACKS, routeManualVerifies } from "../../src/verify/route.ts";
 import { TRAIN_RANK } from "../../src/verify/landing-queue.ts";
 import { initialSteps } from "../../src/verify/runner.ts";
 import { finishVerification, insertVerification, type Verification, type VerifyStep } from "../../src/verify/store.ts";
@@ -120,6 +120,11 @@ function fail(f: Fixture, v: Verification, index: number, over: Partial<VerifySt
   const steps = v.steps.map((s, i) => (i < index ? { ...s, state: "passed" as const, exit: 0 } : i === index ? { ...s, state: "failed" as const, exit: 1, ...over } : s));
   writeFileSync(join(f.root, v.id, steps[index]!.log), log);
   tx(f.db, () => finishVerification(f.db, v, { state: "failed", steps, tests: null, detail: `${steps[index]!.name} failed`, binary: null }, NOW + ++started));
+}
+
+/** Finish `v` with every step passed. */
+function pass(f: Fixture, v: Verification): void {
+  tx(f.db, () => finishVerification(f.db, v, { state: "passed", steps: v.steps.map((s) => ({ ...s, state: "passed" as const, exit: 0 })), tests: null, detail: null, binary: null }, NOW + ++started));
 }
 
 function merger(f: Fixture): { auto: AutoMerger; kicks: number[]; notified: string[] } {
@@ -514,6 +519,201 @@ describe("a task verify's flake rerun (docs/notes/2026-11-28-a-task-verify-5s.md
     expect(events(plain.db, "verify.flake_rerun")).toEqual([]);
     expect(events(plain.db, "verify.flake_refused")).toEqual([]);
     expect(events(plain.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: w.id })]);
+  });
+});
+
+describe("a verify that failed only because main moved (docs/notes/2026-12-24-a-verify-that-62.md)", () => {
+  const BEHIND = "make secrets-changed: HEAD lacks 6 commits of origin/main: git merge origin/main (never rebase), then rerun\n";
+  const heads = Array.from({ length: 8 }, (_, i) => String(i + 3).repeat(40));
+
+  /** The worker is still in its delivering turn, so the auto-merger's own merge of main is skipped. */
+  function busy(f: Fixture): void {
+    tx(f.db, () => f.db.query("UPDATE runs SET liveness = 'busy', worktree_path = ?1 WHERE id = 'r1'").run(f.root));
+  }
+
+  /** Deliver `head`, verify it, and fail its first step with `log`: the row after one auto-merge pass. */
+  async function failAt(f: Fixture, auto: AutoMerger, head: string, log: string, at: number): Promise<AutoMergeRow> {
+    redeliver(f, head, at);
+    const v = verification(f, head, "auto");
+    const row = verifying(f, head, v);
+    fail(f, v, 0, { exit: 2 }, log);
+    await auto.pass();
+    return getAutoMerge(f.db, row.id)!;
+  }
+
+  const items = (f: Fixture) => [...openKinds(f.db, "auto_merge_held"), ...openKinds(f.db, "verify_failed")];
+
+  test("a failure only behind main steers the worker to merge main, marked behind_base, with no leader item", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const { auto, kicks } = merger(f);
+    const row = await failAt(f, auto, HEAD, BEHIND, NOW + 1);
+    expect(row).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(f.run().state).toBe("running");
+    expect(kicks.length).toBe(1);
+    expect(items(f)).toEqual([]);
+    expect(events(f.db, "verify.sent_back")).toEqual([expect.objectContaining({ step: "bun test", head: HEAD, path: "auto_merge", auto_merge: row.id, behind_base: "main", base_merge: "the worker is busy" })]);
+    expect(events(f.db, "verify.escalated")).toEqual([]);
+  });
+
+  test("the merge-main steer says merge, never rebase, and echoes none of the step's output", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    await failAt(f, merger(f).auto, HEAD, `secret-ish ghp_${"x".repeat(36)}\n${BEHIND}`, NOW + 1);
+    const steer = stageNote(f.db);
+    expect(steer).toContain("failed only because your branch is behind origin/main");
+    expect(steer).toContain("git merge origin/main (never rebase, amend or force-push)");
+    expect(steer).toContain("rerun the tests your change touches");
+    expect(steer).toContain("deliver again");
+    expect(steer).toContain(`after ${MAX_BEHIND_BASE_STEERS} of these in a row your leader hears of it`);
+    expect(steer).not.toContain("HEAD lacks");
+    expect(steer).not.toContain("ghp_");
+    expect(steer).not.toContain("## Premise");
+  });
+
+  test("behind main again at a new head is steered again, never held as a failed fix (a-withdrawn-consent-54)", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const { auto } = merger(f);
+    await failAt(f, auto, HEAD, BEHIND, NOW + 1);
+    const second = await failAt(f, auto, HEAD2, BEHIND, NOW + 2);
+    expect(second).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(items(f)).toEqual([]);
+    expect(events(f.db, "verify.escalated")).toEqual([]);
+    expect(events(f.db, "verify.sent_back").map((e) => e.behind_base)).toEqual(["main", "main"]);
+  });
+
+  test("merge-main steers count as no fix attempt: a real failure after one is a first send-back, even at the same head", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const { auto } = merger(f);
+    await failAt(f, auto, HEAD, BEHIND, NOW + 1);
+    // The worker redelivers the same head (it found nothing to merge yet): its real failure is a first send-back.
+    const real = await failAt(f, auto, HEAD, "boom\n", NOW + 2);
+    expect(real).toMatchObject({ state: "sent_back", reason: "verify_failed" });
+    expect(stageNote(f.db)).toContain("step `bun test` exited 2");
+    // Behind main after that real send-back of the same step: a steer, not the repeat question.
+    const behind = await failAt(f, auto, HEAD2, BEHIND, NOW + 3);
+    expect(behind).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(items(f)).toEqual([]);
+  });
+
+  test("merge-main steers do not use up MAX_VERIFY_SEND_BACKS", async () => {
+    const many = `[projects.web]\nverify = ${JSON.stringify(["s1", "s2", "s3", "s4"])}\nauto_merge = true\n`;
+    const f = fixture(many);
+    busy(f);
+    const policy = verifyPolicyId({ steps: ["s1", "s2", "s3", "s4"], binary: null });
+    const { auto } = merger(f);
+    // Between real failures of s1, s2 and s3, main moves twice; s4's real failure is still the leader's only as the fourth real one.
+    const plan: [number, string][] = [[0, "boom\n"], [0, BEHIND], [1, "boom\n"], [1, BEHIND], [2, "boom\n"]];
+    for (const [i, [index, log]] of plan.entries()) {
+      redeliver(f, heads[i]!, NOW + 100 + i);
+      const v = tx(f.db, () =>
+        insertVerification(f.db, { project_id: "web", pr_url: PR_URL, task_id: "t1", head_sha: heads[i]!, steps: initialSteps(["s1", "s2", "s3", "s4"]), policy_id: policy, dir: (id) => join(f.root, id), worktree: (id) => join(f.root, id, "wt"), project_path: "/p", source: "daemon", now: NOW + i }),
+      );
+      const row = verifying(f, heads[i]!, v);
+      fail(f, v, index, { exit: 2 }, log);
+      await auto.pass();
+      expect(getAutoMerge(f.db, row.id)!.state).toBe("sent_back");
+    }
+    expect(events(f.db, "verify.sent_back").filter((e) => !e.behind_base).map((e) => e.step)).toEqual(["s1", "s2", "s3"]);
+    expect(items(f)).toEqual([]);
+  });
+
+  test("the fourth behind-main failure in a row goes to the leader with a plain reason; that item starts a fresh count", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const { auto } = merger(f);
+    for (let i = 0; i < MAX_BEHIND_BASE_STEERS; i++) expect(await failAt(f, auto, heads[i]!, BEHIND, NOW + 1 + i)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    const held = await failAt(f, auto, heads[MAX_BEHIND_BASE_STEERS]!, BEHIND, NOW + 10);
+    expect(held).toMatchObject({ state: "held", reason: "verify_failed" });
+    expect(held.detail).toContain(`behind origin/main again after ${MAX_BEHIND_BASE_STEERS} merge-main send-backs in a row`);
+    const [line, ...rest] = items(f);
+    expect(rest).toEqual([]);
+    expect(line).toContain("merge-main send-backs in a row");
+    expect(line).not.toContain("failed again after its fix");
+    expect(events(f.db, "verify.escalated")).toEqual([expect.not.objectContaining({ repeat: true })]);
+    // The leader has it now; once the worker redelivers, the next behind-main failure is steered again.
+    const again = await failAt(f, auto, heads[MAX_BEHIND_BASE_STEERS + 1]!, BEHIND, NOW + 11);
+    expect(again).toMatchObject({ state: "sent_back", reason: "behind_base" });
+  });
+
+  test("a behind line naming another branch is real work: today's send-back with the step's tail", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const row = await failAt(f, merger(f).auto, HEAD, BEHIND.replaceAll("origin/main", "origin/develop"), NOW + 1);
+    expect(row).toMatchObject({ state: "sent_back", reason: "verify_failed" });
+    expect(stageNote(f.db)).toContain("step `bun test` exited 2. Its log:");
+    expect(stageNote(f.db)).toContain("Its last lines:");
+    expect(events(f.db, "verify.sent_back")).toEqual([expect.not.objectContaining({ behind_base: expect.anything() })]);
+  });
+
+  test("a passed verify between steers ends the streak", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const { auto } = merger(f);
+    for (let i = 0; i < MAX_BEHIND_BASE_STEERS; i++) expect(await failAt(f, auto, heads[i]!, BEHIND, NOW + 1 + i)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    pass(f, verification(f, heads[MAX_BEHIND_BASE_STEERS]!, "auto"));
+    expect(await failAt(f, auto, heads[MAX_BEHIND_BASE_STEERS + 1]!, BEHIND, NOW + 10)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(items(f)).toEqual([]);
+  });
+
+  test("a passed light check before each redelivery does not end the streak: the fourth still goes to the leader", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const { auto } = merger(f);
+    const lightCheck = (head: string) =>
+      tx(f.db, () =>
+        insertVerification(f.db, { project_id: "web", pr_url: "local:flowryn/t1", task_id: "t1", head_sha: head, steps: initialSteps(["oxlint"]), policy_id: verifyPolicyId({ steps: ["oxlint"], binary: null }), dir: (id) => join(f.root, id), worktree: (id) => join(f.root, id, "wt"), project_path: "/p", source: "daemon", now: NOW + ++started }),
+      );
+    for (let i = 0; i < MAX_BEHIND_BASE_STEERS; i++) {
+      pass(f, lightCheck(heads[i]!));
+      expect(await failAt(f, auto, heads[i]!, BEHIND, NOW + 1 + i)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    }
+    pass(f, lightCheck(heads[MAX_BEHIND_BASE_STEERS]!));
+    expect(await failAt(f, auto, heads[MAX_BEHIND_BASE_STEERS]!, BEHIND, NOW + 10)).toMatchObject({ state: "held", reason: "verify_failed" });
+    expect(items(f)).toHaveLength(1);
+  });
+
+  test("another run's steers for the same task do not count toward this run's streak", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const { auto } = merger(f);
+    tx(f.db, () => {
+      for (let i = 0; i < MAX_BEHIND_BASE_STEERS; i++) appendEvent(f.db, { source: "daemon", kind: "verify.sent_back", runId: "r0", taskId: "t1", payload: { step: "bun test", head: heads[i]!, behind_base: "main" }, ts: NOW + i });
+    });
+    expect(await failAt(f, auto, HEAD, BEHIND, NOW + 10)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(items(f)).toEqual([]);
+  });
+
+  test("a landing-queue project's auto-verify failing behind main keeps today's route: the daemon tried no merge", async () => {
+    const f = fixture(`${AUTO}landing = "queue"\n`);
+    busy(f);
+    const row = await failAt(f, merger(f).auto, HEAD, BEHIND, NOW + 1);
+    expect(row).toMatchObject({ state: "sent_back", reason: "verify_failed" });
+    expect(stageNote(f.db)).toContain("step `bun test` exited 2. Its log:");
+    expect(events(f.db, "verify.sent_back")[0]).not.toHaveProperty("behind_base");
+  });
+
+  test("a leader's own verify failing only behind main keeps today's route", () => {
+    const f = fixture(MANUAL);
+    const v = verification(f, HEAD, "cli");
+    fail(f, v, 0, { exit: 2 }, BEHIND);
+    expect(routeManualVerifies({ db: f.db, config: () => f.cfg, now: () => NOW + 500_000, log: () => {}, kickScheduler: () => {} })).toEqual([v.id]);
+    expect(f.run().state).toBe("running");
+    expect(stageNote(f.db)).toContain("step `bun test` exited 2. Its log:");
+    expect(stageNote(f.db)).toContain("Its last lines:");
+    const [sent] = events(f.db, "verify.sent_back");
+    expect(sent).toMatchObject({ verification: v.id, path: "manual" });
+    expect(sent).not.toHaveProperty("behind_base");
+  });
+
+  test("assumption: a behind-main gate step with rerun_failed earns no flake rerun, so the router is reached", async () => {
+    const f = fixture(`[projects.web]\nverify = [{ run = "bun test", rerun_failed = "bun test {failed}" }, "oxlint"]\nauto_merge = true\n`);
+    busy(f);
+    const row = await failAt(f, merger(f).auto, HEAD, BEHIND, NOW + 1);
+    expect(row).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(events(f.db, "verify.flake_rerun")).toEqual([]);
   });
 });
 
