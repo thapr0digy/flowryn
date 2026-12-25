@@ -323,9 +323,10 @@ function passGates(db: Db, config: FlowrynConfig, row: AutonomyRow, heads: GateC
     try {
       passed = recordGatePass(db, run, gate, { channel: AUTONOMOUS_CHANNEL, actor: autonomyActor(row), head: c.head, config }, now);
     } catch (error) {
-      // Its checks refuse before anything is written: the gate is parked with the refusal.
+      // Its checks refuse before anything is written: the gate is parked with the refusal, for the leader while it judges the gate (else the next pass would take it again).
       if (!(error instanceof FlowrynError)) throw error;
-      park(db, row, run, { gate }, error.message, null, now);
+      const next = leaderAwayGrant(db, run, gate, now) ? leaderJudgesNext(run.task_id, gate.id) : undefined;
+      park(db, row, run, { gate, next }, error.message, null, now);
       out.parked.push(gate.id);
       continue;
     }
