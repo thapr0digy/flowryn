@@ -21,7 +21,7 @@ export const LEADER_WAITER_TIMEOUT_S = 28_800;
  * Merges, gate passes and captain answers have no static ask rule: the
  * PreToolUse hook asks for every one that needs your word (its own ask prompts
  * in auto mode too, M0 c08) and lets a routine yolo, non-sensitive merge, or a
- * user-kept design review the leader judges while you are away under a grant,
+ * review gate the leader judges while you are away under a grant (leaderAwayGrant),
  * run unprompted; without a recorded attempt the verb refuses any of them. An
  * answer you gave in chat goes through `grant use`, which nothing asks about.
  * A merge that waives a red check (`--allow-red`) does have one, so Claude asks

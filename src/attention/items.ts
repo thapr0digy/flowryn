@@ -373,7 +373,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
  */
 export const LEADER_WAKE_KINDS: readonly ItemKind[] = (Object.keys(LEADER_ROUTE) as ItemKind[]).filter((k) => LEADER_ROUTE[k] === "act" && LANE_TABLE[k].lane === "P1");
 
-/** A park whose next step is the leader's own (its event says `leader`: a user-kept design review it judges while the user is away) wakes it, though its kind is the user's. */
+/** A park whose next step is the leader's own (its event says `leader`: a design review or verifier's escalation it judges while the user is away) wakes it, though its kind is the user's. */
 const LEADER_JUDGES_PARK_SQL = `(i.kind = 'autonomy_parked' AND EXISTS (SELECT 1 FROM events we WHERE we.seq = i.event_seq AND json_extract(we.payload, '$.leader') = 1))`;
 
 /** The kinds a follow-up wake can carry: LEADER_WAKE_KINDS, and a park the leader judges. */

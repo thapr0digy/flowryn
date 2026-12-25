@@ -70,7 +70,7 @@ The attention tick (1 s) runs one pass at a time, and only for the grant's proje
    - a flowryn-design stage pinned a build spec;
    - the pinned page and spec (and a draft's page) are unchanged.
 
-   Otherwise the gate is parked with the reason, and it waits for your `flowryn approve <task> --gate <stage>`. A run started before migration 54 is left as it was.
+   Otherwise the gate is parked with the reason, and it waits for your `flowryn approve <task> --gate <stage>`, or for the leader's judgement when it is a design review or a verifier's escalated gate (docs/notes/2026-11-23-phase-gates-pass-8f.md, "While the user is away"). A run started before migration 54 is left as it was.
 3. **Merges.** The daemon's own merge (`DAEMON_CALLER`) of work that yolo does not cover (not yolo, or sensitive) takes the grant as your record: the choice is `autonomy` (`src/policy/merge.ts`). It mints an approval with channel `autonomous`, bound to the ref and head, which the merge uses. Every other merge rule is unchanged: the exact head, every check green (a waiver is never taken from the grant), local green under the verify policy, and checks not pending.
    - A **landing-queue** project's line takes a ready PR on a minted approval. Its catch-up merge of main re-mints one at the new head, sensitive work included (`src/verify/landing-queue.ts`).
    - A **manual** project's ready ship gets the verify-backed auto-merge, once per head.
