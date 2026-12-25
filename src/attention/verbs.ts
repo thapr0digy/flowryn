@@ -18,7 +18,7 @@ import { getDecision, isDeferred, type DecisionRow } from "../lifecycle/decision
 import { getRun, isTerminal } from "../lifecycle/runs.ts";
 import { createSteer } from "../lifecycle/steers.ts";
 import { settleAutonomyParked } from "./items.ts";
-import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, endAwayAsBack, followConsent, getAway, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
+import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, endAwayAsBack, followConsent, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
 import { composeBriefing, composeReturnBrief, itemUrl, readOnlyBanner } from "./briefing.ts";
 import { jiraSite } from "../lifecycle/ticket.ts";
 import { homedir } from "node:os";
@@ -328,7 +328,8 @@ const away: VerbSpec = {
       words = [used.words?.trim() ?? "", (words ?? "").trim()].filter((w) => w.length > 0).join(" / ") || null;
       by = CHAT_AWAY_BY;
     }
-    const { posture, extended } = startAway(ctx.db, { until, words, by, now });
+    // The default end never shortens a longer away (docs/notes/2026-12-07-work-hours-the-mv.md, "A longer away holds").
+    const { posture, extended } = startAway(ctx.db, { until, words, by, now, keepLonger: text === undefined });
     // The user's standing consent brings unattended mode with any away, at once (the daemon's tick would within a second).
     followConsent(ctx.db, ctx.config(), now, "cli");
     const ask = ctx.caller.role === "leader" ? autonomyAsk(ctx, posture, now) : null;
@@ -467,8 +468,7 @@ function autonomyAsk(ctx: HandlerCtx, posture: AwayPosture, now: number): Autono
 
 /** Away rides along with a grant: started, or extended to the grant's end if it ends sooner. Call inside a transaction. */
 function awayAlongside(db: Db, until: number, words: string | null, by: string, now: number): AwayPosture {
-  const current = getAway(db, now);
-  return startAway(db, { until: current && current.until > until ? current.until : until, words, by, now }).posture;
+  return startAway(db, { until, words, by, now, keepLonger: true }).posture;
 }
 
 function autonomyStarted(row: AutonomyRow, posture: AwayPosture, now: number): Record<string, unknown> {

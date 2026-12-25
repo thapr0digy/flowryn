@@ -596,18 +596,48 @@ describe("work hours ([away] work_hours, work_days)", () => {
     expect(pass(local(8,17))).toBe("started");
   });
 
-  test("a manual away in work hours holds through the work end; the next work start ends it, even one set to last days", () => {
+  test("a manual away in work hours holds through the work end; the next work start ends one that ends by then", () => {
     pass(local(8,9, 30));
-    tx(db, () => startAway(db, { until: local(11,10), words: "off-site", by: "human", now: local(8,10) }));
+    tx(db, () => startAway(db, { until: local(9,9), words: "off-site", by: "human", now: local(8,10) }));
     expect(pass(local(8,10, 1))).toBeNull();
     expect(pass(local(8,17))).toBeNull();
     expect(getAway(db, local(8,17))?.by).toBe("human");
     expect(pass(local(9,9))).toBe("ended");
-    expect(lastAway(db)?.reason).toBe("schedule");
+    expect(lastAway(db)?.reason).toBe("expired");
     // One begun after the work start is the user's own: later passes leave it.
     tx(db, () => startAway(db, { until: local(9,15), words: null, by: "human", now: local(9,11) }));
     expect(pass(local(9,11, 1))).toBeNull();
     expect(getAway(db, local(9,12))?.by).toBe("human");
+  });
+
+  test("an away the user or leader set past the next work start holds through it, unattended mode too, to its own end", () => {
+    pass(local(11,17));
+    tx(db, () => startAway(db, { until: local(16,9), words: "until Wednesday", by: "leader", now: local(11,18) }));
+    tx(db, () => startAutonomy(db, { terms: canonicalTerms(["web"], local(16,9)), channel: "claude-chat", actor: "me", grantId: "c1", words: null, now: local(11,18) }));
+    expect(pass(local(14,9))).toBeNull();
+    expect(getAway(db, local(14,10))).toMatchObject({ by: "leader", until: local(16,9) });
+    expect(liveAutonomy(db, local(14,10))?.expires_at).toBe(local(16,9));
+    expect(pass(local(15,9))).toBeNull();
+    expect(getAway(db, local(15,10))?.by).toBe("leader");
+    expect(eventsOf("away.ended")).toHaveLength(0);
+    // The user's own away begun the night before a work day holds the same way.
+    tx(db, () => endAwayAsBack(db, "back", local(15,11)));
+    tx(db, () => startAway(db, { until: local(17,9), words: null, by: "human", now: local(15,20) }));
+    expect(pass(local(16,9))).toBeNull();
+    expect(getAway(db, local(16,10))?.by).toBe("human");
+  });
+
+  test("the schedule's and the automatic away still end at the work start, whatever their end", () => {
+    pass(local(11,17));
+    expect(pass(local(14,9))).toBe("ended");
+    tx(db, () => startAway(db, { until: local(14,12) + AWAY_MAX_MS, words: null, by: AUTO_AWAY_BY, now: local(14,12), source: "daemon" }));
+    expect(pass(local(14,17))).toBe("started");
+    expect(pass(local(15,9))).toBe("ended");
+    tx(db, () => startAway(db, { until: local(15,12) + AWAY_MAX_MS, words: null, by: AUTO_AWAY_BY, now: local(15,12), source: "daemon" }));
+    // In work hours the automatic away is left as it is; the next work start ends it.
+    expect(pass(local(15,13))).toBeNull();
+    expect(pass(local(16,9))).toBe("ended");
+    expect(getAway(db, local(16,10))).toBeNull();
   });
 
   test("a short manual away outside work hours is followed by the schedule's once it expires", () => {
@@ -642,9 +672,9 @@ describe("work hours ([away] work_hours, work_days)", () => {
     expect(pass(local(14,11, 1))).toBeNull();
   });
 
-  test("a work start missed across a whole down day: the next pass, in the off hours after it, ends a manual away and starts the schedule's", () => {
+  test("a work start missed across a whole down day: the next pass, in the off hours after it, ends an automatic away and starts the schedule's", () => {
     pass(local(11,16));
-    tx(db, () => startAway(db, { until: local(16,12), words: "long weekend", by: "human", now: local(11,16, 30) }));
+    tx(db, () => startAway(db, { until: local(16,12), words: null, by: AUTO_AWAY_BY, now: local(11,16, 30), source: "daemon" }));
     tx(db, () => startAutonomy(db, { terms: canonicalTerms(["web"], local(16,9)), channel: "cli-tty", actor: "me (your terminal)", grantId: null, words: null, now: local(11,16, 30) }));
     expect(pass(local(14,18))).toBe("started");
     expect(eventsOf("away.ended").map((e) => JSON.parse(e.payload))).toEqual([{ since: local(11,16, 30), ended_at: local(14,18), reason: "schedule" }]);
@@ -825,6 +855,24 @@ describe("away brings unattended mode on the user's standing consent", () => {
     const moved = tx(db, () => followConsent(db, config, local(7, 19)))!;
     expect(moved.expires_at).toBe(local(8, 6));
     expect(rows()[0]).toMatchObject({ id: first.id, end_reason: "superseded" });
+  });
+
+  test("nothing shortens a longer away: `away` with no --until keeps its end and the consent's grant; an explicit --until still moves it", () => {
+    consent();
+    const run = (now: number, args: Record<string, string>) => tx(db, () => verb("away").apply!(ctxAt(now, "leader"), args, undefined));
+    run(local(11, 9, 8), { until: "2026-12-14 09:00" });
+    expect(liveAutonomy(db, local(11, 10))?.expires_at).toBe(local(14, 9));
+    expect(run(local(11, 12, 40), {}).data).toMatchObject({ away: "extended", until: "Dec 14 09:00", by: "leader" });
+    expect(getAway(db, local(11, 13))?.until).toBe(local(14, 9));
+    expect(liveAutonomy(db, local(11, 13))?.expires_at).toBe(local(14, 9));
+    // Over an automatic away (it ends at the user's next message) the default end is used.
+    tx(db, () => endAwayAsBack(db, "back", local(11, 14)));
+    tx(db, () => startAway(db, { until: local(11, 14) + AWAY_MAX_MS, words: null, by: AUTO_AWAY_BY, now: local(11, 14), source: "daemon" }));
+    run(local(11, 15), {});
+    expect(getAway(db, local(11, 15))?.until).toBe(local(11, 15) + awayConfig(config).default_hours * HOUR);
+    run(local(11, 16), { until: "2026-12-14 09:00" });
+    expect(run(local(11, 17), { until: "2026-12-12 10:00" }).data).toMatchObject({ until: "Dec 12 10:00" });
+    expect(liveAutonomy(db, local(11, 18))?.expires_at).toBe(local(12, 10));
   });
 
   test("a project that lost its verify steps is left out; with none left the consent's grant ends mid-away", () => {

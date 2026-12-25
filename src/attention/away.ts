@@ -133,17 +133,20 @@ export function lastAway(db: Db): AwayEnded | null {
  * Start away, or extend it (a new expiry, words and `by`; the start stays). A
  * start after an expiry whose brief was never shown carries that away's start
  * for its brief. `since` backdates a new start (autoAway: when you went
- * inactive). Call inside a transaction.
+ * inactive). `keepLonger` (an end nobody named: `away` with no `--until`, or the end of a grant
+ * away rides along with) never shortens a live away set by a person; only an explicit `--until`
+ * or `back` does. Call inside a transaction.
  */
 export function startAway(
   db: Db,
-  input: { until: number; words: string | null; by: string; now: number; since?: number; source?: "cli" | "daemon" },
+  input: { until: number; words: string | null; by: string; now: number; since?: number; source?: "cli" | "daemon"; keepLonger?: boolean },
 ): { posture: AwayPosture; extended: boolean } {
   const current = getAway(db, input.now);
   const unshown = current ? null : foldPendingBrief(db, input.now);
   const words = input.words === null ? (current?.words ?? null) : sanitizeLine(input.words, AWAY_WORDS_MAX) || null;
   const briefSince = current ? current.brief_since : unshown?.since;
-  const posture: AwayPosture = { since: current?.since ?? Math.min(input.since ?? input.now, input.now), until: input.until, words, by: input.by, ...(briefSince === undefined ? {} : { brief_since: briefSince }) };
+  const kept = input.keepLonger && current && current.by !== AUTO_AWAY_BY ? Math.max(current.until, input.until) : input.until;
+  const posture: AwayPosture = { since: current?.since ?? Math.min(input.since ?? input.now, input.now), until: kept, words, by: input.by, ...(briefSince === undefined ? {} : { brief_since: briefSince }) };
   setMeta(db, AWAY_KEY, JSON.stringify(posture));
   const payload = { since: posture.since, until: posture.until, by: input.by, words, ...(unshown ? { folded: true } : {}) };
   appendEvent(db, { source: input.source ?? "cli", kind: current ? "away.extended" : "away.started", payload, ts: input.now });
@@ -260,7 +263,8 @@ const SCHEDULE_KEY = "away_schedule";
  * Work hours (`[away] work_hours`/`work_days`, docs/notes/2026-12-07-work-hours-the-mv.md), on
  * the daemon's attention tick. At a work start, once (the meta key holds the last boundary
  * seen, so the first pass after a missed one applies it, even in the off hours after it): an
- * away begun before it ends as `flowryn back` ends one (endAwayAsBack), unattended mode too,
+ * away begun before it ends as `flowryn back` ends one (endAwayAsBack), unattended mode too
+ * (unless a person set it to end after that work start: it holds to its own end),
  * its brief left for your next message. Outside work hours: unless you ran `back`
  * since the last boundary, or an away that is not automatic is on, away runs to the next work
  * start, by the schedule. So your own away or back holds until the next boundary. A schedule
@@ -287,12 +291,21 @@ export function scheduleAway(db: Db, input: { work: WorkHours | null; now: numbe
   return "started";
 }
 
-/** A work start: an away begun before it ends as `back` ends one, and unattended mode with it. True when anything was on. */
+/**
+ * A work start: an away begun before it ends as `back` ends one, and unattended mode with it. True when anything was on.
+ * One set by a person (not the schedule's, not automatic) to end after the work start holds to its own end, unattended mode with it.
+ */
 function endAtWorkStart(db: Db, workStart: number, now: number): boolean {
   const away = storedAway(db);
   if (away && away.since >= workStart) return false;
+  if (away && outlastsWorkStart(away, workStart)) return false;
   const { ended, autonomy } = endAwayAsBack(db, "schedule", now);
   return Boolean(ended || autonomy || away);
+}
+
+/** Pure: an away the user or leader set (not the schedule's or the automatic one) that ends after this work start. */
+function outlastsWorkStart(away: AwayPosture, workStart: number): boolean {
+  return away.by !== SCHEDULE_AWAY_BY && away.by !== AUTO_AWAY_BY && away.until > workStart;
 }
 
 /** The schedule and its next switch, for the away and back replies and `fleet`; null with no schedule. */

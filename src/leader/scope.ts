@@ -8,6 +8,7 @@ import { appendEvent } from "../db/events.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import { LEGACY_SCOPE, UNCONFIRMED_SCOPE } from "../lease/lease.ts";
 import { adoptLegacyLessons } from "./learnings.ts";
+import { parseAutonomyRef, parseAutonomyRenewRef, parseUnattendedRef } from "../policy/autonomy.ts";
 import type { HarnessId } from "../harness/types.ts";
 
 /**
@@ -199,10 +200,22 @@ export function refScope(db: Db, config: FlowrynConfig, ref: string): ThingScope
   if (ref.startsWith("merge:")) return ofTask(ref.slice("merge:".length));
   // A chat-confirmed away (away:<until>) is the user's posture, as `away` is: every scope's.
   if (ref.startsWith("away:")) return GLOBAL;
+  const projects = (parseAutonomyRef(ref) ?? parseAutonomyRenewRef(ref))?.projects ?? parseUnattendedRef(ref);
+  if (projects) return projectsScope(db, config, projects);
   const run = db.query("SELECT task_id FROM runs WHERE id = ?1").get(ref) as { task_id: string } | null;
   if (run) return ofTask(run.task_id);
   if (taskKnown(db, ref)) return taskScope(db, config, ref);
   return undefined;
+}
+
+/**
+ * An autonomy or unattended item names projects, not a task: their one shared scope; null when they
+ * span scopes (no one leader may use it); undefined when one is not registered (the verb says so).
+ */
+function projectsScope(db: Db, config: FlowrynConfig, projects: string[]): ThingScope | undefined {
+  const scopes = new Set<ThingScope | undefined>(projects.map((p) => projectRefScope(db, config, p)));
+  if (scopes.has(undefined)) return undefined;
+  return scopes.size === 1 ? [...scopes][0] : null;
 }
 
 function taskKnown(db: Db, taskId: string): boolean {

@@ -19,7 +19,8 @@ The daemon checks on every attention tick, and once at startup before the expiry
 
 - **Work start**, once per boundary: an away that began before it ends the way `flowryn back` ends one, and so does any unattended-mode grant (`endAwayAsBack`). The return brief is the same `composeReturnBrief`, headed "work hours began". Nobody is at a terminal to print it, so it rides your next message, like an expiry's brief. The meta key `away_schedule` holds the last boundary seen, so a work start the daemon missed while it was down is applied once on the next pass, even one that lands in the off hours after it (down Friday to Monday evening): the missed start ends the away and unattended mode first, then the schedule's away begins and its brief covers both.
 - **Outside work hours**: away runs until the next work start (`by: "schedule"`), across weekends. If inactivity has already started an automatic away, the schedule takes it over and keeps its start, so a message from your phone at night no longer ends it.
-- **Your own choice holds until the next boundary.** After a `flowryn back` outside work hours, nothing restarts away until the next work start. Your own away is left as it is until it expires. A short one is then followed by the schedule's, and one still running at the next work start is ended there, even one set to last days. For a vacation, unset the two keys.
+- **Your own choice holds until the next boundary.** After a `flowryn back` outside work hours, nothing restarts away until the next work start. Your own away is left as it is until it expires. A short one is then followed by the schedule's, and one that ends by the next work start is ended there.
+- **A longer away holds** (task an-away-set-eu). An away set by a person (by you, your chat answer or the leader on your words: any `by` but `schedule` and `auto`) whose end is after a work start is not ended there. It runs to its own `--until`, and the unattended mode that came with it keeps running too. The schedule's own away and the automatic one still end at every work start. Nothing else shortens a live away either. A plain `flowryn away` with no `--until` (the `[away] default_hours` end) and an away that comes with an unattended-mode grant keep a later end already set, so the consent's grant (`followConsent`) keeps it too. An automatic away is the exception: it ends at your next message, so its notional 7-day end is replaced. Only `flowryn back` or a new explicit `--until` moves the end earlier. (Before this, a leader running plain `flowryn away` to check the posture cut a Monday away to now + 12 h.)
 - **Turned on mid-day**, nothing changes until the next boundary. Turned on outside work hours, away starts at once. Unsetting the keys clears `away_schedule`.
 
 ## Status
@@ -42,4 +43,6 @@ These use the existing kinds, attributed to the schedule:
 
 ## Not built
 
-Holidays, several windows a day, per-project schedules, and keeping a long manual away past the next work start.
+Holidays, several windows a day, and per-project schedules.
+
+The chat-answer grant for `autonomy:<projects>@<until>`, `autonomy-renew:` and `unattended:` items used to be refused by `flowryn grant use` for a scoped leader: the grant's item named no task, so its scope resolved to none. `refScope` (src/leader/scope.ts) now gives such an item its projects' one shared scope. Projects in different scopes give no scope, so no single leader may use it, and an unregistered project is left for the verb to report.
