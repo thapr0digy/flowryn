@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import type { Args, HandlerCtx } from "../../src/api/verbs.ts";
-import { ESCALATED_AWAY_WHY, ESCALATED_WHY, REVIEWED_DESIGN_BACK_WHY, USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY, autonomyPass } from "../../src/attention/autonomy-pass.ts";
+import { ESCALATED_AWAY_WHY, ESCALATED_WHY, USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY, autonomyPass } from "../../src/attention/autonomy-pass.ts";
 import { endAway, SCHEDULE_AWAY_BY, startAway } from "../../src/attention/away.ts";
 import { inertAttention } from "../../src/attention/services.ts";
 import { ATTENTION_VERBS } from "../../src/attention/verbs.ts";
@@ -450,20 +450,24 @@ describe("while the user is away, a user-kept design review is the leader's to d
     }
   }, 30_000);
 
-  test("a reviewer-kept design review the daemon cannot pass is the leader's while the user is away, never more than a user-kept one; back hands it to the user", async () => {
-    covered({ awayBy: "leader", extra: REVIEWS });
-    // The seeded task carries no dispatch brief, so its evidence cannot pass it.
-    expect(await daemonPass()).toMatchObject({ passed: [], parked: ["g1"] });
-    const parked = db.query("SELECT payload FROM events WHERE kind = 'autonomy.parked'").get() as { payload: string };
-    expect(JSON.parse(parked.payload)).toMatchObject({ gate: "g1", why: "its task was dispatched without a full brief", leader: true });
-    expect(findOpenRunItem(db, "autonomy_parked", runId)!.line).toContain(`flowryn gate pass ${taskId} --gate-id g1 --rationale -`);
-    tx(db, () => endAway(db, "back", Date.now()));
-    expect(await daemonPass()).toMatchObject({ parked: ["g1"] });
-    const item = findOpenRunItem(db, "autonomy_parked", runId)!;
-    expect(item.full_line ?? item.line).toContain(REVIEWED_DESIGN_BACK_WHY);
-    expect(item.line).toContain("flowryn approve");
-    db.close();
-    h.cleanup();
+  test("a reviewer-kept design review the daemon cannot pass is the leader's while the user is away, never more than a user-kept one; back, or the grant's end alone, hands it to the user with the check that failed", async () => {
+    const ends = [(d: Db, now: number) => endAway(d, "back", now), (d: Db, now: number) => endAutonomy(d, now)];
+    for (const end of ends) {
+      covered({ awayBy: "leader", extra: REVIEWS });
+      // The seeded task carries no dispatch brief, so its evidence cannot pass it.
+      expect(await daemonPass()).toMatchObject({ passed: [], parked: ["g1"] });
+      const parked = db.query("SELECT payload FROM events WHERE kind = 'autonomy.parked'").get() as { payload: string };
+      expect(JSON.parse(parked.payload)).toMatchObject({ gate: "g1", why: "its task was dispatched without a full brief", leader: true });
+      expect(findOpenRunItem(db, "autonomy_parked", runId)!.line).toContain(`flowryn gate pass ${taskId} --gate-id g1 --rationale -`);
+      tx(db, () => void end(db, Date.now()));
+      expect(await daemonPass()).toMatchObject({ parked: ["g1"] });
+      const item = findOpenRunItem(db, "autonomy_parked", runId)!;
+      expect(item.full_line ?? item.line).toContain("its task was dispatched without a full brief");
+      expect(item.full_line ?? item.line).not.toContain("the user is back");
+      expect(item.line).toContain("flowryn approve");
+      db.close();
+      h.cleanup();
+    }
     covered({ awayBy: "leader", extra: REVIEWS });
     const session = leader();
     const input = { tool_name: "Bash", tool_use_id: "t1", tool_input: { command: `flowryn gate pass ${taskId} --gate-id g1 --rationale -` } };

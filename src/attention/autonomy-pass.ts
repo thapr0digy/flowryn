@@ -139,13 +139,13 @@ export interface GateFacts {
 }
 
 /**
- * Why a gate the leader judges while the user is away is parked: for the leader while `away`, else for the user. A
- * reviewer-kept design review (neither fact) reaches here only when its leader park is handed back.
+ * Why a gate the daemon never passes is parked: for the leader while it judges the gate, else for the user. Null for any
+ * other gate, a reviewer-kept design review included: its evidence decides.
  */
-function judgedGateWhy(facts: Pick<GateFacts, "usersDesign" | "escalated">, away: boolean): string {
-  if (facts.usersDesign) return away ? USERS_DESIGN_AWAY_WHY : USERS_DESIGN_WHY;
-  if (facts.escalated) return away ? ESCALATED_AWAY_WHY : ESCALATED_WHY;
-  return REVIEWED_DESIGN_BACK_WHY;
+function judgedGateWhy(facts: Pick<GateFacts, "usersDesign" | "escalated" | "leaderJudges">): string | null {
+  if (facts.usersDesign) return facts.leaderJudges ? USERS_DESIGN_AWAY_WHY : USERS_DESIGN_WHY;
+  if (facts.escalated) return facts.leaderJudges ? ESCALATED_AWAY_WHY : ESCALATED_WHY;
+  return null;
 }
 
 /** Why a user-kept design review is parked while the user is not away: the item tells the leader to show the user the page. */
@@ -156,8 +156,8 @@ export const USERS_DESIGN_AWAY_WHY = "the user is away: judge the design after a
 export const ESCALATED_WHY = "the verifier escalated it: read its claims (flowryn show), then pass it or send it back to build";
 /** Why it is parked while the user is away: the leader judges it, as it does a user-kept design review. */
 export const ESCALATED_AWAY_WHY = "the user is away: judge the verifier's claims after a second pass (flowryn show)";
-/** Why a reviewer-kept design review the leader was judging goes back to the user (`back`, the grant's end): its evidence did not let the daemon pass it. */
-export const REVIEWED_DESIGN_BACK_WHY = "the user is back: its evidence did not let unattended mode pass this design review";
+/** Why a reviewer-kept design review the leader was judging goes back to the user when no evidence check fails any more: the daemon could not pass it when it parked it. */
+export const REVIEWED_DESIGN_BACK_WHY = "unattended mode could not pass this design review on its evidence: judge it on its page";
 
 /** `next`: the parked item's next step, when it is not the user's `flowryn approve`. */
 export type GateVerdict = { action: "pass" } | { action: "park"; why: string; next?: string } | { action: "skip"; why: string };
@@ -167,7 +167,8 @@ export function autonomyGateVerdict(run: RunWithPolicy, gate: GateRow, facts: Ga
   if (!facts.current) return { action: "skip", why: "its run started before unattended mode existed" };
   const leaderStep = facts.leaderJudges ? { next: leaderJudgesNext(run.task_id, gate.id) } : {};
   // Judgement is needed either way: the daemon never passes it.
-  if (facts.usersDesign || facts.escalated) return { action: "park", why: judgedGateWhy(facts, facts.leaderJudges), ...leaderStep };
+  const judged = judgedGateWhy(facts);
+  if (judged !== null) return { action: "park", why: judged, ...leaderStep };
   // Any other gate passes on its evidence first; one that cannot (a reviewer-kept design review) is the leader's while the user is away.
   const why = evidenceRefusal(run, gate, facts);
   return why === null ? { action: "pass" } : { action: "park", why, ...leaderStep };
@@ -277,7 +278,7 @@ interface GateCandidate {
 }
 
 /** Open review gates of covered live runs, not held by the leader, whose questions are all answered and that were not parked (or were parked for the user before the leader came to judge them). */
-function gateCandidates(db: Db, config: FlowrynConfig, now: number): { gate: GateRow; run: RunWithPolicy }[] {
+function gateCandidates(db: Db, now: number): { gate: GateRow; run: RunWithPolicy }[] {
   const gates = db.query("SELECT g.* FROM gates g WHERE g.kind = 'review' AND g.state = 'open' ORDER BY g.id").all() as GateRow[];
   const out: { gate: GateRow; run: RunWithPolicy }[] = [];
   for (const gate of gates) {
@@ -404,7 +405,8 @@ function returnLeaderParks(db: Db, config: FlowrynConfig, now: number, out: Auto
     const run = getRunWithPolicy(db, gate.run_id);
     const grant = getAutonomy(db, mark.slice(0, -LEADER_JUDGES_MARK.length));
     if (!run || isTerminal(run.state) || !grant || leaderAwayGrant(db, run, gate, now)) continue;
-    park(db, grant, run, { gate }, judgedGateWhy({ usersDesign: designGateIsUsers(db, config, run, gate), escalated: verifierEscalated(db, run, gate) }, false), null, now);
+    const facts = gateFacts(db, config, run, gate, now);
+    park(db, grant, run, { gate }, judgedGateWhy(facts) ?? evidenceRefusal(run, gate, facts) ?? REVIEWED_DESIGN_BACK_WHY, null, now);
     out.parked.push(gate.id);
   }
 }
@@ -422,7 +424,7 @@ export async function autonomyPass(deps: AutonomyPassDeps): Promise<AutonomyOutc
   if (!live) return returned;
   const noCi = await readNoCi(db, deps.git, projectsOf(live), deps.now());
   const heads: GateCandidate[] = [];
-  for (const { gate, run } of gateCandidates(db, deps.config(), deps.now())) {
+  for (const { gate, run } of gateCandidates(db, deps.now())) {
     const head = await deps.git(["rev-parse", "HEAD"], run.worktree_path).catch(() => null);
     if (!head || head.code !== 0) {
       deps.log(`autonomy: cannot read ${run.task_id}'s head; gate ${gate.id} waits`);
