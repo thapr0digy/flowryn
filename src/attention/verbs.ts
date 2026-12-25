@@ -18,7 +18,7 @@ import { getDecision, isDeferred, type DecisionRow } from "../lifecycle/decision
 import { getRun, isTerminal } from "../lifecycle/runs.ts";
 import { createSteer } from "../lifecycle/steers.ts";
 import { settleAutonomyParked } from "./items.ts";
-import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, endAwayAsBack, followConsent, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
+import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, defaultAwayEnd, endAwayAsBack, followConsent, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
 import { composeBriefing, composeReturnBrief, itemUrl, readOnlyBanner } from "./briefing.ts";
 import { jiraSite } from "../lifecycle/ticket.ts";
 import { homedir } from "node:os";
@@ -264,7 +264,7 @@ const away: VerbSpec = {
   summary: "Say you are away: items that need you wake the leader until you are back or it expires; --autonomous also grants unattended mode",
   positionals: [],
   flags: {
-    until: { type: "string", help: "when it ends: HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM (default: [away] default_hours)", placeholder: "time" },
+    until: { type: "string", help: "when it ends: HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM (default: [away] default_hours, or the next work start if sooner)", placeholder: "time" },
     "body-file": { type: "string", help: "the user's words, from a file or - for stdin", fileFor: "body" },
     autonomous: { type: "boolean", help: "also grant unattended mode (at most 7 days): in your terminal it asks for a code; the Claude leader needs the user's chat answer" },
     projects: { type: "string", help: "with --autonomous: the projects it covers (default: every project with verify steps you see)", placeholder: "a,b" },
@@ -314,7 +314,7 @@ const away: VerbSpec = {
       return { data: autonomyStarted(row, posture, now), hints: ["flowryn back ends both and prints the return brief", "flowryn show autonomy"] };
     }
     const text = stringArg(args, "until");
-    const until = text === undefined ? now + cfg.default_hours * 60 * 60_000 : parseUntil(text, now);
+    const until = text === undefined ? defaultAwayEnd(cfg, now) : parseUntil(text, now);
     if (until === null) throw new FlowrynError("bad_args", `--until ${text} is not a time`, "HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM");
     if (until <= now) throw new FlowrynError("bad_args", `--until ${text} is in the past`);
     if (until - now > AWAY_MAX_MS) throw new FlowrynError("bad_args", `--until ${text} is more than 7 days away`);
@@ -396,13 +396,13 @@ function chatAwayGrant(ctx: HandlerCtx, args: Args): { grant: string; ref: strin
 
 /**
  * The terms `--until` and `--projects` name, checked: the end at most 7 days ahead (default
- * `[away] default_hours`, capped), each project in the caller's scope with verify steps
+ * defaultAwayEnd, capped), each project in the caller's scope with verify steps
  * (default: every such project the caller sees).
  */
 function autonomyTermsOf(ctx: Pick<HandlerCtx, "db" | "config" | "caller">, args: Args, now: number): AutonomyTerms {
   const config = ctx.config();
   const text = stringArg(args, "until");
-  const until = text === undefined ? now + Math.min(awayConfig(config).default_hours * 60 * 60_000, AUTONOMY_MAX_MS) : parseUntil(text, now);
+  const until = text === undefined ? Math.min(defaultAwayEnd(awayConfig(config), now), now + AUTONOMY_MAX_MS) : parseUntil(text, now);
   if (until === null) throw new FlowrynError("bad_args", `--until ${text} is not a time`, "HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM");
   const terms = canonicalTerms(grantProjectsOf(ctx, args), until);
   checkTerms(ctx.db, config, terms, now);

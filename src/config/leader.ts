@@ -206,7 +206,7 @@ export function notifyConfig(config: FlowrynConfig): NotifyConfig {
 export interface AwayConfig {
   /** Retired like [notify] max_triggered_turns_per_hour: still read, limits nothing. */
   max_wakes_per_hour: number;
-  /** How long away lasts when `flowryn away` names no --until. */
+  /** How long away lasts when `flowryn away` names no --until; with work hours set it stops at the next work start (defaultAwayEnd). */
   default_hours: number;
   /** Inactive this long, with an item that would have woken the leader, before your next message suggests `flowryn away` (only while auto_after_min is 0). */
   suggest_after_min: number;

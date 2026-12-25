@@ -875,6 +875,38 @@ describe("away brings unattended mode on the user's standing consent", () => {
     expect(liveAutonomy(db, local(11, 18))?.expires_at).toBe(local(12, 10));
   });
 
+  test("with no --until, away and --autonomous stop at the next work start; an explicit --until goes past it", async () => {
+    const scheduled = '\n[away]\nwork_hours = "09:00-17:00"\nwork_days = "mon-fri"\n';
+    config = parseConfig(CONFIG + scheduled, h.home);
+    consent();
+    const run = (now: number, args: Record<string, string>) => tx(db, () => verb("away").apply!(ctxAt(now, "leader"), args, undefined));
+    run(local(7, 22), {});
+    expect(getAway(db, local(7, 23))?.until).toBe(local(8, 9));
+    expect(liveAutonomy(db, local(7, 23))?.expires_at).toBe(local(8, 9));
+    pass(local(8, 9));
+    expect(getAway(db, local(8, 9))).toBeNull();
+    expect(liveAutonomy(db, local(8, 9))).toBeNull();
+    // In work hours the default still runs its full length through the work end.
+    run(local(8, 10), {});
+    expect(getAway(db, local(8, 11))?.until).toBe(local(8, 22));
+    tx(db, () => endAwayAsBack(db, "back", local(8, 12)));
+    // Over the schedule's weekend away it keeps Monday's work start.
+    pass(local(11, 17));
+    run(local(13, 23), {});
+    expect(getAway(db, local(13, 23))).toMatchObject({ by: "leader", until: local(14, 9) });
+    pass(local(14, 9));
+    expect(getAway(db, local(14, 9))).toBeNull();
+    run(local(14, 22), { until: "2026-12-15 10:00" });
+    pass(local(15, 9));
+    expect(getAway(db, local(15, 9, 30))?.until).toBe(local(15, 10));
+
+    config = parseConfig(CONFIG + scheduled + "default_hours = 48\n", h.home);
+    const create = (challenge: { autonomy: { until: number } }) => ({ id: "ch1", code: "1234", ...challenge });
+    const ctx = { ...ctxAt(local(15, 10)), delivery: { challenges: { create } } } as unknown as HandlerCtx;
+    const begun = (await verb("autonomy.begin").prepare!(ctx, { projects: "web" })) as { terms: { until: number } };
+    expect(begun.terms.until).toBe(local(16, 9));
+  });
+
   test("a project that lost its verify steps is left out; with none left the consent's grant ends mid-away", () => {
     consent(["api", "web"]);
     config = parseConfig('[projects.web]\nverify = ["true"]\n', h.home);

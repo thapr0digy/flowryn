@@ -1,4 +1,5 @@
 import type { FlowrynConfig } from "../config/config.ts";
+import type { AwayConfig } from "../config/leader.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
@@ -6,7 +7,7 @@ import { allLeases, getSession } from "../lease/lease.ts";
 import { AUTONOMY_MAX_MS, canonicalTerms, endAutonomy, endConsentAutonomy, getConsent, liveAutonomy, splitProjects, startAutonomy, termsHash, type AutonomyRow } from "../policy/autonomy.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import type { ItemKind } from "./items.ts";
-import { workWindow, type WorkHours } from "./work-hours.ts";
+import { nextWorkStart, workWindow, type WorkHours } from "./work-hours.ts";
 
 /**
  * Away mode (autonomy spec 2, ship B): `flowryn away` stores a posture, an
@@ -73,7 +74,8 @@ export function userStarted(posture: Pick<AwayPosture, "by"> | null): boolean {
 
 /**
  * Pure: an away a person set, you or a leader (any `by` but the schedule's and the automatic one).
- * Its end is one somebody chose, so a work start does not end it early (endAtWorkStart).
+ * It ends after a work start only when somebody chose that end (defaultAwayEnd stops at one), so a
+ * work start does not end it early (endAtWorkStart).
  */
 export function personSet(posture: Pick<AwayPosture, "by">): boolean {
   return posture.by !== SCHEDULE_AWAY_BY && posture.by !== AUTO_AWAY_BY;
@@ -119,6 +121,12 @@ function parse<T>(raw: string | null): T | null {
   } catch {
     return null;
   }
+}
+
+/** The end of an away or unattended mode that names no `--until`: `[away] default_hours` from now, or the next work start if sooner. */
+export function defaultAwayEnd(cfg: Pick<AwayConfig, "default_hours" | "work_hours">, now: number): number {
+  const end = now + cfg.default_hours * 60 * 60_000;
+  return cfg.work_hours ? Math.min(end, nextWorkStart(cfg.work_hours, now)) : end;
 }
 
 /** The stored posture, expired or not. */

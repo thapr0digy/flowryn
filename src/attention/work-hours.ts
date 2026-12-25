@@ -87,6 +87,12 @@ export function firstWorkDay(work: WorkHours | null, now: number): boolean {
   return work.days[today]! && !work.days[new Date(localAt(now, -1, 0)).getDay()]!;
 }
 
+/** The first work start after `now`. */
+export function nextWorkStart(work: WorkHours, now: number): number {
+  const window = workWindow(work, now);
+  return window.working ? workWindow(work, window.next).next : window.next;
+}
+
 /** Where `now` falls in the schedule. A week either side always holds a boundary: some day is a work day. */
 export function workWindow(work: WorkHours, now: number): WorkWindow {
   let since: { ts: number; working: boolean } | null = null;
