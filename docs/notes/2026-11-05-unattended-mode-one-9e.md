@@ -19,7 +19,7 @@ The user (2026-11-05) could not leave Flowryn to run overnight because every rev
 
 Terms:
 
-- `--until` is at most 7 days ahead (`AUTONOMY_MAX_MS`; 16 h until 2026-11-22). It takes `+7d`, `1d12h`, `+8h`, `HH:MM` or a date and time. By default it is `[away] default_hours`, or the next work start if that is sooner (docs/notes/2026-12-07-work-hours-the-mv.md), capped at 7 days, and it is cut to the minute. The chat question states the end and "(at most 7 days)".
+- `--until` is at most 7 days ahead (`AUTONOMY_MAX_MS`; 16 h until 2026-11-22). It takes `+7d`, `1d12h`, `+8h`, `HH:MM` or a date and time. By default it is `[away] default_hours`, or the next work start if that is sooner (docs/notes/2026-12-07-work-hours-the-mv.md), or the end of an away already on (not an automatic one) if that is later, capped at 7 days, and it is cut to the minute. The chat question states the end and "(at most 7 days)".
 - `--projects` defaults to every project the caller sees that has `verify` steps. Each named project must be in the caller's scope and have `verify` steps, because an autonomous merge goes only through the verify-backed auto-merge or landing queue.
 - A worker cannot call `away`. A reader, a Pi leader and a socket call from the human role without the challenge are refused. Plain `away` (no flag) grants nothing; a leader's names the question to ask (above). `--projects` belongs to `--autonomous` for every caller.
 

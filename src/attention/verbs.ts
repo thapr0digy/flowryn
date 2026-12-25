@@ -18,7 +18,7 @@ import { getDecision, isDeferred, type DecisionRow } from "../lifecycle/decision
 import { getRun, isTerminal } from "../lifecycle/runs.ts";
 import { createSteer } from "../lifecycle/steers.ts";
 import { settleAutonomyParked } from "./items.ts";
-import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, defaultAwayEnd, endAwayAsBack, followConsent, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
+import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, defaultAwayEnd, endAwayAsBack, followConsent, heldAway, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, userStarted, type AwayPosture } from "./away.ts";
 import { composeBriefing, composeReturnBrief, itemUrl, readOnlyBanner } from "./briefing.ts";
 import { jiraSite } from "../lifecycle/ticket.ts";
 import { homedir } from "node:os";
@@ -336,7 +336,7 @@ const away: VerbSpec = {
     // The ask comes first: a reply keeps only MAX_HINTS hints.
     const hints = [...(ask?.hints ?? []), "flowryn back ends it and prints the return brief"];
     // A leader's own away delivers items but decides nothing for the user; their chat answer makes it theirs.
-    if (by === "leader" && ask?.data.autonomy === "none") hints.push(`nothing is decided for the user under a leader's away; to let Flowryn decide while they are away, ask: flowryn chat-question ${awayRef(posture.until)} (then flowryn grant use <grant>)`);
+    if (by === "leader" && !userStarted(posture) && ask?.data.autonomy === "none") hints.push(`nothing is decided for the user under this away; to let Flowryn decide while they are away, ask: flowryn chat-question ${awayRef(posture.until)} (then flowryn grant use <grant>)`);
     return {
       data: { away: extended ? "extended" : "started", since: clockLabel(posture.since, now), until: clockLabel(posture.until, now), words: posture.words ?? "-", by: posture.by, wake_ceiling_per_hour: leaderTiming(ctx.config()).wake_ceiling_per_hour, ...scheduleStatus(cfg.work_hours, now), ...ask?.data },
       hints,
@@ -396,17 +396,23 @@ function chatAwayGrant(ctx: HandlerCtx, args: Args): { grant: string; ref: strin
 
 /**
  * The terms `--until` and `--projects` name, checked: the end at most 7 days ahead (default
- * defaultAwayEnd, capped), each project in the caller's scope with verify steps
+ * defaultAutonomyEnd), each project in the caller's scope with verify steps
  * (default: every such project the caller sees).
  */
 function autonomyTermsOf(ctx: Pick<HandlerCtx, "db" | "config" | "caller">, args: Args, now: number): AutonomyTerms {
   const config = ctx.config();
   const text = stringArg(args, "until");
-  const until = text === undefined ? Math.min(defaultAwayEnd(awayConfig(config), now), now + AUTONOMY_MAX_MS) : parseUntil(text, now);
+  const until = text === undefined ? defaultAutonomyEnd(ctx.db, config, now) : parseUntil(text, now);
   if (until === null) throw new FlowrynError("bad_args", `--until ${text} is not a time`, "HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM");
   const terms = canonicalTerms(grantProjectsOf(ctx, args), until);
   checkTerms(ctx.db, config, terms, now);
   return terms;
+}
+
+/** The end of a grant that names no `--until`: the live away's when that is later than defaultAwayEnd, at most 7 days ahead. */
+function defaultAutonomyEnd(db: Db, config: FlowrynConfig, now: number): number {
+  const end = defaultAwayEnd(awayConfig(config), now);
+  return Math.min(heldAway(db, end, now)?.until ?? end, now + AUTONOMY_MAX_MS);
 }
 
 /**

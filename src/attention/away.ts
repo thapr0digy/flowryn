@@ -146,13 +146,22 @@ export function lastAway(db: Db): AwayEnded | null {
 }
 
 /**
+ * The live away that already ends at `until` or later, so an end nobody named keeps its end; null with none. The automatic
+ * away never counts: it ends at your next message, so its notional end is not one to keep.
+ */
+export function heldAway(db: Db, until: number, now: number): AwayPosture | null {
+  const away = getAway(db, now);
+  return away && away.by !== AUTO_AWAY_BY && away.until >= until ? away : null;
+}
+
+/**
  * Start away, or extend it (a new expiry, words and `by`; the start stays). A
  * start after an expiry whose brief was never shown carries that away's start
  * for its brief. `since` backdates a new start (autoAway: when you went
  * inactive). `keepLonger` (an end nobody named: `away` with no `--until`, or the end of a grant
  * away rides along with) never shortens a live away, the schedule's included; only an explicit
- * `--until` or `back` does. The automatic away is the exception: it ends at your next message, so
- * its notional end is not kept. Call inside a transaction.
+ * `--until` or `back` does (heldAway). A leader that keeps an away's end this way keeps its `by`
+ * too, so yours stays yours. Call inside a transaction.
  */
 export function startAway(
   db: Db,
@@ -162,8 +171,9 @@ export function startAway(
   const unshown = current ? null : foldPendingBrief(db, input.now);
   const words = input.words === null ? (current?.words ?? null) : sanitizeLine(input.words, AWAY_WORDS_MAX) || null;
   const briefSince = current ? current.brief_since : unshown?.since;
-  const kept = input.keepLonger && current && current.by !== AUTO_AWAY_BY ? Math.max(current.until, input.until) : input.until;
-  const posture: AwayPosture = { since: current?.since ?? Math.min(input.since ?? input.now, input.now), until: kept, words, by: input.by, ...(briefSince === undefined ? {} : { brief_since: briefSince }) };
+  const held = input.keepLonger ? heldAway(db, input.until, input.now) : null;
+  const by = held && input.by === "leader" ? held.by : input.by;
+  const posture: AwayPosture = { since: current?.since ?? Math.min(input.since ?? input.now, input.now), until: held?.until ?? input.until, words, by, ...(briefSince === undefined ? {} : { brief_since: briefSince }) };
   setMeta(db, AWAY_KEY, JSON.stringify(posture));
   const payload = { since: posture.since, until: posture.until, by: input.by, words, ...(unshown ? { folded: true } : {}) };
   appendEvent(db, { source: input.source ?? "cli", kind: current ? "away.extended" : "away.started", payload, ts: input.now });

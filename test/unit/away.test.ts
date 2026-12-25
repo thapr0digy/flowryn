@@ -769,6 +769,12 @@ describe("away brings unattended mode on the user's standing consent", () => {
     });
   const ctxAt = (now: number, role: "human" | "leader" = "human") => ({ db, now: () => now, config: () => config, caller: { role, runId: null, taskId: null } }) as unknown as HandlerCtx;
 
+  const begunUntil = async (now: number, args: Record<string, string> = {}) => {
+    const create = () => ({ id: "ch1", code: "1234" });
+    const ctx = { ...ctxAt(now), delivery: { challenges: { create } } } as unknown as HandlerCtx;
+    return ((await verb("autonomy.begin").prepare!(ctx, { projects: "web", ...args })) as { terms: { until: number } }).terms.until;
+  };
+
   test("consent given: the schedule's away starts unattended mode for exactly the named projects, until that away ends", () => {
     consent(["web"]);
     expect(pass(local(7, 16, 59))).toBeNull();
@@ -893,7 +899,7 @@ describe("away brings unattended mode on the user's standing consent", () => {
     // Over the schedule's weekend away it keeps Monday's work start.
     pass(local(11, 17));
     run(local(13, 23), {});
-    expect(getAway(db, local(13, 23))).toMatchObject({ by: "leader", until: local(14, 9) });
+    expect(getAway(db, local(13, 23))).toMatchObject({ by: SCHEDULE_AWAY_BY, until: local(14, 9) });
     pass(local(14, 9));
     expect(getAway(db, local(14, 9))).toBeNull();
     run(local(14, 22), { until: "2026-12-15 10:00" });
@@ -901,10 +907,35 @@ describe("away brings unattended mode on the user's standing consent", () => {
     expect(getAway(db, local(15, 9, 30))?.until).toBe(local(15, 10));
 
     config = parseConfig(CONFIG + scheduled + "default_hours = 48\n", h.home);
-    const create = (challenge: { autonomy: { until: number } }) => ({ id: "ch1", code: "1234", ...challenge });
-    const ctx = { ...ctxAt(local(15, 10)), delivery: { challenges: { create } } } as unknown as HandlerCtx;
-    const begun = (await verb("autonomy.begin").prepare!(ctx, { projects: "web" })) as { terms: { until: number } };
-    expect(begun.terms.until).toBe(local(16, 9));
+    expect(await begunUntil(local(15, 10))).toBe(local(16, 9));
+  });
+
+  test("--autonomous with no --until runs to the end of a longer away; an automatic away's end is not used", async () => {
+    away(local(11, 18), local(16, 9));
+    expect(await begunUntil(local(11, 20))).toBe(local(16, 9));
+    expect(await begunUntil(local(11, 20), { until: "2026-12-12 10:00" })).toBe(local(12, 10));
+    // An away that ends sooner does not shorten the default 12 hours.
+    away(local(11, 20), local(11, 22));
+    expect(await begunUntil(local(11, 20))).toBe(local(12, 8));
+    tx(db, () => endAwayAsBack(db, "back", local(11, 21)));
+    tx(db, () => startAway(db, { until: local(11, 21) + AWAY_MAX_MS, words: null, by: AUTO_AWAY_BY, now: local(11, 21), source: "daemon" }));
+    expect(await begunUntil(local(11, 21))).toBe(local(12, 9));
+  });
+
+  test("a leader's plain away keeps the user's away the user's; its own explicit --until, or a later default end, is the leader's", () => {
+    const run = (now: number, args: Record<string, string>) => tx(db, () => verb("away").apply!(ctxAt(now, "leader"), args, undefined));
+    for (const by of ["human", "captain-chat"]) {
+      tx(db, () => startAway(db, { until: local(14, 9), words: "until Monday", by, now: local(11, 18) }));
+      const reply = run(local(11, 19), {});
+      expect(reply.data).toMatchObject({ until: "Dec 14 09:00", by });
+      expect((reply.hints ?? []).join(" ")).not.toContain("nothing is decided");
+      expect(userStartedAway(db, local(11, 20))).toMatchObject({ by, until: local(14, 9), words: "until Monday" });
+    }
+    run(local(11, 20), { until: "2026-12-14 09:00" });
+    expect(userStartedAway(db, local(11, 21))).toBeNull();
+    tx(db, () => startAway(db, { until: local(11, 22), words: null, by: "human", now: local(11, 21) }));
+    run(local(11, 21), {});
+    expect(getAway(db, local(11, 21))).toMatchObject({ by: "leader", until: local(12, 9) });
   });
 
   test("a project that lost its verify steps is left out; with none left the consent's grant ends mid-away", () => {
