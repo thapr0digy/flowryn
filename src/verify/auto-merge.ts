@@ -23,7 +23,7 @@ import { autoMergeEnabled, autoVerifyEnabled, landingMode, verifyConfig } from "
 import { verifyPolicyId } from "./policy.ts";
 import { autoVerifyPath, findQueued, getRequest, insertRequest, positionOf, requeuedFrom, type VerifyRequest } from "./queue.ts";
 import { judgeTaskFlake } from "./flake.ts";
-import { behindBaseOnly, queueAutoRerun, recordEscalation, rerunFailingTests, routeManualVerifies, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload } from "./route.ts";
+import { BEHIND_BASE_REASON, behindBaseOnly, queueAutoRerun, recordEscalation, rerunFailingTests, routeManualVerifies, routeVerifyOutcome, SENT_BACK_KIND, sendBackOf } from "./route.ts";
 import { cancelIsFinal, headMovedTo, staleRead } from "./start.ts";
 import { finishedAtHead, getVerification, interruptedByStop, runningVerifications, type Verification } from "./store.ts";
 
@@ -94,6 +94,8 @@ export const MAX_VERIFY_REQUEUES = 3;
  * try costs a verify slot, a fallback a worker relaunch (docs/notes/2026-12-10-an-auto-merge-3i.md).
  */
 export const MAX_BASE_MERGES = 3;
+/** Why mergeBaseIfBehind did not merge; `holdsBase`: git found the head already holds the base, so the gate's line is not trusted. */
+type BaseMergeSkip = { why: string; holdsBase: boolean };
 export const BASE_MERGED_KIND = "auto_merge.base_merged";
 
 export function baseMergeCount(db: Db, taskId: string): number {
@@ -816,7 +818,7 @@ export class AutoMerger {
    * merge (and why); today's route, with the reason on its event. `row`: what the row became.
    * A landing-queue project is left out: the queue merges the base at each entry's turn.
    */
-  private async mergeBaseIfBehind(row: AutoMergeRow): Promise<{ row: AutoMergeRow } | { skipped: string } | null> {
+  private async mergeBaseIfBehind(row: AutoMergeRow): Promise<{ row: AutoMergeRow } | { skipped: BaseMergeSkip } | null> {
     const { db } = this.deps;
     const v = row.verification_id ? getVerification(db, row.verification_id) : null;
     const run = getRunWithPolicy(db, row.run_id);
@@ -832,14 +834,14 @@ export class AutoMerger {
       return null;
     }
     const done = baseMergeCount(db, row.task_id);
-    if (done >= MAX_BASE_MERGES) return { skipped: `after ${done} merges of origin/${base} for this task` };
+    if (done >= MAX_BASE_MERGES) return { skipped: { why: `after ${done} merges of origin/${base} for this task`, holdsBase: false } };
     const headRef = prEvidence(db, run.id)?.head_ref || run.branch;
     const caught = await catchUpWithBase(
       { git: this.deps.delivery.git, netGit: this.deps.netGit, log: (message) => this.deps.log(`auto-merge ${row.id}: ${message}`) },
       { run, deliveredHead: row.head_sha, base, headRef, message: mergeMessage(base, run.branch, "auto-merge") },
     );
-    if (caught.kind === "current") return { skipped: `the head already holds origin/${base}` };
-    if (caught.kind === "not_ready" || caught.kind === "failed") return { skipped: caught.why };
+    if (caught.kind === "current") return { skipped: { why: `the head already holds origin/${base}`, holdsBase: true } };
+    if (caught.kind === "not_ready" || caught.kind === "failed") return { skipped: { why: caught.why, holdsBase: false } };
     return tx(db, () => {
       const now = this.deps.now();
       const fresh = getAutoMerge(db, row.id);
@@ -879,9 +881,9 @@ export class AutoMerger {
   }
 
   /** `baseMerge`: why a verify that failed only behind its base was not merged with it (mergeBaseIfBehind), for the record. */
-  private fromVerifying(row: AutoMergeRow, now: number, baseMerge: string | null): AutoMergeRow {
+  private fromVerifying(row: AutoMergeRow, now: number, baseMerge: BaseMergeSkip | null): AutoMergeRow {
     const { db } = this.deps;
-    const noted = baseMerge === null ? {} : { base_merge: baseMerge };
+    const noted = baseMerge === null ? {} : { base_merge: baseMerge.why };
     const v = row.verification_id ? getVerification(db, row.verification_id) : null;
     if (!v) return this.requeueLost(row, "verify_error", `its verification ${row.verification_id ?? "-"} is gone`, null, now);
     if (v.state === "running") return row;
@@ -903,7 +905,7 @@ export class AutoMerger {
     };
     const flakeRerun = rerunFailingTests(db, this.deps.config(), v, now);
     if (flakeRerun) return followRerun(flakeRerun);
-    let route = routeVerifyOutcome(db, v, run);
+    let route = routeVerifyOutcome(db, v, run, baseMerge?.holdsBase === true);
     if (route.route === "none") return row;
     if (route.route === "rerun") {
       try {
@@ -917,18 +919,10 @@ export class AutoMerger {
       return this.hold(row, route.code, route.detail, next, now);
     }
     const step = route.step;
-    sendBack(
-      db,
-      run,
-      {
-        text: sendBackText(v, step, row.merge === 0 ? "Auto-verify" : "Auto-merge"),
-        feedback: `${label} verify ${v.id} failed`,
-        why: `the ${label}'s verify ${v.id} failed`,
-        event: { source: "daemon", kind: SENT_BACK_KIND, payload: sentBackPayload(v, step, "auto_merge", { auto_merge: row.id, ...noted }) },
-      },
-      now,
-    );
-    const sent = move(db, row, "sent_back", { reason: "verify_failed", detail: `verify ${v.id} failed: \`${step.name}\` exited ${step.exit}` }, now).row;
+    const { text, payload } = sendBackOf(v, route, row.merge === 0 ? "Auto-verify" : "Auto-merge", "auto_merge", { auto_merge: row.id, ...noted });
+    sendBack(db, run, { text, feedback: `${label} verify ${v.id} failed`, why: `the ${label}'s verify ${v.id} failed`, event: { source: "daemon", kind: SENT_BACK_KIND, payload } }, now);
+    const reason = route.behindBase === undefined ? "verify_failed" : BEHIND_BASE_REASON;
+    const sent = move(db, row, "sent_back", { reason, detail: `verify ${v.id} failed: \`${step.name}\` exited ${step.exit}` }, now).row;
     this.deps.kickScheduler();
     return sent;
   }
@@ -1129,14 +1123,15 @@ export class AutoMerger {
     }
     const step = route.step;
     const lead = `Your PR passed alone, but merged with main at ${main} (main moved since its last green run) it fails. Merge origin/${base} into your branch, fix it, and deliver again.\n\n`;
+    const { text, payload } = sendBackOf(v, route, "Auto-merge", "auto_merge", { auto_merge: row.id, merge_check: true, main: row.check_main });
     sendBack(
       db,
       run,
       {
-        text: lead + sendBackText(v, step, "Auto-merge"),
+        text: lead + text,
         feedback: `auto-merge merge check ${v.id} failed`,
         why: `the auto-merge's merge check ${v.id} of the merge with main ${main} failed`,
-        event: { source: "daemon", kind: SENT_BACK_KIND, payload: sentBackPayload(v, step, "auto_merge", { auto_merge: row.id, merge_check: true, main: row.check_main }) },
+        event: { source: "daemon", kind: SENT_BACK_KIND, payload },
       },
       now,
     );

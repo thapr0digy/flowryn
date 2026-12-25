@@ -27,7 +27,7 @@ import type { LandingRow, LandingState } from "./landing-queue.ts";
 import { mergeInStore } from "./object-merge.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { autoVerifyPath, cancelRequest, checkAtHead, findQueued, getRequest, insertRequest, queueLightCheck } from "./queue.ts";
-import { cleanTail, queueAutoRerun, recordEscalation, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload, verifyVerdict } from "./route.ts";
+import { cleanTail, queueAutoRerun, recordEscalation, routeVerifyOutcome, SENT_BACK_KIND, sendBackOf, sendBackText, sentBackPayload, verifyVerdict } from "./route.ts";
 import { finishedAtHead, getVerification, interruptedByStop, runningVerifications, type Verification, type VerifyStep } from "./store.ts";
 
 /**
@@ -786,14 +786,15 @@ export class LandingBatches {
     }
     if (route.route === "send_back") {
       this.ops.leave(fresh, "light_failed", `light check ${v.id} failed: \`${route.step.name}\` exited ${route.step.exit}`, now);
+      const { text, payload } = sendBackOf(v, route, "Light check", "auto_merge", { landing: row.id, light: true });
       sendBack(
         db,
         run,
         {
-          text: `${sendBackText(v, route.step, "Light check")}\nIt ran on your branch as delivered, before it may join a landing batch.`,
+          text: `${text}\nIt ran on your branch as delivered, before it may join a landing batch.`,
           feedback: `light check ${v.id} failed`,
           why: `the light check ${v.id} failed`,
-          event: { source: "daemon", kind: SENT_BACK_KIND, payload: sentBackPayload(v, route.step, "auto_merge", { landing: row.id, light: true }) },
+          event: { source: "daemon", kind: SENT_BACK_KIND, payload },
         },
         now,
       );
