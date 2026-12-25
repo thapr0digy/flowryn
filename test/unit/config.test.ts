@@ -239,14 +239,19 @@ describe("paths", () => {
     }
   });
 
-  test("init keeps a tool's own name when realpath names a hard link of it (Xcode's git and make share one inode)", () => {
-    // As macOS realpath may answer under load: any link of the inode; /usr/bin itself is /real/bin.
-    const symlinks: Record<string, string> = { "/opt/bin/git": "/usr/bin/git" };
+  test("init resolves a tool's links by readlink alone, so it keeps the last link's name (realpath may name a hard link: git as make)", () => {
+    // /opt/bin/git links to /usr/bin/git, a plain file (with make, one inode) in a linked directory.
+    const symlinks: Record<string, string> = { "/opt/bin/git": "/usr/bin/git", "/usr/bin": "../real/bin" };
+    const present = new Set(["/opt", "/opt/bin", "/opt/bin/git", "/usr", "/usr/bin", "/real", "/real/bin", "/real/bin/git", "/real/bin/make"]);
     const links = {
-      realpath: (path: string) => (path === "/usr/bin" ? "/real/bin" : "/real/bin/make"),
-      readlink: (path: string) => symlinks[path] ?? null,
+      isLink: (path: string) => {
+        if (!present.has(path)) throw new Error(`ENOENT: ${path}`);
+        return path in symlinks;
+      },
+      readlink: (path: string) => symlinks[path]!,
     };
-    expect(recordedToolPath("/usr/bin/git", links)).toBe("/real/bin/git");
     expect(recordedToolPath("/opt/bin/git", links)).toBe("/real/bin/git");
+    expect(recordedToolPath("/usr/bin/git", links)).toBe("/real/bin/git");
+    expect(recordedToolPath("/opt/bin/gone", links)).toBe("/opt/bin/gone");
   });
 });

@@ -10,6 +10,6 @@ The test's fake `which` returned the machine's real `/usr/bin/git`, and `recorde
 
 ## The fix
 
-- `recordedToolPath` follows symlinks itself (lstat and readlink) and keeps the last link's file name; only its directory, which has one name, goes through `realpath`. The versioned-directory rule is unchanged. The two reads come from a `LinkReader` the caller may pass, so a test can play the kernel's answer.
-- `test/unit/config.test.ts` "init keeps a tool's own name when realpath names a hard link of it" gives a reader whose `realpath` answers `make` for the file. It fails on the old code and passes now.
+- `recordedToolPath` no longer calls `realpath`. It resolves through `resolveSymlinks` (src/config/config.ts), the lstat and readlink walk the synced-folder check already used, now exported with no protected roots, so the last link keeps its own name. The versioned-directory rule is unchanged. The walk's two reads come from a `LinkReader` the caller may pass, so a test can describe a filesystem.
+- `test/unit/config.test.ts` "init resolves a tool's links by readlink alone" gives a reader with a linked tool and a linked directory. It fails on the old code and passes now.
 - `test/unit/setup.test.ts`'s fake `which` returns `/opt/bin/git`, a path this machine lacks, so the test no longer reads the real `/usr/bin`.
