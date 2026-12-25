@@ -40,7 +40,7 @@ flowryn unattended off                                   # revoke it; unattended
 ## Trust
 
 - Only your terminal's code or your chat answer records the consent or widens it. Nothing in config.toml does: `[away]` has no such key, and an unknown key is a config error. Tests cover a leader without a grant, a direct daemon call, a widened project list and the config key.
-- While the consent stands, an away the leader starts (or causes by editing work hours) brings unattended mode for **your** named projects. That is what the consent means, and the chat question says so in its text. The leader cannot add a project or make the grant outlast the away. If you no longer want this, run `unattended off`.
+- While the consent stands, an away the leader starts (or causes by editing work hours) brings unattended mode for **your** named projects. That is what the consent means, and the chat question says so in its text. Since task a-leader-s-7w that includes judging your design reviews (docs/notes/2026-11-23-phase-gates-pass-8f.md, "While the user is away"); the automatic away still never lets the leader judge a gate. The leader cannot add a project or make the grant outlast the away. If you no longer want this, run `unattended off`.
 - What unattended mode may do is unchanged. It never waives a red check and never force-pushes. Destructive, credential, security and outward questions follow the u20 terms (they park, or the leader decides after a second look and the return brief lists them).
 
 ## Tests

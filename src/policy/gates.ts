@@ -27,8 +27,8 @@ import { isVerifier } from "../config/workflows.ts";
 import { DESIGN_GATE_REVIEW, DESIGN_GATE_USER, designGateSetting } from "../verify/config.ts";
 import { consumeApproval, findAttempt, HUMAN_CHANNELS, insertApproval, matchAttempt, type Channel, type HumanChannel } from "./approvals.ts";
 import { grantActor, prepareCaptainGrant, takeGrant, voidItemGrants } from "./grants.ts";
-import { getAway, SCHEDULE_AWAY_BY, userStarted } from "../attention/away.ts";
-import { AUTONOMOUS_CHANNEL, autonomyActor, autonomyForRun, type AutonomyRow } from "./autonomy.ts";
+import { AUTO_AWAY_BY, getAway } from "../attention/away.ts";
+import { AUTONOMOUS_CHANNEL, autonomyActor, autonomyFor, startedUnderAutonomy, type AutonomyRow } from "./autonomy.ts";
 import { runAndProject } from "./verbs.ts";
 
 /**
@@ -109,9 +109,14 @@ function designsAreUsers(db: Db, config: FlowrynConfig, run: DesignGateRun): boo
   return runWorkflow(db, run, run.kind).stages.some((s) => s.skill === QA_SKILL);
 }
 
+/** A review gate on a design stage (stage skill flowryn-design), whoever keeps it. */
+function designReview(db: Db, run: DesignGateRun, gate: Pick<GateRow, "kind" | "stage">): boolean {
+  return gate.kind === "review" && stageSkill(db, run, gate.stage) === DESIGN_SKILL;
+}
+
 /** The run's design reviews are the user's (designsAreUsers), and this gate is one. */
 export function designGateIsUsers(db: Db, config: FlowrynConfig, run: DesignGateRun, gate: Pick<GateRow, "kind" | "stage">): boolean {
-  return gate.kind === "review" && stageSkill(db, run, gate.stage) === DESIGN_SKILL && designsAreUsers(db, config, run);
+  return designReview(db, run, gate) && designsAreUsers(db, config, run);
 }
 
 /** A verifier stage's review gate: opened only when its verdict cannot route the run (openVerifierGate, src/lifecycle/stages.ts). */
@@ -119,20 +124,32 @@ export function verifierEscalated(db: Db, run: Pick<RunWithPolicy, "id" | "workf
   return gate.kind === "review" && runWorkflow(db, run, run.kind).stages.some((s) => s.id === gate.stage && isVerifier(s));
 }
 
+/** Whether the leader judges a gate while the user is away (leaderAwayJudgement): the grant it judges under, or the check that failed. */
+export type LeaderAwayJudgement = { grant: AutonomyRow } | { refused: string };
+
 /**
- * While the user is away with unattended mode on, a design review they keep, or a verifier's escalated gate, is the
- * leader's to judge (docs/notes/2026-11-23-phase-gates-pass-8f.md, "While the user is away"): the grant in force
- * covering the run, for a gate designGateIsUsers or verifierEscalated, while the away carries the user's word: one
- * they started (their terminal or chat answer), or the work-hours schedule's. Every grant is the user's own (their
- * terminal code, chat answer or standing consent), so any one counts beside the schedule's away. Never the leader's
- * own `away` or inactivity. Null otherwise. The gate pass verb, the Claude leader's ask hook and the parked item all
- * read this one rule.
+ * While the user is away with unattended mode on, a design review (theirs or a reviewer's) or a verifier's escalated
+ * gate is the leader's to judge (docs/notes/2026-11-23-phase-gates-pass-8f.md, "While the user is away"): the grant in
+ * force covering the run, under any live away but the automatic one. The grant carries the user's word (only their
+ * terminal code, chat answer or standing consent makes one), so it is the authority; the away only says they are not
+ * at the Mac, whoever switched it on (task a-leader-s-7w: the leader's own away beside the consent's grant). The
+ * automatic away never counts: nobody chose it, and it ends at the user's next message. Otherwise the failing check,
+ * in words, for the pass's refusal.
  */
-export function leaderAwayGrant(db: Db, config: FlowrynConfig, run: DesignGateRun & Pick<RunWithPolicy, "started_at">, gate: Pick<GateRow, "kind" | "stage">, now: number): AutonomyRow | null {
+export function leaderAwayJudgement(db: Db, run: DesignGateRun & Pick<RunWithPolicy, "started_at">, gate: Pick<GateRow, "kind" | "stage">, now: number): LeaderAwayJudgement {
   const away = getAway(db, now);
-  if (!away || !(userStarted(away) || away.by === SCHEDULE_AWAY_BY)) return null;
-  if (!(designGateIsUsers(db, config, run, gate) || verifierEscalated(db, run, gate))) return null;
-  return autonomyForRun(db, run, now);
+  if (!away) return { refused: "the user is not away (flowryn away is off)" };
+  if (away.by === AUTO_AWAY_BY) return { refused: "the away is the automatic one (inactivity), which never lets the leader judge a gate" };
+  if (!(designReview(db, run, gate) || verifierEscalated(db, run, gate))) return { refused: `the ${gate.stage} review is not a design review or a verifier's escalation` };
+  if (!startedUnderAutonomy(db, run.started_at)) return { refused: "its run started before unattended mode existed" };
+  const grant = autonomyFor(db, run.project_id, now);
+  return grant ? { grant } : { refused: `no unattended-mode grant covers ${run.project_id} (no standing consent for it, or the grant ended)` };
+}
+
+/** The grant under which the leader judges this gate while the user is away (leaderAwayJudgement), or null. The gate pass verb, the Claude leader's ask hook and the parked item all read this one rule. */
+export function leaderAwayGrant(db: Db, run: DesignGateRun & Pick<RunWithPolicy, "started_at">, gate: Pick<GateRow, "kind" | "stage">, now: number): AutonomyRow | null {
+  const judged = leaderAwayJudgement(db, run, gate, now);
+  return "grant" in judged ? judged.grant : null;
 }
 
 /** The leader's next step on a gate it judges while the user is away (leaderAwayGrant): its pass carries its reason. */
@@ -145,7 +162,7 @@ export function requireUserOrLeaderAway(db: Db, run: RunWithPolicy, gate: GateRo
   if (HUMAN_CHANNELS.includes(approval.channel)) return;
   // A pass the leader judged while the user is away, checked again in the pass's own transaction: the grant named must still be the one in force.
   if ("config" in approval && approval.leaderAway !== undefined) {
-    if (approval.channel === AUTONOMOUS_CHANNEL && leaderAwayGrant(db, approval.config, run, gate, now)?.id === approval.leaderAway) return;
+    if (approval.channel === AUTONOMOUS_CHANNEL && leaderAwayGrant(db, run, gate, now)?.id === approval.leaderAway) return;
     throw new FlowrynError("approval_required", `the ${gate.stage} review of ${run.task_id} is no longer the leader's to judge: the user's away or standing approval ${approval.leaderAway} ended`, `the user passes it: flowryn approve ${run.task_id} --gate ${gate.stage}`);
   }
   // Fails closed: a pass without the user's word that brought no config cannot show the rule is off.
@@ -186,7 +203,7 @@ interface PassPrepared {
 
 const gatePass: VerbSpec = {
   name: "gate pass",
-  summary: "Pass a task's open review gate: Claude asks the user first (while they are away under unattended mode, the leader judges their design review with --rationale); Pi uses the flowryn_gate_pass tool; in your shell use flowryn approve --gate",
+  summary: "Pass a task's open review gate: Claude asks the user first (while they are away under unattended mode, the leader judges a design review with --rationale); Pi uses the flowryn_gate_pass tool; in your shell use flowryn approve --gate",
   positionals: [{ name: "task", required: true, help: "task or run id", complete: "task" }],
   flags: {
     stage: { type: "string", help: "the gate's stage, as a check (design, qa, ...)", placeholder: "stage", complete: "stage" },
@@ -215,9 +232,10 @@ const gatePass: VerbSpec = {
     const help = `in your shell: flowryn approve ${run.task_id} --gate ${gate.stage}`;
     const session = ctx.caller.role === "leader" && ctx.caller.session ? getSession(ctx.db, ctx.caller.session) : null;
     let approval: GateApproval | null = null;
-    // The user is away under unattended mode, and this is a design review they keep or a verifier's escalation: the leader judges it (leaderAwayGrant).
+    // The user is away under unattended mode, and this is a design review or a verifier's escalation: the leader judges it (leaderAwayJudgement).
     // The user's own word, when the leader brings one (a chat answer, Pi's confirm key), is still recorded as theirs.
-    const away = session && !grant && !stringArg(args, "approval_key") ? leaderAwayGrant(ctx.db, ctx.config(), run, gate, now) : null;
+    const judged = session && !grant && !stringArg(args, "approval_key") ? leaderAwayJudgement(ctx.db, run, gate, now) : null;
+    const away = judged && "grant" in judged ? judged.grant : null;
     // The leader's own judgement carries its reason, for the event and the user's return brief.
     const rationale = sanitizeBlock(stringArg(args, "rationale") ?? "").trim();
     if (away && !rationale) throw new FlowrynError("bad_args", "a pass you judge while the user is away needs your reason", leaderJudgesNext(run.task_id, gate.id));
@@ -229,7 +247,11 @@ const gatePass: VerbSpec = {
     } else if (session?.harness === "claude") {
       // The attempt Claude's PreToolUse hook recorded when it asked you, matched by the task as typed.
       const attempt = findAttempt(ctx.db, { session: session.session_id, action: "gate", task: typed, now });
-      if (!attempt) throw new FlowrynError("approval_required", "no confirmed Claude prompt or chat answer for this gate pass (under bypassPermissions there is no prompt to trust)", `${help}; or ask in chat: flowryn chat-question ${gate.id}, then flowryn grant use <grant>`);
+      if (!attempt) {
+        // Name why the away path did not apply, not the permission mode: under any mode the daemon refuses here first.
+        const why = judged && "refused" in judged ? `, and it is not the leader's to judge: ${judged.refused}` : "";
+        throw new FlowrynError("approval_required", `no confirmed Claude prompt or chat answer for this gate pass${why}`, `${help}; or ask in chat: flowryn chat-question ${gate.id}, then flowryn grant use <grant>`);
+      }
       if (attempt.pr_url !== gateRef(gate)) {
         throw new FlowrynError("approval_required", `the prompt you confirmed showed ${attempt.pr_url?.replace(/^gate:/, "gate ") ?? "no open gate"}, but the open ${gate.stage} review is gate ${gate.id}`, "run the gate pass again, so Claude shows you this gate");
       }

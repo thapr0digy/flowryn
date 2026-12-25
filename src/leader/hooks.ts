@@ -882,7 +882,7 @@ function leaderAwayGate(ctx: HandlerCtx, ref: string, now: number): boolean {
   const found = findRun(ctx.db, ref);
   const run = found ? getRunWithPolicy(ctx.db, found.id) : null;
   const gate = run ? openGate(ctx.db, run.id, "review") : null;
-  return run !== null && gate !== null && leaderAwayGrant(ctx.db, ctx.config(), run, gate, now) !== null;
+  return run !== null && gate !== null && leaderAwayGrant(ctx.db, run, gate, now) !== null;
 }
 
 /** A yolo, non-sensitive merge: no prompt and no attempt, so the merge gate records yolo. */
@@ -969,7 +969,7 @@ export function preToolUse(ctx: HandlerCtx, input: LeaderHookInput, denied: Tool
     // Your chat answer already covers this exact merge (its head included): no prompt and no
     // attempt; the merge gate uses the grant, after checking it against Claude's transcript.
     if (g.action === "merge" && !waiverAsked && chatGrantedMerge(ctx, s.session_id, g.task, now)) continue;
-    // The user is away under unattended mode and keeps this design review: the leader judges it, so nobody is asked.
+    // The user is away under unattended mode, and this is a design review or a verifier's escalation: the leader judges it, so nobody is asked.
     if (g.action === "gate" && leaderAwayGate(ctx, g.task, now)) continue;
     const facts = promptFacts(ctx, g, command);
     // Refusal by construction: a line naming more than one captain decide, or a waiver whose check

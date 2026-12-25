@@ -90,7 +90,7 @@ export function autonomyLines(db: Db, input: { since: number; until: number; now
       const p = payload(e);
       const page = typeof p.review_url === "string" ? p.review_url : typeof p.page === "string" ? p.page : "no page";
       const spec = typeof p.spec_path === "string" ? `; spec ${sanitizeLine(p.spec_path, 200)}` : "";
-      const by = p.by === "leader" ? " by the leader (your design review, judged while you were away)" : "";
+      const by = p.by === "leader" ? " by the leader (judged while you were away)" : "";
       const why = typeof p.rationale === "string" && p.rationale ? `; why: ${sanitizeLine(p.rationale, 160)}` : "";
       return `- ${named(db, e.task_id)}: ${sanitizeLine(String(p.stage ?? "?"), 30)} review ${sanitizeLine(String(p.gate ?? "?"), 12)} passed${by}; page ${sanitizeLine(page, 200)}${spec}${why}`;
     });

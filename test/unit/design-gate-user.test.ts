@@ -43,6 +43,19 @@ const HOUR = 3_600_000;
 const USERS = '[projects.web]\nverify = ["true"]\ndesign_gate = "user"\n';
 const REVIEWS = '[projects.web]\nverify = ["true"]\ndesign_gate = "review"\n';
 const PLAIN = '[projects.web]\nverify = ["true"]\n';
+const stageDef = (id: string, extra: Partial<StageDef> = {}): StageDef => ({ id, skill: null, gate: "none", pools: [], fresh: false, ...extra });
+/** appsec-signal's signal-ui workflow on 2026-12-25 (g3593), as its run froze it: design reviewed, build, review panel, qa, verifier, ship. */
+const SIGNAL_UI: WorkflowDef = {
+  id: "signal-ui",
+  stages: [
+    stageDef("design", { skill: "flowryn-design", gate: "review" }),
+    stageDef("build", { skill: "flowryn-build-test", fresh: true }),
+    stageDef("review", { fresh: true, review: true }),
+    stageDef("qa", { skill: "flowryn-visual-qa", pools: ["docker_env", "browser"] }),
+    stageDef("verify", { skill: VERIFIER_SKILL, verifier: true, pools: ["docker_env", "browser"] }),
+    stageDef("ship", { fresh: true, gate: "merge" }),
+  ],
+};
 
 let h: TestHome;
 let db: Db;
@@ -79,8 +92,7 @@ function setupVerify(): void {
   h = makeHome({ extraConfig: PLAIN });
   ({ runId, taskId } = seedRun(h));
   db = h.db();
-  const stage = (id: string, extra: Partial<StageDef> = {}): StageDef => ({ id, skill: null, gate: "none", pools: [], fresh: false, ...extra });
-  const wf: WorkflowDef = { id: "v", stages: [stage("build", { skill: "flowryn-build-test" }), stage("verify", { skill: VERIFIER_SKILL, fresh: true, verifier: true }), stage("ship", { pools: ["validation"], gate: "merge" })] };
+  const wf: WorkflowDef = { id: "v", stages: [stageDef("build", { skill: "flowryn-build-test" }), stageDef("verify", { skill: VERIFIER_SKILL, fresh: true, verifier: true }), stageDef("ship", { pools: ["validation"], gate: "merge" })] };
   db.query("UPDATE runs SET workflow = 'v', workflow_def = ?2, stage = 'verify', stage_state = 'review' WHERE id = ?1").run(runId, JSON.stringify(wf));
   db.query("INSERT INTO gates (id, run_id, stage, kind, review_url, state, opened_at, open_state, open_detail) VALUES ('g1', ?1, 'verify', 'review', NULL, 'open', ?2, 'off', 'the verifier failed 3 rounds in a row')").run(runId, Date.now() - 4 * HOUR);
 }
@@ -249,10 +261,12 @@ describe("while the user is away, a user-kept design review is the leader's to d
   /**
    * A live grant on web (the run started after the autonomy migration), and, unless `away` is false, an away the user started.
    * `verify`: the gate is a verifier's escalation, not a design review. `consent`: the grant is the one the standing consent started.
+   * `extra`: the home's config for a design review (default USERS). `frozen`: the workflow its run froze at dispatch (default feature-ui).
    */
-  function covered(opts: { away?: boolean; awayBy?: string; expiresIn?: number; verify?: boolean; consent?: boolean } = {}): void {
+  function covered(opts: { away?: boolean; awayBy?: string; expiresIn?: number; verify?: boolean; consent?: boolean; extra?: string; frozen?: WorkflowDef } = {}): void {
     if (opts.verify) setupVerify();
-    else setup(USERS);
+    else setup(opts.extra ?? USERS, "design", undefined, opts.frozen?.id);
+    if (opts.frozen) db.query("UPDATE runs SET workflow_def = ?2 WHERE id = ?1").run(runId, JSON.stringify(opts.frozen));
     tx(db, () => {
       db.query("UPDATE schema_migrations SET applied_at = 0 WHERE name = 'autonomy'").run();
       db.query("INSERT INTO autonomy_grants (id, channel, actor, projects, terms_hash, started_at, expires_at, from_consent) VALUES ('u1', 'cli-tty', 'you', '[\"web\"]', 'h', 0, ?1, ?2)").run(Date.now() + (opts.expiresIn ?? 8 * HOUR), opts.consent ? 1 : 0);
@@ -414,6 +428,53 @@ describe("while the user is away, a user-kept design review is the leader's to d
     }
   }, 30_000);
 
+  test("g3593: the leader's own away beside a grant the user made (their standing consent's, or one they started in chat) lets it judge a signal-ui design review: parked for the leader, not prompted, passed on autonomous with its reason", async () => {
+    // Direct: 2026-12-25 the leader switched away on itself (by: leader) on the user's chat words; the consent's grant u46 covered
+    // appsec-signal, yet g3593 parked as "only they pass it" and the leader's reasoned pass was refused approval_required.
+    for (const consent of [true, false]) {
+      covered({ awayBy: "leader", consent, frozen: SIGNAL_UI });
+      if (!consent) db.query("UPDATE autonomy_grants SET channel = 'claude-chat' WHERE id = 'u1'").run();
+      expect(await daemonPass()).toMatchObject({ passed: [], parked: ["g1"] });
+      const parked = db.query("SELECT payload FROM events WHERE kind = 'autonomy.parked'").get() as { payload: string };
+      expect(JSON.parse(parked.payload)).toMatchObject({ gate: "g1", why: USERS_DESIGN_AWAY_WHY, leader: true });
+      expect(findOpenRunItem(db, "autonomy_parked", runId)!.line).toContain(`flowryn gate pass ${taskId} --gate-id g1 --rationale -`);
+      const session = leader();
+      const input = { tool_name: "Bash", tool_use_id: "t1", tool_input: { command: `flowryn gate pass ${taskId} --gate-id g1 --rationale -` } };
+      expect(preToolUse(ctxAs({ role: "leader", session }), input).data).not.toHaveProperty("permission");
+      expect(passAs({ role: "leader", session }).data).toMatchObject({ gate: "g1", stage: "design", channel: "autonomous", next: "build" });
+      expect((db.query("SELECT channel, actor FROM approvals").get() as { channel: string; actor: string })).toMatchObject({ channel: "autonomous", actor: expect.stringContaining(`judged by leader ${session}`) });
+      expect(JSON.parse((db.query("SELECT payload FROM events WHERE kind = 'autonomy.gate_passed'").get() as { payload: string }).payload)).toMatchObject({ autonomy: "u1", by: "leader", gate: "g1", rationale: WHY });
+      expect(db.query("SELECT COUNT(*) AS n FROM decisions WHERE answered_by = 'captain'").get()).toEqual({ n: 0 });
+      db.close();
+      h.cleanup();
+    }
+  }, 30_000);
+
+  test("a reviewer-kept design review the daemon cannot pass is the leader's while the user is away, never more than a user-kept one; back, or the grant's end alone, hands it to the user with the check that failed", async () => {
+    const ends = [(d: Db, now: number) => endAway(d, "back", now), (d: Db, now: number) => endAutonomy(d, now)];
+    for (const end of ends) {
+      covered({ awayBy: "leader", extra: REVIEWS });
+      // The seeded task carries no dispatch brief, so its evidence cannot pass it.
+      expect(await daemonPass()).toMatchObject({ passed: [], parked: ["g1"] });
+      const parked = db.query("SELECT payload FROM events WHERE kind = 'autonomy.parked'").get() as { payload: string };
+      expect(JSON.parse(parked.payload)).toMatchObject({ gate: "g1", why: "its task was dispatched without a full brief", leader: true });
+      expect(findOpenRunItem(db, "autonomy_parked", runId)!.line).toContain(`flowryn gate pass ${taskId} --gate-id g1 --rationale -`);
+      tx(db, () => void end(db, Date.now()));
+      expect(await daemonPass()).toMatchObject({ parked: ["g1"] });
+      const item = findOpenRunItem(db, "autonomy_parked", runId)!;
+      expect(item.full_line ?? item.line).toContain("its task was dispatched without a full brief");
+      expect(item.full_line ?? item.line).not.toContain("the user is back");
+      expect(item.line).toContain("flowryn approve");
+      db.close();
+      h.cleanup();
+    }
+    covered({ awayBy: "leader", extra: REVIEWS });
+    const session = leader();
+    const input = { tool_name: "Bash", tool_use_id: "t1", tool_input: { command: `flowryn gate pass ${taskId} --gate-id g1 --rationale -` } };
+    expect(preToolUse(ctxAs({ role: "leader", session }), input).data).not.toHaveProperty("permission");
+    expect(passAs({ role: "leader", session }).data).toMatchObject({ gate: "g1", channel: "autonomous" });
+  });
+
   test("the leader's own pass needs its reason: none, or blank, is refused with nothing recorded", () => {
     for (const rationale of [null, "  \n "]) {
       covered();
@@ -431,7 +492,7 @@ describe("while the user is away, a user-kept design review is the leader's to d
   test("a merge gate, or a review gate that is not the user's design review or a verifier's escalation, is never the leader's, away and grant or not", () => {
     covered({ awayBy: SCHEDULE_AWAY_BY });
     const run = getRunWithPolicy(db, runId)!;
-    const judges = (g: Pick<GateRow, "kind" | "stage">) => leaderAwayGrant(db, config(), run, g, Date.now());
+    const judges = (g: Pick<GateRow, "kind" | "stage">) => leaderAwayGrant(db, run, g, Date.now());
     expect(judges({ kind: "review", stage: "design" })?.id).toBe("u1");
     expect(judges({ kind: "merge", stage: "design" })).toBeNull();
     expect(judges({ kind: "merge", stage: "ship" })).toBeNull();
@@ -439,41 +500,51 @@ describe("while the user is away, a user-kept design review is the leader's to d
     db.query("UPDATE gates SET stage = 'qa' WHERE id = 'g1'").run();
     db.query("UPDATE runs SET stage = 'qa' WHERE id = ?1").run(runId);
     expect(judges(gate())).toBeNull();
-    expect(thrown(() => passAs({ role: "leader", session: leader() })).code).toBe("approval_required");
+    const error = thrown(() => passAs({ role: "leader", session: leader() }));
+    expect(error.code).toBe("approval_required");
+    expect(error.message).toContain("not the leader's to judge: the qa review is not a design review or a verifier's escalation");
     expect(approvals()).toBe(0);
   });
 
-  test("refused, with nothing recorded, without the away, under the leader's own or an automatic away (consent or not), a work-hours away without a grant, past the grant's end, after back, or for a worker or reader", () => {
-    const refusedFor = (caller: () => Record<string, unknown>) => {
-      expect(thrown(() => passAs(caller())).code).toBe("approval_required");
+  test("refused, with nothing recorded and its failed check named, without the away, under an automatic away (consent or not), with no grant in force (none, past its end, ended), or for a worker or reader", () => {
+    /** `why`: the check a leader's refusal names; a worker's or reader's has none to name. */
+    const refusedFor = (caller: () => Record<string, unknown>, why?: string) => {
+      const error = thrown(() => passAs(caller()));
+      expect(error.code).toBe("approval_required");
+      if (why) expect(error.message).toContain(`not the leader's to judge: ${why}`);
+      expect(error.message).not.toContain("bypassPermissions");
       expect(approvals()).toBe(0);
       expect(gate().state).toBe("open");
       db.close();
       h.cleanup();
     };
+    const NOT_AWAY = "the user is not away";
+    const AUTO = "the away is the automatic one";
+    const NO_GRANT = "no unattended-mode grant covers web";
     covered({ away: false });
-    refusedFor(() => ({ role: "leader", session: leader() }));
-    covered({ awayBy: "leader" });
-    refusedFor(() => ({ role: "leader", session: leader() }));
+    refusedFor(() => ({ role: "leader", session: leader() }), NOT_AWAY);
     covered({ awayBy: "auto" });
-    refusedFor(() => ({ role: "leader", session: leader() }));
+    refusedFor(() => ({ role: "leader", session: leader() }), AUTO);
+    covered({ awayBy: "auto", consent: true });
+    refusedFor(() => ({ role: "leader", session: leader() }), AUTO);
     covered({ expiresIn: -HOUR });
-    refusedFor(() => ({ role: "leader", session: leader() }));
+    refusedFor(() => ({ role: "leader", session: leader() }), NO_GRANT);
     covered();
     tx(db, () => endAutonomy(db, Date.now()));
-    refusedFor(() => ({ role: "leader", session: leader() }));
+    refusedFor(() => ({ role: "leader", session: leader() }), NO_GRANT);
     covered();
     refusedFor(() => ({ role: "worker", runId, taskId }));
     covered();
     refusedFor(() => ({ role: "reader", session: leader() }));
-    // A grant widens only the work-hours away: not one without a grant, the leader's own, or inactivity's.
+    // The grant is the user's word: no away of any kind stands in for it.
     covered({ awayBy: SCHEDULE_AWAY_BY, expiresIn: -HOUR });
-    refusedFor(() => ({ role: "leader", session: leader() }));
+    refusedFor(() => ({ role: "leader", session: leader() }), NO_GRANT);
+    covered({ awayBy: "leader", expiresIn: -HOUR });
+    refusedFor(() => ({ role: "leader", session: leader() }), NO_GRANT);
+    covered({ awayBy: "leader" });
+    db.query("UPDATE autonomy_grants SET projects = '[\"api\"]'").run();
+    refusedFor(() => ({ role: "leader", session: leader() }), NO_GRANT);
     covered({ awayBy: "leader", consent: true });
-    refusedFor(() => ({ role: "leader", session: leader() }));
-    covered({ awayBy: "auto", consent: true });
-    refusedFor(() => ({ role: "leader", session: leader() }));
-    covered({ awayBy: SCHEDULE_AWAY_BY, consent: true });
     refusedFor(() => ({ role: "worker", runId, taskId }));
     covered({ awayBy: SCHEDULE_AWAY_BY, consent: true });
     refusedFor(() => ({ role: "reader", session: leader() }));
@@ -507,7 +578,7 @@ describe("while the user is away, a user-kept design review is the leader's to d
     expect(JSON.parse((db.query("SELECT payload FROM events WHERE kind = 'autonomy.gate_passed'").get() as { payload: string }).payload)).toMatchObject({ autonomy: "u1", by: "leader", gate: "g1", stage: "verify" });
   });
 
-  test("a verifier's escalated gate is refused, with nothing recorded, under the leader's own away, without one, or once the user is back; back hands its park to the user", async () => {
+  test("a verifier's escalated gate is refused, with nothing recorded, under the automatic away, without one, or once the user is back; back hands its park to the user", async () => {
     const refusedFor = () => {
       expect(thrown(() => passAs({ role: "leader", session: leader() })).code).toBe("approval_required");
       expect(approvals()).toBe(0);
@@ -517,7 +588,7 @@ describe("while the user is away, a user-kept design review is the leader's to d
       db.close();
       h.cleanup();
     };
-    covered({ verify: true, awayBy: "leader" });
+    covered({ verify: true, awayBy: "auto" });
     refusedFor();
     done();
     covered({ verify: true, away: false });

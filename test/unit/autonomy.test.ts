@@ -4,7 +4,7 @@ import { MERGE_DEFAULTS } from "../../src/config/merge.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
-import { autonomyGateVerdict, autonomyVerdict, ESCALATED_AWAY_WHY, ESCALATED_WHY, PARKING_CLASSES, USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY } from "../../src/attention/autonomy-pass.ts";
+import { autonomyGateVerdict, autonomyVerdict, ESCALATED_AWAY_WHY, ESCALATED_WHY, PARKING_CLASSES, REVIEWED_DESIGN_BACK_WHY, USERS_DESIGN_AWAY_WHY, USERS_DESIGN_WHY } from "../../src/attention/autonomy-pass.ts";
 import { autonomyLines, renewLine } from "../../src/attention/autonomy-report.ts";
 import { findOpenRunItem, openItem, resolveDecisionItems } from "../../src/attention/items.ts";
 import { decisionsConfig, RESERVED_CLASSES } from "../../src/attention/decisions-policy.ts";
@@ -397,6 +397,14 @@ describe("which review gates autonomy passes", () => {
     expect(autonomyGateVerdict(run, pinned(), { ...escalated, leaderJudges: true })).toEqual({ action: "park", why: ESCALATED_AWAY_WHY, next: "the leader judges it: flowryn gate pass t --gate-id g1 --rationale -, or flowryn gate changes t --body-file -" });
     expect(ESCALATED_WHY.length).toBeLessThanOrEqual(120);
     expect(ESCALATED_AWAY_WHY.length).toBeLessThanOrEqual(120);
+  });
+
+  test("assumption: a reviewer-kept design review the leader may judge still passes on clean evidence; only one its evidence parks carries the leader's step", () => {
+    const judged = { ...good, leaderJudges: true };
+    expect(autonomyGateVerdict(run, pinned(), judged)).toEqual({ action: "pass" });
+    expect(autonomyGateVerdict(run, pinned(), { ...judged, briefOk: false })).toEqual({ action: "park", why: "its task was dispatched without a full brief", next: "the leader judges it: flowryn gate pass t --gate-id g1 --rationale -, or flowryn gate changes t --body-file -" });
+    expect(autonomyGateVerdict(run, pinned(), { ...good, briefOk: false })).toEqual({ action: "park", why: "its task was dispatched without a full brief" });
+    expect(REVIEWED_DESIGN_BACK_WHY.length).toBeLessThanOrEqual(120);
   });
 
   test("assumption: a changed spec or page, a missing pin, a loose brief or no page parks it", () => {
