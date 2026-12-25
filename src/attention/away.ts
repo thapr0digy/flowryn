@@ -1,4 +1,5 @@
 import type { FlowrynConfig } from "../config/config.ts";
+import type { AwayConfig } from "../config/leader.ts";
 import type { Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
@@ -6,7 +7,7 @@ import { allLeases, getSession } from "../lease/lease.ts";
 import { AUTONOMY_MAX_MS, canonicalTerms, endAutonomy, endConsentAutonomy, getConsent, liveAutonomy, splitProjects, startAutonomy, termsHash, type AutonomyRow } from "../policy/autonomy.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import type { ItemKind } from "./items.ts";
-import { workWindow, type WorkHours } from "./work-hours.ts";
+import { nextWorkStart, workWindow, type WorkHours } from "./work-hours.ts";
 
 /**
  * Away mode (autonomy spec 2, ship B): `flowryn away` stores a posture, an
@@ -40,7 +41,7 @@ export interface AwayPosture {
   since: number;
   until: number;
   words: string | null;
-  /** The role that ran `flowryn away`: human (your terminal) or leader (on your words in chat); AUTO_AWAY_BY when the daemon started it. */
+  /** Whose away it is: human (your terminal), CHAT_AWAY_BY (your chat answer), leader, or the daemon's AUTO_AWAY_BY and SCHEDULE_AWAY_BY. A leader's `away` that keeps the end keeps it (startAway). */
   by: string;
   /** The start of an expired away whose unshown brief this one folded in: the return brief starts here. */
   brief_since?: number;
@@ -69,6 +70,15 @@ export const USER_AWAY_BYS: readonly string[] = ["human", CHAT_AWAY_BY];
 /** Pure: this posture is an away you started yourself. */
 export function userStarted(posture: Pick<AwayPosture, "by"> | null): boolean {
   return posture !== null && USER_AWAY_BYS.includes(posture.by);
+}
+
+/**
+ * Pure: an away a person set, you or a leader (any `by` but the schedule's and the automatic one).
+ * It ends after a work start only when somebody chose that end (defaultAwayEnd stops at one), so a
+ * work start does not end it early (endAtWorkStart).
+ */
+export function personSet(posture: Pick<AwayPosture, "by">): boolean {
+  return posture.by !== SCHEDULE_AWAY_BY && posture.by !== AUTO_AWAY_BY;
 }
 
 /** The away you started yourself, live now, or null (none, expired, automatic, or the leader's own). */
@@ -113,6 +123,12 @@ function parse<T>(raw: string | null): T | null {
   }
 }
 
+/** The end of an away or unattended mode that names no `--until`: `[away] default_hours` from now, or the next work start if sooner. */
+export function defaultAwayEnd(cfg: Pick<AwayConfig, "default_hours" | "work_hours">, now: number): number {
+  const end = now + cfg.default_hours * 60 * 60_000;
+  return cfg.work_hours ? Math.min(end, nextWorkStart(cfg.work_hours, now)) : end;
+}
+
 /** The stored posture, expired or not. */
 export function storedAway(db: Db): AwayPosture | null {
   return parse<AwayPosture>(getMeta(db, AWAY_KEY));
@@ -130,20 +146,34 @@ export function lastAway(db: Db): AwayEnded | null {
 }
 
 /**
+ * The live away that already ends at `until` or later, so an end nobody named keeps its end; null with none. The automatic
+ * away never counts: it ends at your next message, so its notional end is not one to keep.
+ */
+export function heldAway(db: Db, until: number, now: number): AwayPosture | null {
+  const away = getAway(db, now);
+  return away && away.by !== AUTO_AWAY_BY && away.until >= until ? away : null;
+}
+
+/**
  * Start away, or extend it (a new expiry, words and `by`; the start stays). A
  * start after an expiry whose brief was never shown carries that away's start
  * for its brief. `since` backdates a new start (autoAway: when you went
- * inactive). Call inside a transaction.
+ * inactive). `keepLonger` (an end nobody named: `away` with no `--until`, or the end of a grant
+ * away rides along with) never shortens a live away, the schedule's included; only an explicit
+ * `--until` or `back` does (heldAway). A leader that keeps an away's end this way keeps its `by`
+ * too, so yours stays yours. Call inside a transaction.
  */
 export function startAway(
   db: Db,
-  input: { until: number; words: string | null; by: string; now: number; since?: number; source?: "cli" | "daemon" },
+  input: { until: number; words: string | null; by: string; now: number; since?: number; source?: "cli" | "daemon"; keepLonger?: boolean },
 ): { posture: AwayPosture; extended: boolean } {
   const current = getAway(db, input.now);
   const unshown = current ? null : foldPendingBrief(db, input.now);
   const words = input.words === null ? (current?.words ?? null) : sanitizeLine(input.words, AWAY_WORDS_MAX) || null;
   const briefSince = current ? current.brief_since : unshown?.since;
-  const posture: AwayPosture = { since: current?.since ?? Math.min(input.since ?? input.now, input.now), until: input.until, words, by: input.by, ...(briefSince === undefined ? {} : { brief_since: briefSince }) };
+  const held = input.keepLonger ? heldAway(db, input.until, input.now) : null;
+  const by = held && input.by === "leader" ? held.by : input.by;
+  const posture: AwayPosture = { since: current?.since ?? Math.min(input.since ?? input.now, input.now), until: held?.until ?? input.until, words, by, ...(briefSince === undefined ? {} : { brief_since: briefSince }) };
   setMeta(db, AWAY_KEY, JSON.stringify(posture));
   const payload = { since: posture.since, until: posture.until, by: input.by, words, ...(unshown ? { folded: true } : {}) };
   appendEvent(db, { source: input.source ?? "cli", kind: current ? "away.extended" : "away.started", payload, ts: input.now });
@@ -260,7 +290,8 @@ const SCHEDULE_KEY = "away_schedule";
  * Work hours (`[away] work_hours`/`work_days`, docs/notes/2026-12-07-work-hours-the-mv.md), on
  * the daemon's attention tick. At a work start, once (the meta key holds the last boundary
  * seen, so the first pass after a missed one applies it, even in the off hours after it): an
- * away begun before it ends as `flowryn back` ends one (endAwayAsBack), unattended mode too,
+ * away begun before it ends as `flowryn back` ends one (endAwayAsBack), unattended mode too
+ * (unless a person set it to end after that work start: it holds to its own end),
  * its brief left for your next message. Outside work hours: unless you ran `back`
  * since the last boundary, or an away that is not automatic is on, away runs to the next work
  * start, by the schedule. So your own away or back holds until the next boundary. A schedule
@@ -287,10 +318,14 @@ export function scheduleAway(db: Db, input: { work: WorkHours | null; now: numbe
   return "started";
 }
 
-/** A work start: an away begun before it ends as `back` ends one, and unattended mode with it. True when anything was on. */
+/**
+ * A work start: an away begun before it ends as `back` ends one, and unattended mode with it. True when anything was on.
+ * One set by a person (not the schedule's, not automatic) to end after the work start holds to its own end, unattended mode with it.
+ */
 function endAtWorkStart(db: Db, workStart: number, now: number): boolean {
   const away = storedAway(db);
   if (away && away.since >= workStart) return false;
+  if (away && personSet(away) && away.until > workStart) return false;
   const { ended, autonomy } = endAwayAsBack(db, "schedule", now);
   return Boolean(ended || autonomy || away);
 }

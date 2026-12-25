@@ -18,7 +18,7 @@ import { getDecision, isDeferred, type DecisionRow } from "../lifecycle/decision
 import { getRun, isTerminal } from "../lifecycle/runs.ts";
 import { createSteer } from "../lifecycle/steers.ts";
 import { settleAutonomyParked } from "./items.ts";
-import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, endAwayAsBack, followConsent, getAway, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, type AwayPosture } from "./away.ts";
+import { AWAY_MAX_MS, CHAT_AWAY_BY, clockLabel, defaultAwayEnd, endAwayAsBack, followConsent, heldAway, lastAway, parseUntil, scheduleStatus, startAway, takePendingBrief, userStarted, type AwayPosture } from "./away.ts";
 import { composeBriefing, composeReturnBrief, itemUrl, readOnlyBanner } from "./briefing.ts";
 import { jiraSite } from "../lifecycle/ticket.ts";
 import { homedir } from "node:os";
@@ -264,7 +264,7 @@ const away: VerbSpec = {
   summary: "Say you are away: items that need you wake the leader until you are back or it expires; --autonomous also grants unattended mode",
   positionals: [],
   flags: {
-    until: { type: "string", help: "when it ends: HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM (default: [away] default_hours)", placeholder: "time" },
+    until: { type: "string", help: "when it ends: HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM (default: [away] default_hours, or the next work start if sooner)", placeholder: "time" },
     "body-file": { type: "string", help: "the user's words, from a file or - for stdin", fileFor: "body" },
     autonomous: { type: "boolean", help: "also grant unattended mode (at most 7 days): in your terminal it asks for a code; the Claude leader needs the user's chat answer" },
     projects: { type: "string", help: "with --autonomous: the projects it covers (default: every project with verify steps you see)", placeholder: "a,b" },
@@ -314,7 +314,7 @@ const away: VerbSpec = {
       return { data: autonomyStarted(row, posture, now), hints: ["flowryn back ends both and prints the return brief", "flowryn show autonomy"] };
     }
     const text = stringArg(args, "until");
-    const until = text === undefined ? now + cfg.default_hours * 60 * 60_000 : parseUntil(text, now);
+    const until = text === undefined ? defaultAwayEnd(cfg, now) : parseUntil(text, now);
     if (until === null) throw new FlowrynError("bad_args", `--until ${text} is not a time`, "HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM");
     if (until <= now) throw new FlowrynError("bad_args", `--until ${text} is in the past`);
     if (until - now > AWAY_MAX_MS) throw new FlowrynError("bad_args", `--until ${text} is more than 7 days away`);
@@ -328,14 +328,15 @@ const away: VerbSpec = {
       words = [used.words?.trim() ?? "", (words ?? "").trim()].filter((w) => w.length > 0).join(" / ") || null;
       by = CHAT_AWAY_BY;
     }
-    const { posture, extended } = startAway(ctx.db, { until, words, by, now });
+    // The default end never shortens a longer away (docs/notes/2026-12-07-work-hours-the-mv.md, "A longer away holds").
+    const { posture, extended } = startAway(ctx.db, { until, words, by, now, keepLonger: text === undefined });
     // The user's standing consent brings unattended mode with any away, at once (the daemon's tick would within a second).
     followConsent(ctx.db, ctx.config(), now, "cli");
     const ask = ctx.caller.role === "leader" ? autonomyAsk(ctx, posture, now) : null;
     // The ask comes first: a reply keeps only MAX_HINTS hints.
     const hints = [...(ask?.hints ?? []), "flowryn back ends it and prints the return brief"];
     // A leader's own away delivers items but decides nothing for the user; their chat answer makes it theirs.
-    if (by === "leader" && ask?.data.autonomy === "none") hints.push(`nothing is decided for the user under a leader's away; to let Flowryn decide while they are away, ask: flowryn chat-question ${awayRef(posture.until)} (then flowryn grant use <grant>)`);
+    if (by === "leader" && !userStarted(posture) && ask?.data.autonomy === "none") hints.push(`nothing is decided for the user under this away; to let Flowryn decide while they are away, ask: flowryn chat-question ${awayRef(posture.until)} (then flowryn grant use <grant>)`);
     return {
       data: { away: extended ? "extended" : "started", since: clockLabel(posture.since, now), until: clockLabel(posture.until, now), words: posture.words ?? "-", by: posture.by, wake_ceiling_per_hour: leaderTiming(ctx.config()).wake_ceiling_per_hour, ...scheduleStatus(cfg.work_hours, now), ...ask?.data },
       hints,
@@ -395,17 +396,23 @@ function chatAwayGrant(ctx: HandlerCtx, args: Args): { grant: string; ref: strin
 
 /**
  * The terms `--until` and `--projects` name, checked: the end at most 7 days ahead (default
- * `[away] default_hours`, capped), each project in the caller's scope with verify steps
+ * defaultAutonomyEnd), each project in the caller's scope with verify steps
  * (default: every such project the caller sees).
  */
 function autonomyTermsOf(ctx: Pick<HandlerCtx, "db" | "config" | "caller">, args: Args, now: number): AutonomyTerms {
   const config = ctx.config();
   const text = stringArg(args, "until");
-  const until = text === undefined ? now + Math.min(awayConfig(config).default_hours * 60 * 60_000, AUTONOMY_MAX_MS) : parseUntil(text, now);
+  const until = text === undefined ? defaultAutonomyEnd(ctx.db, config, now) : parseUntil(text, now);
   if (until === null) throw new FlowrynError("bad_args", `--until ${text} is not a time`, "HH:MM, +7d, +8h, +90m or YYYY-MM-DD HH:MM");
   const terms = canonicalTerms(grantProjectsOf(ctx, args), until);
   checkTerms(ctx.db, config, terms, now);
   return terms;
+}
+
+/** The end of a grant that names no `--until`: the live away's when that is later than defaultAwayEnd, at most 7 days ahead. */
+function defaultAutonomyEnd(db: Db, config: FlowrynConfig, now: number): number {
+  const end = defaultAwayEnd(awayConfig(config), now);
+  return Math.min(heldAway(db, end, now)?.until ?? end, now + AUTONOMY_MAX_MS);
 }
 
 /**
@@ -467,8 +474,7 @@ function autonomyAsk(ctx: HandlerCtx, posture: AwayPosture, now: number): Autono
 
 /** Away rides along with a grant: started, or extended to the grant's end if it ends sooner. Call inside a transaction. */
 function awayAlongside(db: Db, until: number, words: string | null, by: string, now: number): AwayPosture {
-  const current = getAway(db, now);
-  return startAway(db, { until: current && current.until > until ? current.until : until, words, by, now }).posture;
+  return startAway(db, { until, words, by, now, keepLonger: true }).posture;
 }
 
 function autonomyStarted(row: AutonomyRow, posture: AwayPosture, now: number): Record<string, unknown> {

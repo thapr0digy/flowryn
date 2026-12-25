@@ -76,7 +76,7 @@ The pass runs on every attention tick, right after the review-gate validator.
 
 The away must be one you started: `by` is `human` (`flowryn away` in your terminal) or `captain-chat` (your answer to the Claude leader's binding chat question). An automatic away, a leader's own `away` and inactivity never count. Tests cover each.
 
-Your return is `flowryn back`, the away's expiry, or a new away or extension that is not yours (a leader extending your away rewrites `by`). Any of these stops what has not merged yet, within a tick. The gate's live check covers the race.
+Your return is `flowryn back`, the away's expiry, or a new away or extension that is not yours (a leader moving your away's end rewrites `by`; one that keeps the end does not). Any of these stops what has not merged yet, within a tick. The gate's live check covers the race.
 
 ## What the away confirmation says
 

@@ -75,6 +75,8 @@ Workers are not guarded this way: a worker already runs only on an account of it
 
 A grant is checked against the transcript under the leader session's own account's projects folder (`sessionProjectsDir`): `<config_dir or ~/.claude>/projects` for a declared Claude account. The implicit account keeps `[grants] claude_projects_dir`, or the default from the daemon's environment, as before. This fixes the work home's queued bug (`flowryn-chat-answer-ij`) once its work runs from the main home on `claude-work`.
 
+An `autonomy:<projects>@<until>`, `autonomy-renew:` or `unattended:` item names projects, not a task. `refScope` gives it, and the grant for it, its projects' one shared scope (`itemProjects`, src/policy/autonomy.ts). Projects in different scopes give no scope, so no single leader may use it, and an unregistered project is left for the verb to report. Before this (task an-away-set-eu), `flowryn grant use` refused such a grant for every scoped leader, and `chat-question` checked the projects by hand. Now its `ref` scope rule does it.
+
 ## Moving a second home in: `flowryn home adopt`
 
 `flowryn home adopt <old home> [--scope <id>]` (phase 2) moves an idle Flowryn home's projects, queued tasks, open to-dos and plans into this home, under one scope, and leaves the old home as a read-only archive. It is human only (your own terminal; an agent's call is refused) and the main daemon runs it. Nothing in it needs a model: every step is a lookup or a rule.

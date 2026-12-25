@@ -205,6 +205,28 @@ describe("the gateway's scope check", () => {
     expect(recorded).toEqual(["api-w1", "r01WORK", "api", "site-p1"]);
   });
 
+  test("an autonomy or unattended item, and its grant, take its projects' scope: grant use passes for their leader only", () => {
+    seedBoth();
+    const config = twoScopes();
+    const grant = (id: string, ref: string, action: string) =>
+      db.query("INSERT INTO captain_grants (id, session_id, tool_use_id, item, action, choice, question, answer, transcript_path, created_at, expires_at) VALUES (?1, 'L1', 't', ?2, ?3, 'start', 'q', 'a', '/t.jsonl', 1, 2)").run(id, ref, action);
+    grant("c1", "autonomy:site@2026-12-29T09:00", "autonomy");
+    grant("c2", "autonomy:api,site@2026-12-29T09:00", "autonomy");
+    grant("c3", "unattended:api", "unattended");
+    grant("c4", "autonomy-renew:site@2026-12-29T09:00", "autonomy-renew");
+    const use = (id: string, scope: string) => refusal(() => enforceScope(verb("grant use"), db, config, caller(scope), { grant: id }));
+    expect([use("c1", "personal"), use("c1", "work")]).toEqual([null, "scope_refused"]);
+    expect([use("c2", "personal"), use("c2", "work")]).toEqual(["scope_refused", "scope_refused"]);
+    expect([use("c3", "work"), use("c3", "personal")]).toEqual([null, "scope_refused"]);
+    expect(use("c4", "personal")).toBeNull();
+    // chat-question's own scope rule checks the item the same way.
+    const ask = (item: string) => refusal(() => enforceScope(verb("chat-question"), db, config, caller("personal"), { item }));
+    expect([ask("autonomy:site@2026-12-29T09:00"), ask("autonomy:api,site@2026-12-29T09:00"), ask("unattended:api")]).toEqual([null, "scope_refused", "scope_refused"]);
+    expect(refScope(db, config, "autonomy:nope@2026-12-29T09:00")).toBeUndefined();
+    // In a home with one scope every leader uses it.
+    expect(refusal(() => enforceScope(verb("grant use"), db, oneScope(), caller("default"), { grant: "c2" }))).toBeNull();
+  });
+
   test("verify start checks its --project too", () => {
     seedBoth();
     expect(refusal(() => enforceScope(verb("verify.start"), db, twoScopes(), caller("personal"), { target: "42", project: "api" }))).toBe("scope_refused");
