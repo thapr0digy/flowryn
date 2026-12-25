@@ -41,7 +41,7 @@ export interface AwayPosture {
   since: number;
   until: number;
   words: string | null;
-  /** The role that ran `flowryn away`: human (your terminal) or leader (on your words in chat); AUTO_AWAY_BY when the daemon started it. */
+  /** Whose away it is: human (your terminal), CHAT_AWAY_BY (your chat answer), leader, or the daemon's AUTO_AWAY_BY and SCHEDULE_AWAY_BY. A leader's `away` that keeps the end keeps it (startAway). */
   by: string;
   /** The start of an expired away whose unshown brief this one folded in: the return brief starts here. */
   brief_since?: number;

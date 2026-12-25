@@ -36,7 +36,7 @@ Both deadline defaults and the validator now fire only while an away **the user 
 - `human`: `flowryn away` in your terminal, or `away --autonomous` granted there;
 - `captain-chat`: the Claude leader's `away` on your answer to a binding chat question.
 
-Automatic away (`auto`), a leader's own `away` (`leader`) and every leader session being inactive never count. This replaces the old trigger, and there is no key to bring it back. A leader extending your away rewrites `by`, which turns both features off for the rest of it. That errs toward asking you.
+Automatic away (`auto`), a leader's own `away` (`leader`) and every leader session being inactive never count. This replaces the old trigger, and there is no key to bring it back. A leader moving your away's end rewrites `by`, which turns both features off for the rest of it; a plain `flowryn away` that keeps the end keeps `by` (docs/notes/2026-12-07-work-hours-the-mv.md, "A longer away holds"). That errs toward asking you.
 
 The chat form works like unattended mode's grant:
 
