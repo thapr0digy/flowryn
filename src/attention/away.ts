@@ -71,6 +71,14 @@ export function userStarted(posture: Pick<AwayPosture, "by"> | null): boolean {
   return posture !== null && USER_AWAY_BYS.includes(posture.by);
 }
 
+/**
+ * Pure: an away a person set, you or a leader (any `by` but the schedule's and the automatic one).
+ * Its end is one somebody chose, so a work start does not end it early (endAtWorkStart).
+ */
+export function personSet(posture: Pick<AwayPosture, "by">): boolean {
+  return posture.by !== SCHEDULE_AWAY_BY && posture.by !== AUTO_AWAY_BY;
+}
+
 /** The away you started yourself, live now, or null (none, expired, automatic, or the leader's own). */
 export function userStartedAway(db: Db, now: number): AwayPosture | null {
   const away = getAway(db, now);
@@ -134,8 +142,9 @@ export function lastAway(db: Db): AwayEnded | null {
  * start after an expiry whose brief was never shown carries that away's start
  * for its brief. `since` backdates a new start (autoAway: when you went
  * inactive). `keepLonger` (an end nobody named: `away` with no `--until`, or the end of a grant
- * away rides along with) never shortens a live away set by a person; only an explicit `--until`
- * or `back` does. Call inside a transaction.
+ * away rides along with) never shortens a live away, the schedule's included; only an explicit
+ * `--until` or `back` does. The automatic away is the exception: it ends at your next message, so
+ * its notional end is not kept. Call inside a transaction.
  */
 export function startAway(
   db: Db,
@@ -298,14 +307,9 @@ export function scheduleAway(db: Db, input: { work: WorkHours | null; now: numbe
 function endAtWorkStart(db: Db, workStart: number, now: number): boolean {
   const away = storedAway(db);
   if (away && away.since >= workStart) return false;
-  if (away && outlastsWorkStart(away, workStart)) return false;
+  if (away && personSet(away) && away.until > workStart) return false;
   const { ended, autonomy } = endAwayAsBack(db, "schedule", now);
   return Boolean(ended || autonomy || away);
-}
-
-/** Pure: an away the user or leader set (not the schedule's or the automatic one) that ends after this work start. */
-function outlastsWorkStart(away: AwayPosture, workStart: number): boolean {
-  return away.by !== SCHEDULE_AWAY_BY && away.by !== AUTO_AWAY_BY && away.until > workStart;
 }
 
 /** The schedule and its next switch, for the away and back replies and `fleet`; null with no schedule. */

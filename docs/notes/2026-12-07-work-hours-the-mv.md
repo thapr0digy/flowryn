@@ -44,5 +44,3 @@ These use the existing kinds, attributed to the schedule:
 ## Not built
 
 Holidays, several windows a day, and per-project schedules.
-
-The chat-answer grant for `autonomy:<projects>@<until>`, `autonomy-renew:` and `unattended:` items used to be refused by `flowryn grant use` for a scoped leader: the grant's item named no task, so its scope resolved to none. `refScope` (src/leader/scope.ts) now gives such an item its projects' one shared scope. Projects in different scopes give no scope, so no single leader may use it, and an unregistered project is left for the verb to report.
