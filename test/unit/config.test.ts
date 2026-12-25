@@ -238,4 +238,15 @@ describe("paths", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("init keeps a tool's own name when realpath names a hard link of it (Xcode's git and make share one inode)", () => {
+    // As macOS realpath may answer under load: any link of the inode; /usr/bin itself is /real/bin.
+    const symlinks: Record<string, string> = { "/opt/bin/git": "/usr/bin/git" };
+    const links = {
+      realpath: (path: string) => (path === "/usr/bin" ? "/real/bin" : "/real/bin/make"),
+      readlink: (path: string) => symlinks[path] ?? null,
+    };
+    expect(recordedToolPath("/usr/bin/git", links)).toBe("/real/bin/git");
+    expect(recordedToolPath("/opt/bin/git", links)).toBe("/real/bin/git");
+  });
 });

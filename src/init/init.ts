@@ -1,5 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
+import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { configProblems, defaultConfig, loadConfig, TOOL_NAMES, whichTool, type FlowrynConfig, type ToolName } from "../config/config.ts";
 import { configPath, flowrynHome, runDir, toAbsolute } from "../config/paths.ts";
 import { renderConfig } from "../config/toml.ts";
@@ -85,15 +85,45 @@ function versionSegments(path: string): string[] {
   return path.split(sep).filter((segment) => VERSION_SEGMENT.test(segment));
 }
 
+/** The two filesystem reads symlink resolution needs; tests pass their own. */
+export interface LinkReader {
+  realpath(path: string): string;
+  /** A symlink's target; null for anything else. */
+  readlink(path: string): string | null;
+}
+
+const DISK_LINKS: LinkReader = {
+  realpath: (path) => realpathSync(path),
+  readlink: (path) => (lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null),
+};
+
+const MAX_LINK_HOPS = 40;
+
+/**
+ * Follow a file's symlinks, but take its name from the last link, never from
+ * realpath: macOS realpath may name a hard-linked file by any of its links,
+ * and Xcode's /usr/bin shims share one inode (git came back as /usr/bin/make).
+ * Only the directory, which has one name, goes through realpath.
+ */
+function resolveLinks(path: string, links: LinkReader): string {
+  let current = path;
+  for (let hops = 0; hops <= MAX_LINK_HOPS; hops++) {
+    const target = links.readlink(current);
+    if (target === null) return join(links.realpath(dirname(current)), basename(current));
+    current = resolve(dirname(current), target);
+  }
+  throw new Error(`${path}: more than ${MAX_LINK_HOPS} symlinks`);
+}
+
 /**
  * Resolve a tool's symlinks, as section 15 asks, unless resolving adds a
  * version-numbered directory (a Homebrew Cellar, Claude Code's versions/):
  * that path breaks on the tool's next update, so the stable link is kept.
  * A path that is versioned either way (nvm) is resolved and flagged elsewhere.
  */
-export function recordedToolPath(found: string): string {
+export function recordedToolPath(found: string, links: LinkReader = DISK_LINKS): string {
   try {
-    const real = realpathSync(found);
+    const real = resolveLinks(found, links);
     const before = new Set(versionSegments(found));
     return versionSegments(real).some((segment) => !before.has(segment)) ? found : real;
   } catch {
