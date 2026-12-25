@@ -26,7 +26,7 @@ In the row's `verifying` step (src/verify/auto-merge.ts, `mergeBaseIfBehind`), b
 3. In one transaction:
    - **merged**: `carryLanding(..., "auto_merge")` (the artifact with `carried_from`, human approvals voided, `run.head_carried` with `via: "auto_merge"`, the new head's verify queued, the ready line "head B is A plus only a clean merge of main; verify queued"), `settleHeadMove`, the old row `superseded` with reason `base_merged`, an `auto_merge.base_merged` event (`auto_merge`, `from`, `to`, `base`, `verification`, `attempt`, `request`), and a new row (`createAutoMerge`, the old row's `merge` flag) on the queued verify. No send-back, no gate change, no worker turn.
    - **conflict**: sent back as a conflicting PR is (`run.conflict_nudged` with the files), the row `sent_back` with reason `merge_conflict`, as the merge check's conflict.
-   - **anything else** (already holds the base, worker not ready, worktree gone, fetch or push refused, a merge failing with no conflicted files, a proof that fails, the cap): today's route, with `base_merge: <why>` on its `verify.sent_back` or `verify.escalated` event.
+   - **anything else** (already holds the base, worker not ready, worktree gone, fetch or push refused, a merge failing with no conflicted files, a proof that fails, the cap): `base_merge: <why>` on its `verify.sent_back` or `verify.escalated` event. A head that already holds the base routes as any failure; the rest get the merge-main send-back of docs/notes/2026-12-24-a-verify-that-62.md.
    - The GitHub watcher may see the pushed head first and carry it itself (its auto-merge hook then supersedes the row and starts one at the new head). The transaction then only appends `auto_merge.base_merged` with `carried_by: "watcher"`, so the cap still counts it.
 
 A daemon stopped between the push and the transaction leaves a pushed clean merge, which the watcher carries as any merge of main made on GitHub.
@@ -48,8 +48,8 @@ A daemon stopped between the push and the transaction leaves a pushed clean merg
 
 - a clean merge is pushed with parents (delivered head, main), carried and verified again on a new row, with no send-back and the run still ready;
 - a conflict is undone (worktree clean at the delivered head, origin untouched) and sent back with the files;
-- after three merges for the task, the next failure is sent back with the cap as `base_merge`;
-- another red step, a head that already holds main, and a dirty worktree each take today's route (the last two saying why);
+- after three merges for the task, the next failure is a merge-main send-back with the cap as `base_merge`, and so is one with a dirty worktree, saying why;
+- another red step and a head that already holds main each take today's route (the last saying why);
 - a merge the watcher carried first still counts once;
 - `behindBaseOnly`: `origin/main` and `main`, one commit, another branch, a second red step, a deadline-killed step, an empty log.
 

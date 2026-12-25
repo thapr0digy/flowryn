@@ -33,6 +33,11 @@ import { getVerification, interruptedByStop, parseVerification, type Verificatio
  * - A step that exited non-zero is the worker's to fix: sent back with the
  *   step, its exit, its log and its last 40 lines, control characters
  *   stripped and secrets redacted (`verify.sent_back`).
+ * - An auto-merge's verify that failed only behind the run's base, which the
+ *   auto-merger could not merge itself, is sent back with fixed merge-main
+ *   text instead, marked `behind_base` on its event: it counts as no fix
+ *   attempt below, and the fourth in a row for the run goes to the leader
+ *   (docs/notes/2026-12-24-a-verify-that-62.md).
  * - The same head failing after a send-back, the same step failing after a
  *   send-back at an earlier head, or a fourth send-back in one run goes to the
  *   leader (`verify.escalated`), as does an error, a review with no verdict,
@@ -52,6 +57,8 @@ export const ROUTE_SKIPPED_KIND = "verify.route_skipped";
 
 /** Send-backs for failed verifies one run gets; the next failure goes to the leader. */
 export const MAX_VERIFY_SEND_BACKS = 3;
+/** Merge-main send-backs one run gets in a row; the next behind-base failure goes to the leader. */
+export const MAX_BEHIND_BASE_STEERS = 3;
 /** Lines of a failed step's output a send-back carries. */
 export const SEND_BACK_TAIL_LINES = 40;
 /** How much of a step's log a send-back reads. */
@@ -65,7 +72,8 @@ export type EscalateCode = "verify_failed" | "verify_timeout" | "verify_error";
 export type VerifyRoute =
   | { route: "none"; why: string }
   | { route: "rerun"; step: VerifyStep }
-  | { route: "send_back"; step: VerifyStep }
+  /** `behindBase`: the step failed only because the head is behind this base; the worker is told to merge it. */
+  | { route: "send_back"; step: VerifyStep; behindBase?: string }
   | { route: "escalate"; code: EscalateCode; detail: string; step: VerifyStep | null; repeat?: true };
 
 /** How a finished verify that did not pass ends, judged on the verification alone. */
@@ -119,19 +127,44 @@ export function autoRerunAt(db: Db, ref: string, head: string): boolean {
     .get(ref, head);
 }
 
-/** The run's verify send-backs so far, oldest first: which step, at which head. */
+/**
+ * The run's verify send-backs so far, oldest first: which step, at which head. A merge-main send-back
+ * (`behind_base` on its event) is no fix attempt and is left out.
+ */
 export function verifySendBacks(db: Db, runId: string): { step: string; head: string; verification: string }[] {
   return db
     .query(
       `SELECT json_extract(payload, '$.step') AS step, json_extract(payload, '$.head') AS head, json_extract(payload, '$.verification') AS verification
-         FROM events WHERE run_id = ?1 AND kind = '${SENT_BACK_KIND}' ORDER BY seq`,
+         FROM events WHERE run_id = ?1 AND kind = '${SENT_BACK_KIND}' AND json_extract(payload, '$.behind_base') IS NULL ORDER BY seq`,
     )
     .all(runId) as { step: string; head: string; verification: string }[];
 }
 
+/** The auto-merge row's reason for a merge-main send-back. */
+export const BEHIND_BASE_REASON = "behind_base";
+
 /** Auto-merge rows sent back at this head before verify.sent_back existed: they count as a send-back there. */
 function legacySentBackAt(db: Db, runId: string, head: string): boolean {
-  return !!db.query("SELECT 1 FROM auto_merges WHERE run_id = ?1 AND head_sha = ?2 AND state = 'sent_back' LIMIT 1").get(runId, head);
+  return !!db
+    .query(`SELECT 1 FROM auto_merges WHERE run_id = ?1 AND head_sha = ?2 AND state = 'sent_back' AND reason IS NOT '${BEHIND_BASE_REASON}' LIMIT 1`)
+    .get(runId, head);
+}
+
+/**
+ * The run's merge-main send-backs in a row: those since its last other verify send-back or escalation (the bound's
+ * own included) and since the last passed verify of the same PR. A light check or a merge check passes under its own
+ * ref and ends nothing.
+ */
+function behindBaseStreak(db: Db, runId: string, prUrl: string): number {
+  const { streak } = db
+    .query(
+      `SELECT COUNT(*) AS streak FROM events
+        WHERE run_id = ?1 AND kind = '${SENT_BACK_KIND}' AND json_extract(payload, '$.behind_base') IS NOT NULL
+          AND seq > (SELECT COALESCE(MAX(seq), 0) FROM events WHERE run_id = ?1 AND kind IN ('${SENT_BACK_KIND}', '${ESCALATED_KIND}') AND json_extract(payload, '$.behind_base') IS NULL)
+          AND seq > (SELECT COALESCE(MAX(seq), 0) FROM events WHERE kind = 'pr.verified' AND json_extract(payload, '$.pr') = ?2 AND json_extract(payload, '$.state') = 'passed')`,
+    )
+    .get(runId, prUrl) as { streak: number };
+  return streak;
 }
 
 /**
@@ -162,14 +195,22 @@ export function rerunFailingTests(db: Db, config: FlowrynConfig, v: Verification
 
 /**
  * The route for a finished verify `v` of `run`'s work (null: no live run).
+ * `behindBase`: the base `v` failed only for being behind, when the auto-merger tried to merge it and could not
+ * (mergeBaseIfBehind): a merge-main send-back, or the leader's after MAX_BEHIND_BASE_STEERS in a row.
  * Reads only; the caller acts on it in the same transaction.
  */
-export function routeVerifyOutcome(db: Db, v: Verification, run: Pick<RunRow, "id" | "state"> | null): VerifyRoute {
+export function routeVerifyOutcome(db: Db, v: Verification, run: Pick<RunRow, "id" | "state"> | null, behindBase?: string): VerifyRoute {
   const route = routeByVerdict(db, v);
   if (route.route !== "send_back") return route;
   const step = route.step;
   const failed = `verify ${v.id} failed at ${v.head_sha.slice(0, 8)} (\`${step.name}\` exited ${step.exit})`;
   if (!run || isTerminal(run.state as RunRow["state"])) return { route: "escalate", code: "verify_failed", detail: `${failed}, and its run is ${run ? run.state : "gone"}`, step };
+  if (behindBase !== undefined) {
+    const streak = behindBaseStreak(db, run.id, v.pr_url);
+    if (streak < MAX_BEHIND_BASE_STEERS) return { route: "send_back", step, behindBase };
+    const detail = `verify ${v.id} found ${v.head_sha.slice(0, 8)} behind origin/${behindBase} again after ${streak} merge-main send-backs in a row: ${behindBase} moves faster than this task's verify, or the gate's base check is wrong`;
+    return { route: "escalate", code: "verify_failed", detail, step };
+  }
   const prior = verifySendBacks(db, run.id);
   // The same step failing after its send-back is a repeat: the reason opens with the premise question, before any cut.
   const same = prior.find((p) => p.step === step.name);
@@ -238,6 +279,18 @@ export function queueAutoRerun(db: Db, config: FlowrynConfig, v: Verification, s
 /** The verify.sent_back event's payload: what the router counts. */
 export function sentBackPayload(v: Verification, step: VerifyStep, path: "auto_merge" | "manual", extra: Record<string, unknown> = {}): Record<string, unknown> {
   return { verification: v.id, step: step.name, exit: step.exit, head: v.head_sha, ref: v.pr_url, log: join(v.dir, step.log), path, ...extra };
+}
+
+/**
+ * The steer a merge-main send-back sends: fixed text, none of the step's output. Merge, never rebase: workers
+ * never rewrite history.
+ */
+export function behindBaseText(v: Verification, step: VerifyStep, base: string, label: string): string {
+  return [
+    `${label}: the daemon's flowryn verify ${v.id} of your work at ${v.head_sha.slice(0, 8)} failed only because your branch is behind origin/${base}: ${base} moved after you delivered, and step \`${step.name}\` refuses a head that lacks it. Nothing in your change failed.`,
+    `Run git fetch origin, then git merge origin/${base} (never rebase, amend or force-push), rerun the tests your change touches, commit any fix the merge needs, push, and deliver again.`,
+    `This is not counted as a failed fix; after ${MAX_BEHIND_BASE_STEERS} of these in a row your leader hears of it.`,
+  ].join("\n");
 }
 
 /** The verify.escalated event. Call inside a transaction. */
