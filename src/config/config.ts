@@ -278,6 +278,29 @@ function guardedRoots(home: string): string[] {
   return ["Documents", "Desktop", "Downloads", join("Library", "Mobile Documents"), join("Library", "CloudStorage")].map((dir) => join(home, dir));
 }
 
+/** The two filesystem reads the symlink walk makes; tests pass their own. */
+export interface LinkReader {
+  /** Whether the path is a symlink; throws when it does not exist. */
+  isLink(path: string): boolean;
+  readlink(path: string): string;
+}
+
+const DISK_LINKS: LinkReader = {
+  isLink: (path) => lstatSync(path).isSymbolicLink(),
+  readlink: (path) => readlinkSync(path),
+};
+
+/**
+ * A path with every symlink in it resolved, one component at a time and never
+ * through realpath, so the last component keeps its own name: macOS realpath
+ * may name a hard-linked file by any of its links (Xcode's /usr/bin shims, git
+ * and make among them, share one inode). From the first missing component on,
+ * the path is kept as written.
+ */
+export function resolveSymlinks(path: string, links: LinkReader = DISK_LINKS): string {
+  return resolveTowardRoots(path, [], links);
+}
+
 /**
  * Resolve symlinks one component at a time with lstat/readlink, so a symlink
  * into iCloud is still caught. It stops as soon as the partial path reaches a
@@ -285,7 +308,7 @@ function guardedRoots(home: string): string[] {
  * Documents, Desktop, CloudStorage) from a launchd-descended process can block
  * forever on an invisible privacy prompt, and realpath opens the path.
  */
-function resolveTowardRoots(path: string, roots: readonly string[]): string {
+function resolveTowardRoots(path: string, roots: readonly string[], links: LinkReader = DISK_LINKS): string {
   let resolved: string = sep;
   const pending = path.split(sep).filter(Boolean);
   let hops = 0;
@@ -300,7 +323,7 @@ function resolveTowardRoots(path: string, roots: readonly string[]): string {
     if (protectedRootOf(next, roots)) return join(next, ...pending);
     let isLink: boolean;
     try {
-      isLink = lstatSync(next).isSymbolicLink();
+      isLink = links.isLink(next);
     } catch {
       return join(next, ...pending);
     }
@@ -311,7 +334,7 @@ function resolveTowardRoots(path: string, roots: readonly string[]): string {
     if (++hops > MAX_SYMLINK_HOPS) return path;
     let target: string;
     try {
-      target = readlinkSync(next);
+      target = links.readlink(next);
     } catch {
       return path;
     }

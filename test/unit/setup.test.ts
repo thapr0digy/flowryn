@@ -115,7 +115,8 @@ function initDeps(home: string, io: InitDeps["io"], overrides: Partial<InitDeps>
     env: { FLOWRYN_HOME: home },
     io,
     platform: "darwin",
-    which: (binary) => (binary === "tasks-axi" ? "/opt/bin/tasks-axi" : binary === "git" ? "/usr/bin/git" : null),
+    // Paths absent from this machine: a real /usr/bin/git is a hard link of make (recordedToolPath).
+    which: (binary) => (binary === "tasks-axi" ? "/opt/bin/tasks-axi" : binary === "git" ? "/opt/bin/git" : null),
     version: async (path) => (path.endsWith("tasks-axi") ? "0.2.5" : "1.0"),
     listTasks: async () => 3,
     installService: async () => "installed",
@@ -150,7 +151,7 @@ describe("init", () => {
     const { config, exists } = loadConfig(home);
     expect(exists).toBe(true);
     expect(config).toMatchObject({ data_dir: data, morning_hour: 6, tasks: { backlog: join(data, "backlog.md"), todos: join(data, "todos.md") } });
-    expect(config.tools).toEqual({ tasks_axi: "/opt/bin/tasks-axi", git: "/usr/bin/git" });
+    expect(config.tools).toEqual({ tasks_axi: "/opt/bin/tasks-axi", git: "/opt/bin/git" });
     // A fresh init writes no [capacity]: the tuned defaults live in code (DEFAULT_POOLS, DEFAULT_HOST).
     expect(config.extra.capacity).toBeUndefined();
     expect(capacityConfig(config).pools).toMatchObject({ worker: 8, validation: 2 });

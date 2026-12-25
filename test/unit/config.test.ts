@@ -238,4 +238,20 @@ describe("paths", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("init resolves a tool's links by readlink alone, so it keeps the last link's name (realpath may name a hard link: git as make)", () => {
+    // /opt/bin/git links to /usr/bin/git, a plain file (with make, one inode) in a linked directory.
+    const symlinks: Record<string, string> = { "/opt/bin/git": "/usr/bin/git", "/usr/bin": "../real/bin" };
+    const present = new Set(["/opt", "/opt/bin", "/opt/bin/git", "/usr", "/usr/bin", "/real", "/real/bin", "/real/bin/git", "/real/bin/make"]);
+    const links = {
+      isLink: (path: string) => {
+        if (!present.has(path)) throw new Error(`ENOENT: ${path}`);
+        return path in symlinks;
+      },
+      readlink: (path: string) => symlinks[path]!,
+    };
+    expect(recordedToolPath("/opt/bin/git", links)).toBe("/real/bin/git");
+    expect(recordedToolPath("/usr/bin/git", links)).toBe("/real/bin/git");
+    expect(recordedToolPath("/opt/bin/gone", links)).toBe("/opt/bin/gone");
+  });
 });

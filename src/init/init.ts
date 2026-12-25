@@ -1,6 +1,6 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, sep } from "node:path";
-import { configProblems, defaultConfig, loadConfig, TOOL_NAMES, whichTool, type FlowrynConfig, type ToolName } from "../config/config.ts";
+import { configProblems, defaultConfig, loadConfig, resolveSymlinks, TOOL_NAMES, whichTool, type FlowrynConfig, type LinkReader, type ToolName } from "../config/config.ts";
 import { configPath, flowrynHome, runDir, toAbsolute } from "../config/paths.ts";
 import { renderConfig } from "../config/toml.ts";
 import { configSectionProblems } from "../config/effective.ts";
@@ -90,15 +90,12 @@ function versionSegments(path: string): string[] {
  * version-numbered directory (a Homebrew Cellar, Claude Code's versions/):
  * that path breaks on the tool's next update, so the stable link is kept.
  * A path that is versioned either way (nvm) is resolved and flagged elsewhere.
+ * Never realpath: it may name a hard-linked tool (git) by another link (make).
  */
-export function recordedToolPath(found: string): string {
-  try {
-    const real = realpathSync(found);
-    const before = new Set(versionSegments(found));
-    return versionSegments(real).some((segment) => !before.has(segment)) ? found : real;
-  } catch {
-    return found;
-  }
+export function recordedToolPath(found: string, links?: LinkReader): string {
+  const real = resolveSymlinks(found, links);
+  const before = new Set(versionSegments(found));
+  return versionSegments(real).some((segment) => !before.has(segment)) ? found : real;
 }
 
 /**
