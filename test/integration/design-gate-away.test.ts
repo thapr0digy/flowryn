@@ -10,8 +10,9 @@ useIntegrationTimeout();
  * A user-kept design review while the user is away under a grant
  * (docs/notes/2026-11-23-phase-gates-pass-8f.md), through the real daemon and
  * the real leader settings and hooks: with away off the leader's gate pass
- * still prompts the user; while the away the user started is on, it runs with
- * no prompt at all, since nobody is there to answer one.
+ * still prompts the user; while an away is on beside the user's grant (here the
+ * leader's own away and their standing consent, g3593's case), it runs with no
+ * prompt at all, since nobody is there to answer one.
  */
 
 let ship: ShipEnv | null = null;
@@ -47,7 +48,7 @@ async function leaderHook(e: ShipEnv, command: string, env: Record<string, strin
 }
 
 test(
-  "the leader's gate pass of a user-kept design review prompts with away off, and runs unprompted while the user is away under a grant",
+  "the leader's gate pass of a user-kept design review prompts with away off, and runs unprompted under its own away beside the user's standing consent",
   async () => {
     ship = await makeShipEnv({ mode: "local-only", yolo: false, extraConfig: CONFIG });
     const e = ship;
@@ -65,16 +66,20 @@ test(
     // At the Mac the hook asks: the user passes it.
     expect((await leaderHook(e, command))?.permissionDecision).toBe("ask");
 
-    // Away with no grant: the line has the allowed shape, but the daemon asks, and the verb refuses it unasked.
-    expect((await e.call("away", { until: "+8h" })).ok).toBe(true);
+    // Away with no grant, switched on by the leader itself as on 2026-12-25 (g3593): the line has the allowed shape, but the
+    // daemon asks, and the verb refuses it unasked, naming the missing grant.
+    const leaderAway = await e.fleet.json(["away", "--until", "+8h"], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
+    expect((leaderAway.reply.data as { by: string }).by).toBe("leader");
     // The leader's next tool call voids the declined prompt's attempt, so the pass below has none to match.
     await leaderHook(e, "flowryn fleet");
     const unasked = await e.fleet.json(["gate", "pass", task, "--gate-id", gate.id, "--rationale", "matches the brief"], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
     expect(unasked.code).not.toBe(0);
     expect(JSON.stringify(unasked.reply)).toContain("approval_required");
+    expect(JSON.stringify(unasked.reply)).toContain("no unattended-mode grant covers web");
     expect((await leaderHook(e, command))?.permissionDecision).toBe("ask");
 
-    const begun = await e.call("autonomy.begin", { projects: "web", until: "+8h", body: "away overnight" });
+    // The user's standing consent, from their terminal: it brings unattended mode with the leader's away, which stays the leader's.
+    const begun = await e.call("autonomy.begin", { projects: "web", standing: true, body: "every away" });
     const { challenge, code } = begun.data as { challenge: string; code: string };
     expect((await e.call("autonomy.confirm", { challenge, code, actor: "tester" })).ok).toBe(true);
     const parked = () => rows<{ line: string }>(e, "SELECT line FROM items WHERE kind = 'autonomy_parked' AND run_id = ?1 AND state IN ('open','presented')", run);
@@ -92,6 +97,7 @@ test(
     expect(away).toMatchObject({ prompted: false, ran: true, code: 0 });
     expect(rows<{ state: string }>(e, "SELECT state FROM gates WHERE id = ?1", gate.id)[0]!.state).toBe("passed");
     expect(rows<{ channel: string }>(e, "SELECT channel FROM approvals WHERE action = 'gate'")).toEqual([{ channel: "autonomous" }]);
+    expect(rows<{ from_consent: number }>(e, "SELECT from_consent FROM autonomy_grants")).toEqual([{ from_consent: 1 }]);
   },
   { timeout: 150_000 },
 );

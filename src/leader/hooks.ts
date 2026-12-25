@@ -882,7 +882,7 @@ function leaderAwayGate(ctx: HandlerCtx, ref: string, now: number): boolean {
   const found = findRun(ctx.db, ref);
   const run = found ? getRunWithPolicy(ctx.db, found.id) : null;
   const gate = run ? openGate(ctx.db, run.id, "review") : null;
-  return run !== null && gate !== null && leaderAwayGrant(ctx.db, ctx.config(), run, gate, now) !== null;
+  return run !== null && gate !== null && leaderAwayGrant(ctx.db, run, gate, now) !== null;
 }
 
 /** A yolo, non-sensitive merge: no prompt and no attempt, so the merge gate records yolo. */
