@@ -122,6 +122,11 @@ function fail(f: Fixture, v: Verification, index: number, over: Partial<VerifySt
   tx(f.db, () => finishVerification(f.db, v, { state: "failed", steps, tests: null, detail: `${steps[index]!.name} failed`, binary: null }, NOW + ++started));
 }
 
+/** Finish `v` with every step passed. */
+function pass(f: Fixture, v: Verification): void {
+  tx(f.db, () => finishVerification(f.db, v, { state: "passed", steps: v.steps.map((s) => ({ ...s, state: "passed" as const, exit: 0 })), tests: null, detail: null, binary: null }, NOW + ++started));
+}
+
 function merger(f: Fixture): { auto: AutoMerger; kicks: number[]; notified: string[] } {
   const kicks: number[] = [];
   const notified: string[] = [];
@@ -648,10 +653,26 @@ describe("a verify that failed only because main moved (docs/notes/2026-12-24-a-
     busy(f);
     const { auto } = merger(f);
     for (let i = 0; i < MAX_BEHIND_BASE_STEERS; i++) expect(await failAt(f, auto, heads[i]!, BEHIND, NOW + 1 + i)).toMatchObject({ state: "sent_back", reason: "behind_base" });
-    const green = verification(f, heads[MAX_BEHIND_BASE_STEERS]!, "auto");
-    tx(f.db, () => finishVerification(f.db, green, { state: "passed", steps: green.steps.map((s) => ({ ...s, state: "passed" as const, exit: 0 })), tests: null, detail: null, binary: null }, NOW + ++started));
+    pass(f, verification(f, heads[MAX_BEHIND_BASE_STEERS]!, "auto"));
     expect(await failAt(f, auto, heads[MAX_BEHIND_BASE_STEERS + 1]!, BEHIND, NOW + 10)).toMatchObject({ state: "sent_back", reason: "behind_base" });
     expect(items(f)).toEqual([]);
+  });
+
+  test("a passed light check before each redelivery does not end the streak: the fourth still goes to the leader", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const { auto } = merger(f);
+    const lightCheck = (head: string) =>
+      tx(f.db, () =>
+        insertVerification(f.db, { project_id: "web", pr_url: "local:flowryn/t1", task_id: "t1", head_sha: head, steps: initialSteps(["oxlint"]), policy_id: verifyPolicyId({ steps: ["oxlint"], binary: null }), dir: (id) => join(f.root, id), worktree: (id) => join(f.root, id, "wt"), project_path: "/p", source: "daemon", now: NOW + ++started }),
+      );
+    for (let i = 0; i < MAX_BEHIND_BASE_STEERS; i++) {
+      pass(f, lightCheck(heads[i]!));
+      expect(await failAt(f, auto, heads[i]!, BEHIND, NOW + 1 + i)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    }
+    pass(f, lightCheck(heads[MAX_BEHIND_BASE_STEERS]!));
+    expect(await failAt(f, auto, heads[MAX_BEHIND_BASE_STEERS]!, BEHIND, NOW + 10)).toMatchObject({ state: "held", reason: "verify_failed" });
+    expect(items(f)).toHaveLength(1);
   });
 
   test("another run's steers for the same task do not count toward this run's streak", async () => {

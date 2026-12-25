@@ -152,17 +152,18 @@ function legacySentBackAt(db: Db, runId: string, head: string): boolean {
 
 /**
  * The run's merge-main send-backs in a row: those since its last other verify send-back or escalation (the bound's
- * own included) and since its task's last passed verify.
+ * own included) and since the last passed verify of the same PR. A light check or a merge check passes under its own
+ * ref and ends nothing.
  */
-function behindBaseStreak(db: Db, run: Pick<RunRow, "id" | "task_id">): number {
+function behindBaseStreak(db: Db, runId: string, prUrl: string): number {
   const { streak } = db
     .query(
       `SELECT COUNT(*) AS streak FROM events
         WHERE run_id = ?1 AND kind = '${SENT_BACK_KIND}' AND json_extract(payload, '$.behind_base') IS NOT NULL
           AND seq > (SELECT COALESCE(MAX(seq), 0) FROM events WHERE run_id = ?1 AND kind IN ('${SENT_BACK_KIND}', '${ESCALATED_KIND}') AND json_extract(payload, '$.behind_base') IS NULL)
-          AND seq > (SELECT COALESCE(MAX(seq), 0) FROM events WHERE kind = 'pr.verified' AND task_id = ?2 AND json_extract(payload, '$.state') = 'passed')`,
+          AND seq > (SELECT COALESCE(MAX(seq), 0) FROM events WHERE kind = 'pr.verified' AND json_extract(payload, '$.pr') = ?2 AND json_extract(payload, '$.state') = 'passed')`,
     )
-    .get(run.id, run.task_id) as { streak: number };
+    .get(runId, prUrl) as { streak: number };
   return streak;
 }
 
@@ -198,14 +199,14 @@ export function rerunFailingTests(db: Db, config: FlowrynConfig, v: Verification
  * (mergeBaseIfBehind): a merge-main send-back, or the leader's after MAX_BEHIND_BASE_STEERS in a row.
  * Reads only; the caller acts on it in the same transaction.
  */
-export function routeVerifyOutcome(db: Db, v: Verification, run: Pick<RunRow, "id" | "state" | "task_id"> | null, behindBase?: string): VerifyRoute {
+export function routeVerifyOutcome(db: Db, v: Verification, run: Pick<RunRow, "id" | "state"> | null, behindBase?: string): VerifyRoute {
   const route = routeByVerdict(db, v);
   if (route.route !== "send_back") return route;
   const step = route.step;
   const failed = `verify ${v.id} failed at ${v.head_sha.slice(0, 8)} (\`${step.name}\` exited ${step.exit})`;
   if (!run || isTerminal(run.state as RunRow["state"])) return { route: "escalate", code: "verify_failed", detail: `${failed}, and its run is ${run ? run.state : "gone"}`, step };
   if (behindBase !== undefined) {
-    const streak = behindBaseStreak(db, run);
+    const streak = behindBaseStreak(db, run.id, v.pr_url);
     if (streak < MAX_BEHIND_BASE_STEERS) return { route: "send_back", step, behindBase };
     const detail = `verify ${v.id} found ${v.head_sha.slice(0, 8)} behind origin/${behindBase} again after ${streak} merge-main send-backs in a row: ${behindBase} moves faster than this task's verify, or the gate's base check is wrong`;
     return { route: "escalate", code: "verify_failed", detail, step };
