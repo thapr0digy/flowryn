@@ -143,6 +143,11 @@ export function parseAutonomyRenewRef(ref: string): AutonomyTerms | null {
   return parseTermsRef("autonomy-renew", ref);
 }
 
+/** The projects an autonomy, autonomy-renew or unattended item names, or null when it is none of these. */
+export function itemProjects(ref: string): string[] | null {
+  return (parseAutonomyRef(ref) ?? parseAutonomyRenewRef(ref))?.projects ?? parseUnattendedRef(ref);
+}
+
 /** "16 hours", "7 days", "1 day 12 hours", "1 hour 30 minutes": a span to the minute. */
 export function spanLabel(ms: number): string {
   const minutes = Math.round(ms / 60_000);

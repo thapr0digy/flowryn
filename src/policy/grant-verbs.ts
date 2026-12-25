@@ -4,12 +4,11 @@ import { ATTENTION_VERBS } from "../attention/verbs.ts";
 import { mergeConfig } from "../config/merge.ts";
 import { DECISION_VERBS } from "../lifecycle/decision-verbs.ts";
 import { DIVERGENCE_VERBS } from "../lifecycle/divergences.ts";
-import { parseAutonomyRef, parseAutonomyRenewRef, parseAwayRef, parseUnattendedRef, stampOf } from "./autonomy.ts";
+import { parseAutonomyRef, parseAwayRef, parseUnattendedRef, stampOf } from "./autonomy.ts";
 import { chatAsk, chatForm, parseRef } from "./chat-questions.ts";
 import { GATE_VERBS } from "./gates.ts";
 import { claudeLeaderSession, getGrant, GRANT_ARG, recordPending, type GrantRow } from "./grants.ts";
 import { POLICY_VERBS } from "./verbs.ts";
-import { projectRefScope, requireInScope } from "../leader/scope.ts";
 
 /**
  * The leader's side of chat-answer grants (docs/notes/2026-10-10-chat-answers-authorise-5g.md):
@@ -25,11 +24,10 @@ const chatQuestion: VerbSpec = {
   flags: {},
   kind: "read",
   roles: ["leader", "reader", "human"],
+  // An autonomy or unattended item takes its projects' one shared scope (refScope), so the gateway checks it too.
   scope: { kind: "ref", arg: "item" },
   read(ctx, args) {
     const ref = parseRef(stringArg(args, "item")!);
-    // An autonomy item names projects, not a task: each must be in the caller's scope.
-    for (const project of (parseAutonomyRef(ref) ?? parseAutonomyRenewRef(ref))?.projects ?? parseUnattendedRef(ref) ?? []) requireInScope(ctx.config, ctx.caller, projectRefScope(ctx.db, ctx.config, project), `project ${project}`);
     const form = chatForm(ctx.db, ref, mergeConfig(ctx.config), ctx.now);
     const ask = chatAsk(form, claudeLeaderSession(ctx) !== null);
     return { data: { item: form.ref, action: form.action, question: ask.question }, hints: ask.hints };

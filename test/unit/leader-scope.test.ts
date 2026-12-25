@@ -219,6 +219,9 @@ describe("the gateway's scope check", () => {
     expect([use("c2", "personal"), use("c2", "work")]).toEqual(["scope_refused", "scope_refused"]);
     expect([use("c3", "work"), use("c3", "personal")]).toEqual([null, "scope_refused"]);
     expect(use("c4", "personal")).toBeNull();
+    // chat-question's own scope rule checks the item the same way.
+    const ask = (item: string) => refusal(() => enforceScope(verb("chat-question"), db, config, caller("personal"), { item }));
+    expect([ask("autonomy:site@2026-12-29T09:00"), ask("autonomy:api,site@2026-12-29T09:00"), ask("unattended:api")]).toEqual([null, "scope_refused", "scope_refused"]);
     expect(refScope(db, config, "autonomy:nope@2026-12-29T09:00")).toBeUndefined();
     // In a home with one scope every leader uses it.
     expect(refusal(() => enforceScope(verb("grant use"), db, oneScope(), caller("default"), { grant: "c2" }))).toBeNull();

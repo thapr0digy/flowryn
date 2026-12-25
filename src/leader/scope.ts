@@ -8,7 +8,7 @@ import { appendEvent } from "../db/events.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import { LEGACY_SCOPE, UNCONFIRMED_SCOPE } from "../lease/lease.ts";
 import { adoptLegacyLessons } from "./learnings.ts";
-import { parseAutonomyRef, parseAutonomyRenewRef, parseUnattendedRef } from "../policy/autonomy.ts";
+import { itemProjects } from "../policy/autonomy.ts";
 import type { HarnessId } from "../harness/types.ts";
 
 /**
@@ -200,7 +200,7 @@ export function refScope(db: Db, config: FlowrynConfig, ref: string): ThingScope
   if (ref.startsWith("merge:")) return ofTask(ref.slice("merge:".length));
   // A chat-confirmed away (away:<until>) is the user's posture, as `away` is: every scope's.
   if (ref.startsWith("away:")) return GLOBAL;
-  const projects = (parseAutonomyRef(ref) ?? parseAutonomyRenewRef(ref))?.projects ?? parseUnattendedRef(ref);
+  const projects = itemProjects(ref);
   if (projects) return projectsScope(db, config, projects);
   const run = db.query("SELECT task_id FROM runs WHERE id = ?1").get(ref) as { task_id: string } | null;
   if (run) return ofTask(run.task_id);
