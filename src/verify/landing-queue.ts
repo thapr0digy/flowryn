@@ -24,7 +24,7 @@ import { LandingPush } from "./landing-push.ts";
 import type { DeliveryServices } from "../policy/services.ts";
 import type { HostVerdict } from "../sched/host.ts";
 import { autoVerifyPath, cancelRequest, findQueued, getRequest, insertRequest, rerankRequest } from "./queue.ts";
-import { routeVerifyOutcome, SENT_BACK_KIND, sendBackOf } from "./route.ts";
+import { routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload } from "./route.ts";
 import { finishedAtHead, getVerification, interruptedByStop, verifyStatus, type Verification } from "./store.ts";
 
 /**
@@ -957,15 +957,14 @@ export class LandingQueue implements LandingHooks {
         : `It ran on your branch as delivered, on ${project.default_branch} at ${main.slice(0, 8)}.`;
       appendEvent(db, { source: "daemon", kind: "landing.car_failed", runId: fresh.run_id, taskId: fresh.task_id, payload: { landing: fresh.id, head: fresh.train_head, base: fresh.train_base, verification: v.id, step: step.name }, ts: now });
       leave(db, fresh, "verify_failed", `verify ${v.id} of its merge onto ${project.default_branch} at ${main.slice(0, 8)} failed: \`${step.name}\` exited ${step.exit}`, now);
-      const { text, payload } = sendBackOf(v, route, "Merge queue", "auto_merge", { landing: fresh.id });
       sendBack(
         db,
         current,
         {
-          text: `${text}\n${where}`,
+          text: `${sendBackText(v, step, "Merge queue")}\n${where}`,
           feedback: `merge queue verify ${v.id} failed`,
           why: `the merge queue's verify ${v.id} failed`,
-          event: { source: "daemon", kind: SENT_BACK_KIND, payload },
+          event: { source: "daemon", kind: SENT_BACK_KIND, payload: sentBackPayload(v, step, "auto_merge", { landing: fresh.id }) },
         },
         now,
       );

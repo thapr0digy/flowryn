@@ -23,7 +23,7 @@ import { autoMergeEnabled, autoVerifyEnabled, landingMode, verifyConfig } from "
 import { verifyPolicyId } from "./policy.ts";
 import { autoVerifyPath, findQueued, getRequest, insertRequest, positionOf, requeuedFrom, type VerifyRequest } from "./queue.ts";
 import { judgeTaskFlake } from "./flake.ts";
-import { BEHIND_BASE_REASON, behindBaseOnly, queueAutoRerun, recordEscalation, rerunFailingTests, routeManualVerifies, routeVerifyOutcome, SENT_BACK_KIND, sendBackOf } from "./route.ts";
+import { BEHIND_BASE_REASON, behindBaseOnly, behindBaseText, queueAutoRerun, recordEscalation, rerunFailingTests, routeManualVerifies, routeVerifyOutcome, SENT_BACK_KIND, sendBackText, sentBackPayload } from "./route.ts";
 import { cancelIsFinal, headMovedTo, staleRead } from "./start.ts";
 import { finishedAtHead, getVerification, interruptedByStop, runningVerifications, type Verification } from "./store.ts";
 
@@ -67,8 +67,9 @@ import { finishedAtHead, getVerification, interruptedByStop, runningVerification
  * (behindBaseOnly) has the base merged into it by the daemon, as the landing
  * queue merges it (src/verify/catch-up.ts): pushed, carried, and verified
  * again on a new row, with no send-back. A conflict goes back to the worker
- * with the files; anything else, or a task past MAX_BASE_MERGES, is routed as
- * any failure.
+ * with the files; a merge the daemon could not make, or a task past
+ * MAX_BASE_MERGES, sends the worker a merge-main steer that counts as no fix
+ * attempt (docs/notes/2026-12-24-a-verify-that-62.md).
  */
 
 export const AUTO_MERGE_STATES = ["queued", "verifying", "waiting_checks", "merge_checking", "merging", "merged", "held", "superseded", "sent_back", "verified"] as const;
@@ -94,8 +95,8 @@ export const MAX_VERIFY_REQUEUES = 3;
  * try costs a verify slot, a fallback a worker relaunch (docs/notes/2026-12-10-an-auto-merge-3i.md).
  */
 export const MAX_BASE_MERGES = 3;
-/** Why mergeBaseIfBehind did not merge; `holdsBase`: git found the head already holds the base, so the gate's line is not trusted. */
-type BaseMergeSkip = { why: string; holdsBase: boolean };
+/** Why mergeBaseIfBehind did not merge; `behindBase`: the base the worker is to merge, absent when git found the head already holds it. */
+type BaseMergeSkip = { why: string; behindBase?: string };
 export const BASE_MERGED_KIND = "auto_merge.base_merged";
 
 export function baseMergeCount(db: Db, taskId: string): number {
@@ -815,7 +816,7 @@ export class AutoMerger {
    * A PR's verify failed only because its gate refused a head behind the base (behindBaseOnly): merge the base into
    * the run's worktree and push it (catchUpWithBase), carry the delivery to the merge and verify it on a new row, with
    * no send-back. Null: not such a failure, today's route as it stands. `skipped`: such a failure the daemon did not
-   * merge (and why); today's route, with the reason on its event. `row`: what the row became.
+   * merge (and why), with the reason on its event; the worker is told to merge it unless the head already holds it. `row`: what the row became.
    * A landing-queue project is left out: the queue merges the base at each entry's turn.
    */
   private async mergeBaseIfBehind(row: AutoMergeRow): Promise<{ row: AutoMergeRow } | { skipped: BaseMergeSkip } | null> {
@@ -834,14 +835,14 @@ export class AutoMerger {
       return null;
     }
     const done = baseMergeCount(db, row.task_id);
-    if (done >= MAX_BASE_MERGES) return { skipped: { why: `after ${done} merges of origin/${base} for this task`, holdsBase: false } };
+    if (done >= MAX_BASE_MERGES) return { skipped: { why: `after ${done} merges of origin/${base} for this task`, behindBase: base } };
     const headRef = prEvidence(db, run.id)?.head_ref || run.branch;
     const caught = await catchUpWithBase(
       { git: this.deps.delivery.git, netGit: this.deps.netGit, log: (message) => this.deps.log(`auto-merge ${row.id}: ${message}`) },
       { run, deliveredHead: row.head_sha, base, headRef, message: mergeMessage(base, run.branch, "auto-merge") },
     );
-    if (caught.kind === "current") return { skipped: { why: `the head already holds origin/${base}`, holdsBase: true } };
-    if (caught.kind === "not_ready" || caught.kind === "failed") return { skipped: { why: caught.why, holdsBase: false } };
+    if (caught.kind === "current") return { skipped: { why: `the head already holds origin/${base}` } };
+    if (caught.kind === "not_ready" || caught.kind === "failed") return { skipped: { why: caught.why, behindBase: base } };
     return tx(db, () => {
       const now = this.deps.now();
       const fresh = getAutoMerge(db, row.id);
@@ -905,7 +906,7 @@ export class AutoMerger {
     };
     const flakeRerun = rerunFailingTests(db, this.deps.config(), v, now);
     if (flakeRerun) return followRerun(flakeRerun);
-    let route = routeVerifyOutcome(db, v, run, baseMerge?.holdsBase === true);
+    let route = routeVerifyOutcome(db, v, run, baseMerge?.behindBase);
     if (route.route === "none") return row;
     if (route.route === "rerun") {
       try {
@@ -919,9 +920,20 @@ export class AutoMerger {
       return this.hold(row, route.code, route.detail, next, now);
     }
     const step = route.step;
-    const { text, payload } = sendBackOf(v, route, row.merge === 0 ? "Auto-verify" : "Auto-merge", "auto_merge", { auto_merge: row.id, ...noted });
-    sendBack(db, run, { text, feedback: `${label} verify ${v.id} failed`, why: `the ${label}'s verify ${v.id} failed`, event: { source: "daemon", kind: SENT_BACK_KIND, payload } }, now);
-    const reason = route.behindBase === undefined ? "verify_failed" : BEHIND_BASE_REASON;
+    const base = route.behindBase;
+    const title = row.merge === 0 ? "Auto-verify" : "Auto-merge";
+    sendBack(
+      db,
+      run,
+      {
+        text: base === undefined ? sendBackText(v, step, title) : behindBaseText(v, step, base, title),
+        feedback: `${label} verify ${v.id} failed`,
+        why: `the ${label}'s verify ${v.id} failed`,
+        event: { source: "daemon", kind: SENT_BACK_KIND, payload: sentBackPayload(v, step, "auto_merge", { auto_merge: row.id, ...noted, ...(base === undefined ? {} : { behind_base: base }) }) },
+      },
+      now,
+    );
+    const reason = base === undefined ? "verify_failed" : BEHIND_BASE_REASON;
     const sent = move(db, row, "sent_back", { reason, detail: `verify ${v.id} failed: \`${step.name}\` exited ${step.exit}` }, now).row;
     this.deps.kickScheduler();
     return sent;
@@ -1123,15 +1135,14 @@ export class AutoMerger {
     }
     const step = route.step;
     const lead = `Your PR passed alone, but merged with main at ${main} (main moved since its last green run) it fails. Merge origin/${base} into your branch, fix it, and deliver again.\n\n`;
-    const { text, payload } = sendBackOf(v, route, "Auto-merge", "auto_merge", { auto_merge: row.id, merge_check: true, main: row.check_main });
     sendBack(
       db,
       run,
       {
-        text: lead + text,
+        text: lead + sendBackText(v, step, "Auto-merge"),
         feedback: `auto-merge merge check ${v.id} failed`,
         why: `the auto-merge's merge check ${v.id} of the merge with main ${main} failed`,
-        event: { source: "daemon", kind: SENT_BACK_KIND, payload },
+        event: { source: "daemon", kind: SENT_BACK_KIND, payload: sentBackPayload(v, step, "auto_merge", { auto_merge: row.id, merge_check: true, main: row.check_main }) },
       },
       now,
     );

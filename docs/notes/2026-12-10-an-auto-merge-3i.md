@@ -1,7 +1,7 @@
 # A verify that failed only because main moved merges main itself
 
 - Status: done
-- Open: not yet run live on appsec-signal; landing-queue projects' auto-verifies keep today's route (follow-ups below)
+- Open: not yet run live on appsec-signal; a leader's own `flowryn verify` and landing-queue projects' auto-verifies keep today's route (follow-ups below)
 
 appsec-signal's corrections scout (corrections-become-check-64, "Classes not filed") found delivered PRs whose auto-merge verify failed at the project's `base-merged` gate because main moved between delivery and verify: 22 send-backs at `make gitleaks-changed BASE=main` (exit 2) between 2026-12-03 and 2026-12-09, each a worker relaunched to run one `git merge`, and repeats escalated and held for the leader to decline (the-partner-vms-jv, gates g2210 and g2215). Now the auto-merger merges main itself when the merge is clean. Plain code and git; no model.
 
@@ -26,7 +26,7 @@ In the row's `verifying` step (src/verify/auto-merge.ts, `mergeBaseIfBehind`), b
 3. In one transaction:
    - **merged**: `carryLanding(..., "auto_merge")` (the artifact with `carried_from`, human approvals voided, `run.head_carried` with `via: "auto_merge"`, the new head's verify queued, the ready line "head B is A plus only a clean merge of main; verify queued"), `settleHeadMove`, the old row `superseded` with reason `base_merged`, an `auto_merge.base_merged` event (`auto_merge`, `from`, `to`, `base`, `verification`, `attempt`, `request`), and a new row (`createAutoMerge`, the old row's `merge` flag) on the queued verify. No send-back, no gate change, no worker turn.
    - **conflict**: sent back as a conflicting PR is (`run.conflict_nudged` with the files), the row `sent_back` with reason `merge_conflict`, as the merge check's conflict.
-   - **anything else** (already holds the base, worker not ready, worktree gone, fetch or push refused, a merge failing with no conflicted files, a proof that fails, the cap): today's route, with `base_merge: <why>` on its `verify.sent_back` or `verify.escalated` event. Since a-verify-that-62 that route is a fixed merge-main send-back that counts as no fix attempt, the leader's after three in a row; a head that already holds the base routes as any failure (docs/notes/2026-12-24-a-verify-that-62.md).
+   - **anything else** (already holds the base, worker not ready, worktree gone, fetch or push refused, a merge failing with no conflicted files, a proof that fails, the cap): today's route, with `base_merge: <why>` on its `verify.sent_back` or `verify.escalated` event. Since a-verify-that-62 the worker then gets a fixed merge-main send-back that counts as no fix attempt, the leader's after three in a row; a head that already holds the base routes as any failure (docs/notes/2026-12-24-a-verify-that-62.md).
    - The GitHub watcher may see the pushed head first and carry it itself (its auto-merge hook then supersedes the row and starts one at the new head). The transaction then only appends `auto_merge.base_merged` with `carried_by: "watcher"`, so the cap still counts it.
 
 A daemon stopped between the push and the transaction leaves a pushed clean merge, which the watcher carries as any merge of main made on GitHub.
@@ -57,5 +57,5 @@ The landing queue's tests (landing-queue, landing-batch, landing-local, landing-
 
 ## Follow-ups
 
-- A leader's own `flowryn verify` failing behind main (`routeManualVerifies`): done in a-verify-that-62, as the merge-main send-back (the daemon does not merge it).
+- A leader's own `flowryn verify` failing behind main (`routeManualVerifies`): the same function, another caller.
 - Landing-queue projects' auto-verify: the queue merges main at its turn, but a behind-main auto-verify there still goes back to the worker first.

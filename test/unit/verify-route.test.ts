@@ -643,25 +643,56 @@ describe("a verify that failed only because main moved (docs/notes/2026-12-24-a-
     expect(events(f.db, "verify.sent_back")).toEqual([expect.not.objectContaining({ behind_base: expect.anything() })]);
   });
 
-  test("a leader's own verify failing only behind main gets the same steer, with no verify_failed item", () => {
+  test("a passed verify between steers ends the streak", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const { auto } = merger(f);
+    for (let i = 0; i < MAX_BEHIND_BASE_STEERS; i++) expect(await failAt(f, auto, heads[i]!, BEHIND, NOW + 1 + i)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    const green = verification(f, heads[MAX_BEHIND_BASE_STEERS]!, "auto");
+    tx(f.db, () => finishVerification(f.db, green, { state: "passed", steps: green.steps.map((s) => ({ ...s, state: "passed" as const, exit: 0 })), tests: null, detail: null, binary: null }, NOW + ++started));
+    expect(await failAt(f, auto, heads[MAX_BEHIND_BASE_STEERS + 1]!, BEHIND, NOW + 10)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(items(f)).toEqual([]);
+  });
+
+  test("another run's steers for the same task do not count toward this run's streak", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    const { auto } = merger(f);
+    tx(f.db, () => {
+      for (let i = 0; i < MAX_BEHIND_BASE_STEERS; i++) appendEvent(f.db, { source: "daemon", kind: "verify.sent_back", runId: "r0", taskId: "t1", payload: { step: "bun test", head: heads[i]!, behind_base: "main" }, ts: NOW + i });
+    });
+    expect(await failAt(f, auto, HEAD, BEHIND, NOW + 10)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(items(f)).toEqual([]);
+  });
+
+  test("a landing-queue project's auto-verify failing behind main keeps today's route: the daemon tried no merge", async () => {
+    const f = fixture(`${AUTO}landing = "queue"\n`);
+    busy(f);
+    const row = await failAt(f, merger(f).auto, HEAD, BEHIND, NOW + 1);
+    expect(row).toMatchObject({ state: "sent_back", reason: "verify_failed" });
+    expect(stageNote(f.db)).toContain("step `bun test` exited 2. Its log:");
+    expect(events(f.db, "verify.sent_back")[0]).not.toHaveProperty("behind_base");
+  });
+
+  test("a leader's own verify failing only behind main keeps today's route", () => {
     const f = fixture(MANUAL);
     const v = verification(f, HEAD, "cli");
     fail(f, v, 0, { exit: 2 }, BEHIND);
     expect(routeManualVerifies({ db: f.db, config: () => f.cfg, now: () => NOW + 500_000, log: () => {}, kickScheduler: () => {} })).toEqual([v.id]);
     expect(f.run().state).toBe("running");
-    expect(stageNote(f.db)).toContain("Your leader's verify: the daemon's flowryn verify");
-    expect(stageNote(f.db)).toContain("git merge origin/main (never rebase");
-    expect(events(f.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: v.id, path: "manual", behind_base: "main" })]);
-    expect(items(f)).toEqual([]);
+    expect(stageNote(f.db)).toContain("step `bun test` exited 2. Its log:");
+    expect(stageNote(f.db)).toContain("Its last lines:");
+    const [sent] = events(f.db, "verify.sent_back");
+    expect(sent).toMatchObject({ verification: v.id, path: "manual" });
+    expect(sent).not.toHaveProperty("behind_base");
   });
 
-  test("assumption: a behind-main gate step with rerun_failed earns no flake rerun, so the router is reached", () => {
-    const f = fixture(`[projects.web]\nverify = [{ run = "bun test", rerun_failed = "bun test {failed}" }, "oxlint"]\nauto_verify = false\n`);
-    const v = verification(f, HEAD, "cli");
-    fail(f, v, 0, { exit: 2 }, BEHIND);
-    routeManualVerifies({ db: f.db, config: () => f.cfg, now: () => NOW + 500_000, log: () => {}, kickScheduler: () => {} });
+  test("assumption: a behind-main gate step with rerun_failed earns no flake rerun, so the router is reached", async () => {
+    const f = fixture(`[projects.web]\nverify = [{ run = "bun test", rerun_failed = "bun test {failed}" }, "oxlint"]\nauto_merge = true\n`);
+    busy(f);
+    const row = await failAt(f, merger(f).auto, HEAD, BEHIND, NOW + 1);
+    expect(row).toMatchObject({ state: "sent_back", reason: "behind_base" });
     expect(events(f.db, "verify.flake_rerun")).toEqual([]);
-    expect(events(f.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: v.id, behind_base: "main" })]);
   });
 });
 
