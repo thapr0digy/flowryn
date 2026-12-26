@@ -9,8 +9,8 @@ import { grantJobLease } from "../../src/sched/pools.ts";
 import { capacityView } from "../../src/sched/verbs.ts";
 
 /**
- * `flowryn capacity` lists waiting runs in the scheduler's grant order: a run waiting
- * past the 10 min capacity deadline ([waits] capacity_min) first, then drain before fill.
+ * `flowryn capacity` lists waiting runs in the scheduler's grant order
+ * (docs/notes/2026-12-26-a-ship-that-p7.md).
  */
 
 const MIN = 60_000;
@@ -55,6 +55,34 @@ describe("the capacity view's waiting runs", () => {
     waiting("t-far", "build", 11);
     waiting("t-near", "ship", 1);
     expect(order()).toEqual(["t-far", "t-near"]);
+  });
+});
+
+/** As `dispatch --fixes-main` records it. */
+const filedAsMainFix = (task: string) =>
+  db.query("INSERT INTO events (ulid, ts, source, task_id, kind, payload) VALUES (?1, 1, 'cli', ?2, 'main.fix_filed', '{}')").run(`u-${task}`, task);
+/** As `flowryn shared-failure link` records it. */
+const linkedAsSharedFix = (task: string, state: "open" | "fixed" = "open") =>
+  db.query("INSERT INTO shared_failures (project_id, check_name, failure_key, lines, first_seen, fix_task, state) VALUES ('web', 'bench', ?1, '', 1, ?2, ?3)").run(`k-${task}`, task, state);
+
+describe("a fix for main in grant order (docs/notes/2026-12-26-a-ship-that-p7.md)", () => {
+  test("a fix for main is listed ahead of an overdue run and of a stage closer to shipping", () => {
+    waiting("t-overdue", "build", 30);
+    waiting("t-near", "ship", 2);
+    waiting("t-fix", "build", 1);
+    filedAsMainFix("t-fix");
+    expect(order()).toEqual(["t-fix", "t-overdue", "t-near"]);
+  });
+
+  test("a shared failure's linked fix ranks as a fix for main; among fixes the oldest goes first", () => {
+    waiting("t-old", "ship", 30);
+    waiting("t-linked", "build", 2);
+    waiting("t-filed", "build", 4);
+    waiting("t-was-linked", "build", 20);
+    filedAsMainFix("t-filed");
+    linkedAsSharedFix("t-linked");
+    linkedAsSharedFix("t-was-linked", "fixed");
+    expect(order()).toEqual(["t-filed", "t-linked", "t-old", "t-was-linked"]);
   });
 });
 

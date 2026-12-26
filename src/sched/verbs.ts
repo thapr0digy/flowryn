@@ -5,11 +5,11 @@ import type { Db } from "../db/db.ts";
 import { capacityConfig, projectWorkerLimits, WORKER_POOL } from "../config/workflows.ts";
 import { getRunWithPolicy, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { unverifiedVersion } from "../lifecycle/harness-gate.ts";
-import { grantLimits, grantWeight, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
+import { grantLimits, grantWeight, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { ageLabel as age } from "../util/age.ts";
 import { fullPools, liveCounts, liveJobLeases, overCapRunLeases, projectAtLimit, projectWorkerHolders, SHIP_RESERVE } from "./pools.ts";
-import { grantOrder, hostState, type HostState } from "./scheduler.ts";
+import { grantCandidate, grantOrder, hostState, mainFixTasks, type HostState } from "./scheduler.ts";
 import { dockerHoldFor, holdsFor, hostNeeds, hostReadings, type HostReadingAt } from "./host.ts";
 import { overrideQuota, quotaHolds, quotaLine, quotaState, quotaStates, type QuotaState } from "./quota.ts";
 import { clearUsageLimit, resumeCommand, usageGate, usagePause, usagePauses, type UsagePause } from "./usage.ts";
@@ -95,12 +95,10 @@ export function capacityView(ctx: CapacityFacts, lens: ScopeLens): CapacityView 
     .all() as (RunWithPolicy & { priority: number })[];
   // A scoped leader sees its own scope's waiting runs and project limits; pools and accounts are shared and name no task.
   const limits = projectWorkerLimits(ctx.config).filter((l) => lens.project(l.project));
+  const mainFixes = mainFixTasks(ctx.db);
   const waiting = rows
     .filter((run) => lens.task(run.task_id))
-    .map((run) => {
-      const pos = positionOf(ctx.db, run, run.kind);
-      return { run, pos, needs: neededPools(ctx.db, run, pos), remaining: pos.def.stages.length - 1 - pos.index, priority: run.priority, since: run.waiting_since ?? ctx.now, startedAt: run.started_at };
-    })
+    .map((run) => grantCandidate(ctx.db, run, ctx.now, mainFixes))
     .toSorted(grantOrder(ctx.config, ctx.now))
     .map((w) => ({
       task: w.run.task_id,
