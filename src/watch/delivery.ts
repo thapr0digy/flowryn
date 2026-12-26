@@ -150,7 +150,7 @@ export class DeliveryWatcher {
   private nmFailures = 0;
   private nmRead: Promise<void> | null = null;
   private nmReadAt = Number.NEGATIVE_INFINITY;
-  /** When each PR's review threads were last read. */
+  /** When each PR's review threads were last read by a review read that applied. */
   private readonly threadsReadAt = new Map<string, number>();
   /** When each PR's reviews and comments were last read. */
   private readonly feedbackReadAt = new Map<string, number>();
@@ -398,8 +398,8 @@ export class DeliveryWatcher {
    * worker, an unanswered thread is raised again. A PR's feedback is read
    * every QUIET_READ_POLLS polls, not every pass; its threads' resolution
    * (GraphQL) only while an inline thread waits, at most every
-   * REVIEW_THREADS_MIN_GAP_MS. Shares the PR watcher's GitHub backoff and
-   * the pass's PR reads.
+   * REVIEW_THREADS_MIN_GAP_MS (a read dropped as stale does not count).
+   * Shares the PR watcher's GitHub backoff and the pass's PR reads.
    */
   private async watchReviews(): Promise<void> {
     const { db, now } = this.deps;
@@ -425,13 +425,14 @@ export class DeliveryWatcher {
         const lastThreads = this.threadsReadAt.get(delivered.ref) ?? Number.NEGATIVE_INFINITY;
         const readThreads = openInlineThreads(db, run.task_id) > 0 && now() - lastThreads >= REVIEW_THREADS_MIN_GAP_MS;
         const threads = readThreads ? await forge.reviewThreads(ref) : null;
-        if (readThreads) this.threadsReadAt.set(delivered.ref, now());
         tx(db, () => noteForgeUp(db, "github", now()));
         const items = feedbackItems(feedback, pr.author ?? null, threads);
         const observed = deliveryTransition(db, seen, REVIEW_PARTS, "review_observation", "github", now(), (current) => {
           if (current.state !== "ready" && current.state !== "running" && current.state !== "validating") return null;
           return applyFeedback(db, current, delivered, items, { reraiseMs: this.deps.reviewReraiseMs?.() ?? 0 }, now());
         });
+        // A dropped read recorded no resolution, so it does not hold off the next threads read for the gap.
+        if (readThreads && observed.applied) this.threadsReadAt.set(delivered.ref, now());
         const outcome = observed.applied ? observed.value : null;
         this.backoffMs = 0;
         if (outcome?.via === "send_back") this.deps.kickScheduler();

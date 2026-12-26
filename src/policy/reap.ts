@@ -317,8 +317,10 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
         const above = args.get(up);
         if (above && !envWithheld(above)) return above.env.includes(marker);
       }
+      // The kernel's path is already resolved. Never real-path it: that opens a stranger's folder, and opening a
+      // macOS app container blocks in the kernel and freezes the daemon.
       const at = cwdOf(pid);
-      return at !== null && homes.some((home) => isAtOrUnder(real(at), home)) && terminalOf(pid) === false;
+      return at !== null && homes.some((home) => isAtOrUnder(at, home)) && terminalOf(pid) === false;
     };
     const candidates = new Set<number>();
     for (const row of rows) if (row.pid !== self && (cwdPids.has(row.pid) || owned(row.pid))) candidates.add(row.pid);

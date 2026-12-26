@@ -44,6 +44,15 @@ function steers(e: ShipEnv, run: string): string[] {
   return existsSync(path) ? [...messages, readFileSync(path, "utf8")] : messages;
 }
 const events = (e: ShipEnv, kind: string) => query<{ payload: string }>(e, "SELECT payload FROM events WHERE kind = ?1 ORDER BY seq", kind).map((r) => JSON.parse(r.payload) as Record<string, unknown>);
+/** Review reads dropped as stale after the first `from` event and before the first `to` event. */
+const droppedReviewReadsBetween = (e: ShipEnv, from: string, to: string) =>
+  query<{ n: number }>(
+    e,
+    `SELECT COUNT(*) AS n FROM events WHERE kind = 'run.observation_stale' AND json_extract(payload, '$.transition') = 'review_observation'
+       AND seq > (SELECT MIN(seq) FROM events WHERE kind = ?1) AND seq < (SELECT MIN(seq) FROM events WHERE kind = ?2)`,
+    from,
+    to,
+  )[0]!.n;
 const feedbackRows = (e: ShipEnv) => query<{ key: string; state: string; sends: number; answered_how: string | null }>(e, "SELECT key, state, sends, answered_how FROM pr_feedback ORDER BY key");
 
 const shipSteps = (api: string, after: string) => `Fix the login loop\nFAKE: commit fix.txt fixed\nFAKE: push\nFAKE: pr ${api} acme/web\nFAKE: deliver-pr\n${after}FAKE: sleep 120000`;
@@ -140,10 +149,12 @@ describe("review feedback on a delivered PR", () => {
       e.github.resolveThread("acme/web", 1, root);
       await waitUntil(() => feedbackRows(e).some((r) => r.key === `comment:${root}` && r.state === "answered"), 30_000, "the thread answered");
       expect(feedbackRows(e).find((r) => r.key === `comment:${root}`)).toMatchObject({ sends: 1, answered_how: "thread resolved" });
-      expect(e.github.count("POST", "/graphql")).toBe(1);
+      // The send-back's relaunch can overtake a review read and drop it as stale; each dropped read while the thread waited read GraphQL, the applied one read it last.
+      const resolutionReads = 1 + droppedReviewReadsBetween(e, "run.review_steered", "pr.feedback_answered");
+      expect(e.github.count("POST", "/graphql")).toBe(resolutionReads);
       const polled = e.github.count("GET", "/pulls/1/reviews");
       await waitUntil(() => e.github.count("GET", "/pulls/1/reviews") >= polled + 3, 30_000, "three more review reads");
-      expect(e.github.count("POST", "/graphql")).toBe(1);
+      expect(e.github.count("POST", "/graphql")).toBe(resolutionReads);
       expect(events(e, "run.review_steered")).toHaveLength(1);
     },
     { timeout: 90_000 },
