@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../../src/config/config.ts";
@@ -453,6 +453,23 @@ describe("a run's leftover processes", () => {
     expect(reap).toMatchObject({ ok: true, reaped: [14, 15, 90, 91] });
     expect([...w.alive.keys()]).toEqual([16, 17, 80, 81]);
     expect(w.sent).toEqual(["-14:SIGTERM", "-15:SIGTERM", "-90:SIGTERM"]);
+  });
+
+  // Resolving a cwd opens it. For a macOS app container (~/Library/Containers/*/Data) that open blocks in the
+  // kernel and freezes the daemon, so a stranger's cwd is never opened. A link shows whether it was followed.
+  test("an orphan's cwd is compared as the kernel gives it, never resolved on disk", async () => {
+    const dir = tempDir();
+    const worktree = join(dir, "wt");
+    mkdirSync(worktree);
+    const link = join(dir, "link");
+    symlinkSync(worktree, link);
+    const w = world([
+      { pid: 14, ppid: 1, pgid: 14, exe: "/usr/bin/yes", env: [], cwd: worktree },
+      { pid: 18, ppid: 1, pgid: 18, exe: "/usr/bin/yes", env: [], cwd: link },
+    ]);
+    const reap = await reapRun({ runId: RUN, helpers: [], homes: [worktree], stageEnd: stageEnd(null), ...w.scope }, w.opts);
+    expect(reap).toMatchObject({ ok: true, reaped: [14] });
+    expect([...w.alive.keys()]).toEqual([18]);
   });
 
   test("at a stage's end the live harness, its descendants and ancestors are spared; at cleanup they are not", async () => {
