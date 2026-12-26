@@ -256,6 +256,7 @@ export async function verifyPrDelivery(deps: DeliveryDeps, run: RunWithPolicy, p
       `make them equal (git pull --ff-only origin ${pr.headRef}, or push), then deliver again`,
     );
   }
+  await requireNoSessionHandoff(deps.git, run, base);
   let checks: ChecksSummary | null = null;
   try {
     checks = await deps.forge.checks(ref, pr.headSha);
@@ -278,6 +279,7 @@ export async function verifyLocalDelivery(deps: DeliveryDeps, run: RunWithPolicy
   if (!head) refuse("cannot read HEAD");
   const count = Number((await out(deps.git, wt, ["rev-list", "--count", `refs/heads/${project.default_branch}..HEAD`])) ?? "0");
   if (!(count > 0)) refuse(`the branch has no commits that ${project.default_branch} lacks`, "commit your work, then deliver again");
+  await requireNoSessionHandoff(deps.git, run, runBase(run, project));
   return { kind: "local", head, commits: count };
 }
 
