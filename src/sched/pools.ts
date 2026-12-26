@@ -131,7 +131,33 @@ export function grantLeases(db: Db, runId: string, taskId: string, stage: string
     db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES (?1, ?2, ?3, ?4)").run(pool, runId, stage, now);
   }
   appendEvent(db, { source: "daemon", kind: "pool.granted", runId, taskId, payload: { stage, pools: wanted }, ts: now });
-  if (wanted.includes(WORKER_POOL)) releasePools(db, runId, taskId, runLeases(db, runId).filter((l) => l.pool === RESEARCH_POOL), MOVED_TO_WORKER, now);
+  if (wanted.includes(WORKER_POOL)) releaseResearch(db, runId, taskId, MOVED_TO_WORKER, now);
+}
+
+function releaseResearch(db: Db, runId: string, taskId: string | null, reason: string, now: number): string[] {
+  return releasePools(db, runId, taskId, runLeases(db, runId).filter((l) => l.pool === RESEARCH_POOL), reason, now);
+}
+
+/** Why a research slot is released while its run's next stage waits for a worker slot. */
+export const FREED_FOR_WORKER = "waiting for a worker slot";
+
+/**
+ * A run on a research slot whose stage waits for a worker slot gives the research slot back, so research starts
+ * meanwhile (docs/notes/2026-12-11-research-scouts-take-we.md): only once its worker is idle, so no worker is stopped
+ * mid-turn. The run then waits on no slot with `launch` pending: the grant that brings its worker slot relaunches the
+ * idle worker in its own session (or starts a fresh one), and until then the reconciler leaves it to that grant.
+ * Call inside a transaction. Whether the research slot was released.
+ */
+export function freeResearchWhileWaiting(db: Db, runId: string, launch: "relaunch" | "stage", now: number): boolean {
+  const run = db
+    .query(`SELECT task_id, stage, pending_launch FROM runs WHERE id = ?1 AND state NOT IN ('cleaned','failed','cancelled') AND stage_state = 'waiting' AND liveness = 'idle'`)
+    .get(runId) as { task_id: string; stage: string; pending_launch: string | null } | null;
+  if (!run || workerSlot(db, runId) !== RESEARCH_POOL) return false;
+  releaseResearch(db, runId, run.task_id, FREED_FOR_WORKER, now);
+  const pending = run.pending_launch ?? launch;
+  db.query("UPDATE runs SET pending_launch = ?2, updated_at = ?3 WHERE id = ?1").run(runId, pending, now);
+  appendEvent(db, { source: "daemon", kind: "run.research_freed", runId, taskId: run.task_id, payload: { stage: run.stage, launch: pending }, ts: now });
+  return true;
 }
 
 /**

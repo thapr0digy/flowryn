@@ -13,7 +13,7 @@ import { onSafeguardStop } from "../../src/lifecycle/safeguard.ts";
 import { sendBack } from "../../src/lifecycle/send-back.ts";
 import { grantWeight, neededPools, positionOf, slotPool } from "../../src/lifecycle/stages.ts";
 import { holdsFor, hostNeeds, type HostHold, type HostVerdict } from "../../src/sched/host.ts";
-import { FREED_AT_DELIVERY, FREED_WHILE_HELD, freeHeldWorkers, MOVED_TO_WORKER, releaseLeases, workerSlot, workersToRetire } from "../../src/sched/pools.ts";
+import { FREED_AT_DELIVERY, FREED_FOR_WORKER, FREED_WHILE_HELD, freeHeldWorkers, MOVED_TO_WORKER, releaseLeases, workerSlot, workersToRetire } from "../../src/sched/pools.ts";
 import { Scheduler } from "../../src/sched/scheduler.ts";
 import { capacityView } from "../../src/sched/verbs.ts";
 import { SEES_ALL } from "../../src/leader/scope.ts";
@@ -120,7 +120,14 @@ const reasons = (id: string) => openExplanations(db, id).map((r) => r.reason);
 const liveSlots = (id: string) => (db.query("SELECT pool FROM pool_leases WHERE run_id = ?1 AND released_at IS NULL ORDER BY id").all(id) as { pool: string }[]).map((r) => r.pool);
 const stageState = (id: string) => (db.query("SELECT stage_state FROM runs WHERE id = ?1").get(id) as { stage_state: string }).stage_state;
 const run = (id: string) => getRunWithPolicy(db, id)!;
-const workerLeases = () => (db.query("SELECT COUNT(*) AS n FROM pool_leases WHERE pool = 'worker' AND released_at IS NULL").get() as { n: number }).n;
+const poolCount = (pool: string) => (db.query("SELECT COUNT(*) AS n FROM pool_leases WHERE pool = ?1 AND released_at IS NULL").get(pool) as { n: number }).n;
+
+/** A ship whose design ended on a research slot, its build waiting with its worker idle. */
+function buildWaitingOnResearch(id: string, since = 1): void {
+  holding(id, "research", { kind: "ship", workflow: "auto", stage: "build" });
+  tx(db, () => db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = ?2, liveness = 'idle' WHERE id = ?1").run(id, since));
+}
+const workerLeases = () =>(db.query("SELECT COUNT(*) AS n FROM pool_leases WHERE pool = 'worker' AND released_at IS NULL").get() as { n: number }).n;
 
 /** A built-in workflow's stage, as slotPool reads it. */
 const at = (workflow: string, id: string) => ({ stage: DEFAULT_WORKFLOWS[workflow]!.stages.find((s) => s.id === id)! });
@@ -288,26 +295,87 @@ describe("moving from research to building", () => {
     expect(JSON.parse(events[1]!.payload).reason).toBe(MOVED_TO_WORKER);
   });
 
-  test("with no worker slot free the build stage waits and the worker keeps its research slot", async () => {
+  test("with no worker slot free the build stage waits and its idle worker gives back its research slot", async () => {
     holding("r1", "worker", { kind: "ship" });
-    holding("r2", "research", { kind: "ship", workflow: "auto", stage: "build" });
-    tx(db, () => db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = 1 WHERE id = 'r2'").run());
+    buildWaitingOnResearch("r2");
     expect(await pass()).toEqual([]);
     expect(stageState("r2")).toBe("waiting");
-    expect(liveSlots("r2")).toEqual(["research"]);
+    expect(liveSlots("r2")).toEqual([]);
+    expect(run("r2").pending_launch).toBe("relaunch");
     expect(rules("r2")).toEqual(["capacity.pools_full"]);
-    tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: false }, "test", now()));
-    await pass();
-    expect(stageState("r2")).toBe("active");
-    expect(liveSlots("r2")).toEqual(["worker"]);
+    expect(poolCount("research")).toBe(0);
+    const released = db.query("SELECT released_by FROM pool_leases WHERE run_id = 'r2' AND pool = 'research'").get() as { released_by: string };
+    expect(released.released_by).toBe(FREED_FOR_WORKER);
+    const freed = db.query("SELECT payload FROM events WHERE run_id = 'r2' AND kind = 'run.research_freed'").all() as { payload: string }[];
+    expect(freed.map((e) => JSON.parse(e.payload))).toEqual([{ stage: "build", launch: "relaunch" }]);
   });
 
-  test("assumption: the trade takes the host check a build start takes", async () => {
-    holding("r1", "research", { kind: "ship", workflow: "auto", stage: "build" });
-    tx(db, () => db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = 1 WHERE id = 'r1'").run());
+  test("a scout waiting for a research slot starts while that build waits for a worker slot", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    buildWaitingOnResearch("r2", 1);
+    waiting("r3", { at: 2 });
+    const launches = await pass(OK, parseConfig(CONFIG("research = 1\n"), HOME));
+    expect(launches).toEqual(["r3:fresh"]);
+    expect(liveSlots("r3")).toEqual(["research"]);
+    expect(poolCount("research")).toBe(1);
+  });
+
+  test("when a worker slot frees the waiting build is relaunched in its own session on exactly one worker lease", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    buildWaitingOnResearch("r2");
+    await pass();
+    tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: false }, "test", now()));
+    expect(await pass()).toEqual(["r2:relaunch"]);
+    expect(stageState("r2")).toBe("active");
+    expect(liveSlots("r2")).toEqual(["worker"]);
+    expect(poolCount("worker")).toBe(1);
+    expect(poolCount("research")).toBe(0);
+    const leases = db.query("SELECT pool, released_by FROM pool_leases WHERE run_id = 'r2' ORDER BY id").all();
+    expect(leases).toEqual([{ pool: "research", released_by: FREED_FOR_WORKER }, { pool: "worker", released_by: null }]);
+  });
+
+  test("assumption: grant order is unchanged: the build keeps its waiting time and is granted before a later build", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    buildWaitingOnResearch("r2", 5);
+    waiting("r3", { kind: "ship", workflow: "auto", stage: "build", launch: "resume", at: 9 });
+    await pass();
+    expect(run("r2").waiting_since).toBe(5);
+    tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: false }, "test", now()));
+    expect(await pass()).toEqual(["r2:relaunch"]);
+    expect(stageState("r3")).toBe("waiting");
+  });
+
+  test("assumption: with a pending launch and no slot the build needs exactly one worker slot", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    buildWaitingOnResearch("r2");
+    await pass();
+    expect(neededPools(db, run("r2"), positionOf(db, run("r2"), "ship"))).toEqual(["worker"]);
+  });
+
+  test("a busy worker keeps its research slot until it is idle, so no worker is stopped mid-turn", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    buildWaitingOnResearch("r2");
+    tx(db, () => db.query("UPDATE runs SET liveness = 'busy' WHERE id = 'r2'").run());
+    await pass();
+    expect(liveSlots("r2")).toEqual(["research"]);
+    expect(run("r2").pending_launch).toBeNull();
+  });
+
+  test("a session that cannot be resumed comes back as a fresh stage worker", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    buildWaitingOnResearch("r2");
+    tx(db, () => db.query("UPDATE runs SET agent_session = NULL WHERE id = 'r2'").run());
+    await pass();
+    expect(liveSlots("r2")).toEqual([]);
+    expect(run("r2").pending_launch).toBe("stage");
+  });
+
+  test("assumption: the trade takes the host check a build start takes, and its wait gives back the research slot too", async () => {
+    buildWaitingOnResearch("r1");
     expect(grantWeight(db, run("r1"), positionOf(db, run("r1"), "ship"))).toBe("heavy");
     expect(await pass(failing("vm_cpu"))).toEqual([]);
-    expect(liveSlots("r1")).toEqual(["research"]);
+    expect(stageState("r1")).toBe("waiting");
+    expect(liveSlots("r1")).toEqual([]);
   });
 
   test("a scout promoted to a ship needs a worker slot to build, but not for a design first", () => {

@@ -5,7 +5,7 @@ import { parkedWorkDue, resumableParks, syncParkedWork } from "../attention/park
 import { existsSync } from "node:fs";
 import { accountsConfig, capacityAccount, resolveAccount, runAccount, type Account } from "../config/accounts.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
-import { capacityConfig, currentWorkflow, isVerifier, readsDesign, schedTiming, workflowFor, WORKER_POOL, type HostCheckConfig, type WorkflowDef } from "../config/workflows.ts";
+import { capacityConfig, currentWorkflow, isVerifier, readsDesign, RESEARCH_POOL, schedTiming, workflowFor, WORKER_POOL, type HostCheckConfig, type WorkflowDef } from "../config/workflows.ts";
 import { checkPins, modelFits, resolveModelChoice } from "../config/model-choice.ts";
 import { tx, type Db } from "../db/db.ts";
 import { getMeta, setMeta } from "../db/db.ts";
@@ -20,13 +20,14 @@ import { shownPhase, type PhaseRow } from "../lifecycle/plans.ts";
 import { phaseReadiness } from "../lifecycle/stacks.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { resumableSession } from "../lifecycle/send-back.ts";
 import { activateStage, grantLimits, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
 import { waitDeadlines } from "../reconcile/wait-deadlines.ts";
 import { GoCacheTrimmer, type GoCacheTrimResult } from "./go-cache.ts";
 import { checkHost, dockerHoldFor, HOST_DISK_ITEM, HOST_DISK_RELEASE_GB, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
-import { freeHeldWorkers, fullPools, liveCounts, OverCapacity, projectAtLimit, ProjectAtLimit, workersToRetire } from "./pools.ts";
+import { freeHeldWorkers, freeResearchWhileWaiting, fullPools, liveCounts, OverCapacity, projectAtLimit, ProjectAtLimit, workerSlot, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
 import { moveLegacyCapacity } from "./legacy.ts";
@@ -625,14 +626,14 @@ export class Scheduler {
     }
     if (c.needs.length > 0) {
       pass.host ??= await this.hostVerdict(capacity.host);
-      if (!verdictFor(pass.host, grant.weight).ok) return this.refuse(c, hostRefusal(hostState(db), capacity.host, pass.host, now(), grant.weight));
+      if (!verdictFor(pass.host, grant.weight).ok) return this.waitForWorkerSlot(c, hostRefusal(hostState(db), capacity.host, pass.host, now(), grant.weight));
       const dockerHold = dockerHoldFor(pass.host, c.needs);
-      if (dockerHold) return this.refuse(c, dockerDiskRefusal(hostState(db), dockerHold, now()));
+      if (dockerHold) return this.waitForWorkerSlot(c, dockerDiskRefusal(hostState(db), dockerHold, now()));
       const full = fullPools(db, grant.caps, c.needs);
-      if (full.length > 0) return this.refuse(c, poolsRefusal(db, capacity.pools, full, now()));
+      if (full.length > 0) return this.waitForWorkerSlot(c, poolsRefusal(db, capacity.pools, full, now()));
       // A worker slot also counts against the project's own limit; a live worker's next stage keeps its slot, so it is never held here,
       // unless it trades a research slot for a worker one (neededPools), which is held like any start.
-      if (limit && projectAtLimit(db, limit, c.needs)) return this.refuse(c, projectLimitRefusal(db, limit, now()));
+      if (limit && projectAtLimit(db, limit, c.needs)) return this.waitForWorkerSlot(c, projectLimitRefusal(db, limit, now()));
     }
     let activated;
     try {
@@ -667,8 +668,8 @@ export class Scheduler {
         return started ? { ...started, operation } : null;
       });
     } catch (error) {
-      if (error instanceof ProjectAtLimit && limit) return this.refuse(c, projectLimitRefusal(db, limit, now()));
-      if (error instanceof OverCapacity) return this.refuse(c, poolsRefusal(db, capacity.pools, fullPools(db, grant.caps, c.needs), now()));
+      if (error instanceof ProjectAtLimit && limit) return this.waitForWorkerSlot(c, projectLimitRefusal(db, limit, now()));
+      if (error instanceof OverCapacity) return this.waitForWorkerSlot(c, poolsRefusal(db, capacity.pools, fullPools(db, grant.caps, c.needs), now()));
       throw error;
     }
     if (!activated) return false;
@@ -731,6 +732,20 @@ export class Scheduler {
       this.kick();
     }
     return panelRefusal(round, roundLenses(db, round.id), now());
+  }
+
+  /**
+   * A grant refused for capacity. A run trading its research slot for a worker one (neededPools) gives the research
+   * slot back meanwhile (freeResearchWhileWaiting), so research never waits on build capacity or the build's host check;
+   * its idle worker comes back in its own session when resumable (as send-backs judge it), else as a fresh stage worker.
+   */
+  private waitForWorkerSlot(c: Candidate, why: Refusal): false {
+    const { db, now } = this.deps;
+    if (c.needs.includes(WORKER_POOL) && workerSlot(db, c.run.id) === RESEARCH_POOL) {
+      const launch = resumableSession(c.run, c.pos.stage) ? "relaunch" : "stage";
+      if (tx(db, () => freeResearchWhileWaiting(db, c.run.id, launch, now()))) this.deps.log(`sched: ${c.run.task_id} gave back its research slot while it waits for a worker slot`);
+    }
+    return this.refuse(c, why);
   }
 
   private refuse(c: Candidate, why: Refusal): false {
