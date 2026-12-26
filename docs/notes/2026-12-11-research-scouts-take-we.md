@@ -1,7 +1,7 @@
 # Research runs take a research slot
 
 - Status: done
-- Open: not yet seen live with the worker pool full; a design waiting on its review keeps its research slot
+- Open: a design waiting on its review keeps its research slot; a design whose build waits gives its slot back but its idle worker stays a live process until the grant
 - Config: `[capacity] research`
 
 Seen 2026-12-11: a deep scout (read-only research, one Claude session) waited 7+ minutes, first for a slot of `[capacity] worker` (6, sized for builds with dev instances, Postgres tests and Go builds), then on the host check's Docker VM CPU pressure (32%). Neither limit protects anything a research session uses. The user: "Only when we're committing code and doing testing should we worry about that." Plain code; no model.
@@ -19,7 +19,21 @@ Asks were already outside both limits: their own `[ask] max_concurrent`, no host
 
 ## Moving to building
 
-A run on a research slot whose stage needs a worker slot (a ship's build after its design, a scout promoted into a workflow that builds first, such as `fix`) needs a worker slot at that grant (`neededPools`). The grant takes it like any worker grant (the worker pool, the project's `max_workers`, the heavy host check) and releases the research slot in the same transaction, with its own `pool.released` event (reason "moved to a worker slot"). With no worker slot free the stage waits (`stage begin build` answers `stage_waiting`), the idle worker keeps its research slot, and the scheduler's steer starts the stage later. A worker slot is never traded back: a send-back to a design stage keeps it.
+A run on a research slot whose stage needs a worker slot (a ship's build after its design, a scout promoted into a workflow that builds first, such as `fix`) needs a worker slot at that grant (`neededPools`). The grant takes it like any worker grant (the worker pool, the project's `max_workers`, the heavy host check) and releases the research slot in the same transaction, with its own `pool.released` event (reason "moved to a worker slot"). With no worker slot free the stage waits (`stage begin build` answers `stage_waiting`) and a slot freeing later starts it. A worker slot is never traded back: a send-back to a design stage keeps it.
+
+### Waiting gives the research slot back (a-run-waiting-kj, 2026-12-26)
+
+Seen 2026-12-26: research 9/11 held by designs whose builds waited on worker 7/7, and new research waited about 25 minutes. The user's standing rule: research never waits on cap or host check. So a trade the scheduler refuses for capacity (the worker pool full, the project's `max_workers`, the heavy host check or the Docker disk hold) gives the research slot back once the run's worker is idle (`waitForWorkerSlot`, `src/sched/scheduler.ts`; `freeResearchWhileWaiting`, `src/sched/pools.ts`):
+
+- In one transaction: the research lease is released (`pool.released`, reason "waiting for a worker slot"), `pending_launch` becomes `relaunch` (or `stage` when the session cannot be resumed, `resumableSession`; a launch already pending is kept), and `run.research_freed` {stage, launch} is appended.
+- The run then waits on no slot. With a launch pending, the reconciler leaves it to the scheduler (no idle nudge, no automatic resume), so only the grant starts it.
+- When a worker slot frees, the grant takes one worker lease in the run's usual turn (its waiting time is kept) and relaunches the idle worker in its own session, as `flowryn release` does for a held run, with the build's steps in its task file.
+- Only an idle worker with no unacknowledged steer and no open operation gives the slot back: the refusal under the worker's own `stage begin` call does not, so no worker is stopped mid-turn; the next pass, once it is idle, does. The release kicks another pass, so research refused earlier in the same pass starts at once.
+- A worker steered while it waits keeps its turn: the grant waits (`capacity.worker_turn`) until its busy lease ends, then relaunches it.
+- `flowryn gate reopen` on such a run relaunches the worker too (`workerReturnLaunch`), so the old process exits before its session starts again.
+- A run that finds a worker slot free still trades in one grant (reason "moved to a worker slot").
+
+Open: the idle worker stays a live process while it waits (memory, not a slot); retiring it would need a new reason beside the freed-while-waiting ones and a death branch in the reconciler.
 
 ## Config
 
@@ -50,6 +64,6 @@ A research grant (`GrantWeight` "research", `src/sched/host.ts`) waits only on `
 
 ## Tests
 
-- `test/unit/research-pool.test.ts`: which stages are research; a scout starts with the worker pool full and Docker CPU, swap-out, load and disk over their lines; a ship's build in that state waits; a research start still waits on memory, system memory free and a failed reading; the research cap holds and frees; research slots do not count toward `max_workers`; design to build trades the slot in one grant (both events), waits holding research with no worker slot free, and takes the heavy host check; a promoted scout needs a worker slot to build first; no trade back; keep, free and retire paths; the hold filter, the needs' length, the config key and the stage pools refusal.
+- `test/unit/research-pool.test.ts`: which stages are research; a scout starts with the worker pool full and Docker CPU, swap-out, load and disk over their lines; a ship's build in that state waits; a research start still waits on memory, system memory free and a failed reading; the research cap holds and frees; research slots do not count toward `max_workers`; design to build trades the slot in one grant (both events), takes the heavy host check, and with no worker slot free (or a host wait) gives the research slot back once idle, lets a scout start meanwhile and is relaunched on one worker lease in its turn (a busy or just steered worker keeps its slot, and one steered after the release finishes its turn first; a reopened design gate relaunches it; the release kicks a pass; an unresumable session comes back fresh); a promoted scout needs a worker slot to build first; no trade back; keep, free and retire paths; the hold filter, the needs' length, the config key and the stage pools refusal.
 - `test/unit/panel.test.ts`: with the worker pool full, a run holding a research slot starts one lens over the cap.
 - `test/unit/project-worker-limit.test.ts`, `test/unit/host-check.test.ts`, `test/unit/workflows.test.ts`: updated to the rule (a scout no longer counts toward a project's limit; a scout's grant weighs research; the default pools include research).

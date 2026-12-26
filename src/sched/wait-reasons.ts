@@ -178,6 +178,16 @@ export function projectLimitRefusal(db: Db, limit: ProjectLimit, now: number): R
   };
 }
 
+/** A worker whose slot was freed while it waited took a turn since (a steer): the grant would stop it mid-turn. */
+export function workerTurnRefusal(): Refusal {
+  return {
+    rule: "capacity.worker_turn",
+    reason: "its worker is in a turn, and the start would stop it",
+    facts: [],
+    unblock: [{ by: "flowryn", action: "starts it once the worker's turn ends" }],
+  };
+}
+
 export function operationModeRefusal(op: Pick<OperationRow, "id" | "kind" | "mode" | "task_id" | "created_at">, launch: string): Refusal {
   return {
     rule: "capacity.operation_mode",

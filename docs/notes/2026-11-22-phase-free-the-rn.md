@@ -17,7 +17,7 @@ Plan p104, proposal 7, widened by task an-idle-run-9p. On 2026-11-22 at 08:4x, 2
    - the carried context (the plan brief),
    - the task as dispatched.
 
-   One rule decides the launch for every send-back: `workerReturnLaunch` (`src/lifecycle/send-back.ts`). It returns `relaunch` (or `stage` when the stored session cannot be resumed) when the run's latest worker slot was freed at delivery, `resume` for a worker gone otherwise, and none while the worker holds its slot.
+   One rule decides the launch for every send-back: `workerReturnLaunch` (`src/lifecycle/send-back.ts`). It returns `relaunch` (or `stage` when the stored session cannot be resumed) when the run's latest worker slot was freed at delivery or while its next stage waited for a worker slot (docs/notes/2026-12-11-research-scouts-take-we.md), `resume` for a worker gone otherwise, and none while the worker holds its slot.
 6. **A release relaunches the held session.** `flowryn release` on a run whose slots were freed while held asks for a `relaunch` and waits for the scheduler's grant (never a direct launch). The grant takes the worker slot and the stage's pools again, exits the old worker if it still lives, and resumes its own session, which then gets the release steer.
 
 `flowryn capacity` counts live leases only (`liveCounts`), so a waiting run no longer shows as a used worker slot.
