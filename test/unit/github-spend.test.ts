@@ -175,16 +175,16 @@ describe("a quiet delivered PR", () => {
     await fake.stop();
   });
 
-  function watcher(): DeliveryWatcher {
+  function watcher(opts: { forge?: GitHubForge; pollMs?: number } = {}): DeliveryWatcher {
     return new DeliveryWatcher({
       db,
-      forge: () => forge,
+      forge: () => opts.forge ?? forge,
       webUrl: () => fake.webUrl,
       git: async () => ({ code: 0, stdout: "", stderr: "" }),
       noMistakes: () => null,
       nmTimeoutMs: () => 5_000,
       validationStuckMs: () => 30 * MIN,
-      pollMs: () => MIN,
+      pollMs: () => opts.pollMs ?? MIN,
       ciWaitAlertMin: () => 0,
       inFlight: new Set(),
       cleanup: () => {},
@@ -262,6 +262,49 @@ describe("a quiet delivered PR", () => {
     now += MIN;
     await w.pass();
     expect(reviewReads()).toBe(2);
+  });
+
+  test("a review read dropped as stale reads the threads' resolution again at the next review read, not REVIEW_THREADS_MIN_GAP_MS later", async () => {
+    // The send-back's relaunch moves the run's stage_state while a review read awaits GraphQL: that read is dropped, resolution unrecorded.
+    let relaunchDuringThreads = false;
+    const relaunching = Object.assign(Object.create(forge) as GitHubForge, {
+      reviewThreads: async (ref: Parameters<GitHubForge["reviewThreads"]>[0]) => {
+        const threads = await forge.reviewThreads(ref);
+        if (relaunchDuringThreads) db.query("UPDATE runs SET stage_state = 'active' WHERE id = 'r1'").run();
+        relaunchDuringThreads = false;
+        return threads;
+      },
+    });
+    const graphqlReads = () => fake.count("POST", "/graphql");
+    const comment = (key: string) => db.query("SELECT state, answered_how FROM pr_feedback WHERE key = ?1").get(key) as { state: string; answered_how: string | null } | null;
+    const poll = 1_000;
+    const w = watcher({ forge: relaunching, pollMs: poll });
+    const nextReviewRead = async () => {
+      now += QUIET_READ_POLLS * poll;
+      await w.pass();
+    };
+
+    await w.pass();
+    const root = fake.addReviewComment("acme/web", 7, { login: "alice", association: "COLLABORATOR", body: "Rename loopGuard" });
+    fake.resolveThread("acme/web", 7, root);
+    await nextReviewRead();
+    expect(comment(`comment:${root}`)?.state).toBe("sent");
+    expect(graphqlReads()).toBe(0);
+
+    relaunchDuringThreads = true;
+    await nextReviewRead();
+    expect(graphqlReads()).toBe(1);
+    expect(comment(`comment:${root}`)?.state).toBe("sent");
+    const stale = db.query("SELECT payload FROM events WHERE kind = 'run.observation_stale' AND json_extract(payload, '$.transition') = 'review_observation'").all();
+    expect(stale).toHaveLength(1);
+
+    await nextReviewRead();
+    expect(graphqlReads()).toBe(2);
+    expect(comment(`comment:${root}`)).toEqual({ state: "answered", answered_how: "thread resolved" });
+
+    // Answered, no thread waits: resolution is not read again.
+    await nextReviewRead();
+    expect(graphqlReads()).toBe(2);
   });
 
   test("a simulated hour costs 148 requests, down from about 420, and all but the first reads are 304s", async () => {
