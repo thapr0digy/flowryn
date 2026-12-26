@@ -31,6 +31,9 @@ import { runTicketKeys, ticketTitle, ticketTitleProblem } from "./ticket.ts";
  *
  * `deliver --local` (local-only) is accepted when the worktree is clean, on
  * the run's branch, and has commits the default branch lacks.
+ *
+ * Both refuse a head that adds or changes the session handoff
+ * (requireNoSessionHandoff).
  */
 
 export interface Delivered {
