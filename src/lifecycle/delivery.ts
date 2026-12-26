@@ -6,7 +6,7 @@ import { findOpenRunItem, itemLines, openItem, resolveRunItems } from "../attent
 import { canonicalPrUrl, parsePrUrl, repoOf } from "../forge/github.ts";
 import { checksLine, isForgeNotFound, type ChecksSummary, type Forge, type PrRef, type PullRequest, type RepoRef } from "../forge/types.ts";
 import { recordIntent } from "../journal/journal.ts";
-import type { GitRunner } from "../policy/landed.ts";
+import { SESSION_BOOKKEEPING, type GitRunner } from "../policy/landed.ts";
 import { isRoutineMerge, voidApprovals } from "../policy/approvals.ts";
 import type { CleanMergeStep } from "../policy/clean-merge.ts";
 import { closeDivergence, openDivergence, type DivergenceRow } from "../reconcile/divergence.ts";
@@ -178,20 +178,18 @@ function refuse(message: string, help?: string): never {
   throw new FlowrynError("delivery_refused", message, help);
 }
 
-/** An agent's own session handoff: never part of a delivery (docs/notes/2026-12-26-a-worker-s-vn.md). */
-export const SESSION_HANDOFF = ".claude/SESSION.md";
-
 /**
  * Refuse a head that adds or changes the session handoff against where it left its base, so it never merges,
- * whoever committed it (a no-mistakes step pushes before `deliver`). Removing it passes. An unreadable diff is refused.
+ * whoever committed it (a no-mistakes step pushes before `deliver`). Removing it passes. An unreadable diff is refused
+ * (docs/notes/2026-12-26-a-worker-s-vn.md).
  */
-export async function requireNoSessionHandoff(git: GitRunner, run: Pick<RunWithPolicy, "worktree_path">, base: string): Promise<void> {
+async function requireNoSessionHandoff(git: GitRunner, run: Pick<RunWithPolicy, "worktree_path">, base: string): Promise<void> {
   const changed = await changedSinceFork(git, run.worktree_path, base, true);
   if ("error" in changed) refuse(`cannot list what your branch changes against ${base}: ${changed.error}`, `git fetch origin ${base}, then deliver again`);
-  if (!changed.files.includes(SESSION_HANDOFF)) return;
+  if (!changed.files.includes(SESSION_BOOKKEEPING)) return;
   refuse(
-    `your branch adds or changes ${SESSION_HANDOFF}, a session handoff that must never reach the repository`,
-    `git rm --cached ${SESSION_HANDOFF}, add ${SESSION_HANDOFF} to .gitignore, commit, push, then deliver again`,
+    `your branch adds or changes ${SESSION_BOOKKEEPING}, a session handoff that must never reach the repository`,
+    `git rm --cached ${SESSION_BOOKKEEPING}, add ${SESSION_BOOKKEEPING} to .gitignore, commit, push, then deliver again`,
   );
 }
 

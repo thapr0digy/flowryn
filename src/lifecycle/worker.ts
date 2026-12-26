@@ -559,7 +559,8 @@ const deliver: VerbSpec = {
     // A run that passed a draft review lands that file as approved (src/lifecycle/draft.ts).
     await requireApprovedDraft(ctx.db, deps.git, run, project.default_branch);
     // A weekly verify-skill refresh changes only its skill (src/leader/verify-skill.ts).
-    await requireVerifySkillOnly(ctx.db, deps.git, run, runBase(run, project));    if (asked.kind === "local") {
+    await requireVerifySkillOnly(ctx.db, deps.git, run, runBase(run, project));
+    if (asked.kind === "local") {
       const ship = await verifyLocalDelivery(deps, run, project);
       requireCheckedHead(light, ship.head);
       return { ship, seen, handoffKept, small };

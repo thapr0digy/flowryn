@@ -27,6 +27,17 @@ Not the Flowryn worker and not a Flowryn delivery step. no-mistakes runs its ste
 - The file stays in main's history. History is never rewritten, and the file holds paths and evidence locations, no secrets.
 - The guard keeps the file from merging, not from GitHub: no-mistakes pushes the branch before the worker delivers.
 
+## Pulling the commit that untracks it
+
+A checkout that already pulled e6c6ec87 tracks the file. There, the pull that lands this change deletes an unmodified copy, and `git pull --ff-only` stops if the copy was modified. Once, before that pull:
+
+```bash
+cp .claude/SESSION.md /tmp/SESSION.md
+git checkout -- .claude/SESSION.md
+git pull --ff-only
+mkdir -p .claude && cp /tmp/SESSION.md .claude/SESSION.md   # ignored from now on
+```
+
 ## Tests
 
-`test/unit/session-handoff-delivery.test.ts` covers five cases against a scratch repository. A branch that adds the file is refused, and so is one that changes a copy its base tracks. A branch that removes it passes. Changes to other files pass, including another `.claude/` file and a `docs/SESSION.md`. A base that cannot be read is refused. The suite fails at 7eee8f2c (no guard) and passes at HEAD.
+`test/unit/session-handoff-delivery.test.ts` drives both delivery gates (`verifyPrDelivery` with the fake GitHub, `verifyLocalDelivery`) against scratch repositories. A branch that adds the file is refused with the `git rm --cached` fix, and delivers once the file is removed. A branch that changes a copy its base tracks is refused, and one that removes that copy passes. A run on another base branch is compared with that base, not with main. Changes to other files pass, including another `.claude/` file and a `docs/SESSION.md`. A base that cannot be read is refused. The refusal cases fail at 7eee8f2c (no guard) and pass at HEAD.
