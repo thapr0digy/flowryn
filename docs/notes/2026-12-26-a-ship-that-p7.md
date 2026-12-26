@@ -9,7 +9,7 @@ A fix for main used to wait like any other run. On 2026-12-26 a `dispatch --fixe
 `grantOrder` (src/sched/scheduler.ts) now ranks in three tiers:
 
 1. A run whose task fixes main, oldest first.
-2. A run waiting past `[waits] capacity_min`, oldest first.
+2. A run waiting past `[waits] capacity_min` (10 min by default), oldest first, so newer short work cannot starve a long workflow's early stage.
 3. The rest, drain before fill: fewest stages left, then project priority, then age.
 
 A task fixes main when either is true:

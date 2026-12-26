@@ -9,8 +9,8 @@ import { grantJobLease } from "../../src/sched/pools.ts";
 import { capacityView } from "../../src/sched/verbs.ts";
 
 /**
- * `flowryn capacity` lists waiting runs in the scheduler's grant order: a run waiting
- * past the 10 min capacity deadline ([waits] capacity_min) first, then drain before fill.
+ * `flowryn capacity` lists waiting runs in the scheduler's grant order
+ * (docs/notes/2026-12-26-a-ship-that-p7.md).
  */
 
 const MIN = 60_000;
