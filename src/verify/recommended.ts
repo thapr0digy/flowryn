@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { GO_TEST_NO_OWN_TIMEOUT } from "./laws.ts";
 
 /**
  * Recommended verify steps. First, the `[projects.flowryn] verify` block for this
@@ -162,7 +163,7 @@ export function suggestVerify(projectId: string, base: string, probe: RepoProbe)
     stacks.push("go");
     checks.push({ run: `files=$(${changedGo(base, { deleted: false })}); out=$([ -z "$files" ] || gofmt -l $files); [ -z "$out" ] || { echo "not gofmt-formatted: $out"; exit 1; }`, when_changed: GO_GLOBS });
     checks.push("go build ./...");
-    tests.push({ run: `${changedGoPackages(base)}; [ -z "$pkgs" ] || go test $pkgs`, when_changed: GO_GLOBS });
+    tests.push({ run: `${changedGoPackages(base)}; [ -z "$pkgs" ] || go test ${GO_TEST_NO_OWN_TIMEOUT} $pkgs`, when_changed: GO_GLOBS });
   }
 
   const js = jsProject(probe, "", comments);

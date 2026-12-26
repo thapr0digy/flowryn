@@ -38,7 +38,7 @@ describe("suggestVerify", () => {
     const { suggestion, verify } = parsed({ "go.mod": "module x\n" });
     expect(suggestion.stacks).toEqual(["go"]);
     expect(suggestion.toml).not.toContain("#");
-    expect(verify.steps).toEqual([[`files=$(${CHANGED_GO}); out=$([ -z "$files" ] || gofmt -l $files); [ -z "$out" ] || { echo "not gofmt-formatted: $out"; exit 1; }`, "go build ./...", GITLEAKS], expect.stringContaining("go test $pkgs")]);
+    expect(verify.steps).toEqual([[`files=$(${CHANGED_GO}); out=$([ -z "$files" ] || gofmt -l $files); [ -z "$out" ] || { echo "not gofmt-formatted: $out"; exit 1; }`, "go build ./...", GITLEAKS], expect.stringContaining("go test -timeout=0 $pkgs")]);
     expect(verify.when_changed).toEqual([["**/*.go"], null, null, ["**/*.go"]]);
   });
 
@@ -162,7 +162,7 @@ describe("the Go changed-packages step in a real checkout", () => {
     expect({ code: format.exitCode, out: format.stdout.toString() }).toEqual({ code: 0, out: "" });
     const goTestRun = sh(goTest);
     expect(goTestRun.exitCode).toBe(0);
-    expect(goTestRun.stdout.toString().trim()).toBe("go test x x/cmd/x x/lib x/new/old x/old");
+    expect(goTestRun.stdout.toString().trim()).toBe("go test -timeout=0 x x/cmd/x x/lib x/new/old x/old");
   });
 });
 

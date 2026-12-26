@@ -238,7 +238,7 @@ describe("checking the laws", () => {
     chmodSync(join(bin, "go"), 0o755);
     const calls: string[][] = [];
     const out = await lawsOf(r.repo, async (argv) => (calls.push(argv), { code: 0, stdout: "", stderr: "" }), { PATH: `${bin}:${env.PATH}` });
-    expect(calls).toEqual([[join(bin, "go"), "test", "-count=1", "-run", "^(TestGrant)$", "./internal/db"]]);
+    expect(calls).toEqual([[join(bin, "go"), "test", "-count=1", "-timeout=0", "-run", "^(TestGrant)$", "./internal/db"]]);
     expect(out.laws.map((l) => [l.state, l.detail])).toEqual([
       ["passed", "go test ./internal/db -run TestGrant passed"],
       ["failed", "internal/db has no test func TestGrnat"],

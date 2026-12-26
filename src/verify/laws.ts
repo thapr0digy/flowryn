@@ -232,6 +232,13 @@ export function failedOnlyToLoad(output: string): boolean {
 
 export const BUN_TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
+/**
+ * Turns off go test's own 10-minute alarm in every go test Flowryn builds or suggests, so the step's deadline
+ * (runBounded) is the only one. Go's own alarm exits 1 with a panic, which reads as a failing test, never as
+ * timed out (docs/notes/2026-12-26-a-verify-s-ar.md).
+ */
+export const GO_TEST_NO_OWN_TIMEOUT = "-timeout=0";
+
 /** The Go test files of a directory. */
 function goTests(dir: string): string[] {
   try {
@@ -256,7 +263,7 @@ export function planPath(worktree: string, e: Extract<Enforcer, { kind: "path" }
   if (goFiles.length > 0 && goDir) {
     const pkg = `./${normalize(isDir ? e.path : join(e.path, ".."))}`;
     const run = e.names.length > 0 ? ["-run", `^(${e.names.join("|")})$`] : [];
-    return { argv: ["go", "test", "-count=1", ...run, pkg], what: `go test ${pkg}${e.names.length > 0 ? ` -run ${e.names.join(",")}` : ""}` };
+    return { argv: ["go", "test", "-count=1", GO_TEST_NO_OWN_TIMEOUT, ...run, pkg], what: `go test ${pkg}${e.names.length > 0 ? ` -run ${e.names.join(",")}` : ""}` };
   }
   if (!isDir && BUN_TEST.test(e.path)) return { argv: ["bun", "test", `./${normalize(e.path)}`], what: `bun test ${e.path}` };
   return { confirmed: `${e.path} is there${e.names.length > 0 ? ` and names ${e.names.join(", ")}` : ""}` };

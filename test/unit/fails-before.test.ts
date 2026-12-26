@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseConfig } from "../../src/config/config.ts";
@@ -66,15 +66,15 @@ const realRun: CommandRunner = async (argv, opts) => {
   return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
 };
 
-async function check(s: { repo: string; head: string }): Promise<FailsBeforeOutcome> {
+async function check(s: { repo: string; head: string }, run = realRun, path = process.env.PATH!): Promise<FailsBeforeOutcome> {
   return checkFailsBefore({
     git: gitRunner("git", 30_000),
-    run: realRun,
+    run,
     worktree: s.repo,
     head: s.head,
     base: null,
     keep: join(dirname(s.repo), "fails-before.keep"),
-    env: { PATH: process.env.PATH!, HOME: process.env.HOME! },
+    env: { PATH: path, HOME: process.env.HOME! },
     deadline: Date.now() + 120_000,
     now: Date.now,
   });
@@ -124,6 +124,25 @@ describe("the fails-before step", () => {
     expect(out.results.map((r) => [r.at, r.result])).toEqual([
       ["head", "passed"],
       ["base", "compile-only"],
+    ]);
+    expectAtHead(s);
+  });
+
+  test("a Go package's test runs with go test's own 10-minute alarm off, so only the step's deadline can stop it", async () => {
+    const s = scenario({ "go.mod": "module x\n", "x/x.go": "package x\n// bad\n" }, { "x/x.go": "package x\n// good\n", "x/x_test.go": "package x\nfunc TestX(t *testing.T) {}\n" });
+    const bin = scratch();
+    writeFileSync(join(bin, "go"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const calls: string[][] = [];
+    const run: CommandRunner = async (argv, opts) => {
+      calls.push(argv.slice(1));
+      const fixed = readFileSync(join(opts.cwd, "x/x.go"), "utf8").includes("good");
+      return { code: fixed ? 0 : 1, stdout: fixed ? "ok\tx\n" : "--- FAIL: TestX (0.00s)\nFAIL\n", stderr: "" };
+    };
+    const out = await check(s, run, `${bin}:${process.env.PATH}`);
+    expect(out.state).toBe("proven");
+    expect(calls).toEqual([
+      ["test", "-count=1", "-timeout=0", "./x"],
+      ["test", "-count=1", "-timeout=0", "./x"],
     ]);
     expectAtHead(s);
   });

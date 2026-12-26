@@ -155,8 +155,8 @@ describe("re-proving a project's laws", () => {
     const out = await reproveProject({ ...deps(f, run), env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME! } }, f.project);
     expect(out.laws[0]).toEqual({ rule: "sum adds", state: "proven", detail: `fails at ${f.mistake.slice(0, 8)}, passes at HEAD` });
     expect(seen).toEqual([
-      { argv: ["test", "-count=1", "-run", "^(TestX)$", "./internal/x"], hasTest: true, hasCode: true },
-      { argv: ["test", "-count=1", "-run", "^(TestX)$", "./internal/x"], hasTest: true, hasCode: false },
+      { argv: ["test", "-count=1", "-timeout=0", "-run", "^(TestX)$", "./internal/x"], hasTest: true, hasCode: true },
+      { argv: ["test", "-count=1", "-timeout=0", "-run", "^(TestX)$", "./internal/x"], hasTest: true, hasCode: false },
     ]);
     expect(fixed).toBe(out.head!);
   });
