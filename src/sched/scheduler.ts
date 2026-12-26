@@ -33,6 +33,7 @@ import { moveLegacyCapacity } from "./legacy.ts";
 import { forgetSignedOut, noteSignedIn, noteSignedOut, signedOutAccounts } from "./signed-out.ts";
 import { loginCommand } from "../harness/sign-in.ts";
 import { closeExplanations, explain, sweepExplanations } from "../attention/explanations.ts";
+import { MAIN_FIX_EVENT } from "../leader/corrections.ts";
 import { ensureLaunchOperation, getOperation, heldByEscalation, openOperation } from "../lifecycle/operations.ts";
 import { dockerDiskRefusal, harnessRefusalOf, hostRefusal,operationModeRefusal, panelRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, type Refusal } from "./wait-reasons.ts";
 import { createRound, isReading, latestRound, roundLenses } from "../panel/store.ts";
@@ -44,9 +45,12 @@ import { createRound, isReading, latestRound, roundLenses } from "../panel/store
  * run waiting for a grant is a row, and its worker hears of the grant as a
  * steer (or, not yet launched, is launched by it).
  *
- * Grant order: a run waiting past the wait registry's capacity deadline
- * (`[waits] capacity_min`, src/reconcile/wait-deadlines.ts) goes first, oldest
- * first, so newer short work cannot starve a long workflow's early stage.
+ * Grant order: a run whose task fixes main (filed with `dispatch --fixes-main`,
+ * or linked as an open shared failure's fix; mainFixTasks) goes first, oldest
+ * first, since its wait holds main and every PR held on it. Next, a run waiting
+ * past the wait registry's capacity deadline (`[waits] capacity_min`,
+ * src/reconcile/wait-deadlines.ts), oldest first, so newer short work cannot
+ * starve a long workflow's early stage.
  * The rest drain before they fill: stages closer to shipping first (fewest
  * stages left), then project priority, then age. A run that cannot be granted
  * is skipped, so a run that needs a free pool is never held up by one that
@@ -95,23 +99,57 @@ interface Candidate {
   priority: number;
   since: number;
   startedAt: number;
+  /** Its task fixes main (src/sched/scheduler.ts mainFixTasks). */
+  fixesMain: boolean;
 }
 
 /** What grant order ranks a waiting run by. */
-export type GrantRank = Pick<Candidate, "remaining" | "priority" | "since" | "startedAt">;
+export type GrantRank = Pick<Candidate, "remaining" | "priority" | "since" | "startedAt" | "fixesMain">;
 
 /**
- * Grant order (see the class doc): a run waiting past the wait registry's capacity
- * deadline first, oldest first; the rest drain before they fill. The scheduler grants
- * in this order and `flowryn capacity` lists in it.
+ * The tasks that fix main, read once per grant pass: each ship the leader filed with
+ * `dispatch --fixes-main` (its `main.fix_filed` event), and each linked as an open shared
+ * failure's fix (`flowryn shared-failure link`), whose wait holds every PR held on that failure.
+ * Only the leader's dispatch and the shared-failure link write either, never a worker.
+ */
+export function mainFixTasks(db: Db): Set<string> {
+  const rows = db
+    .query(
+      `SELECT task_id FROM events WHERE kind = ?1 AND task_id IS NOT NULL
+       UNION SELECT fix_task FROM shared_failures WHERE state = 'open' AND fix_task IS NOT NULL`,
+    )
+    .all(MAIN_FIX_EVENT) as { task_id: string }[];
+  return new Set(rows.map((r) => r.task_id));
+}
+
+/** A waiting run as grant order ranks it; `mainFixes` is this pass's mainFixTasks. */
+export function grantCandidate(db: Db, run: RunWithPolicy & { priority: number }, now: number, mainFixes: ReadonlySet<string>): Candidate {
+  const pos = positionOf(db, run, run.kind);
+  return {
+    run,
+    pos,
+    needs: neededPools(db, run, pos),
+    remaining: pos.def.stages.length - 1 - pos.index,
+    priority: run.priority,
+    since: run.waiting_since ?? now,
+    startedAt: run.started_at,
+    fixesMain: mainFixes.has(run.task_id),
+  };
+}
+
+/**
+ * Grant order (see the class doc): a run whose task fixes main first, then a run waiting
+ * past the wait registry's capacity deadline, each oldest first; the rest drain before
+ * they fill. The scheduler grants in this order and `flowryn capacity` lists in it.
  */
 export function grantOrder(config: FlowrynConfig, now: number): (a: GrantRank, b: GrantRank) => number {
   const overdueSince = now - waitDeadlines(config).capacity;
+  const tier = (r: GrantRank) => (r.fixesMain ? 0 : r.since <= overdueSince ? 1 : 2);
   return (a, b) => {
-    const aOverdue = a.since <= overdueSince;
+    const aTier = tier(a);
     return (
-      Number(b.since <= overdueSince) - Number(aOverdue) ||
-      (aOverdue ? 0 : a.remaining - b.remaining || a.priority - b.priority) ||
+      aTier - tier(b) ||
+      (aTier < 2 ? 0 : a.remaining - b.remaining || a.priority - b.priority) ||
       a.since - b.since ||
       a.startedAt - b.startedAt
     );
@@ -490,12 +528,10 @@ export class Scheduler {
     const t = now();
     // A run that no longer waits for its replacement (cancelled, failed) drops its refusal count.
     for (const runId of this.exitRefusals.keys()) if (!rows.some((run) => run.id === runId)) this.exitRefusals.delete(runId);
+    const mainFixes = mainFixTasks(db);
     return rows
       .filter((run) => !this.relaunching.has(run.id) && !this.deps.isLaunching(run.id) && !this.backingOff(run.id, t) && !heldByEscalation(db, run.id))
-      .map((run) => {
-        const pos = positionOf(db, run, run.kind);
-        return { run, pos, needs: neededPools(db, run, pos), remaining: pos.def.stages.length - 1 - pos.index, priority: run.priority, since: run.waiting_since ?? t, startedAt: run.started_at };
-      })
+      .map((run) => grantCandidate(db, run, t, mainFixes))
       .toSorted(grantOrder(this.deps.config(), t));
   }
 

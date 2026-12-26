@@ -58,6 +58,34 @@ describe("the capacity view's waiting runs", () => {
   });
 });
 
+/** As `dispatch --fixes-main` records it. */
+const filedAsMainFix = (task: string) =>
+  db.query("INSERT INTO events (ulid, ts, source, task_id, kind, payload) VALUES (?1, 1, 'cli', ?2, 'main.fix_filed', '{}')").run(`u-${task}`, task);
+/** As `flowryn shared-failure link` records it. */
+const linkedAsSharedFix = (task: string, state: "open" | "fixed" = "open") =>
+  db.query("INSERT INTO shared_failures (project_id, check_name, failure_key, lines, first_seen, fix_task, state) VALUES ('web', 'bench', ?1, '', 1, ?2, ?3)").run(`k-${task}`, task, state);
+
+describe("a fix for main in grant order (docs/notes/2026-12-26-a-ship-that-p7.md)", () => {
+  test("a fix for main is listed ahead of an overdue run and of a stage closer to shipping", () => {
+    waiting("t-overdue", "build", 30);
+    waiting("t-near", "ship", 2);
+    waiting("t-fix", "build", 1);
+    filedAsMainFix("t-fix");
+    expect(order()).toEqual(["t-fix", "t-overdue", "t-near"]);
+  });
+
+  test("a shared failure's linked fix ranks as a fix for main; among fixes the oldest goes first", () => {
+    waiting("t-old", "ship", 30);
+    waiting("t-linked", "build", 2);
+    waiting("t-filed", "build", 4);
+    waiting("t-was-linked", "build", 20);
+    filedAsMainFix("t-filed");
+    linkedAsSharedFix("t-linked");
+    linkedAsSharedFix("t-was-linked", "fixed");
+    expect(order()).toEqual(["t-filed", "t-linked", "t-old", "t-was-linked"]);
+  });
+});
+
 const view = () => capacityView({ db, config: parseConfig("[capacity]\nworker = 1\n", "/tmp/fw-cap-order"), now: NOW }, ALL).data;
 const holdWorker = (task: string, stage: "build" | "ship", grantedAt: number) => db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at) VALUES ('worker', ?1, ?2, ?3)").run(`r-${task}`, stage, grantedAt);
 const borrowForLens = (grantedAt: number) => tx(db, () => grantJobLease(db, { kind: "panel", id: "p1:lens", taskId: null }, "worker", { worker: 1 }, grantedAt, true));

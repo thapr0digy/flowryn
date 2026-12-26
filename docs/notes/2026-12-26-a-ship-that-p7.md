@@ -1,0 +1,26 @@
+# A ship that fixes main is granted first
+
+- Status: done
+
+A fix for main used to wait like any other run. On 2026-12-26 a `dispatch --fixes-main` ship whose fix would release four PRs held on a shared failure waited over 20 minutes for a research slot, while plan phases dispatched after it were granted first. Raising the research cap only fed the newer phases.
+
+## Grant order
+
+`grantOrder` (src/sched/scheduler.ts) now ranks in three tiers:
+
+1. A run whose task fixes main, oldest first.
+2. A run waiting past `[waits] capacity_min`, oldest first.
+3. The rest, drain before fill: fewest stages left, then project priority, then age.
+
+A task fixes main when either is true:
+
+- the leader filed it with `dispatch --fixes-main` (its `main.fix_filed` event), or
+- it is linked as the fix of an open shared failure (`flowryn shared-failure link`). Once that failure is fixed, the link no longer ranks the task.
+
+`mainFixTasks` reads both once per grant pass, and `grantCandidate` sets `fixesMain` on each waiting run. The scheduler and `flowryn capacity` build their candidates with the same function, so the capacity view lists in grant order, fixes for main first. A fix still needs a free slot in its pool: one that cannot be granted is skipped, as before.
+
+Only the leader's dispatch and the shared-failure link write either source. A worker cannot mark its own task as a fix for main. Nothing new is stored, so this needs no migration and no event.
+
+## Tests
+
+`test/unit/capacity-view-order.test.ts` checks that a fix for main comes before an overdue run and before a stage closer to shipping. It also checks that a linked shared-failure fix ranks as one, that the oldest of several fixes goes first, and that a fixed failure's link does not rank.
