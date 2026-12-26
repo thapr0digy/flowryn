@@ -150,7 +150,7 @@ export class DeliveryWatcher {
   private nmFailures = 0;
   private nmRead: Promise<void> | null = null;
   private nmReadAt = Number.NEGATIVE_INFINITY;
-  /** When each PR's review threads were last read. */
+  /** When each PR's review threads were last read by a review read that applied. */
   private readonly threadsReadAt = new Map<string, number>();
   /** When each PR's reviews and comments were last read. */
   private readonly feedbackReadAt = new Map<string, number>();
@@ -398,8 +398,8 @@ export class DeliveryWatcher {
    * worker, an unanswered thread is raised again. A PR's feedback is read
    * every QUIET_READ_POLLS polls, not every pass; its threads' resolution
    * (GraphQL) only while an inline thread waits, at most every
-   * REVIEW_THREADS_MIN_GAP_MS (a read dropped as stale does not count). Shares the PR watcher's GitHub backoff and
-   * the pass's PR reads.
+   * REVIEW_THREADS_MIN_GAP_MS (a read dropped as stale does not count).
+   * Shares the PR watcher's GitHub backoff and the pass's PR reads.
    */
   private async watchReviews(): Promise<void> {
     const { db, now } = this.deps;
