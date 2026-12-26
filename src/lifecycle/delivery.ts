@@ -12,6 +12,7 @@ import type { CleanMergeStep } from "../policy/clean-merge.ts";
 import { closeDivergence, openDivergence, type DivergenceRow } from "../reconcile/divergence.ts";
 import type { ProjectRow } from "./projects.ts";
 import { recordEvidence, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
+import { changedSinceFork } from "../verify/changed.ts";
 import { queueCarriedVerify } from "../verify/queue.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { runTicketKeys, ticketTitle, ticketTitleProblem } from "./ticket.ts";
@@ -175,6 +176,23 @@ async function awaitPushedHead(deps: DeliveryDeps, run: RunWithPolicy, ref: PrRe
 
 function refuse(message: string, help?: string): never {
   throw new FlowrynError("delivery_refused", message, help);
+}
+
+/** An agent's own session handoff: never part of a delivery (docs/notes/2026-12-26-a-worker-s-vn.md). */
+export const SESSION_HANDOFF = ".claude/SESSION.md";
+
+/**
+ * Refuse a head that adds or changes the session handoff against where it left its base, so it never merges,
+ * whoever committed it (a no-mistakes step pushes before `deliver`). Removing it passes. An unreadable diff is refused.
+ */
+export async function requireNoSessionHandoff(git: GitRunner, run: Pick<RunWithPolicy, "worktree_path">, base: string): Promise<void> {
+  const changed = await changedSinceFork(git, run.worktree_path, base, true);
+  if ("error" in changed) refuse(`cannot list what your branch changes against ${base}: ${changed.error}`, `git fetch origin ${base}, then deliver again`);
+  if (!changed.files.includes(SESSION_HANDOFF)) return;
+  refuse(
+    `your branch adds or changes ${SESSION_HANDOFF}, a session handoff that must never reach the repository`,
+    `git rm --cached ${SESSION_HANDOFF}, add ${SESSION_HANDOFF} to .gitignore, commit, push, then deliver again`,
+  );
 }
 
 /** Record the contradiction as a divergence (in its own transaction: the refusal that follows rolls nothing back). */

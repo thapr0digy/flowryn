@@ -26,7 +26,7 @@ import { reportProblems } from "./brief.ts";
 import { reportDirFor, reportLink } from "./launcher.ts";
 import { deliveryModeNow, followProjectMode, getProject } from "./projects.ts";
 import { deliveryBasis, requireDeliveryBasis, type BasisPart, type DeliveryBasis } from "./observed.ts";
-import { deliveredOf, recordDelivery, verifyLocalDelivery, verifyPrDelivery, type Carry, type VerifiedLocal, type VerifiedPr } from "./delivery.ts";
+import { deliveredOf, recordDelivery, requireNoSessionHandoff, verifyLocalDelivery, verifyPrDelivery, type Carry, type VerifiedLocal, type VerifiedPr } from "./delivery.ts";
 import { steerStackedOnRedelivery } from "./stacks.ts";
 import { cleanMainMerge } from "../policy/clean-merge.ts";
 import type { GitRunner } from "../policy/landed.ts";
@@ -560,6 +560,8 @@ const deliver: VerbSpec = {
     await requireApprovedDraft(ctx.db, deps.git, run, project.default_branch);
     // A weekly verify-skill refresh changes only its skill (src/leader/verify-skill.ts).
     await requireVerifySkillOnly(ctx.db, deps.git, run, runBase(run, project));
+    // An agent's session handoff never merges, whoever committed it (src/lifecycle/delivery.ts).
+    await requireNoSessionHandoff(deps.git, run, runBase(run, project));
     if (asked.kind === "local") {
       const ship = await verifyLocalDelivery(deps, run, project);
       requireCheckedHead(light, ship.head);
