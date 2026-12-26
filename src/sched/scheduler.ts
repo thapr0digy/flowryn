@@ -27,7 +27,7 @@ import { queuedRequests } from "../verify/queue.ts";
 import { waitDeadlines } from "../reconcile/wait-deadlines.ts";
 import { GoCacheTrimmer, type GoCacheTrimResult } from "./go-cache.ts";
 import { checkHost, dockerHoldFor, HOST_DISK_ITEM, HOST_DISK_RELEASE_GB, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
-import { freeHeldWorkers, freeResearchWhileWaiting, fullPools, liveCounts, OverCapacity, projectAtLimit, ProjectAtLimit, workerSlot, workersToRetire } from "./pools.ts";
+import { freeHeldWorkers, freeResearchWhileWaiting, fullPools, liveCounts, OverCapacity, projectAtLimit, ProjectAtLimit, workerFreedForSlot, workerSlot, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
 import { moveLegacyCapacity } from "./legacy.ts";
@@ -36,7 +36,7 @@ import { loginCommand } from "../harness/sign-in.ts";
 import { closeExplanations, explain, sweepExplanations } from "../attention/explanations.ts";
 import { MAIN_FIX_EVENT } from "../leader/corrections.ts";
 import { ensureLaunchOperation, getOperation, heldByEscalation, openOperation } from "../lifecycle/operations.ts";
-import { dockerDiskRefusal, harnessRefusalOf, hostRefusal,operationModeRefusal, panelRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, type Refusal } from "./wait-reasons.ts";
+import { dockerDiskRefusal, harnessRefusalOf, hostRefusal,operationModeRefusal, panelRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, workerTurnRefusal, type Refusal } from "./wait-reasons.ts";
 import { createRound, isReading, latestRound, roundLenses } from "../panel/store.ts";
 
 /**
@@ -645,6 +645,7 @@ export class Scheduler {
         if (open && (open.kind === "cancel" || open.phase !== "requested")) return null;
         if (heldByEscalation(db, fresh.id)) return null;
         if (open && fresh.pending_launch && open.mode !== fresh.pending_launch) return { refusal: operationModeRefusal(open, fresh.pending_launch) };
+        if (workerFreedForSlot(db, fresh.id) && fresh.busy_until !== null && fresh.busy_until > now()) return { refusal: workerTurnRefusal() };
         // Read again here: the gate read before the awaits above (sign-in, quota, harness and host checks) may be stale,
         // and a stale "probe" would let a second run into a pause a hook re-armed meanwhile.
         const usage = account ? usageGate(db, now(), account.id, fresh.id) : "open";
@@ -743,7 +744,10 @@ export class Scheduler {
     const { db, now } = this.deps;
     if (c.needs.includes(WORKER_POOL) && workerSlot(db, c.run.id) === RESEARCH_POOL) {
       const launch = resumableSession(c.run, c.pos.stage) ? "relaunch" : "stage";
-      if (tx(db, () => freeResearchWhileWaiting(db, c.run.id, launch, now()))) this.deps.log(`sched: ${c.run.task_id} gave back its research slot while it waits for a worker slot`);
+      if (tx(db, () => freeResearchWhileWaiting(db, c.run.id, launch, now()))) {
+        this.deps.log(`sched: ${c.run.task_id} gave back its research slot while it waits for a worker slot`);
+        this.kick();
+      }
     }
     return this.refuse(c, why);
   }

@@ -11,6 +11,9 @@ import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { onSafeguardStop } from "../../src/lifecycle/safeguard.ts";
 import { sendBack } from "../../src/lifecycle/send-back.ts";
+import { createSteer } from "../../src/lifecycle/steers.ts";
+import { GATE_VERBS } from "../../src/policy/gates.ts";
+import type { HandlerCtx } from "../../src/api/verbs.ts";
 import { grantWeight, neededPools, positionOf, slotPool } from "../../src/lifecycle/stages.ts";
 import { holdsFor, hostNeeds, type HostHold, type HostVerdict } from "../../src/sched/host.ts";
 import { FREED_AT_DELIVERY, FREED_FOR_WORKER, FREED_WHILE_HELD, freeHeldWorkers, MOVED_TO_WORKER, releaseLeases, workerSlot, workersToRetire } from "../../src/sched/pools.ts";
@@ -91,9 +94,8 @@ function failing(...holds: HostHold[]): HostVerdict {
   return { ok: false, sample: null, reason: holds.map((h) => problems[h]).join("; "), holds, problems };
 }
 
-async function pass(host: HostVerdict = OK, config: FlowrynConfig = parseConfig(CONFIG(), HOME)): Promise<string[]> {
-  const launches: string[] = [];
-  const s = new Scheduler({
+function schedulerFor(launches: string[], host: HostVerdict, config: FlowrynConfig): Scheduler {
+  return new Scheduler({
     db,
     config: () => config,
     now,
@@ -110,6 +112,11 @@ async function pass(host: HostVerdict = OK, config: FlowrynConfig = parseConfig(
     host: async () => host,
     quota: async () => ({ state: "known", percent: 80, window: "five_hour", resets_at: null }),
   });
+}
+
+async function pass(host: HostVerdict = OK, config: FlowrynConfig = parseConfig(CONFIG(), HOME)): Promise<string[]> {
+  const launches: string[] = [];
+  const s = schedulerFor(launches, host, config);
   await s.passNow();
   await s.stop();
   return launches;
@@ -359,6 +366,62 @@ describe("moving from research to building", () => {
     await pass();
     expect(liveSlots("r2")).toEqual(["research"]);
     expect(run("r2").pending_launch).toBeNull();
+  });
+
+  test("an idle worker with an unacknowledged steer keeps its research slot until it acknowledges it", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    buildWaitingOnResearch("r2");
+    tx(db, () => createSteer(db, run("r2"), "Check the schema first.", now()));
+    await pass();
+    expect(liveSlots("r2")).toEqual(["research"]);
+    tx(db, () => db.query("UPDATE messages SET acked_at = ?1 WHERE run_id = 'r2'").run(now()));
+    await pass();
+    expect(liveSlots("r2")).toEqual([]);
+  });
+
+  test("a worker steered after its slot was freed finishes its turn before the grant relaunches it", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    buildWaitingOnResearch("r2");
+    await pass();
+    tx(db, () => {
+      releaseLeases(db, "r1", "t1", { keepWorker: false }, "test", now());
+      db.query("UPDATE runs SET liveness = 'busy', busy_until = ?1 WHERE id = 'r2'").run(now() + 60_000);
+    });
+    expect(await pass()).toEqual([]);
+    expect(liveSlots("r2")).toEqual([]);
+    expect(rules("r2")).toEqual(["capacity.worker_turn"]);
+    tx(db, () => db.query("UPDATE runs SET busy_until = ?1 WHERE id = 'r2'").run(now()));
+    expect(await pass()).toEqual(["r2:relaunch"]);
+    expect(liveSlots("r2")).toEqual(["worker"]);
+  });
+
+  test("a design gate reopened after the slot was freed relaunches the live worker, never resumes beside it", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    buildWaitingOnResearch("r2");
+    await pass();
+    const reopen = GATE_VERBS.find((verb) => verb.name === "gate reopen")!;
+    tx(db, () => {
+      db.query("INSERT INTO approvals (id, task_id, pr_url, head_sha, channel, actor, action, created_at, expires_at) VALUES ('a1', 't2', '', 'abc', 'validator', 'validator', 'gate', 1, 2)").run();
+      db.query("INSERT INTO gates (id, run_id, stage, kind, state, approval_id, opened_at, closed_at) VALUES ('g1', 'r2', 'design', 'review', 'passed', 'a1', 1, 2)").run();
+      reopen.apply!({ db, now, caller: { role: "human" } } as unknown as HandlerCtx, { task: "t2", gate: "design", body: "Keep the old trigger." }, undefined);
+    });
+    expect(await pass()).toEqual(["r2:relaunch"]);
+    expect(run("r2").stage).toBe("design");
+    expect(liveSlots("r2")).toEqual(["research"]);
+  });
+
+  test("a scout refused earlier in the pass starts without waiting for the next steady pass", async () => {
+    holding("r1", "worker", { kind: "ship" });
+    waiting("r3", { at: 1 });
+    buildWaitingOnResearch("r2", 2);
+    const launches: string[] = [];
+    const s = schedulerFor(launches, OK, parseConfig(CONFIG("research = 1\n"), HOME));
+    await s.passNow();
+    expect(launches).toEqual([]);
+    expect(liveSlots("r2")).toEqual([]);
+    for (let i = 0; i < 100 && launches.length === 0; i++) await Bun.sleep(10);
+    await s.stop();
+    expect(launches).toEqual(["r3:fresh"]);
   });
 
   test("a session that cannot be resumed comes back as a fresh stage worker", async () => {

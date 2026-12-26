@@ -4,22 +4,22 @@ import type { StageDef } from "../config/workflows.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
 import { voidApprovals } from "../policy/approvals.ts";
-import { workerFreedAtDelivery, workerSlot } from "../sched/pools.ts";
+import { workerFreedAtDelivery, workerFreedForSlot, workerSlot } from "../sched/pools.ts";
 import { deliveredOf } from "./delivery.ts";
 import type { RunRow, RunWithPolicy } from "./runs.ts";
 import { closeMergeGate, positionOf, requestStage, RUN_SENT_BACK_KIND } from "./stages.ts";
 
 /**
  * The launch a run sent back to work needs, or null while its worker holds its slot and carries on.
- * A worker whose slot was freed at delivery comes back in its own stored session (a relaunch: the
- * task file is written again with the send-back as the stage note), so it keeps what it knew
- * (docs/notes/2026-12-02-fewer-send-backs-uv.md). A fresh session instead only when that session
- * cannot be resumed: its transcript is gone, or the target stage is another stage that starts
+ * A worker whose slot was freed, at delivery or while its next stage waited for a worker slot, may still live, so it is
+ * exited first and comes back in its own stored session (a relaunch: the task file is written again with the send-back
+ * as the stage note), so it keeps what it knew (docs/notes/2026-12-02-fewer-send-backs-uv.md). A fresh session instead
+ * only when that session cannot be resumed: its transcript is gone, or the target stage is another stage that starts
  * fresh (a verifier never sees the builder's session). Any other gone worker resumes as it was.
  */
 export function workerReturnLaunch(db: Db, run: RunWithPolicy, target: StageDef): "stage" | "relaunch" | "resume" | null {
   if (run.liveness !== "dead" && workerSlot(db, run.id) !== null) return null;
-  if (!workerFreedAtDelivery(db, run.id)) return "resume";
+  if (!workerFreedAtDelivery(db, run.id) && !workerFreedForSlot(db, run.id)) return "resume";
   return resumableSession(run, target) ? "relaunch" : "stage";
 }
 

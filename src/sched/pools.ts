@@ -143,14 +143,14 @@ export const FREED_FOR_WORKER = "waiting for a worker slot";
 
 /**
  * A run on a research slot whose stage waits for a worker slot gives the research slot back, so research starts
- * meanwhile (docs/notes/2026-12-11-research-scouts-take-we.md): only once its worker is idle, so no worker is stopped
- * mid-turn. The run then waits on no slot with `launch` pending: the grant that brings its worker slot relaunches the
- * idle worker in its own session (or starts a fresh one), and until then the reconciler leaves it to that grant.
- * Call inside a transaction. Whether the research slot was released.
+ * meanwhile (docs/notes/2026-12-11-research-scouts-take-we.md): only once its worker is idle with nothing on its way to
+ * it (NOTHING_UNDER_WAY), so no worker is stopped mid-turn. The run then waits on no slot with `launch` pending: the
+ * grant that brings its worker slot relaunches the idle worker in its own session (or starts a fresh one), and until
+ * then the reconciler leaves it to that grant. Call inside a transaction. Whether the research slot was released.
  */
 export function freeResearchWhileWaiting(db: Db, runId: string, launch: "relaunch" | "stage", now: number): boolean {
   const run = db
-    .query(`SELECT task_id, stage, pending_launch FROM runs WHERE id = ?1 AND state NOT IN ('cleaned','failed','cancelled') AND stage_state = 'waiting' AND liveness = 'idle'`)
+    .query(`SELECT r.task_id, r.stage, r.pending_launch FROM runs r WHERE r.id = ?1 AND r.state NOT IN ('cleaned','failed','cancelled') AND r.stage_state = 'waiting' AND r.liveness = 'idle' AND ${NOTHING_UNDER_WAY}`)
     .get(runId) as { task_id: string; stage: string; pending_launch: string | null } | null;
   if (!run || workerSlot(db, runId) !== RESEARCH_POOL) return false;
   releaseResearch(db, runId, run.task_id, FREED_FOR_WORKER, now);
@@ -202,15 +202,22 @@ export function workerFreedAtDelivery(db: Db, runId: string): boolean {
   return latestWorkerRelease(db, runId) === FREED_AT_DELIVERY;
 }
 
+/** Whether the run's research slot was freed while its next stage waits for a worker slot: its worker still lives, on no slot. */
+export function workerFreedForSlot(db: Db, runId: string): boolean {
+  return latestWorkerRelease(db, runId) === FREED_FOR_WORKER;
+}
+
 /** Whether the run's latest worker slot was freed while the leader held it: its worker is retired, not dead of a fault. */
 export function workerFreedWhileHeld(db: Db, runId: string): boolean {
   return latestWorkerRelease(db, runId) === FREED_WHILE_HELD;
 }
 
-/** No launch pending, no operation open or escalated, and no steer the worker has not acknowledged. */
-const SETTLED_WORKER = `r.pending_launch IS NULL
-  AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.run_id = r.id AND o.phase IN ('requested','effect_issued','escalated'))
+/** No operation open or escalated, and no steer the worker has not acknowledged. */
+const NOTHING_UNDER_WAY = `NOT EXISTS (SELECT 1 FROM operations o WHERE o.run_id = r.id AND o.phase IN ('requested','effect_issued','escalated'))
   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = r.id AND m.acked_at IS NULL)`;
+
+/** No launch pending, and nothing under way. */
+const SETTLED_WORKER = `r.pending_launch IS NULL AND ${NOTHING_UNDER_WAY}`;
 
 /**
  * Held runs whose worker the reconciler judges idle and that still hold a worker slot: the slot goes back,
