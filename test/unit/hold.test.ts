@@ -8,7 +8,9 @@ import { composeBriefing } from "../../src/attention/briefing.ts";
 import { openItem } from "../../src/attention/items.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
-import { heldBlocker, heldLine, holdRun, releaseRun, requireNotHeld, resumeNoteOf, resumeReason, resumeTaskOf, stopHint, withResumeNote } from "../../src/lifecycle/hold.ts";
+import { resumableParks } from "../../src/attention/parked-work.ts";
+import { heldBlocker, heldLine, holdRun, landedResumeTask, releaseRun, releaseToMergeLanded, requireNotHeld, resumeNoteOf, resumeReason, resumeTaskOf, stopHint, withResumeNote } from "../../src/lifecycle/hold.ts";
+import { MERGE_MAIN_KIND } from "../../src/lifecycle/merge-main.ts";
 import { waitingOnOthers } from "../../src/lifecycle/idle-alert.ts";
 import { NO_GIT_FACTS, runIdleNudge } from "../../src/lifecycle/idle-nudge.ts";
 import { getRun, getRunWithPolicy, holdReason } from "../../src/lifecycle/runs.ts";
@@ -308,5 +310,72 @@ describe("the scheduler and a held run", () => {
     expect(db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'capacity_wait'").get()).toEqual({ n: 0 });
     release();
     expect(await grantPass()).toEqual(["r1:fresh"]);
+  });
+});
+
+/** Task t2 exists; `landed` makes its latest run cleaned, the way hasLanded reads a landed task. */
+function awaited(landed: boolean): void {
+  tx(db, () => {
+    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES ('t2', 'p', 'ship', 'direct-PR', 0, 'fix', 0)").run();
+    db.query(
+      `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, stage_state, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+       VALUES ('r2', 't2', 'claude', 'v', ?1, 'dead', 'fix', 'ship', 'done', '/w2', 'b2', 's', 'h2', 1, 1)`,
+    ).run(landed ? "cleaned" : "running");
+  });
+}
+
+/** `flowryn release t1` with no body. */
+function bareRelease() {
+  return tx(db, () => releaseToMergeLanded(db, run(), "leader", clock));
+}
+
+function lastSteer(): string {
+  return steers().at(-1)!.body;
+}
+
+describe("a bare release once the hold's awaited task landed (docs/notes/2026-12-26-a-held-or-jk.md)", () => {
+  test("a running worker is steered to merge main and the hold lifts", () => {
+    awaited(true);
+    hold(withResumeNote("wait for the shared fix", "task:t2"));
+    const released = bareRelease();
+    expect(released).toMatchObject({ via: "steer", steer: expect.any(String) });
+    expect(run()).toMatchObject({ held_at: null, state: "running" });
+    expect(steers()).toHaveLength(2);
+    expect(lastSteer()).toContain("git merge origin/main");
+    expect(events(MERGE_MAIN_KIND)).toEqual([{ cause: "hold", task: "t2", by: "leader", via: "steer" }]);
+  });
+
+  test("assumption: a delivered ship whose worker retired is sent back through the scheduler, as a decline sends it", () => {
+    awaited(true);
+    tx(db, () => db.query("UPDATE runs SET state = 'ready', liveness = 'dead', stage = 'ship', stage_state = 'done', pane_id = NULL WHERE id = 'r1'").run());
+    hold(withResumeNote("wait for the shared fix", "task:t2"));
+    expect(bareRelease()).toEqual({ via: "sent_back", steer: null });
+    const after = getRunWithPolicy(db, "r1")!;
+    expect(after).toMatchObject({ held_at: null, state: "running", stage: "ship" });
+    expect(after.pending_launch).not.toBeNull();
+    expect(events(MERGE_MAIN_KIND)).toEqual([expect.objectContaining({ cause: "hold", task: "t2" })]);
+    expect(events("run.sent_back")).toEqual([expect.objectContaining({ cause: MERGE_MAIN_KIND })]);
+  });
+
+  test("before the task lands, for a condition in words, and with no condition, a bare release does nothing and the verb refuses it", () => {
+    awaited(false);
+    hold(withResumeNote("wait for the shared fix", "task:t2"));
+    expect(bareRelease()).toBeNull();
+    expect(thrown(() => release("")).message).toContain("--body-file");
+    tx(db, () => db.query("UPDATE runs SET held_reason = ?1 WHERE id = 'r1'").run(withResumeNote("r", "the user answers")));
+    expect(bareRelease()).toBeNull();
+    tx(db, () => db.query("UPDATE runs SET held_reason = 'no condition' WHERE id = 'r1'").run());
+    expect(bareRelease()).toBeNull();
+    expect(run().held_at).not.toBeNull();
+    expect(events(MERGE_MAIN_KIND)).toEqual([]);
+  });
+
+  test("the parked-work item offers the bare release only once the awaited task landed", () => {
+    awaited(false);
+    hold(withResumeNote("wait for the shared fix", "task:t2"));
+    expect(landedResumeTask(db, run(), null)).toBeNull();
+    tx(db, () => db.query("UPDATE runs SET state = 'cleaned' WHERE id = 'r2'").run());
+    expect(landedResumeTask(db, run(), null)).toBe("t2");
+    expect(resumableParks(db, clock + 60 * MIN, 0)).toEqual([expect.objectContaining({ taskId: "t1", resume: expect.stringContaining("no body") })]);
   });
 });

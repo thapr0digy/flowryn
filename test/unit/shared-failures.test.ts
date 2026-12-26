@@ -147,6 +147,23 @@ describe("a red check two PRs share", () => {
     expect(sharedFailureLines(db, ALL)).toEqual([]);
   });
 
+  test("the fix landing sends a held PR back to merge the project's own default branch, through the shared merge-main path", () => {
+    db.query("UPDATE projects SET default_branch = 'master' WHERE id = 'web'").run();
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    observe("b2", [UI], [failure(UI, POSTURE_LOG)]);
+    // The first PR is held at its next read, once the second made the failure shared.
+    observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
+    tx(db, () => linkFix(db, 1, "fix9", "leader", clock));
+    tx(db, () => db.query("UPDATE runs SET state = 'cleaned' WHERE id = 'r-fix9'").run());
+    expect(tx(db, () => settleSharedFailures(db, [], clock)).toSorted()).toEqual(["r-a1", "r-b2"]);
+    for (const task of ["a1", "b2"]) {
+      const run = getRun(db, `r-${task}`)!;
+      expect(run).toMatchObject({ held_at: null, state: "running" });
+      expect(run.stage_note).toContain("origin/master");
+      expect(run.stage_note).not.toContain("origin/main");
+    }
+  });
+
   test("a PR with a red check of its own besides the shared one is sent back as before", () => {
     observe("a1", [UI], [failure(UI, POSTURE_LOG)]);
     observe("b2", [UI], [failure(UI, POSTURE_LOG)]);

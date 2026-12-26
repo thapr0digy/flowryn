@@ -8,7 +8,10 @@ import { DEFAULT_GITHUB } from "../../src/config/delivery.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { GitHubForge } from "../../src/forge/github.ts";
+import type { HandlerCtx } from "../../src/api/verbs.ts";
+import { MERGE_MAIN_KIND, sendBackForMovedMain } from "../../src/lifecycle/merge-main.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { POLICY_VERBS } from "../../src/policy/verbs.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { MERGE_REF_PREFIX, mergeCheckPolicy, mergeCheckRef } from "../../src/policy/merge-check.ts";
 import { prepareDaemonMerge, type MergeServices } from "../../src/policy/merge-path.ts";
@@ -148,6 +151,24 @@ async function gateRefusal(): Promise<FlowrynError | null> {
   }
 }
 
+/** `flowryn merge t1` from your terminal, through the merge verb's prepare; its refusal (null when the gate passed) and the scheduler kicks. */
+async function handMerge(): Promise<{ refusal: FlowrynError | null; kicks: number }> {
+  let kicks = 0;
+  const ctx = { ...services(), caller: { role: "human", runId: null, taskId: null }, sched: { kick: () => kicks++ } } as unknown as HandlerCtx;
+  const merge = POLICY_VERBS.find((v) => v.name === "merge")!;
+  try {
+    await merge.prepare!(ctx, { task: "t1" });
+    return { refusal: null, kicks };
+  } catch (error) {
+    if (error instanceof FlowrynError) return { refusal: error, kicks };
+    throw error;
+  }
+}
+
+function mergeMainEvents(): Record<string, unknown>[] {
+  return (db.query("SELECT payload FROM events WHERE kind = ?1 AND run_id = 'r1' ORDER BY seq").all(MERGE_MAIN_KIND) as { payload: string }[]).map((e) => JSON.parse(e.payload) as Record<string, unknown>);
+}
+
 async function gateCode(): Promise<string> {
   return (await gateRefusal())?.code ?? "passed";
 }
@@ -230,16 +251,32 @@ describe("the merge gate's merge check", () => {
     expect(mergeCheckRequests()).toBe(0);
   });
 
-  test(`main moving under every check: after ${MAX_MERGE_CHECKS} the row holds`, async () => {
+  test(`main moving under every check: after ${MAX_MERGE_CHECKS} the PR is sent back to merge main by Flowryn`, async () => {
     fake.setRunBase(REPO, head, mainAtPr);
     mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
     const row = deliveredGreen();
     tx(db, () => {
       for (let i = 0; i < MAX_MERGE_CHECKS; i++) appendEvent(db, { source: "daemon", kind: "auto_merge.merge_check_queued", runId: "r1", taskId: "t1", payload: { auto_merge: row.id }, ts: now });
     });
-    await merger().auto.pass();
-    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "held", reason: "merge_check_raced" });
+    const { auto, kicks } = merger();
+    await auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "merge_check_raced" });
     expect(mergeCheckRequests()).toBe(0);
+    expect(getRunWithPolicy(db, "r1")).toMatchObject({ state: "running", stage: "ship" });
+    expect(mergeMainEvents()).toEqual([expect.objectContaining({ cause: "merge_check", head })]);
+    expect(kicks.length).toBeGreaterThan(0);
+  });
+
+  test("assumption: the moved-main send-back takes only the delivery the refusal read: not another head, not a held ship", () => {
+    const ask = { why: "Main moved.", head, source: "daemon" as const };
+    expect(tx(db, () => sendBackForMovedMain(db, "r1", { ...ask, head: "f00d" }, now))).toBe(false);
+    db.query("UPDATE runs SET held_at = 1, held_reason = 'r' WHERE id = 'r1'").run();
+    expect(tx(db, () => sendBackForMovedMain(db, "r1", ask, now))).toBe(false);
+    expect(getRunWithPolicy(db, "r1")!.state).toBe("ready");
+    expect(mergeMainEvents()).toEqual([]);
+    db.query("UPDATE runs SET held_at = NULL, held_reason = NULL WHERE id = 'r1'").run();
+    expect(tx(db, () => sendBackForMovedMain(db, "r1", ask, now))).toBe(true);
+    expect(getRunWithPolicy(db, "r1")!.state).toBe("running");
   });
 
   test("the refusal names the auto-merge's re-test only while the task has a live auto-merge", async () => {
@@ -254,6 +291,40 @@ describe("the merge gate's merge check", () => {
     const withAuto = await gateRefusal();
     expect(withAuto?.code).toBe("merge_check_required");
     expect(withAuto?.help).toBe(`the auto-merge re-tests it (flowryn show t1); by hand: ${byHand}`);
+  });
+
+  test("a hand merge refused because main moved, with no live auto-merge, sends the ship back to merge main", async () => {
+    fake.setRunBase(REPO, head, mainAtPr);
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    headVerified();
+    const { refusal, kicks } = await handMerge();
+    expect(refusal?.code).toBe("merge_check_required");
+    expect(refusal?.help).toBe("flowryn show t1");
+    expect(getRunWithPolicy(db, "r1")).toMatchObject({ state: "running", stage: "ship" });
+    expect(mergeMainEvents()).toEqual([expect.objectContaining({ cause: "merge_check", head })]);
+    expect(kicks).toBe(1);
+    expect(fake.pr(REPO, 1).merged).toBe(false);
+  });
+
+  test("with a live auto-merge, a hand merge refused because main moved sends nothing back: the auto-merge re-tests it", async () => {
+    fake.setRunBase(REPO, head, mainAtPr);
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    deliveredGreen();
+    const { refusal } = await handMerge();
+    expect(refusal?.code).toBe("merge_check_required");
+    expect(getRunWithPolicy(db, "r1")!.state).toBe("ready");
+    expect(mergeMainEvents()).toEqual([]);
+  });
+
+  test("a hand merge refused for a red check sends nothing back, though main moved too", async () => {
+    fake.setRunBase(REPO, head, mainAtPr);
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    headVerified();
+    fake.setChecks(REPO, head, [{ name: "ci", state: "red" }]);
+    const { refusal } = await handMerge();
+    expect(refusal?.code).toBe("red_checks");
+    expect(getRunWithPolicy(db, "r1")!.state).toBe("ready");
+    expect(mergeMainEvents()).toEqual([]);
   });
 
   test("a failing merge check's send-back names the project's own default branch", async () => {

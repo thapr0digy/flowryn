@@ -8,6 +8,7 @@ import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { heldBy, holdRun, releaseRun, rewordHold, storedHoldReason, withResumeNote } from "../lifecycle/hold.ts";
 import { hasLanded, takenIds } from "../lifecycle/plans.ts";
 import { getRunWithPolicy, isTerminal, TASK_ENDED, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { baseOf, mergeMainText, releaseToMergeMain } from "../lifecycle/merge-main.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import type { ScopeLens } from "../leader/scope.ts";
 import { workerSlot } from "../sched/pools.ts";
@@ -353,12 +354,8 @@ export function releaseOnGreen(db: Db, run: RunWithPolicy, now: number): void {
   resolveRunItems(db, run.id, ["checks_held"], "checks green", now);
 }
 
-function releaseText(failure: SharedFailureRow, fixedBy: string, checks: string): string {
-  return [
-    `Main's shared red check ${sharedName(failure.id)} (${labelOf(failure, 100)}) is fixed: ${fixedBy}.`,
-    `Merge origin/main into your branch with a new commit (git fetch origin, then git merge origin/main), push, and let the failed checks (${checks}) run again on the new head; then deliver again.`,
-    "Never rebase or force-push.",
-  ].join(" ");
+function releaseText(db: Db, failure: SharedFailureRow, fixedBy: string, checks: string): string {
+  return mergeMainText(`Main's shared red check ${sharedName(failure.id)} (${labelOf(failure, 100)}) is fixed: ${fixedBy}.`, baseOf(db, failure.project_id), { delivered: true, checks });
 }
 
 /**
@@ -382,15 +379,9 @@ function fixShared(db: Db, failure: SharedFailureRow, fixedBy: string, now: numb
       continue;
     }
     const red = redRecord(db, run.id, failure);
-    const text = releaseText(failure, fixedBy, red.checks);
+    const text = releaseText(db, failure, fixedBy, red.checks);
     resolveRunItems(db, run.id, ["checks_held"], FIXED_EVENT, now);
-    if (run.state === "ready") {
-      releaseRun(db, run, text, SHARED_HOLD_BY, now, { steer: false });
-      sendBackToMerge(db, getRunWithPolicy(db, run.id)!, failure, text, { fixed_seq: event.seq, head: red.head }, now);
-    } else {
-      releaseRun(db, run, text, SHARED_HOLD_BY, now);
-      appendEvent(db, { source: "daemon", kind: RELEASED_EVENT, runId: run.id, taskId: run.task_id, payload: { failure: failure.id, fix: failure.fix_task, fixed_seq: event.seq, head: red.head, via: "steer" }, ts: now });
-    }
+    releaseToMergeMain(db, run, SHARED_HOLD_BY, mergeSend(failure, text, { fixed_seq: event.seq, head: red.head }), now);
     released.push(run.id);
   }
   return released;
@@ -427,15 +418,10 @@ function redRecord(db: Db, runId: string, failure: SharedFailureRow): { checks: 
   return { checks: rows.map((c) => c.check_name).join(", ") || failure.check_name, head: rows[0]?.head_sha ?? null };
 }
 
-/** Send a ready run back to merge origin/main for a fixed shared failure, recorded as RELEASED_EVENT with `extra` and the head it was red at. */
-function sendBackToMerge(db: Db, run: RunWithPolicy, failure: SharedFailureRow, text: string, extra: { head: string | null } & Record<string, unknown>, now: number): void {
+/** A send-back (or steer) to merge origin/main for a fixed shared failure, recorded as RELEASED_EVENT with `extra` and the head it was red at. */
+function mergeSend(failure: SharedFailureRow, text: string, extra: { head: string | null } & Record<string, unknown>) {
   const name = sharedName(failure.id);
-  sendBack(
-    db,
-    run,
-    { text, feedback: `main's shared failure ${name} is fixed`, why: `the fix for ${name} landed`, event: { source: "daemon", kind: RELEASED_EVENT, payload: { failure: failure.id, fix: failure.fix_task, ...extra } } },
-    now,
-  );
+  return { text, feedback: `main's shared failure ${name} is fixed`, why: `the fix for ${name} landed`, event: { source: "daemon" as const, kind: RELEASED_EVENT, payload: { failure: failure.id, fix: failure.fix_task, ...extra } } };
 }
 
 /** Whether the run was already sent back or steered to merge origin/main for a fixed shared failure at this head. */
@@ -455,8 +441,8 @@ export function askMainMerge(db: Db, run: RunWithPolicy, head: string, fixed: re
   const fresh = getRunWithPolicy(db, run.id) ?? run;
   const failure = fixed[0];
   if (!failure || fresh.held_at !== null || toldToMergeAt(db, run.id, head)) return false;
-  const text = releaseText(failure, failure.fixed_by ?? "its fix landed", redRecord(db, run.id, failure).checks);
-  sendBackToMerge(db, fresh, failure, text, { head, via: "needs_main" }, now);
+  const text = releaseText(db, failure, failure.fixed_by ?? "its fix landed", redRecord(db, run.id, failure).checks);
+  sendBack(db, fresh, mergeSend(failure, text, { head, via: "needs_main" }), now);
   return true;
 }
 
