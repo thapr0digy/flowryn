@@ -37,7 +37,7 @@ Paths are relative and stay inside the checkout: an absolute path, a `..` segmen
 What runs:
 
 - A `*.test.*`/`*.spec.*` JS or TS file: `bun test ./<path>`.
-- A Go package directory with `_test.go` files, or one such file: `go test -count=1 [-run ^(A|B)$] ./<package>`. `-run` is added only when the row names its tests, and only after each name is found as a test func. A `-run` that matches nothing would otherwise pass without testing anything.
+- A Go package directory with `_test.go` files, or one such file: `go test -count=1 -timeout=0 [-run ^(A|B)$] ./<package>` (`-timeout=0`: docs/notes/2026-12-26-a-verify-s-ar.md). `-run` is added only when the row names its tests, and only after each name is found as a test func. A `-run` that matches nothing would otherwise pass without testing anything.
 - Any other file or directory is confirmed: it exists and holds the names.
 
 The step runs every test enforcer itself. A `when_changed` glob or a `test-changed` target that skipped the test still leaves it to run here. Commands are argument lists built from paths and names that were checked, and they go through `runBounded` in the verify checkout, with the steps' environment and PATH. Their deadline is the step's own (`verify_step_timeout_min`, or its history), never past the run's. No text from the table reaches a shell, and a row cannot change the sandbox or the hooks' allow-lists. The binary must be on the verify PATH, or the row fails and says which command is missing.
