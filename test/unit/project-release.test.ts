@@ -10,8 +10,8 @@ import { join } from "node:path";
 import { FlowrynError } from "../../src/api/errors.ts";
 import { parseConfig } from "../../src/config/config.ts";
 import { failedReleases, parseRelease, projectRelease, releaseCommands, runRelease } from "../../src/lifecycle/release.ts";
-import { gateDeadlines, type GatedCall } from "../../src/runtime/bounded.ts";
 import { verifyConfig } from "../../src/verify/config.ts";
+import { fromReady } from "../helpers/ready.ts";
 
 let dir = "";
 afterEach(() => {
@@ -29,21 +29,6 @@ function script(name: string, body: string): string {
   writeFileSync(path, `#!/bin/sh\n${body}\n`);
   chmodSync(path, 0o755);
   return path;
-}
-
-/**
- * A deadline gate (gateDeadlines) for the deadline case: the slow command's deadline starts once it is up
- * (it touches `upFile`, which the gate takes away), and a later command's never starts before its exit.
- * With deadlines from spawn, a freshly written script's first exec on macOS (syspolicyd) or a loaded host
- * could keep `next` from starting within its 300 ms, and the case failed on a deadline it does not test.
- */
-function deadlineOnceSlowIsUp(upFile: string): (call: GatedCall) => Promise<void> {
-  return async ({ exited }) => {
-    const leader = { exited: false };
-    void exited.then(() => (leader.exited = true));
-    while (!leader.exited && !existsSync(upFile)) await Bun.sleep(5);
-    rmSync(upFile, { force: true });
-  };
 }
 
 const config = (text: string) => parseConfig(`data_dir = "/tmp/d"\nstate_dir = "/tmp/s"\n${text}`, "/tmp/h");
@@ -128,23 +113,23 @@ describe("the release runner", () => {
 
   test("assumption: a command past its deadline is ended, reported as such, and the next still runs", async () => {
     const d = scratch();
-    const slowUp = join(d, "slow-up");
-    const slow = script("slow", `touch ${slowUp}\nexec sleep 30`);
+    // Deadlines count from `slow` being up, and `next` gets none before its exit (consume): from spawn, a
+    // fresh script's first exec on macOS or a loaded host could cut `next` off before it ran.
+    const slowPid = join(d, "slow.pid");
+    const slow = script("slow", `echo $$ > ${slowPid}\nexec sleep 30`);
     const marker = join(d, "next-ran");
     const next = script("next", `touch ${marker}`);
-    gateDeadlines(deadlineOnceSlowIsUp(slowUp));
-    try {
-      const began = Date.now();
-      const logs: string[] = [];
-      const results = await runRelease([[slow], [next]], { cwd: d, env: env(), label: "verify v1", log: (l) => logs.push(l), timeoutMs: 300 });
-      expect(Date.now() - began).toBeLessThan(10_000);
-      expect(results[0]).toMatchObject({ ok: false, timedOut: true });
-      expect(logs[0]).toContain("failed (deadline)");
-      expect(results[1]).toMatchObject({ ok: true, timedOut: false });
-      expect(existsSync(marker)).toBe(true);
-    } finally {
-      gateDeadlines(null);
-    }
+    const logs: string[] = [];
+    const { value: results, ms } = await fromReady(
+      slowPid,
+      () => runRelease([[slow], [next]], { cwd: d, env: env(), label: "verify v1", log: (l) => logs.push(l), timeoutMs: 300 }),
+      { consume: true },
+    );
+    expect(ms).toBeLessThan(10_000);
+    expect(results[0]).toMatchObject({ ok: false, timedOut: true });
+    expect(logs[0]).toContain("failed (deadline)");
+    expect(results[1]).toMatchObject({ ok: true, timedOut: false });
+    expect(existsSync(marker)).toBe(true);
   });
 
   test("assumption: a command that cannot start is a failure, never a throw", async () => {

@@ -258,7 +258,7 @@ describe("a failing or hung command", () => {
     open(db, "failure_needs_you", "first", clock.now);
     // The 1 s deadline counts from the pid write, not the spawn: under load it
     // could fire after `>` created the file but before echo filled it.
-    const { ms } = await fromReady(pidFile, () => pump(h, db, clock, config).tick(), 5_000);
+    const { ms } = await fromReady(pidFile, () => pump(h, db, clock, config).tick(), { capMs: 5_000 });
     expect(ms).toBeLessThan(10_000);
     expect(commandEvents(db)).toMatchObject([{ ok: false, code: 124, timed_out: true }]);
     const group = Number(readFileSync(pidFile, "utf8"));
