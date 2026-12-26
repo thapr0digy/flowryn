@@ -223,11 +223,12 @@ export async function mergeBaseOf(git: GitRunner, cwd: string, base: string | nu
   return otherNewer.code === 0 ? other : preferred;
 }
 
-/** The files HEAD changed since it left its base (mergeBaseOf), renames as a deletion and an addition. Why not, when git cannot say. */
-export async function changedSinceFork(git: GitRunner, cwd: string, base: string): Promise<ChangedFiles> {
+/**
+ * The files HEAD changed since it left its base (mergeBaseOf), renames as a deletion and an addition; with
+ * `presentOnly`, only those HEAD has (added or modified). Why not, when git cannot say.
+ */
+export async function changedSinceFork(git: GitRunner, cwd: string, base: string, presentOnly = false): Promise<ChangedFiles> {
   const fork = await mergeBaseOf(git, cwd, base);
   if ("error" in fork) return fork;
-  const diff = await git(["diff", "--name-only", "--no-renames", "-z", fork.sha, "HEAD"], cwd);
-  if (diff.code !== 0) return { error: `git diff against ${fork.base} failed: ${diff.stderr.trim() || `exit ${diff.code}`}` };
-  return { files: diff.stdout.split("\0").filter((f) => f.length > 0), base: fork.base };
+  return filesSince(git, cwd, fork.sha, fork.base, presentOnly);
 }
