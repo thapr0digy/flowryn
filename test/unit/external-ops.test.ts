@@ -143,7 +143,7 @@ describe("fromReady (each case's readiness signal)", () => {
     writeFileSync(tool, "#!/bin/sh\nexec sleep 600\n");
     chmodSync(tool, 0o755);
     const began = Date.now();
-    const error = await fromReady(join(dir, "mute.pid"), () => processRunner(tool, null).run(["list"], TIMEOUT_MS), 300).catch((e: unknown) => e);
+    const error = await fromReady(join(dir, "mute.pid"), () => processRunner(tool, null).run(["list"], TIMEOUT_MS), { capMs: 300 }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain("never wrote");
     expect(Date.now() - began).toBeGreaterThanOrEqual(300 + TIMEOUT_MS - 20);
