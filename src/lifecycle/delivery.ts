@@ -6,12 +6,13 @@ import { findOpenRunItem, itemLines, openItem, resolveRunItems } from "../attent
 import { canonicalPrUrl, parsePrUrl, repoOf } from "../forge/github.ts";
 import { checksLine, isForgeNotFound, type ChecksSummary, type Forge, type PrRef, type PullRequest, type RepoRef } from "../forge/types.ts";
 import { recordIntent } from "../journal/journal.ts";
-import type { GitRunner } from "../policy/landed.ts";
+import { SESSION_BOOKKEEPING, type GitRunner } from "../policy/landed.ts";
 import { isRoutineMerge, voidApprovals } from "../policy/approvals.ts";
 import type { CleanMergeStep } from "../policy/clean-merge.ts";
 import { closeDivergence, openDivergence, type DivergenceRow } from "../reconcile/divergence.ts";
 import type { ProjectRow } from "./projects.ts";
 import { recordEvidence, runBase, taskTitle, type RunWithPolicy } from "./runs.ts";
+import { changedSinceFork } from "../verify/changed.ts";
 import { queueCarriedVerify } from "../verify/queue.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { runTicketKeys, ticketTitle, ticketTitleProblem } from "./ticket.ts";
@@ -30,6 +31,9 @@ import { runTicketKeys, ticketTitle, ticketTitleProblem } from "./ticket.ts";
  *
  * `deliver --local` (local-only) is accepted when the worktree is clean, on
  * the run's branch, and has commits the default branch lacks.
+ *
+ * Both refuse a head that adds or changes the session handoff
+ * (requireNoSessionHandoff).
  */
 
 export interface Delivered {
@@ -177,6 +181,21 @@ function refuse(message: string, help?: string): never {
   throw new FlowrynError("delivery_refused", message, help);
 }
 
+/**
+ * Refuse a head that adds or changes the session handoff against where it left its base, so it never merges,
+ * whoever committed it (a no-mistakes step pushes before `deliver`). Removing it passes. An unreadable diff is refused
+ * (docs/notes/2026-12-26-a-worker-s-vn.md).
+ */
+async function requireNoSessionHandoff(git: GitRunner, run: Pick<RunWithPolicy, "worktree_path">, base: string): Promise<void> {
+  const changed = await changedSinceFork(git, run.worktree_path, base, true);
+  if ("error" in changed) refuse(`cannot list what your branch changes against ${base}: ${changed.error}`, `git fetch origin ${base}, then deliver again`);
+  if (!changed.files.includes(SESSION_BOOKKEEPING)) return;
+  refuse(
+    `your branch adds or changes ${SESSION_BOOKKEEPING}, a session handoff that must never reach the repository`,
+    `git rm --cached ${SESSION_BOOKKEEPING}, add ${SESSION_BOOKKEEPING} to .gitignore, commit, push, then deliver again`,
+  );
+}
+
 /** Record the contradiction as a divergence (in its own transaction: the refusal that follows rolls nothing back). */
 function diverge(deps: DeliveryDeps, run: RunWithPolicy, summary: string): void {
   tx(deps.db, () => openDivergence(deps.db, "github", { runId: run.id, taskId: run.task_id, higher: "github", lower: "worker", summary }, deps.now()));
@@ -238,6 +257,7 @@ export async function verifyPrDelivery(deps: DeliveryDeps, run: RunWithPolicy, p
       `make them equal (git pull --ff-only origin ${pr.headRef}, or push), then deliver again`,
     );
   }
+  await requireNoSessionHandoff(deps.git, run, base);
   let checks: ChecksSummary | null = null;
   try {
     checks = await deps.forge.checks(ref, pr.headSha);
@@ -260,6 +280,7 @@ export async function verifyLocalDelivery(deps: DeliveryDeps, run: RunWithPolicy
   if (!head) refuse("cannot read HEAD");
   const count = Number((await out(deps.git, wt, ["rev-list", "--count", `refs/heads/${project.default_branch}..HEAD`])) ?? "0");
   if (!(count > 0)) refuse(`the branch has no commits that ${project.default_branch} lacks`, "commit your work, then deliver again");
+  await requireNoSessionHandoff(deps.git, run, runBase(run, project));
   return { kind: "local", head, commits: count };
 }
 
