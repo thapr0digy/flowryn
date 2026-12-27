@@ -8,7 +8,7 @@ import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { HUMAN_CHANNELS, type Channel } from "../policy/approvals.ts";
 import { workerFreedWhileHeld } from "../sched/pools.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
-import { baseOf, MERGE_MAIN_KIND, mergeMainText, releaseToMergeMain } from "./merge-main.ts";
+import { MERGE_MAIN_KIND, mergeMainText, releaseToMergeMain } from "./merge-main.ts";
 import { hasLanded, takenIds } from "./plans.ts";
 import { findRun, getRunWithPolicy, isTerminal, type RunRow } from "./runs.ts";
 import { createSteer } from "./steers.ts";
@@ -239,7 +239,7 @@ export function releaseToMergeLanded(db: Db, run: RunRow, by: string, now: numbe
     policy,
     by,
     {
-      text: mergeMainText(`${task} landed, which this hold waited for.`, baseOf(db, policy.project_id), { delivered }),
+      text: mergeMainText(db, policy, `${task} landed, which this hold waited for.`, { delivered }),
       feedback: `${task} landed`,
       why: `${task}, which the hold waited for, landed`,
       event: { source: "cli", kind: MERGE_MAIN_KIND, payload: { cause: "hold", task, by } },

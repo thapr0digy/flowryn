@@ -306,6 +306,20 @@ describe("the merge gate's merge check", () => {
     expect(fake.pr(REPO, 1).merged).toBe(false);
   });
 
+  test("a hand merge of a PR into its own base sends nothing back: merging main would not clear the refusal", async () => {
+    db.query("UPDATE runs SET base_branch = 'release/x' WHERE id = 'r1'").run();
+    fake.pr(REPO, 1).baseRef = "release/x";
+    fake.setRunBase(REPO, head, mainAtPr);
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    headVerified();
+    const { refusal, kicks } = await handMerge();
+    expect(refusal?.code).toBe("merge_check_required");
+    expect(refusal?.message).not.toContain("sent it back");
+    expect(getRunWithPolicy(db, "r1")!.state).toBe("ready");
+    expect(mergeMainEvents()).toEqual([]);
+    expect(kicks).toBe(0);
+  });
+
   test("with a live auto-merge, a hand merge refused because main moved sends nothing back: the auto-merge re-tests it", async () => {
     fake.setRunBase(REPO, head, mainAtPr);
     mergeOnOrigin(other, "z.txt", "landed meanwhile\n");

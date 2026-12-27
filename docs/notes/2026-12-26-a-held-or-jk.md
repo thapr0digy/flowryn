@@ -7,14 +7,18 @@ The appsec-signal corrections scout (corrections-become-check-6s) found 8 of 11 
 
 | Case | Before | Now |
 |---|---|---|
-| A shared failure's fix lands (`shared-failure link`, docs/notes/2026-12-05-a-red-check-uq.md) | Flowryn sent it back already | Same, through the shared helper; the text names the project's own default branch (it always said `main`) |
+| A shared failure's fix lands (`shared-failure link`, docs/notes/2026-12-05-a-red-check-uq.md) | Flowryn sent it back already | Same, through the shared helper; the text names the run's own base (it always said `main`) |
 | The leader runs `flowryn release <task>` with no body, and the hold's `--until task:<id>` has landed | Refused: a release needs `--body-file`; a delivered ship whose worker retired got no steer, so the leader declined it | The hold lifts; a running worker is steered to merge main, a delivered ship is sent back as a decline sends it (event `run.merge_main`, `cause: hold`) |
 | `flowryn merge` refused with `merge_check_required` and no live auto-merge | Refused; the leader declined with the merge-main words | Refused, and Flowryn sends the ship back to merge main (`run.merge_main`, `cause: merge_check`); the refusal says so and its help is `flowryn show <task>` |
 | Auto-merge: main moved under each of `MAX_MERGE_CHECKS` merge checks | Held `merge_check_raced` for the leader | Sent back to merge main; the auto-merge row goes `sent_back` with reason `merge_check_raced` |
 
+## What it names
+
+The text names the branch the run lands on: `origin/<base>`, where the base is the run's own (`dispatch --base`, a stack) or else the project's default branch. Local-only work is told to merge the local default branch, with no fetch or push.
+
 ## How it reaches the worker
 
-`releaseToMergeMain` (moved out of the shared-failure release) lifts a hold: a `ready` run is released with no steer and sent back through `sendBack`, so a retired worker comes back through the scheduler's grant; any other run is released with the text as its steer (`releaseRun` already re-grants a worker freed while held). `sendBackForMovedMain` sends back a ship only while it is still the delivery the refusal read: `ready`, not held, delivered at the same head; otherwise it writes nothing and the refusal (or the auto-merge hold) stands as before. The send-back is made for a live worker too, not only a retired one: `sendBack` already steers a worker on its slot and relaunches one that is not.
+`releaseToMergeMain` (moved out of the shared-failure release) lifts a hold: a `ready` run is released with no steer and sent back through `sendBack`, so a retired worker comes back through the scheduler's grant; any other run is released with the text as its steer (`releaseRun` already re-grants a worker freed while held). `sendBackForMovedMain` sends back a ship only while it is still the delivery the refusal read: `ready`, not held, delivered at the same head, and landing on the default branch (the merge check compares with no other, so merging main would not clear the refusal for a run with its own base); otherwise it writes nothing and the refusal (or the auto-merge hold) stands as before. The send-back is made for a live worker too, not only a retired one: `sendBack` already steers a worker on its slot and relaunches one that is not.
 
 ## What stays the same
 
@@ -25,4 +29,4 @@ The appsec-signal corrections scout (corrections-become-check-6s) found 8 of 11 
 
 ## Tests
 
-`test/unit/hold.test.ts` (bare release: steer, send-back of a retired delivered ship, refusals, the parked-work command), `test/unit/merge-check.test.ts` (raced send-back, hand-merge send-back, nothing sent back with a live auto-merge or for a red check, the stale-delivery guard), `test/unit/shared-failures.test.ts` (the default branch).
+`test/unit/hold.test.ts` (bare release: steer, send-back of a retired delivered ship, a run with its own base, local-only work, refusals, the parked-work command), `test/unit/merge-check.test.ts` (raced send-back, hand-merge send-back, nothing sent back with a live auto-merge or for a red check, the stale-delivery guard, a run with its own base), `test/unit/shared-failures.test.ts` (the default branch).

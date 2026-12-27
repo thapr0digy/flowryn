@@ -8,7 +8,7 @@ import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { heldBy, holdRun, releaseRun, rewordHold, storedHoldReason, withResumeNote } from "../lifecycle/hold.ts";
 import { hasLanded, takenIds } from "../lifecycle/plans.ts";
 import { getRunWithPolicy, isTerminal, TASK_ENDED, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
-import { baseOf, mergeMainText, releaseToMergeMain } from "../lifecycle/merge-main.ts";
+import { mergeMainText, releaseToMergeMain } from "../lifecycle/merge-main.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import type { ScopeLens } from "../leader/scope.ts";
 import { workerSlot } from "../sched/pools.ts";
@@ -354,8 +354,8 @@ export function releaseOnGreen(db: Db, run: RunWithPolicy, now: number): void {
   resolveRunItems(db, run.id, ["checks_held"], "checks green", now);
 }
 
-function releaseText(db: Db, failure: SharedFailureRow, fixedBy: string, checks: string): string {
-  return mergeMainText(`Main's shared red check ${sharedName(failure.id)} (${labelOf(failure, 100)}) is fixed: ${fixedBy}.`, baseOf(db, failure.project_id), { delivered: true, checks });
+function releaseText(db: Db, run: RunWithPolicy, failure: SharedFailureRow, fixedBy: string, checks: string): string {
+  return mergeMainText(db, run, `Main's shared red check ${sharedName(failure.id)} (${labelOf(failure, 100)}) is fixed: ${fixedBy}.`, { delivered: true, checks });
 }
 
 /**
@@ -379,7 +379,7 @@ function fixShared(db: Db, failure: SharedFailureRow, fixedBy: string, now: numb
       continue;
     }
     const red = redRecord(db, run.id, failure);
-    const text = releaseText(db, failure, fixedBy, red.checks);
+    const text = releaseText(db, run, failure, fixedBy, red.checks);
     resolveRunItems(db, run.id, ["checks_held"], FIXED_EVENT, now);
     releaseToMergeMain(db, run, SHARED_HOLD_BY, mergeSend(failure, text, { fixed_seq: event.seq, head: red.head }), now);
     released.push(run.id);
@@ -441,7 +441,7 @@ export function askMainMerge(db: Db, run: RunWithPolicy, head: string, fixed: re
   const fresh = getRunWithPolicy(db, run.id) ?? run;
   const failure = fixed[0];
   if (!failure || fresh.held_at !== null || toldToMergeAt(db, run.id, head)) return false;
-  const text = releaseText(db, failure, failure.fixed_by ?? "its fix landed", redRecord(db, run.id, failure).checks);
+  const text = releaseText(db, fresh, failure, failure.fixed_by ?? "its fix landed", redRecord(db, run.id, failure).checks);
   sendBack(db, fresh, mergeSend(failure, text, { head, via: "needs_main" }), now);
   return true;
 }

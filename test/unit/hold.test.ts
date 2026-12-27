@@ -357,6 +357,30 @@ describe("a bare release once the hold's awaited task landed (docs/notes/2026-12
     expect(events("run.sent_back")).toEqual([expect.objectContaining({ cause: MERGE_MAIN_KIND })]);
   });
 
+  test("a run with its own base is told to merge that base, not the default branch", () => {
+    awaited(true);
+    tx(db, () => db.query("UPDATE runs SET base_branch = 'release/x' WHERE id = 'r1'").run());
+    hold(withResumeNote("wait for the shared fix", "task:t2"));
+    expect(bareRelease()).toMatchObject({ via: "steer" });
+    expect(lastSteer()).toContain("git merge origin/release/x");
+    expect(lastSteer()).not.toContain("origin/main");
+  });
+
+  test.each(["running", "ready"])("a %s local-only run is told to merge the local default branch, with no fetch or push", (state) => {
+    awaited(true);
+    tx(db, () => {
+      db.query("UPDATE projects SET delivery_mode = 'local-only', default_branch = 'trunk' WHERE id = 'p'").run();
+      db.query("UPDATE task_policy SET delivery_mode = 'local-only'").run();
+      db.query("UPDATE runs SET state = ?1 WHERE id = 'r1'").run(state);
+    });
+    hold(withResumeNote("wait for the shared fix", "task:t2"));
+    expect(bareRelease()).toMatchObject({ via: state === "ready" ? "sent_back" : "steer" });
+    const told = state === "ready" ? run().stage_note! : lastSteer();
+    expect(told).toContain("git merge trunk");
+    expect(told).not.toContain("origin");
+    expect(told).not.toContain(", push");
+  });
+
   test("before the task lands, for a condition in words, and with no condition, a bare release does nothing and the verb refuses it", () => {
     awaited(false);
     hold(withResumeNote("wait for the shared fix", "task:t2"));

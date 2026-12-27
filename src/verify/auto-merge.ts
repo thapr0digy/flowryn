@@ -1028,7 +1028,7 @@ export class AutoMerger {
     const policy = mergeCheckPolicy(this.deps.config(), row.project_id);
     if (!project || !policy) return tx(db, () => this.holdWaiting(row, "merge_check_error", `${why}, and project ${row.project_id} has no merge_verify now`, `flowryn show ${row.task_id}`));
     const checks = mergeCheckCount(db, row.id);
-    if (checks >= MAX_MERGE_CHECKS) return tx(db, () => this.racedBack(row, project.default_branch, `${why}; main moved again after each of ${checks} merge checks`));
+    if (checks >= MAX_MERGE_CHECKS) return tx(db, () => this.racedBack(row, project, `${why}; main moved again after each of ${checks} merge checks`));
     const git = this.deps.delivery.git;
     const read = await git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${project.default_branch}^{commit}`], project.path);
     const main = read.stdout.trim();
@@ -1073,13 +1073,15 @@ export class AutoMerger {
    * Main outran every merge check (MAX_MERGE_CHECKS): the ship is sent back to merge main (src/lifecycle/merge-main.ts),
    * so its CI runs on today's main; one that changed since the gate read it holds instead. Call inside a transaction.
    */
-  private racedBack(row: AutoMergeRow, base: string, detail: string): AutoMergeRow {
+  private racedBack(row: AutoMergeRow, project: { default_branch: string }, detail: string): AutoMergeRow {
     const { db } = this.deps;
     const fresh = getAutoMerge(db, row.id);
     if (fresh?.state !== "waiting_checks") return fresh ?? row;
     const now = this.deps.now();
     const why = "Main moved again during each merge check of your PR, so its merge with today's main is untested.";
     if (!sendBackForMovedMain(db, row.run_id, { why, head: row.head_sha, source: "daemon" }, now)) {
+      const run = getRunWithPolicy(db, row.run_id);
+      const base = run ? runBase(run, project) : project.default_branch;
       return this.hold(fresh, "merge_check_raced", detail, `merge origin/${base} into the branch and deliver again, or flowryn merge ${row.task_id} once main is quiet`, now);
     }
     const moved = move(db, fresh, "sent_back", { reason: "merge_check_raced", detail }, now).row;
