@@ -3,11 +3,14 @@ import { stringArg, type FlagSpec, type VerbSpec } from "../api/verbs.ts";
 import { resolveRunItems, type ItemKind } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
+import { readSnapshot } from "../journal/snapshot.ts";
+import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { HUMAN_CHANNELS, type Channel } from "../policy/approvals.ts";
 import { workerFreedWhileHeld } from "../sched/pools.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
-import { takenIds } from "./plans.ts";
-import { findRun, isTerminal, type RunRow } from "./runs.ts";
+import { MERGE_MAIN_KIND, mergeMainText, releaseToMergeMain } from "./merge-main.ts";
+import { hasLanded, takenIds } from "./plans.ts";
+import { findRun, getRunWithPolicy, isTerminal, type RunRow } from "./runs.ts";
 import { createSteer } from "./steers.ts";
 
 /**
@@ -74,6 +77,18 @@ export function resumeNoteOf(reason: string | null): string | null {
 export function resumeTaskOf(note: string): string | null {
   const id = RESUME_TASK.exec(note)?.[1];
   return id !== undefined && TASK_ID.test(id) ? id : null;
+}
+
+/**
+ * The task a held run's resume note waits for (`task:<id>`), once that task has landed; null for no hold, a note in
+ * words, or a task not landed (a dropped one included: nothing landed). A bare `flowryn release` then tells the worker
+ * to merge main (src/lifecycle/merge-main.ts).
+ */
+export function landedResumeTask(db: Db, run: Pick<RunRow, "held_at" | "held_reason">, backlog: BacklogTask[] | null): string | null {
+  if (!isHeld(run)) return null;
+  const note = resumeNoteOf(run.held_reason);
+  const task = note === null ? null : resumeTaskOf(note);
+  return task !== null && hasLanded(db, task, backlog) ? task : null;
 }
 
 /**
@@ -192,7 +207,9 @@ export function rewordHold(db: Db, run: Pick<RunRow, "id" | "held_at" | "held_re
 export function releaseRun(db: Db, run: RunRow, instructionText: string, by: string, now: number, opts: HoldOptions = {}): { steer: string | null } {
   if (!isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is not held`, `flowryn show ${run.task_id}`);
   const instruction = sanitizeBlock(instructionText).trim();
-  if (instruction.length === 0) throw new FlowrynError("bad_args", "the instruction for the worker goes in --body-file -");
+  if (instruction.length === 0) {
+    throw new FlowrynError("bad_args", "the instruction for the worker goes in --body-file -", "only a hold on task:<id> needs none, once that task has landed: Flowryn then tells the worker to merge main");
+  }
   // A worker retired on a slot freed while held comes back only through the scheduler's grant: a relaunch exits it if it
   // still lives, and resumes its session either way.
   const regrant = !isTerminal(run.state) && workerFreedWhileHeld(db, run.id);
@@ -206,6 +223,29 @@ export function releaseRun(db: Db, run: RunRow, instructionText: string, by: str
   const steer = reaches ? createSteer(db, run, releaseSteer(instruction), now, null, false, false, by, "release").id : null;
   appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length, ...(regrant ? { launch: "relaunch" } : {}) }, ts: now });
   return { steer };
+}
+
+/**
+ * A bare release of a live run whose hold's awaited task landed (landedResumeTask): the hold lifts and the worker is
+ * told to merge main, a delivered ship sent back (releaseToMergeMain). Null, and nothing done, for any other release.
+ */
+export function releaseToMergeLanded(db: Db, run: RunRow, by: string, now: number): { via: "sent_back" | "steer"; steer: string | null } | null {
+  const task = isTerminal(run.state) ? null : landedResumeTask(db, run, readSnapshot(db, "backlog")?.tasks ?? null);
+  const policy = task === null ? null : getRunWithPolicy(db, run.id);
+  if (task === null || policy === null) return null;
+  const delivered = run.state === "ready";
+  return releaseToMergeMain(
+    db,
+    policy,
+    by,
+    {
+      text: mergeMainText(db, policy, `${task} landed, which this hold waited for.`, { delivered }),
+      feedback: `${task} landed`,
+      why: `${task}, which the hold waited for, landed`,
+      event: { source: "cli", kind: MERGE_MAIN_KIND, payload: { cause: "hold", task, by } },
+    },
+    now,
+  );
 }
 
 function runOf(db: Db, ref: string): RunRow {
@@ -238,19 +278,27 @@ const hold: VerbSpec = {
   },
 };
 
-/** `flowryn release <task|run> --body-file -`: lift the hold; the worker is steered with the instruction. */
+/** `flowryn release <task|run> --body-file -`: lift the hold; the worker is steered with the instruction (no body: releaseToMergeLanded). */
 const release: VerbSpec = {
   name: "release",
   summary: "Release a held task: the hold lifts and its worker is steered with your instruction",
   positionals: [{ name: "target", required: true, help: "task or run id", complete: "task" }],
-  flags: { "body-file": { type: "string", help: "the instruction (continue, or what to change), from a file or - for stdin", fileFor: "body" } },
+  flags: {
+    "body-file": {
+      type: "string",
+      help: "the instruction (continue, or what to change), from a file or - for stdin; none for a hold on task:<id> once that task landed: Flowryn tells the worker to merge main",
+      fileFor: "body",
+    },
+  },
   kind: "mutation",
   roles: ["leader", "human"],
   scope: { kind: "ref", arg: "target" },
   apply(ctx, args) {
     const run = runOf(ctx.db, stringArg(args, "target")!);
-    const released = releaseRun(ctx.db, run, stringArg(args, "body") ?? "", ctx.caller.role, ctx.now());
-    return { data: { task: run.task_id, run: run.id, released: true, steer: released.steer ?? "-" }, hints: [`flowryn show ${run.task_id}`] };
+    const body = stringArg(args, "body") ?? "";
+    const merged = body.trim().length === 0 ? releaseToMergeLanded(ctx.db, run, ctx.caller.role, ctx.now()) : null;
+    const released = merged ?? releaseRun(ctx.db, run, body, ctx.caller.role, ctx.now());
+    return { data: { task: run.task_id, run: run.id, released: true, steer: released.steer ?? "-", ...(merged ? { merge_main: merged.via } : {}) }, hints: [`flowryn show ${run.task_id}`] };
   },
   async settle(ctx, result) {
     if (result.data.steer !== "-") ctx.fleet.bus.notify(String(result.data.run));

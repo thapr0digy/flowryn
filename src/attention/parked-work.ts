@@ -4,7 +4,7 @@ import { readSnapshot } from "../journal/snapshot.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { prEvidence } from "../lifecycle/delivery.ts";
 import { isDropped } from "../lifecycle/drop.ts";
-import { heldBy, heldRuns, resumeNoteOf, resumeTaskOf } from "../lifecycle/hold.ts";
+import { heldBy, heldRuns, landedResumeTask, resumeNoteOf, resumeTaskOf } from "../lifecycle/hold.ts";
 import { blockersOf, hasLanded } from "../lifecycle/plans.ts";
 import { cancelledResume, queuedWork } from "../lifecycle/queue-view.ts";
 import { isTerminal, taskTitle } from "../lifecycle/runs.ts";
@@ -73,7 +73,8 @@ function leaderHeld(db: Db, backlog: BacklogTask[] | null): Park[] {
     if (isTerminal(r.state) || note === null || heldBy(db, r.id) !== "leader") continue;
     const task = backlog?.find((t) => t.id === r.task_id);
     const waits = task ? blockersOf(task).filter((dep) => !hasLanded(db, dep, backlog)) : [];
-    out.push({ taskId: r.task_id, title: taskTitle(db, r.task_id), how: "held", since: r.held_at!, reason: r.held_reason!, note, resume: `flowryn release ${r.task_id} --body-file -`, checks: redChecks(db, r.id), waits });
+    const resume = landedResumeTask(db, r, backlog) === null ? `flowryn release ${r.task_id} --body-file -` : `flowryn release ${r.task_id} (no body: Flowryn tells it to merge main)`;
+    out.push({ taskId: r.task_id, title: taskTitle(db, r.task_id), how: "held", since: r.held_at!, reason: r.held_reason!, note, resume, checks: redChecks(db, r.id), waits });
   }
   return out;
 }

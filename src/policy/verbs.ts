@@ -16,7 +16,8 @@ import { sendBack } from "../lifecycle/send-back.ts";
 import { CHECKS_TWICE_EVENT, heldTwice, liftTwice } from "../reconcile/two-strikes.ts";
 import { askPremise, premiseSection } from "../lifecycle/premise.ts";
 import { ESCALATED_KIND } from "../verify/route.ts";
-import type { Db } from "../db/db.ts";
+import { tx, type Db } from "../db/db.ts";
+import { sendBackForMovedMain } from "../lifecycle/merge-main.ts";
 import { gateQuestionsLine, requireGateAnswered } from "../lifecycle/gate-questions.ts";
 import { openUserActed } from "../attention/follow-up.ts";
 import { channelOf, checkGateAndCountersign, chooseApproval, gatherFacts, standingApproval, type MergeFacts } from "./merge.ts";
@@ -104,8 +105,11 @@ const merge: VerbSpec = {
       if (run.sensitive && chosen.choice.kind === "yolo") throw new FlowrynError("approval_required", `no approval to queue ${run.task_id} for landing: sensitive work needs a human approval even under yolo`, `approve in your shell: flowryn approve ${run.task_id}`);
       return { facts, gate: { waived: null, alreadyMerged: false, localGreen: null }, chosen, seen, queue: true } satisfies QueuedMerge;
     }
-    const gate = checkGateAndCountersign(ctx.db, facts, chosen, ctx.now());
-    return { facts, gate, chosen, seen };
+    try {
+      return { facts, gate: checkGateAndCountersign(ctx.db, facts, chosen, ctx.now()), chosen, seen };
+    } catch (error) {
+      throw sendBackOnMovedMain(ctx, facts, error);
+    }
   },
   apply(ctx, _args, prepared) {
     if ((prepared as QueuedMerge).queue) return queueMerge(ctx, prepared as QueuedMerge);
@@ -119,6 +123,23 @@ const merge: VerbSpec = {
     return settleMerge(ctx, result, ctx.caller);
   },
 };
+
+/**
+ * A hand merge refused only because main moved since the PR's last green run (merge_check_required), with no live
+ * auto-merge to re-test it: Flowryn sends the ship back to merge main (src/lifecycle/merge-main.ts) in its own
+ * transaction, and the refusal says so. Every other refusal is returned as it was: also one where no run names another
+ * main (GitHub cannot say which was tested), or a ship that changed since the gate read it. Returns the error to throw.
+ */
+function sendBackOnMovedMain(ctx: HandlerCtx, facts: MergeFacts, error: unknown): unknown {
+  if (!(error instanceof FlowrynError) || error.code !== "merge_check_required" || !facts.mergeCheck || facts.mergeCheck.autoMerge) return error;
+  const { main, bases } = facts.mergeCheck;
+  if (!bases.some((b) => b.baseSha !== null && b.baseSha !== main)) return error;
+  const why = `Main moved to ${main.slice(0, 8)} since your PR's last green run, so its merge with today's main is untested.`;
+  const sent = tx(ctx.db, () => sendBackForMovedMain(ctx.db, facts.run.id, { why, head: facts.head, source: "cli" }, ctx.now()));
+  if (!sent) return error;
+  ctx.sched.kick();
+  return new FlowrynError("merge_check_required", `${error.message}; Flowryn sent it back to merge origin/${facts.project.default_branch} and deliver again`, `flowryn show ${facts.run.task_id}`);
+}
 
 interface QueuedMerge extends MergePrepared {
   queue: true;
