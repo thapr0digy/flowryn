@@ -77,7 +77,7 @@ export const AUTO_MERGE_STATES = ["queued", "verifying", "waiting_checks", "merg
 export type AutoMergeState = (typeof AUTO_MERGE_STATES)[number];
 export const LIVE_AUTO_MERGE_STATES: readonly AutoMergeState[] = ["queued", "verifying", "waiting_checks", "merge_checking", "merging"];
 
-/** Merge checks one row runs before it holds (merge_check_raced): main keeps moving under it. */
+/** Merge checks one row runs before its ship is sent back to merge main (merge_check_raced): main keeps moving under it. */
 export const MAX_MERGE_CHECKS = 3;
 const MERGE_CHECK_QUEUED_KIND = "auto_merge.merge_check_queued";
 
@@ -1020,7 +1020,7 @@ export class AutoMerger {
   /**
    * The gate refused merge_check_required: main moved since the PR's last green run. Build the PR head merged into
    * today's main in the object store (main first, as GitHub's merge commit) and queue the project's merge_verify steps
-   * on it; a conflict sends the PR back to merge main. MAX_MERGE_CHECKS per row, then it holds: main keeps moving.
+   * on it; a conflict sends the PR back to merge main. MAX_MERGE_CHECKS per row, then racedBack: main keeps moving.
    */
   private async startMergeCheck(row: AutoMergeRow, why: string): Promise<AutoMergeRow> {
     const { db } = this.deps;
@@ -1071,7 +1071,7 @@ export class AutoMerger {
 
   /**
    * Main outran every merge check (MAX_MERGE_CHECKS): the ship is sent back to merge main (src/lifecycle/merge-main.ts),
-   * so its CI runs on today's main; one that changed since the gate read it holds instead. Call inside a transaction.
+   * so its CI runs on today's main; one that changed since the gate read it, or has its own base, holds instead. Call inside a transaction.
    */
   private racedBack(row: AutoMergeRow, project: { default_branch: string }, detail: string): AutoMergeRow {
     const { db } = this.deps;

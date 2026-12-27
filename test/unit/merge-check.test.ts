@@ -320,6 +320,21 @@ describe("the merge gate's merge check", () => {
     expect(kicks).toBe(0);
   });
 
+  test.each([
+    ["no pull_request run at the head", () => {}],
+    ["a run GitHub names no base for", () => fake.setRunBase(REPO, head, null)],
+    ["one run on today's main and one with no base named", () => (fake.setRunBase(REPO, head, mainAtPr), fake.setRunBase(REPO, head, null, "lint"))],
+  ])("a hand merge refused with %s sends nothing back: main is not known to have moved", async (_, seedRuns) => {
+    seedRuns();
+    headVerified();
+    const { refusal, kicks } = await handMerge();
+    expect(refusal?.code).toBe("merge_check_required");
+    expect(refusal?.message).not.toContain("sent it back");
+    expect(getRunWithPolicy(db, "r1")!.state).toBe("ready");
+    expect(mergeMainEvents()).toEqual([]);
+    expect(kicks).toBe(0);
+  });
+
   test("with a live auto-merge, a hand merge refused because main moved sends nothing back: the auto-merge re-tests it", async () => {
     fake.setRunBase(REPO, head, mainAtPr);
     mergeOnOrigin(other, "z.txt", "landed meanwhile\n");

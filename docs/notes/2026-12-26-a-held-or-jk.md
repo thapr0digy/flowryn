@@ -23,10 +23,11 @@ The text names the branch the run lands on: `origin/<base>`, where the base is t
 ## What stays the same
 
 - A release with a body behaves as before. A bare release is refused unless the hold waits on `task:<id>` and that task has landed (a dropped task did not land: refused). The parked-work item offers `flowryn release <task> (no body: …)` once the awaited task landed (`landedResumeTask`, `src/lifecycle/hold.ts`).
+- A hand merge refused `merge_check_required` because GitHub cannot say which main was tested (no `pull_request` run at the head, or none that names a base other than today's main) sends nothing back: main is not known to have moved, and merging it would not clear the refusal.
 - With a live auto-merge, a hand merge refused because main moved sends nothing back: the auto-merge runs the merge check (docs/notes/2026-12-09-a-pr-merges-as.md).
 - Red checks, a failed merge check (`merge_check_failed`), conflicts, `merge_check_error` and review findings keep their own paths; only `merge_check_required` and `merge_check_raced` reach the send-back.
 - Flowryn does not lift a leader's hold by itself when its task lands: the leader held it on purpose; the parked-work item tells it, and a bare release is one word.
 
 ## Tests
 
-`test/unit/hold.test.ts` (bare release: steer, send-back of a retired delivered ship, a run with its own base, local-only work, refusals, the parked-work command), `test/unit/merge-check.test.ts` (raced send-back, hand-merge send-back, nothing sent back with a live auto-merge or for a red check, the stale-delivery guard, a run with its own base), `test/unit/shared-failures.test.ts` (the default branch).
+`test/unit/hold.test.ts` (bare release: steer, send-back of a retired delivered ship, a run with its own base, local-only work, refusals, the parked-work command), `test/unit/merge-check.test.ts` (raced send-back, hand-merge send-back, nothing sent back with a live auto-merge, for a red check or when no run names another main, the stale-delivery guard, a run with its own base), `test/unit/shared-failures.test.ts` (the default branch).

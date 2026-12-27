@@ -127,12 +127,14 @@ const merge: VerbSpec = {
 /**
  * A hand merge refused only because main moved since the PR's last green run (merge_check_required), with no live
  * auto-merge to re-test it: Flowryn sends the ship back to merge main (src/lifecycle/merge-main.ts) in its own
- * transaction, and the refusal says so. Every other refusal, or a ship that changed since the gate read it, is
- * returned as it was. Returns the error to throw.
+ * transaction, and the refusal says so. Every other refusal is returned as it was: also one where no run names another
+ * main (GitHub cannot say which was tested), or a ship that changed since the gate read it. Returns the error to throw.
  */
 function sendBackOnMovedMain(ctx: HandlerCtx, facts: MergeFacts, error: unknown): unknown {
   if (!(error instanceof FlowrynError) || error.code !== "merge_check_required" || !facts.mergeCheck || facts.mergeCheck.autoMerge) return error;
-  const why = `Main moved to ${facts.mergeCheck.main.slice(0, 8)} since your PR's last green run, so its merge with today's main is untested.`;
+  const { main, bases } = facts.mergeCheck;
+  if (!bases.some((b) => b.baseSha !== null && b.baseSha !== main)) return error;
+  const why = `Main moved to ${main.slice(0, 8)} since your PR's last green run, so its merge with today's main is untested.`;
   const sent = tx(ctx.db, () => sendBackForMovedMain(ctx.db, facts.run.id, { why, head: facts.head, source: "cli" }, ctx.now()));
   if (!sent) return error;
   ctx.sched.kick();
