@@ -278,7 +278,7 @@ const hold: VerbSpec = {
   },
 };
 
-/** `flowryn release <task|run> --body-file -`: lift the hold; the worker is steered with the instruction. */
+/** `flowryn release <task|run> --body-file -`: lift the hold; the worker is steered with the instruction (no body: releaseToMergeLanded). */
 const release: VerbSpec = {
   name: "release",
   summary: "Release a held task: the hold lifts and its worker is steered with your instruction",

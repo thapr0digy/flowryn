@@ -18,7 +18,7 @@ A leader cancel or hold with no `--until` is a **stop** and is never listed; its
 
 A pause is **ready** when nothing still holds it: no backlog blocker that has not landed (a fired watch, a PR merge or a scout's report, counts as landed), no open decision on its task, and, when its note's first word is `task:<id>`, that task has landed or been dropped (it can no longer happen, so the leader decides). A note in words cannot be checked, so it counts; the item quotes it and the leader judges it once.
 
-A task counts only once it has been parked as long as the scheduler's `wait_alert_ms` (default 30 minutes), so a cancel just made is not news. Entries are newest first. Each carries its age, its reason (led by the note), and the command that brings it back: `flowryn resume <id>` while the cancelled run's worktree stands, `flowryn dispatch <project> --task <id>` once it is gone, `flowryn release <id> --body-file -` for a hold.
+A task counts only once it has been parked as long as the scheduler's `wait_alert_ms` (default 30 minutes), so a cancel just made is not news. Entries are newest first. Each carries its age, its reason (led by the note), and the command that brings it back: `flowryn resume <id>` while the cancelled run's worktree stands, `flowryn dispatch <project> --task <id>` once it is gone, `flowryn release <id> --body-file -` for a hold (with no body once its `task:<id>` has landed: docs/notes/2026-12-26-a-held-or-jk.md).
 
 Example line: `1 parked task(s) ready to resume while 4 of 6 worker slots are free: [t1] Cart API (cancelled 5h ago: cancelled: resume when: task:fix-mem-ab · by leader) → flowryn resume t1`
 

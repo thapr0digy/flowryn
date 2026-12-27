@@ -3,7 +3,7 @@
 - Status: done
 - Open: the same default for a leader's `cancel --until task:<id>` brought back later is not built
 
-The appsec-signal corrections scout (corrections-become-check-6s) found 8 of 11 leader steers in one day were the same words: merge origin/main into your branch and deliver again. Flowryn now sends that instruction itself, in three cases, from one template (`mergeMainText`, `src/lifecycle/merge-main.ts`):
+The appsec-signal corrections scout (corrections-become-check-6s) found 8 of 11 leader steers in one day were the same words: merge origin/main into your branch and deliver again. Flowryn now sends that instruction itself, in the cases below, from one template (`mergeMainText`, `src/lifecycle/merge-main.ts`):
 
 | Case | Before | Now |
 |---|---|---|
