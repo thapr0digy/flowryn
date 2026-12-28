@@ -5,6 +5,8 @@ import { homedir } from "node:os";
 import { defaultConfig, loadConfig, type FlowrynConfig } from "../../config/config.ts";
 import { configPath, flowrynHome, globalLawsPath, socketPath, stateFiles } from "../../config/paths.ts";
 import { pushedPathsArgv, pushSources, type PushFacts } from "../../policy/global-laws.ts";
+import { hashToken } from "../../api/auth.ts";
+import { typedAnswerPending } from "../../policy/grants.ts";
 import { shellCommands } from "../../policy/shell.ts";
 import { runBounded } from "../../runtime/bounded.ts";
 import { pidExists } from "../../runtime/proc.ts";
@@ -88,12 +90,7 @@ function harnessOf(value: string | undefined): Harness {
 /** Flowryn's own files for the toolkit rules; the defaults when the config cannot be read (the rules still hold). */
 function toolkitPaths(io: CliIo): ToolkitPaths {
   const home = flowrynHome(io.env);
-  let config: FlowrynConfig;
-  try {
-    config = loadConfig(home).config;
-  } catch {
-    config = defaultConfig(home);
-  }
+  const config = homeConfig(home);
   return {
     home: io.env.HOME ?? homedir(),
     flowrynBacklog: config.tasks.backlog,
@@ -104,6 +101,15 @@ function toolkitPaths(io: CliIo): ToolkitPaths {
     ...leaderScopeLists(io, config),
     folderReader,
   };
+}
+
+/** The home's config, or its defaults when it cannot be read. */
+function homeConfig(home: string): FlowrynConfig {
+  try {
+    return loadConfig(home).config;
+  } catch {
+    return defaultConfig(home);
+  }
 }
 
 /**
@@ -342,13 +348,30 @@ const SLOW_HOOKS: Record<string, { connectMs: number; replyMs: number }> = { "me
  * How long a hook waits for the daemon. A Claude leader's AskUserQuestion PostToolUse waits like a confirm tool: you have just
  * answered, and the daemon records your chat-answer grant whether or not the hook is still there to hand its line to
  * the leader. A hook that stepped aside after 2 s would leave a live grant the leader never hears of, and you asked again.
+ * Its prompt hook waits the same way while `chat-question` has left an item you may answer by typing.
  */
 function hookTimeouts(io: CliIo, name: string, harness: Harness, input: string): { connectMs: number; replyMs: number } {
   const slow = SLOW_HOOKS[name];
   if (slow) return slow;
+  if (name === "prompt" && harness === "claude") return typedAnswerMayFollow(io) ? CONFIRM_TOOL_TIMEOUTS : WORKER_TIMEOUTS;
   if (name !== "post-tool" || harness !== "claude") return WORKER_TIMEOUTS;
   const toolCall = hookToolCall(io, harness, input);
   return toolCall?.role === "leader" && toolCall.toolName === "AskUserQuestion" ? CONFIRM_TOOL_TIMEOUTS : WORKER_TIMEOUTS;
+}
+
+/** A leader token's session has a live typed-answer item, read from flowryn.db; unreadable counts as none. */
+function typedAnswerMayFollow(io: CliIo): boolean {
+  const token = io.env.FLOWRYN_TOKEN;
+  if (!token?.startsWith("fwl_")) return false;
+  let db: Db | null = null;
+  try {
+    db = openDb(stateFiles(homeConfig(flowrynHome(io.env)).state_dir).db, { readonly: true });
+    return typedAnswerPending(db, hashToken(token), Date.now());
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
 }
 
 function signalHook(name: string, summary: string): VerbSpec {

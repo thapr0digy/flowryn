@@ -340,6 +340,19 @@ export function recordPending(db: Db, a: { session: string; form: ChatForm; now:
   return true;
 }
 
+/**
+ * Whether the leader session holding this token has a live pending item, so its next prompt may be
+ * a typed answer. The prompt hook then waits for a slow daemon (src/cli/commands/hook.ts): the
+ * daemon mints the grant whether or not the hook is still there to hand its line to the leader.
+ */
+export function typedAnswerPending(db: Db, tokenHash: string, now: number): boolean {
+  return (
+    db
+      .query("SELECT 1 FROM chat_pending p JOIN leader_sessions s ON s.session_id = p.session_id WHERE s.token_hash = ?1 AND s.ended_at IS NULL AND p.created_at + ?2 > ?3")
+      .get(tokenHash, PENDING_TTL_MS, now) !== null
+  );
+}
+
 /** Whether a whole prompt reads as a typed answer at all, so a refusal is worth telling the leader. */
 function looksTyped(prompt: string): boolean {
   return /^\s*(pass|changes\s*:[\s\S]*)\s*$/i.test(prompt);
