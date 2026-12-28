@@ -6,6 +6,7 @@ import { tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { closeCiWaits } from "../lifecycle/ci-wait.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
+import { mergeClause } from "../lifecycle/merge-main.ts";
 import { getRunWithPolicy, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import { positionOf } from "../lifecycle/stages.ts";
@@ -115,7 +116,7 @@ function fileList(files: readonly string[]): string {
 export function policySteerText(files: readonly string[], tip: string, branch: string, delivered: boolean): string {
   const main = `origin/${branch}`;
   const changed = `${branch} changed its validation policy since your branch forked (${fileList(files)}; ${main} at ${tip.slice(0, 8)}).`;
-  const merge = `Merge ${main} into your branch with a new commit (git fetch origin, then git merge ${main}; never rebase or force-push), run the tests`;
+  const merge = `${mergeClause(branch)}, run the tests`;
   if (delivered) return `Your delivered PR is behind: ${changed} ${merge}, then ship it again and deliver.`;
   return `${changed} ${merge}, then no-mistakes rerun if your pipeline is running for this branch (it validates the merged branch again), else start it as usual. Then deliver as usual.`;
 }

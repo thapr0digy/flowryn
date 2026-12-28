@@ -140,7 +140,7 @@ describe("a red check two PRs share", () => {
       expect(run.state).toBe("running");
       expect(run.stage_note).toContain("git merge origin/main");
       expect(run.stage_note).toContain(`let the failed checks (${UI}) run again`);
-      expect(run.stage_note).toContain("Never rebase or force-push");
+      expect(run.stage_note).toContain("never rebase or force-push)");
     }
     expect(eventCount("run.shared_released")).toBe(2);
     expect(openItems("checks_held")).toEqual([]);
@@ -379,7 +379,7 @@ describe("after a shared failure's fix lands", () => {
     expect(run.held_at).toBeNull();
     expect(run.state).toBe("running");
     expect(run.stage_note).toContain("git merge origin/main");
-    expect(run.stage_note).toContain("Never rebase or force-push");
+    expect(run.stage_note).toContain("never rebase or force-push)");
     expect(releasedFor("c3")).toEqual([{ via: "needs_main", head: head("c3") }]);
     expect(openItems("shared_failure")).toEqual([]);
     expect(openItems("checks_held")).toEqual([]);

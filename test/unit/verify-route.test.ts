@@ -562,7 +562,7 @@ describe("a verify that failed only because main moved (docs/notes/2026-12-24-a-
     await failAt(f, merger(f).auto, HEAD, `secret-ish ghp_${"x".repeat(36)}\n${BEHIND}`, NOW + 1);
     const steer = stageNote(f.db);
     expect(steer).toContain("failed only because your branch is behind origin/main");
-    expect(steer).toContain("git merge origin/main (never rebase, amend or force-push)");
+    expect(steer).toContain("git merge origin/main; never rebase or force-push)");
     expect(steer).toContain("rerun the tests your change touches");
     expect(steer).toContain("deliver again");
     expect(steer).toContain(`after ${MAX_BEHIND_BASE_STEERS} of these in a row your leader hears of it`);

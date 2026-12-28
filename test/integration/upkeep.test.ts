@@ -102,7 +102,7 @@ describe("nudge a ship whose PR conflicts", () => {
       const nudge = taskFile(e, run);
       expect(nudge).toContain(`Your PR ${e.github.prUrl("acme/web", 1)} conflicts with main`);
       expect(nudge).toContain("git merge origin/main");
-      expect(nudge).toContain("Never rebase or force-push.");
+      expect(nudge).toContain("never rebase or force-push)");
       const [nudged] = events(e, "run.conflict_nudged");
       expect(nudged).toMatchObject({ pr: e.github.prUrl("acme/web", 1), base: "main", nudge: 1 });
 
