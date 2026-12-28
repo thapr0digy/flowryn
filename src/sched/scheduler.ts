@@ -72,7 +72,7 @@ export interface SchedulerDeps {
   isLaunching(runId: string): boolean;
   /** Stop the run's worker process by its recorded identity (a fresh stage worker, a relaunch); whether it is gone. */
   exitWorker(runId: string): Promise<{ ok: boolean; detail?: string }>;
-  /** Close the run's workspace on the host it was recorded on (a retired or parked worker's terminal); one already gone is not an error. */
+  /** Close the run's workspace on the host it was recorded on (a parked worker's terminal); one already gone is not an error. */
   closeWorkspace(runId: string): Promise<void>;
   /** A steer is waiting for this run's worker. */
   notify(runId: string): void;
@@ -359,7 +359,6 @@ export class Scheduler {
       tx(db, () =>
         appendEvent(db, { source: "daemon", kind: "run.worker_retired", runId: candidate.id, taskId: candidate.task_id, payload: { pid: candidate.proc_pid, reason: candidate.reason, detail: exited.detail ?? null }, ts: now() }),
       );
-      await this.closeRunWorkspace(candidate.id, candidate.task_id);
     }
     await this.parkWaitingWorkers();
   }
@@ -407,7 +406,7 @@ export class Scheduler {
     });
   }
 
-  /** Close a retired or parked worker's workspace; a failure is logged and recorded, and the grant's launch closes it again. */
+  /** Close a parked worker's workspace; a failure is logged and recorded, and the grant's launch closes it again. */
   private async closeRunWorkspace(runId: string, taskId: string): Promise<void> {
     const { db, now } = this.deps;
     try {
@@ -415,7 +414,7 @@ export class Scheduler {
     } catch (error) {
       const message = (error as Error).message;
       this.deps.log(`sched: ${taskId}'s workspace was not closed: ${message}`);
-      tx(db, () => appendEvent(db, { source: "daemon", kind: "run.workspace_close_failed", runId, taskId, payload: { error: message, at: "retired" }, ts: now() }));
+      tx(db, () => appendEvent(db, { source: "daemon", kind: "run.workspace_close_failed", runId, taskId, payload: { error: message, at: "parked" }, ts: now() }));
     }
   }
 

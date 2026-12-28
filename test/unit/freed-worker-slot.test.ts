@@ -156,8 +156,8 @@ describe("retiring the delivered worker", () => {
     const recorded = fresh();
     await pass(recorded);
     expect(recorded.exits).toEqual(["r1"]);
-    // Its terminal closes too, on the host the run was recorded on (a Herdr pane would otherwise stay as a bare shell).
-    expect(recorded.closes).toEqual(["r1"]);
+    // It waits for no grant, so the scheduler leaves its workspace open.
+    expect(recorded.closes).toEqual([]);
     expect(kinds("r1")).toContain("run.worker_retired");
     const payload = JSON.parse((db.query("SELECT payload FROM events WHERE kind = 'run.worker_retired'").get() as { payload: string }).payload);
     expect(payload).toEqual({ pid: 4242, reason: FREED_AT_DELIVERY, detail: "SIGTERM" });

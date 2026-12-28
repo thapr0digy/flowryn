@@ -22,19 +22,19 @@ Task a-run-waiting-3s. On 2026-12-28, 20 runs were live on hc, all idle. Eleven 
 
    After that it closes the run's workspace through the TerminalRuntime seam (`closeWorkspace`, the same call landing uses), on Herdr and on hc alike.
    - A refused exit backs off and leaves the run as it was.
-   - A failed close is logged and recorded as `run.workspace_close_failed` (`at: retired`). The run stays parked.
+   - A failed close is logged and recorded as `run.workspace_close_failed` (`at: parked`). The run stays parked.
 
    The pending launch, the agent session id and the backlog are untouched, so no tasks-axi intent is recorded.
 3. **The grant.** No new path. When the slot frees, the scheduler grants the run its pending launch as before:
    - `relaunch` resumes the stored `agent_session` in a new terminal, in the same worktree, with the run's own env and token (`relaunchWorker` → `replaceWorker` → launcher);
    - `stage` starts a fresh session.
 
-   The exit step reads "no harness process recorded" as done, so a parked run goes straight to its launch.
+   Parking leaves the recorded process identity (`proc_pid`, `proc_start`, `proc_exe`) and pane id on the run. The grant's exit step checks that identity again, finds the process gone, appends another `run.exited` and launches. If `ps` cannot be read at that moment, the replacement is refused and backs off, as for any other relaunch.
 4. **Steers while parked** wait in `messages`. With no hook to carry them their rings stay 0, so `flagUnackedSteers` does not flag them and the reconciler does not mark them lost. The resumed session gets them at its first hook, oldest first.
-5. **The reconciler** returns `launching` for any run with a launch pending before it judges liveness, so a parked run (no process, no pane) is never resumed, never read as dead, and raises no item or divergence.
+5. **The reconciler** returns `launching` for any run with a launch pending before it judges liveness, so a parked run (its recorded process and pane are gone) is never resumed, never read as dead, and raises no item or divergence.
 6. **What you see.** `flowryn show` and `flowryn fleet` print liveness `parked` beside `waiting`.
 
-The freed-worker retire step (delivered, landing, held, with no launch pending) now also closes the run's workspace through the same call, which it did not do before.
+The freed-worker retire step (delivered, landing, held, with no launch pending) is unchanged: those runs wait for no grant, so it closes no workspace.
 
 ## Config
 
@@ -62,6 +62,6 @@ The freed-worker retire step (delivered, landing, held, with no launch pending) 
   - a delivered run that was sent back being parked;
   - a refused exit backing off, and a failed close being recorded;
   - hold and release of a parked run.
-- `test/unit/reconciler.test.ts`: a parked run with no process and no pane raises nothing and is not resumed.
+- `test/unit/reconciler.test.ts`: a parked run whose process and pane are gone raises nothing and is not resumed.
 - `test/unit/workflows.test.ts`: the `park_after_ms` default, and bad values refused.
 - `test/integration/hc-worker.test.ts`: on the fake hc host, a waiting run's terminal is removed after the grace, `show` reads parked, and the grant resumes the same session (`--resume <id>`) in a new terminal. A parked run can be cancelled.
