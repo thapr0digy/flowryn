@@ -517,7 +517,7 @@ type Verified = { ok: boolean;
       <h3 class="card-title text-base">Rules</h3>
       <ul class="list-disc ml-5 space-y-1 opacity-90">
         <li><strong>Higher rank wins</strong>, and a conflict is recorded, never silently resolved. Example: <code>deliver</code> names a PR that GitHub shows as draft or whose head is not on the remote → a <code>divergence</code> event (P1) and the run stays <code>running</code>.</li>
-        <li><strong>Liveness</strong> is one of <code>starting</code>, <code>busy</code>, <code>idle</code>, <code>blocked_dialog</code>, <code>dead</code>, <code>orphaned</code>, <code>unknown</code>. The reconciler writes it; only the lifecycle engine changes <code>runs.state</code>, on the reconciler's request.</li>
+        <li><strong>Liveness</strong> is one of <code>starting</code>, <code>busy</code>, <code>idle</code>, <code>blocked_dialog</code>, <code>dead</code>, <code>orphaned</code>, <code>unknown</code>, <code>parked</code>. The reconciler writes it, except <code>parked</code>, which the scheduler sets (docs/notes/2026-12-28-a-run-waiting-3s.md); only the lifecycle engine changes <code>runs.state</code>, on the reconciler's request.</li>
         <li><strong>Reattach</strong> only when pane id, worktree path and a live harness process identity (pid plus start time plus executable) all match the <code>runs</code> row. Pane metadata (<code>flowryn:&lt;run&gt;</code>, written with no TTL) only finds candidates. A mismatch is <code>orphaned</code>; a run is never adopted by label.</li>
         <li><strong>Husks.</strong> A pane with no live harness process is <code>dead</code>. At startup, many husks at once mean the Herdr server restarted. The supported Herdr update path is <code>herdr update --handoff</code>, and <code>flowryn doctor</code> checks the Herdr version against the pinned minimum and protocol 17.</li>
         <li><strong>Trust wedge.</strong> Process alive but no worker hook (worker-start or any other) within 30 s of launch → <code>blocked_dialog</code>, reported as a P1 pointer. No keystrokes.</li>
@@ -1158,7 +1158,7 @@ CREATE TABLE runs (
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES task_policy(task_id),
   harness TEXT NOT NULL, harness_version TEXT NOT NULL, model TEXT, effort TEXT,
   state TEXT NOT NULL,     -- launching|running|validating|ready|merging|landed|cleaned|failed|cancelled
-  liveness TEXT NOT NULL,  -- starting|busy|idle|blocked_dialog|dead|orphaned|unknown
+  liveness TEXT NOT NULL,  -- starting|busy|idle|blocked_dialog|dead|orphaned|unknown|parked
   workflow TEXT NOT NULL, stage TEXT NOT NULL,   -- current workflow stage id
   herdr_session TEXT, pane_id TEXT, agent_session TEXT,
   worktree_path TEXT NOT NULL, branch TEXT NOT NULL, base_sha TEXT NOT NULL,

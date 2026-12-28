@@ -280,6 +280,10 @@ export interface ParkCandidate {
 /** Slot release reasons after which a run waits on no slot while its worker may still live. */
 const WAITS_ON_NO_SLOT = [FREED_FOR_WORKER, ...FREED_WHILE_WAITING] as const;
 
+/** SQL for one column of the run's latest worker slot lease. */
+const latestSlotLease = (column: "released_by" | "released_at") =>
+  `(SELECT l.${column} FROM pool_leases l WHERE l.run_id = r.id AND l.pool IN (${SLOT_POOLS_SQL}) ORDER BY l.id DESC LIMIT 1)`;
+
 /**
  * Runs waiting for a grant on no slot whose worker is to be parked (docs/notes/2026-12-28-a-run-waiting-3s.md): the
  * run's latest worker slot was released while it waits (WAITS_ON_NO_SLOT), the grant will replace the worker anyway (a
@@ -291,11 +295,10 @@ const WAITS_ON_NO_SLOT = [FREED_FOR_WORKER, ...FREED_WHILE_WAITING] as const;
  */
 export function workersToPark(db: Db, now: number, graceMs: number, runId: string | null = null): ParkCandidate[] {
   const reasons = WAITS_ON_NO_SLOT.map((_, i) => `?${i + 4}`).join(", ");
-  const latest = (column: string) => `(SELECT l.${column} FROM pool_leases l WHERE l.run_id = r.id AND l.pool IN (${SLOT_POOLS_SQL}) ORDER BY l.id DESC LIMIT 1)`;
   return db
     .query(
       `SELECT id, task_id, proc_pid, liveness, gone, reason FROM (
-         SELECT r.id, r.task_id, r.proc_pid, r.liveness, ${WORKER_GONE} AS gone, r.waiting_since, r.idle_since, ${latest("released_by")} AS reason, ${latest("released_at")} AS released_at FROM runs r
+         SELECT r.id, r.task_id, r.proc_pid, r.liveness, ${WORKER_GONE} AS gone, r.waiting_since, r.idle_since, ${latestSlotLease("released_by")} AS reason, ${latestSlotLease("released_at")} AS released_at FROM runs r
          WHERE (?1 IS NULL OR r.id = ?1) AND r.state NOT IN ('cleaned','failed','cancelled') AND r.held_at IS NULL
            AND r.pending_launch IN ('relaunch','stage') AND r.proc_pid IS NOT NULL AND ${NO_OPERATION}
            AND (${WORKER_GONE} OR (r.liveness = 'idle' AND (r.busy_until IS NULL OR r.busy_until <= ?2) AND ${NOTHING_UNDER_WAY}

@@ -1,7 +1,7 @@
 # Research runs take a research slot
 
 - Status: done
-- Open: a design waiting on its review keeps its research slot; a design whose build waits gives its slot back but its idle worker stays a live process until the grant
+- Open: a design waiting on its review keeps its research slot
 - Config: `[capacity] research`
 
 Seen 2026-12-11: a deep scout (read-only research, one Claude session) waited 7+ minutes, first for a slot of `[capacity] worker` (6, sized for builds with dev instances, Postgres tests and Go builds), then on the host check's Docker VM CPU pressure (32%). Neither limit protects anything a research session uses. The user: "Only when we're committing code and doing testing should we worry about that." Plain code; no model.
@@ -27,13 +27,13 @@ Seen 2026-12-26: research 9/11 held by designs whose builds waited on worker 7/7
 
 - In one transaction: the research lease is released (`pool.released`, reason "waiting for a worker slot"), `pending_launch` becomes `relaunch` (or `stage` when the session cannot be resumed, `resumableSession`; a launch already pending is kept), and `run.research_freed` {stage, launch} is appended.
 - The run then waits on no slot. With a launch pending, the reconciler leaves it to the scheduler (no idle nudge, no automatic resume), so only the grant starts it.
-- When a worker slot frees, the grant takes one worker lease in the run's usual turn (its waiting time is kept) and relaunches the idle worker in its own session, as `flowryn release` does for a held run, with the build's steps in its task file.
+- When a worker slot frees, the grant takes one worker lease in the run's usual turn (its waiting time is kept) and relaunches the worker in its own session, as `flowryn release` does for a held run, with the build's steps in its task file.
 - Only an idle worker with no unacknowledged steer and no open operation gives the slot back: the refusal under the worker's own `stage begin` call does not, so no worker is stopped mid-turn; the next pass, once it is idle, does. The release kicks another pass, so research refused earlier in the same pass starts at once.
 - A worker steered while it waits keeps its turn: the grant waits (`capacity.worker_turn`) until its busy lease ends, then relaunches it.
 - `flowryn gate reopen` on such a run relaunches the worker too (`workerReturnLaunch`), so the old process exits before its session starts again.
 - A run that finds a worker slot free still trades in one grant (reason "moved to a worker slot").
 
-Open: the idle worker stays a live process while it waits (memory, not a slot); retiring it would need a new reason beside the freed-while-waiting ones and a death branch in the reconciler.
+The idle worker and its terminal are given up after a grace while the run waits (docs/notes/2026-12-28-a-run-waiting-3s.md).
 
 ## Config
 
