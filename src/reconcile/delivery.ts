@@ -1,4 +1,4 @@
-import { findOpenItem, lastRaisedRunItem, openItem, resolveItems, resolveRunItems } from "../attention/items.ts";
+import { findOpenItem, lastRaisedRunItem, openItem, resolveItems, resolveRunItems, type RaisedRunItem } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import type { ChecksSummary, PullRequest } from "../forge/types.ts";
@@ -140,14 +140,33 @@ export interface BaseConflict {
 }
 
 /**
- * Whether the spent-nudges conflict at this head is already asked: the run's last pr_conflict item since its worker
- * last died is open or was dismissed, for the same head. A dismissal holds while the leader's resumed worker waits
- * (resume keeps the run); a new head, a mergeable read (it resolves the item) or the worker dying again asks anew.
+ * The run's last spent-nudges pr_conflict item, while it still stands: open or dismissed, with no mergeable read
+ * (`pr.mergeable`) and no death of a worker since. A dismissal stands while the leader's resumed worker waits for its
+ * grant (resume keeps the run); once it does not stand, the next conflict asks anew.
  */
-function conflictRaisedAt(db: Db, runId: string, head: string): boolean {
-  const last = lastRaisedRunItem(db, "pr_conflict", runId, ["run.died"]);
-  if (!last || !["open", "presented", "dismissed"].includes(last.state)) return false;
-  return last.payload.head === head;
+function standingConflict(db: Db, runId: string): RaisedRunItem | null {
+  const last = lastRaisedRunItem(db, "pr_conflict", runId, ["run.died", "pr.mergeable"]);
+  if (!last || !["open", "presented", "dismissed"].includes(last.state)) return null;
+  return launchedWorkerDied(db, runId, last.seq) ? null : last;
+}
+
+/**
+ * Whether a worker launched after event `since` died before it delivered or was retired. The reconciler appends no
+ * `run.died` for a delivered run, whose worker normally exits: there its death is only a `run.liveness` to dead.
+ */
+function launchedWorkerDied(db: Db, runId: string, since: number): boolean {
+  return (
+    db
+      .query(
+        `SELECT 1 FROM events d
+         WHERE d.run_id = ?1 AND d.seq > ?2 AND d.kind = 'run.liveness' AND json_extract(d.payload, '$.to') = 'dead'
+           AND (SELECT w.kind FROM events w
+                WHERE w.run_id = ?1 AND w.seq > ?2 AND w.seq < d.seq AND w.kind IN ('run.launched', 'run.delivered', 'run.worker_retired')
+                ORDER BY w.seq DESC LIMIT 1) = 'run.launched'
+         LIMIT 1`,
+      )
+      .get(runId, since) !== null
+  );
 }
 
 /**
@@ -157,7 +176,7 @@ function conflictRaisedAt(db: Db, runId: string, head: string): boolean {
  * run, the ship goes back to work as `decline` sends it, told to merge its
  * base and deliver again; a P1 info line says so. A head already nudged (the
  * worker delivered it again unchanged), or a run past the limit, opens one
- * `pr_conflict` P1 instead, once per head (conflictRaisedAt). Returns whether it was sent back. Call inside a
+ * `pr_conflict` P1 instead, once per head (standingConflict). Returns whether it was sent back. Call inside a
  * transaction.
  */
 export function sendConflictBack(db: Db, run: RunWithPolicy, delivered: Delivered, conflict: BaseConflict, title: string, now: number): boolean {
@@ -170,6 +189,7 @@ export function sendConflictBack(db: Db, run: RunWithPolicy, delivered: Delivere
   // The nudge or its pr_conflict P1 answers the PR's conflict; a CI-wait question on the same ship is moot from here.
   closeCiWaits(db, run, `superseded by the conflict nudge: the ${what} conflicts with ${base}`, now, null, "conflict");
   if (conflictAction(nudges, delivered.head) === "ask") {
+    const lastHead = lastRaisedRunItem(db, "pr_conflict", run.id, [])?.payload.head;
     raiseRunItemOnce(
       db,
       run,
@@ -177,8 +197,8 @@ export function sendConflictBack(db: Db, run: RunWithPolicy, delivered: Delivere
         kind: "pr_conflict",
         line: `${local ? "Branch" : "PR"} still conflicts with ${base} after ${nudges.length} nudge${nudges.length === 1 ? "" : "s"}: ${title} (${run.project_id}) at ${conflict.head.slice(0, 8)}; steer it or flowryn decline ${run.task_id}`,
         event: { source: conflict.source, kind: "pr.conflict", payload: { pr: conflict.url, head: conflict.head, nudges: nudges.length } },
-        raised: () => conflictRaisedAt(db, run.id, conflict.head),
-        replacedBy: "new head",
+        raised: () => standingConflict(db, run.id)?.payload.head === conflict.head,
+        replacedBy: lastHead === conflict.head ? "worker died" : "new head",
       },
       now,
     );
@@ -376,7 +396,12 @@ export function applyPrObservation(
   if (pr.draft) {
     openDivergence(db, "github", { runId: run.id, taskId: run.task_id, higher: "github", lower: "worker", summary: `the delivered PR ${pr.url} was turned into a draft` }, now);
   }
-  if (pr.mergeable === true) resolveRunItems(db, run.id, ["pr_conflict"], "mergeable", now);
+  if (pr.mergeable === true) {
+    if (standingConflict(db, run.id)) {
+      appendEvent(db, { source: "github", kind: "pr.mergeable", runId: run.id, taskId: run.task_id, payload: { pr: pr.url, head: pr.headSha }, ts: now });
+    }
+    resolveRunItems(db, run.id, ["pr_conflict"], "mergeable", now);
+  }
   if (opts.nudgeConflicts && pr.mergeable === false && pr.headSha === current.head && !pr.draft && nudgeConflict(db, run, current, pr, title, now)) {
     return { landed: false, nudged: true };
   }
