@@ -850,7 +850,7 @@ export class AutoMerger {
    * that same head under today's policy (or follow one already queued or running) and wait on it as after a delivery,
    * so a head now behind its base goes through mergeBaseIfBehind (or the landing queue's integrate) as any verify does.
    * Once per task, head and policy (policyReverifyCount); a second refusal, a project with no valid verify steps now,
-   * or PR evidence that does not read the row's head holds as before (`already`: the bound is why). Call inside a transaction.
+   * or PR evidence of a head moved past the row's holds as before (`already`: the bound is why). Call inside a transaction.
    */
   private reverifyStale(row: AutoMergeRow, refusal: string, now: number): { row: AutoMergeRow } | { already: boolean } {
     const { db } = this.deps;
@@ -865,7 +865,8 @@ export class AutoMerger {
     }
     if (!verify) return { already: false };
     const evidence = prEvidence(db, fresh.run_id);
-    if (evidence && evidenceHead(db, fresh, evidence) !== "delivered") return { already: false };
+    // A head that moved past the row is a redelivery's to verify; a stale read of an earlier head is GitHub lagging.
+    if (evidence && evidenceHead(db, fresh, evidence) === "moved") return { already: false };
     const policy = verifyPolicyId(verify);
     if (policyReverifyCount(db, fresh.task_id, fresh.head_sha, policy) > 0) return { already: true };
     const run = getRunWithPolicy(db, fresh.run_id)!;
