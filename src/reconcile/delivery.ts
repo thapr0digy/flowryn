@@ -140,13 +140,24 @@ export interface BaseConflict {
 }
 
 /**
+ * Whether the spent-nudges conflict at this head is already asked: the run's last pr_conflict item since its worker
+ * last died is open or was dismissed, for the same head. A dismissal holds while the leader's resumed worker waits
+ * (resume keeps the run); a new head, a mergeable read (it resolves the item) or the worker dying again asks anew.
+ */
+function conflictRaisedAt(db: Db, runId: string, head: string): boolean {
+  const last = lastRaisedRunItem(db, "pr_conflict", runId, ["run.died"]);
+  if (!last || !["open", "presented", "dismissed"].includes(last.state)) return false;
+  return last.payload.head === head;
+}
+
+/**
  * A delivered PR GitHub reads as not mergeable (spec 3, phase 3: nudge a ship
  * whose PR conflicts), or whose base the landing queue could not merge in
  * cleanly. Once per delivered head, and at most MAX_CONFLICT_NUDGES times per
  * run, the ship goes back to work as `decline` sends it, told to merge its
  * base and deliver again; a P1 info line says so. A head already nudged (the
  * worker delivered it again unchanged), or a run past the limit, opens one
- * `pr_conflict` P1 instead. Returns whether it was sent back. Call inside a
+ * `pr_conflict` P1 instead, once per head (conflictRaisedAt). Returns whether it was sent back. Call inside a
  * transaction.
  */
 export function sendConflictBack(db: Db, run: RunWithPolicy, delivered: Delivered, conflict: BaseConflict, title: string, now: number): boolean {
@@ -166,6 +177,8 @@ export function sendConflictBack(db: Db, run: RunWithPolicy, delivered: Delivere
         kind: "pr_conflict",
         line: `${local ? "Branch" : "PR"} still conflicts with ${base} after ${nudges.length} nudge${nudges.length === 1 ? "" : "s"}: ${title} (${run.project_id}) at ${conflict.head.slice(0, 8)}; steer it or flowryn decline ${run.task_id}`,
         event: { source: conflict.source, kind: "pr.conflict", payload: { pr: conflict.url, head: conflict.head, nudges: nudges.length } },
+        raised: () => conflictRaisedAt(db, run.id, conflict.head),
+        replacedBy: "new head",
       },
       now,
     );
