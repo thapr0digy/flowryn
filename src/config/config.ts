@@ -184,15 +184,7 @@ export function defaultConfig(home: string = flowrynHome()): FlowrynConfig {
   };
 }
 
-function asRecord(value: unknown, where: string): Record<string, unknown> {
-  if (value === undefined) return {};
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new FlowrynError("config_invalid", `${where} must be a table`);
-  }
-  return value as Record<string, unknown>;
-}
-
-/** Shared by the later milestones' own [section] parsers, which read their table out of [extra]. */
+/** The one "<where> must be a table" check: parseConfig and every [section] parser that reads its table out of [extra]. */
 export function table(value: unknown, where: string): Record<string, unknown> {
   if (value === undefined) return {};
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new FlowrynError("config_invalid", `${where} must be a table`);
@@ -216,8 +208,8 @@ export function parseConfig(text: string, home: string): FlowrynConfig {
   const defaults = defaultConfig(home);
   const dataDir = toAbsolute(asString(raw.data_dir, "data_dir") ?? defaults.data_dir, home);
   const stateDir = toAbsolute(asString(raw.state_dir, "state_dir") ?? defaults.state_dir, home);
-  const tasks = asRecord(raw.tasks, "[tasks]");
-  const tools = asRecord(raw.tools, "[tools]");
+  const tasks = table(raw.tasks, "[tasks]");
+  const tools = table(raw.tools, "[tools]");
 
   const morningHour = raw.morning_hour ?? defaults.morning_hour;
   if (typeof morningHour !== "number" || !Number.isInteger(morningHour) || morningHour < 0 || morningHour > 23) {

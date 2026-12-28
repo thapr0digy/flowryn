@@ -2,6 +2,7 @@ import { generationProblem, HcError, WORKER_LABEL, type HcEvent, type HcTranspor
 import { workerDisplayName, type AppNamer } from "./app-names.ts";
 import { psRunner, type PsRunner } from "../proc.ts";
 import { PANE_SHELL_EXEC } from "../../lifecycle/pane-shell.ts";
+import { isRecord } from "../../util/record.ts";
 import {
   RUN_TOKEN,
   foregroundHarness,
@@ -64,7 +65,7 @@ const INTERRUPT_WATCH_S = 3;
 const PANE_EVENTS = new Set(["created", "lost", "restarted", "keep", "finished", "removed", "status", "turn", "foreground", "labels"]);
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
-const record = (value: unknown): Record<string, unknown> => (value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
+const record = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
 
 function isNotFound(error: unknown): boolean {
   return error instanceof HcError && error.code === "not_found";

@@ -1,6 +1,7 @@
 import net from "node:net";
 import { jsonObject, lineRequest, MAX_LINE } from "../line-request.ts";
 import { TerminalError, type Subscription } from "../terminal.ts";
+import { isRecord } from "../../util/record.ts";
 
 /**
  * A client for herdr-core's socket API (hc 0.1.23, protocol generation 1):
@@ -157,7 +158,7 @@ export class HcClient implements HcTransport {
         const error = rpcError(message);
         if (error) return { error };
         const result = message.result;
-        return { result: result !== null && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>) : {} };
+        return { result: isRecord(result) ? result : {} };
       },
     });
   }
@@ -245,7 +246,7 @@ export class HcClient implements HcTransport {
           type: event.type,
           terminal: typeof event.terminal === "string" ? event.terminal : null,
           seq: event.seq,
-          data: data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : {},
+          data: isRecord(data) ? data : {},
         });
       };
       socket.setEncoding("utf8");
