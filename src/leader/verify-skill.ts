@@ -25,7 +25,8 @@ import { day, landedShips, previousWeeklyPass } from "./maintainability.ts";
  *
  * The same pass also files, at most once a week, a write: an approved `fix` ship that writes a verify skill for the
  * busiest code project without one and proves it with one live pass. A project gets one automatic try, ever, and
- * Flowryn itself is never a candidate.
+ * Flowryn itself is never a candidate. A write for a project with no surface to drive ends in a `No surface:` report,
+ * which closes the task without an item (closeNoSurfaceWrite).
  */
 
 export const VERIFY_SKILL_FILER = "daemon (weekly verify-skill refresh)";
@@ -212,7 +213,7 @@ export async function requireVerifySkillOnly(db: Db, git: GitRunner, run: RunWit
     throw new FlowrynError(
       "verify_skill_scope",
       `a verify-skill ${kind} changes only its skill${kind === "write" ? " and adds a pointer line to CLAUDE.md or AGENTS.md" : ""}, but your branch also changes ${stray.slice(0, SHOWN_PATHS).join(", ")}${more}`,
-      "drop those changes from your branch (only files under .claude/skills/verify-*/ may differ from where it forks), then deliver again; a product bug goes in the pull request body",
+      `drop those changes from your branch (${kind === "write" ? `only the skill folder plus at most ${WRITE_POINTER_LINES} added lines in the root CLAUDE.md or AGENTS.md may differ` : "only files under .claude/skills/verify-*/ may differ"} from where it forks), then deliver again; a product bug goes in the pull request body`,
     );
   }
   if (pointers.length === 0) return;

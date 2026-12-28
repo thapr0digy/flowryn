@@ -598,6 +598,15 @@ describe("a write's delivery may add its pointer line", () => {
     expect(await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": lines(1) }))).toBeUndefined();
   });
 
+  test("a pointer line appended to a CLAUDE.md with no final newline passes, a changed line in it is refused", async () => {
+    const task = writeTask();
+    expect(await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": "kept\npointer\n" }, { "CLAUDE.md": "kept" }))).toBeUndefined();
+    rmSync(join(h.home, "repo"), { recursive: true, force: true });
+    const refused = await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": "changed\n" }, { "CLAUDE.md": "kept" }));
+    expect(refused!.code).toBe("verify_skill_scope");
+    expect(refused!.message).toContain("CLAUDE.md");
+  });
+
   test("4 added lines in total, a changed line, an emptied pointer file or a nested CLAUDE.md is refused, naming the pointer file", async () => {
     const task = writeTask();
     const base = { "CLAUDE.md": "kept\n", "AGENTS.md": "kept\n" };
@@ -621,6 +630,7 @@ describe("a write's delivery may add its pointer line", () => {
     const wide = await deliver(branchRun(write, { [SKILL]: "x\n", "CLAUDE.md": lines(1), "src/app.ts": "x\n" }));
     expect(wide!.code).toBe("verify_skill_scope");
     expect(wide!.message).toContain("src/app.ts");
+    expect(wide!.help).toContain("at most 3 added lines in the root CLAUDE.md or AGENTS.md");
     rmSync(join(h.home, "repo"), { recursive: true, force: true });
     giveVerifySkill("web");
     landShip("web-a-a1", "web", NOW + WEEK - DAY);

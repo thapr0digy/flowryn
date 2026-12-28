@@ -240,7 +240,7 @@ export async function changedSinceFork(git: GitRunner, cwd: string, base: string
 export async function lineCountsSinceFork(git: GitRunner, cwd: string, base: string, paths: readonly string[]): Promise<{ added: number; removed: number } | { error: string }> {
   const fork = await mergeBaseOf(git, cwd, base);
   if ("error" in fork) return fork;
-  const diff = await git(["diff", "--numstat", "--no-renames", fork.sha, "HEAD", "--", ...paths], cwd);
+  const diff = await git(["diff", "--numstat", "--no-renames", "--ignore-cr-at-eol", fork.sha, "HEAD", "--", ...paths], cwd);
   if (diff.code !== 0) return { error: `git diff against ${fork.base} failed: ${diff.stderr.trim() || `exit ${diff.code}`}` };
   const counts = { added: 0, removed: 0 };
   for (const row of diff.stdout.split("\n").filter((line) => line.length > 0)) {

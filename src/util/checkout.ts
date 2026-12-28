@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { join, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 function realOrNull(path: string): string | null {
   try {
@@ -11,9 +11,10 @@ function realOrNull(path: string): string | null {
 
 /** The git dir a linked worktree's `.git` file points at, or null when `.git` is not such a file. */
 function worktreeGitDir(checkout: string): string | null {
+  // `checkout` is a real path; git resolves a relative gitdir against it, not against the process cwd.
   try {
     const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(join(checkout, ".git"), "utf8"));
-    return match ? realOrNull(match[1]!.trim()) : null;
+    return match ? realOrNull(resolve(checkout, match[1]!.trim())) : null;
   } catch {
     return null;
   }

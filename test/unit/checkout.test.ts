@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { flowrynCheckout } from "../../src/build-stamp.ts";
 import { sameCheckout } from "../../src/util/checkout.ts";
 
@@ -49,6 +49,15 @@ describe("sameCheckout", () => {
     git(dir, ["worktree", "add", "-q", "-b", "feature", worktree]);
     expect(sameCheckout(dir, worktree)).toBe(true);
     expect(sameCheckout(other, worktree)).toBe(false);
+  });
+
+  test("a relative gitdir line resolves against the checkout, not the process cwd", () => {
+    const dir = repo();
+    const worktree = join(tempDir(), "wt");
+    git(dir, ["worktree", "add", "-q", "-b", "feature", worktree]);
+    const absolute = readFileSync(join(worktree, ".git"), "utf8").replace(/^gitdir:\s*/, "").trim();
+    writeFileSync(join(worktree, ".git"), `gitdir: ${relative(worktree, absolute)}\n`);
+    expect(sameCheckout(dir, worktree)).toBe(true);
   });
 
   test("a project with a similar prefix is not matched", () => {

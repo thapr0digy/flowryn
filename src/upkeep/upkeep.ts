@@ -199,7 +199,7 @@ export class Upkeep {
 
   /**
    * A weekly filing that rides the corrections pass's timer, whenever it ran: the maintainability scouts
-   * (src/leader/maintainability.ts) and the verify-skill refreshes (src/leader/verify-skill.ts).
+   * (src/leader/maintainability.ts) and the verify-skill tasks, refreshes and writes (src/leader/verify-skill.ts).
    */
   private weeklyFiling<P extends { filed: { project: string; task: string }[] }>(weekly: CorrectionsPass | null, what: string, file: (db: Db, projects: ProjectRow[], now: number) => P): P | null {
     if (!weekly) return null;
