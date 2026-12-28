@@ -337,6 +337,18 @@ async function pushFacts(command: string, cwd: string, home: string): Promise<Pu
 const CONFIRM_TOOL_TIMEOUTS = { connectMs: 300, replyMs: 60_000 };
 const SLOW_HOOKS: Record<string, { connectMs: number; replyMs: number }> = { "merge-summary": CONFIRM_TOOL_TIMEOUTS, "gate-summary": CONFIRM_TOOL_TIMEOUTS, "approval-key": CONFIRM_TOOL_TIMEOUTS };
 
+/**
+ * How long a hook waits for the daemon. A Claude AskUserQuestion's PostToolUse waits like a confirm tool: you have just
+ * answered, and the daemon records your chat-answer grant whether or not the hook is still there to hand its line to
+ * the leader. A hook that stepped aside after 2 s would leave a live grant the leader never hears of, and you asked again.
+ */
+function hookTimeouts(io: CliIo, name: string, harness: Harness, input: string): { connectMs: number; replyMs: number } {
+  const slow = SLOW_HOOKS[name];
+  if (slow) return slow;
+  if (name === "post-tool" && harness === "claude" && hookToolCall(io, harness, input)?.toolName === "AskUserQuestion") return CONFIRM_TOOL_TIMEOUTS;
+  return WORKER_TIMEOUTS;
+}
+
 function signalHook(name: string, summary: string): VerbSpec {
   return {
     name: `hook ${name}`,
@@ -354,7 +366,7 @@ function signalHook(name: string, summary: string): VerbSpec {
       // A leader's session start reports the login folder this process runs on, for the daemon's check (src/leader/login.ts).
       const login = name === "session-start" ? { login: JSON.stringify({ config_dir: io.env.CLAUDE_CONFIG_DIR ?? null, agent_dir: io.env.PI_CODING_AGENT_DIR ?? null }) } : {};
       const reloaded = name === "post-tool" && harness === "claude" && !io.json ? await reloadAfterConfigWrite(io, harness, input) : null;
-      const reply = await call(io, `hook.${name}`, { harness, input, "started-at": processStart(), ...toolkit, ...login }, SLOW_HOOKS[name] ?? WORKER_TIMEOUTS).catch(() => null);
+      const reply = await call(io, `hook.${name}`, { harness, input, "started-at": processStart(), ...toolkit, ...login }, hookTimeouts(io, name, harness, input)).catch(() => null);
       if (reloaded !== null) {
         const steer = reply?.ok && typeof (reply.data as Record<string, unknown> | undefined)?.context === "string" ? `\n\n${(reply.data as { context: string }).context}` : "";
         io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: reloaded + steer } }) + "\n");

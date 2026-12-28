@@ -100,6 +100,37 @@ describe("chat answers authorise captain actions", () => {
   );
 
   test(
+    "a daemon slower than a hook's 2 s still hands the leader your answer's grant",
+    async () => {
+      ship = await makeShipEnv({ mode: "local-only" });
+      const e = ship;
+      const decision = await reservedDecision(e, "slow");
+      const leader = await claudeLeader(e);
+      const q = await chatQuestion(e, decision);
+      // What a loaded host does to the daemon (verify v4134): no answer to the answer's PostToolUse for longer than a busy-signal hook waits.
+      const pid = e.fleet.daemon.pid;
+      let resume: ReturnType<typeof setTimeout> | undefined;
+      let asked: Awaited<ReturnType<FakeClaudeLeader["ask"]>>;
+      try {
+        asked = await leader.ask([q], { answers: { [q.question]: "no" } }, {
+          whileOpen: () => {
+            process.kill(pid, "SIGSTOP");
+            resume = setTimeout(() => process.kill(pid, "SIGCONT"), 3_000);
+          },
+        });
+      } finally {
+        clearTimeout(resume);
+        process.kill(pid, "SIGCONT");
+      }
+      const grant = grantOf(asked.contexts);
+      const used = await leader.runBash(`flowryn grant use ${grant} --json`, { approve: false });
+      expect(used).toMatchObject({ prompted: false, ran: true, code: 0 });
+      expect(JSON.parse(used.stdout).data).toMatchObject({ decision, answer: "no", grant });
+    },
+    { timeout: 60_000 },
+  );
+
+  test(
     "the leader can neither word a binding question, nor answer it itself; free text grants nothing",
     async () => {
       ship = await makeShipEnv({ mode: "local-only" });
