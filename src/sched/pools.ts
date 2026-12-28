@@ -2,6 +2,7 @@ import { resolveRunItems } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { RESEARCH_POOL, WORKER_POOL, WORKER_SLOT_POOLS } from "../config/workflows.ts";
+import type { Liveness } from "../lifecycle/runs.ts";
 import type { ProcIdentity } from "../runtime/proc.ts";
 
 /** The pool the ship stage's no-mistakes pipeline runs under (src/config/workflows.ts). */
@@ -212,8 +213,11 @@ export function workerFreedWhileHeld(db: Db, runId: string): boolean {
   return latestWorkerRelease(db, runId) === FREED_WHILE_HELD;
 }
 
+/** No operation open or escalated. */
+const NO_OPERATION = `NOT EXISTS (SELECT 1 FROM operations o WHERE o.run_id = r.id AND o.phase IN ('requested','effect_issued','escalated'))`;
+
 /** No operation open or escalated, and no steer the worker has not acknowledged. */
-const NOTHING_UNDER_WAY = `NOT EXISTS (SELECT 1 FROM operations o WHERE o.run_id = r.id AND o.phase IN ('requested','effect_issued','escalated'))
+const NOTHING_UNDER_WAY = `${NO_OPERATION}
   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = r.id AND m.acked_at IS NULL)`;
 
 /** No launch pending, and nothing under way. */
@@ -259,33 +263,48 @@ export function workersToRetire(db: Db, runId: string | null = null): { id: stri
 /** The reason a parked run's worker was exited (run.worker_retired): it waits for a grant on no slot. */
 export const PARKED_FOR_GRANT = "parked for a grant";
 
+/** The run's worker is gone: read dead, or retired (workersToRetire) and not yet read so by the reconciler. */
+const WORKER_GONE = `(r.liveness = 'dead' OR (r.liveness = 'idle' AND
+  (SELECT e.kind FROM events e WHERE e.run_id = r.id AND e.kind IN ('run.launched','run.worker_retired') ORDER BY e.seq DESC LIMIT 1) IS 'run.worker_retired'))`;
+
+export interface ParkCandidate {
+  id: string;
+  task_id: string;
+  proc_pid: number;
+  liveness: Liveness;
+  /** 1 when the worker is already gone (WORKER_GONE): only its terminal is left to give up. */
+  gone: 0 | 1;
+  reason: string;
+}
+
 /** Slot release reasons after which a run waits on no slot while its worker may still live. */
 const WAITS_ON_NO_SLOT = [FREED_FOR_WORKER, ...FREED_WHILE_WAITING] as const;
 
 /**
- * Live, idle workers of runs waiting for a grant on no slot (docs/notes/2026-12-28-a-run-waiting-3s.md): the run's
- * latest worker slot was released while it waits (WAITS_ON_NO_SLOT), the grant will replace the worker anyway (a
- * `relaunch` or `stage` launch is pending), the worker's turn ended (idle, no lease), nothing is under way, no
- * decision of the run is open, the leader does not hold it, and it has waited and been idle at least `graceMs`. The
- * scheduler exits these workers and closes their terminals (liveness parked); the grant resumes their session. A
- * running background job is checked by the caller (it reads the transcript).
+ * Runs waiting for a grant on no slot whose worker is to be parked (docs/notes/2026-12-28-a-run-waiting-3s.md): the
+ * run's latest worker slot was released while it waits (WAITS_ON_NO_SLOT), the grant will replace the worker anyway (a
+ * `relaunch` or `stage` launch is pending), no operation is open, the leader does not hold it, and it has waited and
+ * been idle at least `graceMs`. Its worker is either gone (WORKER_GONE), or idle with its turn ended (no lease), every
+ * steer acknowledged and no decision of the run open. The scheduler exits these workers and closes their terminals
+ * (liveness parked); the grant resumes their session. A live worker's running background job is checked by the caller
+ * (it reads the transcript).
  */
-export function workersToPark(db: Db, now: number, graceMs: number, runId: string | null = null): { id: string; task_id: string; proc_pid: number; reason: string }[] {
+export function workersToPark(db: Db, now: number, graceMs: number, runId: string | null = null): ParkCandidate[] {
   const reasons = WAITS_ON_NO_SLOT.map((_, i) => `?${i + 4}`).join(", ");
   const latest = (column: string) => `(SELECT l.${column} FROM pool_leases l WHERE l.run_id = r.id AND l.pool IN (${SLOT_POOLS_SQL}) ORDER BY l.id DESC LIMIT 1)`;
   return db
     .query(
-      `SELECT id, task_id, proc_pid, reason FROM (
-         SELECT r.id, r.task_id, r.proc_pid, r.waiting_since, r.idle_since, ${latest("released_by")} AS reason, ${latest("released_at")} AS released_at FROM runs r
+      `SELECT id, task_id, proc_pid, liveness, gone, reason FROM (
+         SELECT r.id, r.task_id, r.proc_pid, r.liveness, ${WORKER_GONE} AS gone, r.waiting_since, r.idle_since, ${latest("released_by")} AS reason, ${latest("released_at")} AS released_at FROM runs r
          WHERE (?1 IS NULL OR r.id = ?1) AND r.state NOT IN ('cleaned','failed','cancelled') AND r.held_at IS NULL
-           AND r.pending_launch IN ('relaunch','stage') AND r.proc_pid IS NOT NULL AND r.liveness = 'idle'
-           AND (r.busy_until IS NULL OR r.busy_until <= ?2) AND ${NOTHING_UNDER_WAY}
-           AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run_id = r.id AND d.state = 'open'))
+           AND r.pending_launch IN ('relaunch','stage') AND r.proc_pid IS NOT NULL AND ${NO_OPERATION}
+           AND (${WORKER_GONE} OR (r.liveness = 'idle' AND (r.busy_until IS NULL OR r.busy_until <= ?2) AND ${NOTHING_UNDER_WAY}
+             AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run_id = r.id AND d.state = 'open'))))
        WHERE released_at IS NOT NULL AND reason IN (${reasons})
          AND MAX(released_at, COALESCE(waiting_since, 0), COALESCE(idle_since, 0)) <= ?2 - ?3
        ORDER BY id`,
     )
-    .all(runId, now, graceMs, ...WAITS_ON_NO_SLOT) as { id: string; task_id: string; proc_pid: number; reason: string }[];
+    .all(runId, now, graceMs, ...WAITS_ON_NO_SLOT) as ParkCandidate[];
 }
 
 /**

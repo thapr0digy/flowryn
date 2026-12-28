@@ -382,10 +382,13 @@ describe("a run waiting for its grant on no slot is parked (docs/notes/2026-12-2
       ).run(run, task, join(dir, task), START, launch);
       db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at, released_at, released_by) VALUES ('research', ?1, 'design', 0, ?2, ?3)").run(run, START, FREED_FOR_WORKER);
     });
-    if (!getRun(db, "r9")) {
-      delivered("r9", "live");
-      tx(db, () => db.query("UPDATE runs SET state = 'running', stage = 'build', stage_state = 'active' WHERE id = 'r9'").run());
-    }
+    if (!getRun(db, "r9")) takeTheSlot();
+  }
+
+  /** r9 builds on the one worker slot. */
+  function takeTheSlot(): void {
+    delivered("r9", "live");
+    tx(db, () => db.query("UPDATE runs SET state = 'running', stage = 'build', stage_state = 'active' WHERE id = 'r9'").run());
   }
 
   const liveness = (run: string) => getRun(db, run)!.liveness;
@@ -492,7 +495,60 @@ describe("a run waiting for its grant on no slot is parked (docs/notes/2026-12-2
     expect(getRun(db, "r1")).toMatchObject({ pending_launch: "relaunch", stage_state: "waiting" });
     expect(workersToRetire(db)).toEqual([]);
     clock = START + GRACE;
-    expect(workersToPark(db, now(), GRACE)).toEqual([{ id: "r1", task_id: "t1", proc_pid: 4242, reason: FREED_AT_DELIVERY }]);
+    expect(workersToPark(db, now(), GRACE)).toEqual([{ id: "r1", task_id: "t1", proc_pid: 4242, liveness: "idle", gone: 0, reason: FREED_AT_DELIVERY }]);
+  });
+
+  test("a delivered run whose worker was retired before it was sent back gives up its terminal and reads parked, and the grant resumes its session", async () => {
+    delivered("r1", "freed");
+    takeTheSlot();
+    await pass(fresh(), undefined, CAPPED);
+    expect(retired("r1")).toHaveLength(1);
+    tx(db, () => db.query("UPDATE runs SET liveness = 'dead' WHERE id = 'r1'").run());
+    clock = START + 10 * GRACE;
+    const delivering = fresh();
+    await pass(delivering, undefined, CAPPED);
+    expect(delivering.closes).toEqual([]);
+
+    sendBackRun("r1");
+    const sentBack = now();
+    clock = sentBack + GRACE - 1;
+    const early = fresh();
+    await pass(early, undefined, CAPPED);
+    expect(early.closes).toEqual([]);
+    clock = sentBack + GRACE;
+    const recorded = fresh();
+    await pass(recorded, undefined, CAPPED);
+    expect(recorded.closes).toEqual(["r1"]);
+    expect(getRun(db, "r1")).toMatchObject({ liveness: "parked", pending_launch: "relaunch", agent_session: "old-session" });
+    // The worker was retired once, before the send-back.
+    expect(retired("r1")).toHaveLength(1);
+
+    freeTheSlot();
+    const granted = fresh();
+    await pass(granted, undefined, CAPPED);
+    expect(granted.launches).toEqual(["r1:relaunch"]);
+    expect(getRun(db, "r1")!.agent_session).toBe("old-session");
+  });
+
+  test.each(["dead", "idle"])("a held run whose worker was retired, still read %s at its release, is parked though the release steer is unacknowledged", async (read) => {
+    delivered("r1", "live");
+    tx(db, () => {
+      db.query("UPDATE runs SET state = 'running', stage = 'build', stage_state = 'active' WHERE id = 'r1'").run();
+      holdRun(db, getRun(db, "r1")!, "wait", "leader", now());
+      db.query("UPDATE messages SET acked_at = ?1 WHERE run_id = 'r1'").run(now());
+    });
+    await pass(fresh(), undefined, CAPPED);
+    expect(retired("r1")).toHaveLength(1);
+    takeTheSlot();
+    tx(db, () => db.query("UPDATE runs SET liveness = ?1 WHERE id = 'r1'").run(read));
+    const { steer } = tx(db, () => releaseRun(db, getRun(db, "r1")!, "go on with option b", "leader", now()));
+    clock = START + GRACE;
+    const recorded = fresh();
+    await pass(recorded, undefined, CAPPED);
+    expect(recorded.closes).toEqual(["r1"]);
+    expect(liveness("r1")).toBe("parked");
+    expect(retired("r1")).toHaveLength(1);
+    expect(unackedSteers(db, "r1").map((m) => m.id)).toEqual([steer!]);
   });
 
   test("a refused exit backs off and does not park", async () => {

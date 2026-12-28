@@ -367,7 +367,8 @@ export class Scheduler {
    * A run waiting for its grant on no slot gives up its idle worker and terminal once it has waited `[sched]
    * park_after_ms` (docs/notes/2026-12-28-a-run-waiting-3s.md): the worker exits by its recorded identity, its
    * workspace closes, and the run reads parked. Its session stays in runs.agent_session, and the grant's relaunch
-   * (or fresh stage worker) starts it again in a new terminal. A refused exit backs off as a retirement does.
+   * (or fresh stage worker) starts it again in a new terminal. A worker already gone leaves only its terminal to
+   * close. A refused exit backs off as a retirement does.
    */
   private async parkWaitingWorkers(): Promise<void> {
     const { db, now } = this.deps;
@@ -376,7 +377,7 @@ export class Scheduler {
       // Read again: an earlier exit was awaited, and a steer, a send-back or a grant since then keeps this worker.
       const candidate = workersToPark(db, now(), grace, id)[0];
       if (!candidate || this.backingOff(id, now()) || this.relaunching.has(id) || this.deps.isLaunching(id)) continue;
-      if (this.runsBackgroundJob(id)) continue;
+      if (!candidate.gone && this.runsBackgroundJob(id)) continue;
       const exited = await this.verifiedExit(id);
       if (!exited.ok) {
         const attempts = this.backOff(id);
@@ -386,9 +387,9 @@ export class Scheduler {
       this.exitRefusals.delete(id);
       const parked = tx(db, () => {
         const run = getRunWithPolicy(db, id);
-        if (!run || isTerminal(run.state) || run.liveness !== "idle" || (run.pending_launch !== "relaunch" && run.pending_launch !== "stage")) return false;
+        if (!run || isTerminal(run.state) || run.liveness !== candidate.liveness || (run.pending_launch !== "relaunch" && run.pending_launch !== "stage")) return false;
         setLiveness(db, run, "parked", "daemon", { reason: PARKED_FOR_GRANT }, now());
-        appendEvent(db, { source: "daemon", kind: "run.worker_retired", runId: id, taskId: run.task_id, payload: { pid: candidate.proc_pid, reason: PARKED_FOR_GRANT, slot: candidate.reason, detail: exited.detail ?? null, parked: true }, ts: now() });
+        if (!candidate.gone) appendEvent(db, { source: "daemon", kind: "run.worker_retired", runId: id, taskId: run.task_id, payload: { pid: candidate.proc_pid, reason: PARKED_FOR_GRANT, slot: candidate.reason, detail: exited.detail ?? null, parked: true }, ts: now() });
         return true;
       });
       if (!parked) continue;

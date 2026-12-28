@@ -495,6 +495,8 @@ describe("the Claude usage-limit pause (design section 16)", () => {
     tx(db, () => claimProbe(db, "claude", "r1", 1_002_000));
     db.query("UPDATE runs SET liveness = 'dead' WHERE id = 'r1'").run();
     expect(usageGate(db, 1_002_001, "claude", "r2")).toBe("probe");
+    db.query("UPDATE runs SET liveness = 'parked' WHERE id = 'r1'").run();
+    expect(usageGate(db, 1_002_001, "claude", "r2")).toBe("probe");
     db.query("UPDATE runs SET liveness = 'busy', state = 'cancelled' WHERE id = 'r1'").run();
     expect(usageGate(db, 1_002_001, "claude", "r2")).toBe("probe");
     db.close();

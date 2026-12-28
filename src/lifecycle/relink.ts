@@ -55,7 +55,7 @@ function liveRuns(db: Db, projectId: string): { task: string }[] {
   return db
     .query(
       `SELECT r.task_id AS task FROM runs r JOIN task_policy p ON p.task_id = r.task_id
-       WHERE p.project_id = ?1 AND r.state NOT IN ('cleaned','failed','cancelled') AND r.liveness NOT IN ('dead','orphaned') ORDER BY r.started_at`,
+       WHERE p.project_id = ?1 AND r.state NOT IN ('cleaned','failed','cancelled') AND r.liveness NOT IN ('dead','orphaned','parked') ORDER BY r.started_at`,
     )
     .all(projectId) as { task: string }[];
 }

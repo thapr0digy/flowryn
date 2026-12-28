@@ -11,14 +11,14 @@ Task a-run-waiting-3s. On 2026-12-28, 20 runs were live on hc, all idle. Eleven 
 1. **The rule** (`workersToPark`, `src/sched/pools.ts`). A run is parked when all of these hold:
    - it is not terminal and not held;
    - it waits for a grant with a relaunch or a fresh stage pending (`pending_launch` `relaunch` or `stage`);
-   - its worker is alive (`proc_pid`) and idle, and not busy;
-   - nothing is under way: every steer acknowledged, no launch, no operation open, no open question;
+   - no operation is open or escalated;
+   - its worker is idle and not busy, with every steer acknowledged and no open question; or its worker is already gone, retired or exited before the run was sent back or released, and only its terminal is left;
    - it gave up its last slot because it was waiting with no slot (`waiting for a worker slot`, delivered, landing or held);
    - and the latest of that release, its wait start and its idle start is at least `park_after_ms` ago.
-2. **Parking** (`Scheduler.parkWaitingWorkers`, `src/sched/scheduler.ts`). The scheduler skips a run that is backing off, launching, relaunching, or has a background Bash job still running. Otherwise it exits the worker through the same verified exit a grant's relaunch uses. Then one transaction:
-   - checks again that the run is idle with its launch pending;
+2. **Parking** (`Scheduler.parkWaitingWorkers`, `src/sched/scheduler.ts`). The scheduler skips a run that is backing off, launching, relaunching, or whose live worker has a background Bash job still running. Otherwise it exits the worker through the same verified exit a grant's relaunch uses. Then one transaction:
+   - checks again that the run's liveness has not changed and its launch is pending;
    - sets liveness `parked` (`run.liveness`, reason `parked for a grant`);
-   - appends `run.worker_retired` with `parked: true` and the slot reason.
+   - appends `run.worker_retired` with `parked: true` and the slot reason, unless the worker was already gone.
 
    After that it closes the run's workspace through the TerminalRuntime seam (`closeWorkspace`, the same call landing uses), on Herdr and on hc alike.
    - A refused exit backs off and leaves the run as it was.
@@ -34,7 +34,9 @@ Task a-run-waiting-3s. On 2026-12-28, 20 runs were live on hc, all idle. Eleven 
 5. **The reconciler** returns `launching` for any run with a launch pending before it judges liveness, so a parked run (its recorded process and pane are gone) is never resumed, never read as dead, and raises no item or divergence.
 6. **What you see.** `flowryn show` and `flowryn fleet` print liveness `parked` beside `waiting`.
 
-The freed-worker retire step (delivered, landing, held, with no launch pending) is unchanged: those runs wait for no grant, so it closes no workspace.
+The freed-worker retire step (delivered, landing, held, with no launch pending) is unchanged: those runs wait for no grant, so it closes no workspace. Once such a run is sent back or released and waits for its grant, the park rule closes its terminal after the grace.
+
+A parked run has no worker, so it counts as a dead one does where that matters: it does not hold its account's usage probe (`src/sched/usage.ts`), and a checkout move does not list it as live (`src/lifecycle/relink.ts`).
 
 ## Config
 
@@ -59,9 +61,10 @@ The freed-worker retire step (delivered, landing, held, with no launch pending) 
   - kept when busy, owing a steer, asking a question, running a background job or held;
   - the grant resuming the same session, and a fresh stage getting a new one;
   - a steer while parked delivered first after the resume;
-  - a delivered run that was sent back being parked;
+  - a delivered run that was sent back being parked, its worker still alive or already retired;
+  - a held run whose worker was retired being parked after its release, the release steer waiting;
   - a refused exit backing off, and a failed close being recorded;
   - hold and release of a parked run.
 - `test/unit/reconciler.test.ts`: a parked run whose process and pane are gone raises nothing and is not resumed.
-- `test/unit/workflows.test.ts`: the `park_after_ms` default, and bad values refused.
+- `test/unit/workflows.test.ts`: the `park_after_ms` default, and bad values refused; a parked probe frees its account's probe slot.
 - `test/integration/hc-worker.test.ts`: on the fake hc host, a waiting run's terminal is removed after the grace, `show` reads parked, and the grant resumes the same session (`--resume <id>`) in a new terminal. A parked run can be cancelled.
