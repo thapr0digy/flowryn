@@ -41,7 +41,7 @@ No new setting. Under autonomy `manual` the refresh waits for `flowryn dispatch`
 
 ## Not in this change
 
-- Writing a verify skill for a project without one (pstack's create-verification-skill): a later task.
+- Writing a verify skill for a project without one (pstack's create-verification-skill): done in docs/notes/2026-12-28-a-busy-project-vw.md.
 - Counting the refresh's live pass against the `docker_env` pool: the `fix` build stage holds only a worker slot.
 
 ## Tests
