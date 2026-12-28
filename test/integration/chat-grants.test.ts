@@ -4,6 +4,7 @@ import { hashToken } from "../../src/api/auth.ts";
 import { tx } from "../../src/db/db.ts";
 import { openDivergence } from "../../src/reconcile/divergence.ts";
 import type { FakeClaudeLeader } from "../helpers/fake-claude-leader.ts";
+import { stallDaemon } from "../helpers/harness.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
 import { transcriptFixture } from "../helpers/transcript-fixtures.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
@@ -108,19 +109,12 @@ describe("chat answers authorise captain actions", () => {
       const leader = await claudeLeader(e);
       const q = await chatQuestion(e, decision);
       // What a loaded host does to the daemon (verify v4134): no answer to the answer's PostToolUse for longer than a busy-signal hook waits.
-      const pid = e.fleet.daemon.pid;
-      let resume: ReturnType<typeof setTimeout> | undefined;
+      let stalled: ReturnType<typeof stallDaemon> | undefined;
       let asked: Awaited<ReturnType<FakeClaudeLeader["ask"]>>;
       try {
-        asked = await leader.ask([q], { answers: { [q.question]: "no" } }, {
-          whileOpen: () => {
-            process.kill(pid, "SIGSTOP");
-            resume = setTimeout(() => process.kill(pid, "SIGCONT"), 3_000);
-          },
-        });
+        asked = await leader.ask([q], { answers: { [q.question]: "no" } }, { whileOpen: () => void (stalled = stallDaemon(e.fleet.daemon.pid, 3_000)) });
       } finally {
-        clearTimeout(resume);
-        process.kill(pid, "SIGCONT");
+        stalled?.resume();
       }
       const grant = grantOf(asked.contexts);
       const used = await leader.runBash(`flowryn grant use ${grant} --json`, { approve: false });

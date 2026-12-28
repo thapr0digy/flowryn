@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { REPO_ROOT, realTasksAxi, waitUntil } from "../helpers/harness.ts";
+import { REPO_ROOT, realTasksAxi, stallDaemon, waitUntil } from "../helpers/harness.ts";
 import { Pty } from "../helpers/pty.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
@@ -204,15 +204,12 @@ describe("M5 exit: a two-phase feature, phase 2 by itself", () => {
       const leader = await e.pi();
       await leader.start();
       // What a loaded host does to the daemon: no answer for longer than a busy-signal hook waits (2 s).
-      const pid = e.fleet.daemon.pid;
-      process.kill(pid, "SIGSTOP");
-      const resume = setTimeout(() => process.kill(pid, "SIGCONT"), 3_000);
+      const stalled = stallDaemon(e.fleet.daemon.pid, 3_000);
       let reply: string;
       try {
         reply = await leader.callTool("flowryn_gate_pass", { task: "web-no-such-task-zz" }, false);
       } finally {
-        clearTimeout(resume);
-        process.kill(pid, "SIGCONT");
+        stalled.resume();
       }
       expect(reply).toStartWith("Cannot pass a gate of web-no-such-task-zz:");
       expect(leader.confirms).toEqual([]);
