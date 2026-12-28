@@ -30,7 +30,8 @@ import { HARNESS_IDS } from "../../harness/types.ts";
  * JSON input on stdin, call the daemon with the pane's run token or the leader
  * session's token, and print what the harness expects. With the daemon down
  * or slow they step aside: exit 0, no output (design section 12), so a hook
- * never stalls a worker or your prompt. The waiters are the exception: they
+ * never stalls a worker or your prompt. Two exceptions: the hooks whose answer
+ * you are waiting on give a slow daemon longer (`hookTimeouts`), and the waiters
  * keep reconnecting, because a waiter that gave up could not wake an idle
  * session until its next turn ends.
  */
