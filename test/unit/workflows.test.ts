@@ -171,6 +171,12 @@ describe("capacity, autonomy, the scheduler's clocks, the style block", () => {
     expect(schedTiming(cfg(""))).toMatchObject({ usage_backoff_ms: 15 * 60_000, usage_backoff_max_ms: 2 * 60 * 60_000, quota_cache_ms: 120_000 });
   });
 
+  test("[sched] park_after_ms defaults to a minute and takes only a positive whole number (docs/notes/2026-12-28-a-run-waiting-3s.md)", () => {
+    expect(schedTiming(cfg("")).park_after_ms).toBe(60_000);
+    expect(schedTiming(cfg("[sched]\npark_after_ms = 5000")).park_after_ms).toBe(5_000);
+    for (const bad of ["0", "-1", '"60s"', "1.5"]) expect(() => schedTiming(cfg(`[sched]\npark_after_ms = ${bad}`))).toThrow(FlowrynError);
+  });
+
   test("the style block is the design's by default, yours with text or file, and off with terse = false", () => {
     expect(styleBlock(cfg(""))).toBe(STYLE_BLOCK);
     expect(styleBlock(cfg("[style]\nterse = false"))).toBeNull();
@@ -575,6 +581,7 @@ describe("a fresh stage replaces its worker only on a verified exit (docs/notes/
         if (next instanceof Error) throw next;
         return next;
       },
+      closeWorkspace: async () => {},
       notify: () => {},
       startDeps: { db, config: () => config, runtime: () => null, harnessVersion: async () => "1", git: async () => null, now: () => clock },
       kickJournal: () => {},
