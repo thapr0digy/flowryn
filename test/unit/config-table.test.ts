@@ -1,9 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { defaultConfig, parseConfig, table, type FlowrynConfig } from "../../src/config/config.ts";
+import { briefsConfig } from "../../src/config/briefs.ts";
 import { cleanupConfig, githubConfig } from "../../src/config/delivery.ts";
-import { awayConfig, leaderTiming, notifyConfig } from "../../src/config/leader.ts";
-import { hcConfig, herdrConfig } from "../../src/config/workers.ts";
-import { capacityConfig } from "../../src/config/workflows.ts";
+import { awayConfig, grantsConfig, leaderTiming, learningsConfig, notifyConfig, reviewConfig, reviewsConfig } from "../../src/config/leader.ts";
+import { hcConfig, herdrConfig, timingConfig, tmpRoot, workersConfig } from "../../src/config/workers.ts";
+import {
+  capacityConfig,
+  defaultAutonomy,
+  parseFanout,
+  projectMaxWorkers,
+  projectReviewModel,
+  projectWorkerLimits,
+  schedTiming,
+  styleBlock,
+  workflowsConfig,
+} from "../../src/config/workflows.ts";
 import { FlowrynError } from "../../src/api/errors.ts";
 
 const HOME = "/tmp/fw-home";
@@ -47,31 +58,67 @@ describe("table: the one shared section check", () => {
   }
 });
 
-// Each reader below held its own private copy of the check before it was folded into table().
+// Each reader below used a private copy of the check before it was folded into table().
 describe("every folded section reader still refuses a non-table with its own section name", () => {
   test("parseConfig: [tasks] and [tools]", () => {
     expectNotATable(() => parseConfig("tasks = 1\n", HOME), "[tasks]");
     expectNotATable(() => parseConfig('tools = ["x"]\n', HOME), "[tools]");
   });
 
-  const readers: [string, string, (config: FlowrynConfig) => unknown][] = [
-    ["github", "[github]", githubConfig],
-    ["cleanup", "[cleanup]", cleanupConfig],
-    ["leader", "[leader]", leaderTiming],
-    ["notify", "[notify]", notifyConfig],
-    ["away", "[away]", awayConfig],
-    ["herdr", "[herdr]", herdrConfig],
-    ["hc", "[hc]", hcConfig],
-    ["capacity", "[capacity]", capacityConfig],
+  const sections: [string, (config: FlowrynConfig) => unknown][] = [
+    ["briefs", briefsConfig],
+    ["github", githubConfig],
+    ["cleanup", cleanupConfig],
+    ["leader", leaderTiming],
+    ["notify", notifyConfig],
+    ["away", awayConfig],
+    ["learnings", learningsConfig],
+    ["grants", (config) => grantsConfig(config)],
+    ["reviews", reviewsConfig],
+    ["review", reviewConfig],
+    ["herdr", herdrConfig],
+    ["hc", hcConfig],
+    ["workers", workersConfig],
+    ["workers", tmpRoot],
+    ["projects", workersConfig],
+    ["reconcile", timingConfig],
+    ["capacity", capacityConfig],
+    ["projects", (config) => projectMaxWorkers(config, "p")],
+    ["projects", (config) => projectReviewModel(config, "p")],
+    ["projects", projectWorkerLimits],
+    ["workflows", workflowsConfig],
+    ["autonomy", defaultAutonomy],
+    ["sched", schedTiming],
+    ["style", styleBlock],
   ];
-  for (const [key, where, read] of readers) {
-    test(`${where}`, () => {
-      expectNotATable(() => read(withExtra({ [key]: [1] })), where);
+  for (const [key, read] of sections) {
+    test(`[${key}] through ${read.name || "its reader"}`, () => {
+      expectNotATable(() => read(withExtra({ [key]: [1] })), `[${key}]`);
       expect(() => read(withExtra({}))).not.toThrow();
     });
   }
 
-  test("[capacity.host], a nested table", () => {
-    expectNotATable(() => capacityConfig(withExtra({ capacity: { host: "x" } })), "[capacity.host]");
+  const nested: [string, Record<string, unknown>, (config: FlowrynConfig) => unknown][] = [
+    ["[reviews] slack_ids", { reviews: { slack_ids: "x" } }, reviewsConfig],
+    ["[workers.claude]", { workers: { claude: "x" } }, workersConfig],
+    ["[workers.pi]", { workers: { pi: "x" } }, workersConfig],
+    ["[workers.pi] env", { workers: { pi: { env: "x" } } }, workersConfig],
+    ["[projects.p]", { projects: { p: "x" } }, workersConfig],
+    ["[projects.p]", { projects: { p: "x" } }, (config) => projectMaxWorkers(config, "p")],
+    ["[projects.p]", { projects: { p: "x" } }, (config) => projectReviewModel(config, "p")],
+    ["[capacity.host]", { capacity: { host: "x" } }, capacityConfig],
+    ["[capacity.quota]", { capacity: { quota: "x" } }, capacityConfig],
+    ["[workflows.custom]", { workflows: { custom: "x" } }, workflowsConfig],
+    ["[workflows.custom.claude]", { workflows: { custom: { claude: "x" } } }, workflowsConfig],
+    ["[workflows.custom] stage 1", { workflows: { custom: { stages: ["x"] } } }, workflowsConfig],
+  ];
+  for (const [where, extra, read] of nested) {
+    test(`${where}, a nested table, through ${read.name || "its reader"}`, () => {
+      expectNotATable(() => read(withExtra(extra)), where);
+    });
+  }
+
+  test("a fan-out lens, a nested table", () => {
+    expectNotATable(() => parseFanout(["x"], "[workflows.custom] review"), "[workflows.custom] review lens 1");
   });
 });
