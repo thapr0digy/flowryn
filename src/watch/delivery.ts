@@ -421,6 +421,7 @@ export class DeliveryWatcher {
         const pr = await this.pullOf(forge, ref, delivered.ref);
         if (pr.state !== "open") continue;
         const feedback = await forge.feedback(ref);
+        this.feedbackReadAt.set(delivered.ref, now());
         const lastThreads = this.threadsReadAt.get(delivered.ref) ?? Number.NEGATIVE_INFINITY;
         const readThreads = openInlineThreads(db, run.task_id) > 0 && now() - lastThreads >= REVIEW_THREADS_MIN_GAP_MS;
         const threads = readThreads ? await forge.reviewThreads(ref) : null;
@@ -431,10 +432,8 @@ export class DeliveryWatcher {
           return applyFeedback(db, current, delivered, items, { reraiseMs: this.deps.reviewReraiseMs?.() ?? 0 }, now());
         });
         // A dropped read recorded nothing, so it holds off neither the next feedback read nor the next threads read.
-        if (observed.applied) {
-          this.feedbackReadAt.set(delivered.ref, now());
-          if (readThreads) this.threadsReadAt.set(delivered.ref, now());
-        }
+        if (!observed.applied) this.feedbackReadAt.delete(delivered.ref);
+        else if (readThreads) this.threadsReadAt.set(delivered.ref, now());
         const outcome = observed.applied ? observed.value : null;
         this.backoffMs = 0;
         if (outcome?.via === "send_back") this.deps.kickScheduler();

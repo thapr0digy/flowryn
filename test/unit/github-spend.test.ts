@@ -314,6 +314,40 @@ describe("a quiet delivered PR", () => {
     expect(graphqlReads()).toBe(2);
   });
 
+  test("a review read whose threads read throws holds off that PR's next review read for QUIET_READ_POLLS polls", async () => {
+    let threadsAsked = 0;
+    const failing = Object.assign(Object.create(forge) as GitHubForge, {
+      reviewThreads: async () => {
+        threadsAsked++;
+        throw new Error("GraphQL refused");
+      },
+    });
+    const w = watcher({ forge: failing });
+    await w.pass();
+    fake.addReviewComment("acme/web", 7, { login: "alice", association: "COLLABORATOR", body: "Rename loopGuard" });
+    now += QUIET_READ_POLLS * MIN;
+    await w.pass();
+    expect(threadsAsked).toBe(0);
+
+    now += QUIET_READ_POLLS * MIN;
+    await w.pass();
+    expect(threadsAsked).toBe(1);
+    const readsAtThrow = reviewReads();
+
+    // The backoff is over after one poll; the PR's own gap holds its reviews off for the rest.
+    for (let i = 1; i < QUIET_READ_POLLS; i++) {
+      now += MIN;
+      await w.pass();
+    }
+    expect(reviewReads()).toBe(readsAtThrow);
+    expect(threadsAsked).toBe(1);
+
+    now += MIN;
+    await w.pass();
+    expect(reviewReads()).toBe(readsAtThrow + 1);
+    expect(threadsAsked).toBe(2);
+  });
+
   test("a simulated hour costs 148 requests, down from about 420, and all but the first reads are 304s", async () => {
     const w = watcher();
     for (let i = 0; i < 60; i++) {
