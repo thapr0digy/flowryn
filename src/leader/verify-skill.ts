@@ -2,13 +2,15 @@ import { FlowrynError } from "../api/errors.ts";
 import { flowrynCheckout } from "../build-stamp.ts";
 import { tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
+import { requestCancel } from "../lifecycle/operations.ts";
 import { recordPlan, type PlanPhase } from "../lifecycle/plans.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
-import type { RunWithPolicy } from "../lifecycle/runs.ts";
+import type { RunRow, RunWithPolicy } from "../lifecycle/runs.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { changedSinceFork, lineCountsSinceFork } from "../verify/changed.ts";
 import { inVerifySkill, projectVerifySkills } from "../skills/project-verify.ts";
 import { sameCheckout } from "../util/checkout.ts";
+import { ulid } from "../util/ulid.ts";
 import { openScout } from "./corrections.ts";
 import { day, landedShips, previousWeeklyPass } from "./maintainability.ts";
 
@@ -29,6 +31,9 @@ import { day, landedShips, previousWeeklyPass } from "./maintainability.ts";
 export const VERIFY_SKILL_FILER = "daemon (weekly verify-skill refresh)";
 export const VERIFY_SKILL_WRITER = "daemon (weekly verify-skill write)";
 export const VERIFY_SKILL_PASS_KIND = "verify_skill.pass";
+/** The first line of a write's blocked report when the project has nothing to drive; Flowryn then cancels the task as a stop. */
+export const NO_SURFACE_MARKER = "No surface:";
+export const VERIFY_SKILL_NO_SURFACE_KIND = "verify_skill.no_surface";
 /** Build, a one-lens review a small diff skips, ship: the built-in ship with no design stage. */
 const VERIFY_SKILL_WORKFLOW = "fix";
 /** Landed ships in the week a project needs before a write is worth its live run. */
@@ -170,6 +175,23 @@ export function verifySkillTaskKind(db: Db, taskId: string): VerifySkillTaskKind
     .get(taskId, VERIFY_SKILL_FILER, VERIFY_SKILL_WRITER) as { filed_by: string } | null;
   if (row === null) return null;
   return row.filed_by === VERIFY_SKILL_FILER ? "refresh" : "write";
+}
+
+/**
+ * A write's `blocked` report whose first non-empty line starts with NO_SURFACE_MARKER ends the task: Flowryn
+ * requests a daemon cancel with that line as its reason and no resume note, so it is a stop and no item reaches
+ * the leader. The event is appended once per run, and a repeat report finds the open cancel. Call inside a
+ * transaction. Returns whether the report closed the write; any other report changes nothing.
+ */
+export function closeNoSurfaceWrite(db: Db, run: RunRow, status: string, body: string, now: number): boolean {
+  if (status !== "blocked") return false;
+  const reason = body.split("\n").find((line) => line.trim().length > 0)?.trim() ?? "";
+  if (!reason.startsWith(NO_SURFACE_MARKER) || verifySkillTaskKind(db, run.task_id) !== "write") return false;
+  requestCancel(db, run, { id: ulid(now), by: "daemon", reason, source: "daemon", now });
+  if (!db.query("SELECT 1 FROM events WHERE kind = ?1 AND run_id = ?2").get(VERIFY_SKILL_NO_SURFACE_KIND, run.id)) {
+    appendEvent(db, { source: "daemon", kind: VERIFY_SKILL_NO_SURFACE_KIND, runId: run.id, taskId: run.task_id, payload: { task: run.task_id, run: run.id, reason }, ts: now });
+  }
+  return true;
 }
 
 /**

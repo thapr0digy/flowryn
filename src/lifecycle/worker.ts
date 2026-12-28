@@ -19,7 +19,7 @@ import { nmRecordJson } from "../attention/real-actions.ts";
 import { parseOpenDecisions } from "./report-decisions.ts";
 import { correctionsPlanOf, fileChecks, filedNote } from "../leader/corrections.ts";
 import { fileFixes, isMaintainabilityScout } from "../leader/maintainability.ts";
-import { requireVerifySkillOnly } from "../leader/verify-skill.ts";
+import { closeNoSurfaceWrite, requireVerifySkillOnly } from "../leader/verify-skill.ts";
 import { CORRECT_SKILL_NAME } from "../skills/correct.ts";
 import { skillPath } from "../skills/stages.ts";
 import { reportProblems } from "./brief.ts";
@@ -158,6 +158,7 @@ const report: VerbSpec = {
     const run = ctx.caller.runId ? getRunWithPolicy(ctx.db, ctx.caller.runId) : null;
     // A run that has ended closed its report items; one opened now would never close.
     if (!run || isTerminal(run.state) || !reportOpensItem(status)) return { data: { run: ctx.caller.runId, status, event: event.seq, item: "-" } };
+    if (closeNoSurfaceWrite(ctx.db, run, status, body, now)) return { data: { run: run.id, status, event: event.seq, item: "-", closed: "no_surface" } };
     const existing = openIdenticalReport(ctx.db, run.id, status, body);
     if (existing) return { data: { run: run.id, status, event: event.seq, item: existing, duplicate: true } };
     const item = openItem(ctx.db, {

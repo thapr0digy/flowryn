@@ -20,8 +20,11 @@ import {
   type MaintainabilityPass,
 } from "../../src/leader/maintainability.ts";
 import {
+  closeNoSurfaceWrite,
+  NO_SURFACE_MARKER,
   requireVerifySkillOnly,
   VERIFY_SKILL_FILER,
+  VERIFY_SKILL_NO_SURFACE_KIND,
   VERIFY_SKILL_PASS_KIND,
   VERIFY_SKILL_WRITER,
   verifySkillPass,
@@ -30,7 +33,7 @@ import {
 } from "../../src/leader/verify-skill.ts";
 import { recordPlan } from "../../src/lifecycle/plans.ts";
 import { getProject, listProjects, type ProjectRow } from "../../src/lifecycle/projects.ts";
-import type { RunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { getRun, type RunRow, type RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 import { GIT_ENV, projectAt, sh } from "../helpers/scratch-git.ts";
@@ -625,5 +628,52 @@ describe("a write's delivery may add its pointer line", () => {
     const refused = await deliver(branchRun(refresh, { ".claude/skills/verify-web/SKILL.md": "x\n", "CLAUDE.md": lines(1) }));
     expect(refused!.code).toBe("verify_skill_scope");
     expect(refused!.message).toContain("CLAUDE.md");
+  });
+});
+
+/** A running run of `task` (a task_policy row first), as the worker's report finds it. */
+function liveRunOf(task: string): RunRow {
+  tx(db, () => {
+    db.query("INSERT OR IGNORE INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'api', 'ship', 'local-only', 0, 'fix', ?2)").run(task, NOW);
+    db.query(
+      `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+       VALUES (?1, ?2, 'claude', '2.1.281', 'running', 'busy', 'fix', 'build', '/tmp/wt', 'fm/x', 'abc123', 'h', ?3, ?3)`,
+    ).run(`live-${task}`, task, NOW);
+  });
+  return getRun(db, `live-${task}`)!;
+}
+
+const cancelsOf = (run: RunRow): { reason: string; requested_by: string }[] => db.query("SELECT reason, requested_by FROM operations WHERE run_id = ?1 AND kind = 'cancel'").all(run.id) as { reason: string; requested_by: string }[];
+const noSurfaceEvents = (run: RunRow): number => (db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1 AND run_id = ?2").get(VERIFY_SKILL_NO_SURFACE_KIND, run.id) as { n: number }).n;
+
+const close = (run: RunRow, status: string, body: string): boolean => tx(db, () => closeNoSurfaceWrite(db, run, status, body, NOW));
+
+describe("a write that finds nothing to drive closes itself", () => {
+  test("a blank first line then the marker counts: one stop-cancel with the marker line as its reason, one event; a second report adds neither", () => {
+    const run = liveRunOf(earlierPlan("api", VERIFY_SKILL_WRITER, NOW).task);
+    expect(close(run, "blocked", "\nNo surface: Ansible roles only\nmake lint")).toBe(true);
+    expect(cancelsOf(run)).toEqual([{ reason: "No surface: Ansible roles only", requested_by: "daemon" }]);
+    expect(noSurfaceEvents(run)).toBe(1);
+    const event = db.query("SELECT payload FROM events WHERE kind = ?1").get(VERIFY_SKILL_NO_SURFACE_KIND) as { payload: string };
+    expect(JSON.parse(event.payload)).toEqual({ task: run.task_id, run: run.id, reason: "No surface: Ansible roles only" });
+    expect(close(run, "blocked", "No surface: Ansible roles only again")).toBe(true);
+    expect(cancelsOf(run)).toHaveLength(1);
+    expect(noSurfaceEvents(run)).toBe(1);
+  });
+
+  test("near-misses change nothing: lower case, the marker on line 2, status failed, a refresh, an ordinary task", () => {
+    const write = liveRunOf(earlierPlan("api", VERIFY_SKILL_WRITER, NOW).task);
+    expect(close(write, "blocked", "no surface: x")).toBe(false);
+    expect(close(write, "blocked", "Checked.\nNo surface: x")).toBe(false);
+    expect(close(write, "failed", "No surface: x")).toBe(false);
+    expect(close(write, "blocked", "")).toBe(false);
+    const refresh = liveRunOf(earlierPlan("api", VERIFY_SKILL_FILER, NOW).task);
+    expect(close(refresh, "blocked", "No surface: x")).toBe(false);
+    const ordinary = liveRunOf("api-ordinary-t1");
+    expect(close(ordinary, "blocked", `${NO_SURFACE_MARKER} x`)).toBe(false);
+    for (const run of [write, refresh, ordinary]) {
+      expect(cancelsOf(run)).toEqual([]);
+      expect(noSurfaceEvents(run)).toBe(0);
+    }
   });
 });
