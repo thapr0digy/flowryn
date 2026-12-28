@@ -1,5 +1,4 @@
 import type { ToolName } from "../config/config.ts";
-import { shellQuote } from "../util/shell-word.ts";
 import { PINNED_TASKS_AXI } from "../version.ts";
 
 /** How to install each tool: init prints these for a missing tool, and doctor ends its missing line with the same words. */
@@ -51,8 +50,3 @@ export const INSTALLERS: Partial<Record<ToolName, Installer>> = {
   quota_axi: { needs: "npm", steps: [["npm", "install", "-g", "quota-axi"]] },
   treehouse: { needs: "sh", steps: [["sh", "-c", "curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh"]] },
 };
-
-/** A step as you would type it: `sh -c '<script>'` shows the script quoted. */
-export function commandLine(step: string[]): string {
-  return step.map((part) => shellQuote(part, { bare: true })).join(" ");
-}

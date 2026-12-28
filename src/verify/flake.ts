@@ -229,7 +229,7 @@ export interface FlakeRerun {
   /** The failed step: its place in the verify steps and its name. */
   index: number;
   step: string;
-  /** The step's rerun_failed command, filled in. */
+  /** The step's rerun_failed command, filled in; for the laws step, its failed law test's own command. */
   command: string;
   targets: string[];
   tests: string[];
@@ -277,7 +277,7 @@ export function rerunOutcome(v: Verification): { state: Exclude<FlakeState, "pen
 
 /**
  * The rerun a red verify earns, or why it earns none (null: the step has no rerun_failed
- * command, so the red stands as before, with nothing to record).
+ * command, or for the laws step no law failed by its test, so the red stands as before, with nothing to record).
  */
 export function flakeCandidate(db: Db, config: VerifyConfig, v: Verification, step: VerifyStep, now: number): { flake: FlakeRerun } | { refused: string; tests: string[] } | null {
   const failed = step.name === LAWS_STEP ? failedLawTest(step) : failedStepTests(config, v, step);
@@ -448,8 +448,8 @@ function taskRerunAt(db: Db, ref: string, head: string): boolean {
  * non-zero earns its failing tests one rerun alone at the same head before it is sent back or
  * escalated: one verify request for that head under the full policy, made as the red one's was,
  * and the `verify.flake_rerun` event that holds the rerun until the runner admits the request
- * (pendingFlakeFor). Returns that request; null when it earns none: the step has no rerun_failed,
- * this head already reran, the policy changed since, or the log or the weekly rule refuses it
+ * (pendingFlakeFor). Returns that request; null when it earns none: the step has no rerun_failed
+ * (the laws step: no lone failed law test), this head already reran, the policy changed since, or the log or the weekly rule refuses it
  * (`verify.flake_refused`). Call inside a transaction.
  */
 export function startTaskFlakeRerun(db: Db, config: FlowrynConfig, v: Verification, step: VerifyStep, now: number): VerifyRequest | null {

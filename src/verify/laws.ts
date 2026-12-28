@@ -5,7 +5,7 @@ import { BUILT_IN_LAWS, BUILT_IN_PROOF } from "../policy/global-laws.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { HOOK_RULES } from "../policy/toolkit.ts";
 import type { BoundedResult } from "../runtime/bounded.ts";
-import { shellQuote } from "../util/shell-word.ts";
+import { commandLine } from "../util/shell-word.ts";
 import { mergeBaseOf } from "./changed.ts";
 import { normalizeStep } from "./policy.ts";
 
@@ -326,7 +326,7 @@ async function checkLaw(deps: LawsDeps, law: Law, known: Set<string> | null, log
       log.push(`--- ${plan.what} exited ${out.code}`, tail(output));
       const failed = fail(out.code === 124 ? `${plan.what} timed out` : `${plan.what} exited ${out.code}`);
       if (failedOnlyToLoad(output)) return failed;
-      return { ...failed, rerun: { command: plan.argv.map((arg) => shellQuote(arg, { bare: true })).join(" "), test: plan.what } };
+      return { ...failed, rerun: { command: commandLine(plan.argv), test: plan.what } };
     }
     if (ranNoTests(`${out.stdout}\n${out.stderr}`)) return fail(`${plan.what} ran no tests: an emptied test proves nothing`);
     done.push(`${plan.what} passed`);
