@@ -18,7 +18,7 @@ The fix: a grant pass reads its usage gates at one clock, taken when the pass st
 
 The Pi leader's `flowryn_gate_pass` tool asks `hook gate-summary` first. Hooks wait 2 s for the daemon and then step aside, so a hook never stalls a busy-signal report. Only `merge-summary` had the longer wait (60 s). A daemon slowed past 2 s by the load made the gate confirm, and the key fetch after it (`hook approval-key`), read as unreachable.
 
-The fix: `merge-summary`, `gate-summary` and `approval-key` (the Pi confirm tools' hooks) wait 60 s, like a CLI verb (`CONFIRM_TOOL_TIMEOUTS` in `src/cli/commands/hook.ts`). You asked for the call and are waiting on it. One other hook waits as long: docs/notes/2026-12-28-fix-flaky-test-zr.md.
+The fix: `merge-summary`, `gate-summary` and `approval-key` (the Pi confirm tools' hooks) wait 60 s, like a CLI verb (`CONFIRM_TOOL_TIMEOUTS` in `src/api/worker-timeouts.ts`). You asked for the call and are waiting on it. Two Claude leader hooks can wait as long: docs/notes/2026-12-28-fix-flaky-test-zr.md and docs/notes/2026-11-30-accept-the-user-bk.md.
 
 ## A worker's Stop answered too late lost its steer for the busy lease
 
