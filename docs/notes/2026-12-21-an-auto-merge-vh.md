@@ -33,7 +33,7 @@ A slot left from before (a worktree of the project) is not a checkout (its git d
 
 ## The merge stays guarded
 
-Only the verify's view of the base is pinned. A head behind origin/main as it was when the verify started still fails the guard, with the line the auto-merge's merge of main reads (`behindBaseOnly`). And a PR that passed against the main its verify started with still merges only under the merge check (docs/notes/2026-12-09-a-pr-merges-as.md, the `merge_verify` law): a main moved since the last green run needs `merge_verify` passed on the merge with today's main. That code is unchanged.
+Only the verify's view of the base is pinned. A head behind origin/main as it was when the verify started still fails the guard, with the line the auto-merge's merge of main reads (`behindBaseOnly`). And a PR that passed against the main its verify started with still merges only under the merge check (docs/notes/2026-12-09-a-pr-merges-as.md, the `merge_verify` law): a main moved since the last green run needs `merge_verify` passed on the merge with today's main. That code is unchanged. A merge check itself pins its copy of main further back, to the main its merge was built on, since main can move while it waits in the queue (docs/notes/2026-12-28-an-auto-merge-gi.md).
 
 ## Choices
 
