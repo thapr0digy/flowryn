@@ -17,7 +17,7 @@ import { MERGE_REF_PREFIX, mergeCheckPolicy, mergeCheckRef } from "../../src/pol
 import { prepareDaemonMerge, type MergeServices } from "../../src/policy/merge-path.ts";
 import { inertDelivery } from "../../src/policy/services.ts";
 import type { GitRunner } from "../../src/policy/landed.ts";
-import { AutoMerger, BASE_MERGED_KIND, createAutoMerge, getAutoMerge, liveAutoMerge, MAX_BASE_MERGES, MAX_MERGE_CHECKS, type AutoMergeRow } from "../../src/verify/auto-merge.ts";
+import { AutoMerger, BASE_MERGED_KIND, createAutoMerge, getAutoMerge, liveAutoMerge, MAX_BASE_MERGES, MAX_MERGE_CHECKS, POLICY_REVERIFY_KIND, type AutoMergeRow } from "../../src/verify/auto-merge.ts";
 import { behindBaseOnly } from "../../src/verify/route.ts";
 import { verifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
@@ -471,6 +471,22 @@ describe("a verify that failed only because main moved", () => {
     expect(kicks.length).toBeGreaterThan(0);
   });
 
+  test("a verify_stale re-verify of a head now behind main goes through the same merge of main, with no send-back", async () => {
+    configText = WITHOUT_CHECK;
+    const row = deliveredGreen();
+    configText = '[projects.web]\nverify = ["true", "make lint"]\nauto_merge = true\n';
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    await merger().auto.pass();
+    const reverifying = getAutoMerge(db, row.id)!;
+    expect(reverifying.state).toBe("queued");
+    failVerify(reverifying, { [GATE]: behindLine(1) });
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "superseded", reason: "base_merged" });
+    expect(events(BASE_MERGED_KIND)).toHaveLength(1);
+    expect(events("run.sent_back")).toEqual([]);
+    expect(liveAutoMerge(db, "r1")).toMatchObject({ head_sha: originHead(), state: "queued" });
+  });
+
   test("a behind-main failure whose merge conflicts is undone and sent back with the files", async () => {
     mergeOnOrigin(other, "b.txt", "main's own b\n");
     const row = delivered();
@@ -567,5 +583,100 @@ describe("a verify that failed only because main moved", () => {
     expect(behindBaseOnly(at([behindLine(3), "FAIL a.test.ts\n"]), "main")).toBe(false);
     expect(behindBaseOnly(at([behindLine(3)], { hangs: 1, attempts: 1 }), "main")).toBe(false);
     expect(behindBaseOnly(at([""]), "main")).toBe(false);
+  });
+});
+
+describe("a merge refused only because the verify steps changed (verify_stale)", () => {
+  const CHANGED = '[projects.web]\nverify = ["true", "make lint"]\nauto_merge = true\n';
+  const policyOf = (text: string) => verifyPolicyId(verifyConfig(parseConfig(text, dir), "web")!);
+
+  /** A green delivery under today's steps, then the [projects.web] verify steps change under it. */
+  function greenThenChanged(): AutoMergeRow {
+    configText = WITHOUT_CHECK;
+    const row = deliveredGreen();
+    expect(row.state).toBe("waiting_checks");
+    configText = CHANGED;
+    return row;
+  }
+
+  function reverifies(): Record<string, unknown>[] {
+    return (db.query("SELECT payload FROM events WHERE kind = ?1 AND task_id = 't1' ORDER BY seq").all(POLICY_REVERIFY_KIND) as { payload: string }[]).map((e) => JSON.parse(e.payload) as Record<string, unknown>);
+  }
+
+  function heldItems(): { line: string }[] {
+    return db.query("SELECT line FROM items WHERE kind = 'auto_merge_held' AND run_id = 'r1'").all() as { line: string }[];
+  }
+
+  /** The row waits on checks again on its old-policy pass, as if its re-verify had been lost. */
+  function backToWaiting(row: AutoMergeRow): void {
+    tx(db, () => db.query("UPDATE auto_merges SET state = 'waiting_checks', request_id = NULL, verification_id = ?2 WHERE id = ?1").run(row.id, row.verification_id));
+  }
+
+  test("assumption: the gate refuses a head that passed only under the old steps verify_stale, not head_moved", async () => {
+    greenThenChanged();
+    expect(await gateCode()).toBe("verify_stale");
+  });
+
+  test("it queues one verify of the same head under today's policy, with no hold and no merge", async () => {
+    const row = greenThenChanged();
+    const { auto, kicks } = merger();
+    await auto.pass();
+    const after = getAutoMerge(db, row.id)!;
+    expect(after).toMatchObject({ state: "queued", head_sha: head, verification_id: null });
+    expect(getRequest(db, after.request_id!)).toMatchObject({ head_sha: head, pr_url: prUrl, policy_id: policyOf(CHANGED), source: "auto", state: "queued" });
+    expect(reverifies()).toEqual([expect.objectContaining({ auto_merge: row.id, head, policy: policyOf(CHANGED), state: "queued", request: after.request_id, made: true })]);
+    expect(String(reverifies()[0]!.refusal)).toContain("another verify policy");
+    expect(heldItems()).toEqual([]);
+    expect(fake.pr(REPO, 1).merged).toBe(false);
+    expect(kicks.length).toBeGreaterThan(0);
+  });
+
+  test("a verify of that head and policy already running is followed, not queued twice", async () => {
+    const row = greenThenChanged();
+    const running = tx(db, () => insertVerification(db, { project_id: "web", pr_url: prUrl, task_id: "t1", head_sha: head, steps: initialSteps(["true", "make lint"]), policy_id: policyOf(CHANGED), dir: (id) => join(dir, "v", id), worktree: (id) => join(dir, `vwt-${id}`), project_path: primary, source: "cli", now }));
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "verifying", verification_id: running.id });
+    expect(db.query("SELECT COUNT(*) AS n FROM verify_queue WHERE policy_id = ?1").get(policyOf(CHANGED))).toEqual({ n: 0 });
+    expect(reverifies()).toEqual([expect.objectContaining({ state: "verifying", verification: running.id, made: false })]);
+  });
+
+  test("a second verify_stale at the same head and policy holds with the item, saying the re-verify already ran", async () => {
+    const row = greenThenChanged();
+    await merger().auto.pass();
+    backToWaiting(row);
+    await merger().auto.pass();
+    const held = getAutoMerge(db, row.id)!;
+    expect(held).toMatchObject({ state: "held", reason: "verify_stale" });
+    expect(held.detail).toStartWith("one automatic re-verify of this head under today's verify policy already ran; ");
+    expect(heldItems()).toHaveLength(1);
+    expect(reverifies()).toHaveLength(1);
+    expect(db.query("SELECT COUNT(*) AS n FROM verify_queue WHERE policy_id = ?1").get(policyOf(CHANGED))).toEqual({ n: 1 });
+  });
+
+  test("steps that change again at the same head get their own re-verify", async () => {
+    const row = greenThenChanged();
+    await merger().auto.pass();
+    backToWaiting(row);
+    const again = '[projects.web]\nverify = ["true", "make lint", "make vet"]\nauto_merge = true\n';
+    configText = again;
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "queued" });
+    expect(reverifies().map((e) => e.policy)).toEqual([policyOf(CHANGED), policyOf(again)]);
+    expect(heldItems()).toEqual([]);
+  });
+
+  test("its re-verify passing lets the gate merge the head", async () => {
+    const row = greenThenChanged();
+    await merger().auto.pass();
+    const request = getRequest(db, getAutoMerge(db, row.id)!.request_id!)!;
+    tx(db, () => {
+      const v = insertVerification(db, { project_id: "web", pr_url: prUrl, task_id: "t1", head_sha: head, steps: [], policy_id: request.policy_id, dir: (id) => join(dir, "v", id), worktree: (id) => join(dir, `vwt-${id}`), project_path: primary, source: "daemon", now });
+      markStarted(db, request, v.id, now);
+      finishVerification(db, v, { state: "passed", steps: [], tests: null, detail: null, binary: null }, now + 1);
+    });
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)!.state).toMatch(/^(merging|merged)$/);
+    expect(fake.pr(REPO, 1).merged).toBe(true);
+    expect(heldItems()).toEqual([]);
   });
 });

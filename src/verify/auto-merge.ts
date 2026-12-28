@@ -71,6 +71,11 @@ import { finishedAtHead, getVerification, interruptedByStop, runningVerification
  * with the files; a merge the daemon could not make, or a task past
  * MAX_BASE_MERGES, sends the worker a merge-main steer that counts as no fix
  * attempt (docs/notes/2026-12-24-a-verify-that-62.md).
+ *
+ * A changed verify policy (docs/notes/2026-11-07-fix-a-held-ss.md): a gate
+ * refusal verify_stale (the head passed only under other verify steps) has the
+ * row verify the same head under today's policy and wait on it, once per task,
+ * head and policy (reverifyStale), before a second refusal holds.
  */
 
 export const AUTO_MERGE_STATES = ["queued", "verifying", "waiting_checks", "merge_checking", "merging", "merged", "held", "superseded", "sent_back", "verified"] as const;
@@ -107,6 +112,21 @@ export function baseMergeCount(db: Db, taskId: string): number {
 /** How many verifies the row queued again for lost ones. */
 export function requeueCount(db: Db, autoMergeId: string): number {
   return (db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'auto_merge.verify_requeued' AND json_extract(payload, '$.auto_merge') = ?1").get(autoMergeId) as { n: number }).n;
+}
+
+/**
+ * The merge gate refused a row's head verify_stale (it passed under another verify policy): the row verified that head
+ * again under today's policy (docs/notes/2026-11-07-fix-a-held-ss.md). Once per task, head and policy, then it holds.
+ */
+export const POLICY_REVERIFY_KIND = "auto_merge.policy_reverify";
+
+/** How many verify_stale re-verifies the task's auto-merges queued for `head` under `policy`. */
+export function policyReverifyCount(db: Db, taskId: string, head: string, policy: string): number {
+  return (
+    db
+      .query(`SELECT COUNT(*) AS n FROM events WHERE task_id = ?1 AND kind = '${POLICY_REVERIFY_KIND}' AND json_extract(payload, '$.head') = ?2 AND json_extract(payload, '$.policy') = ?3`)
+      .get(taskId, head, policy) as { n: number }
+  ).n;
 }
 
 export { interruptedByStop } from "./store.ts";
@@ -150,6 +170,8 @@ function hasChecks(pr: { checks: Pick<ChecksSummary, "state"> | null } | null): 
 export const AUTO_MERGE_TICK_MS = 60_000;
 /** How much of a hold's reason its item line keeps, so the next command after it stays on the line (the row keeps it whole). */
 const HELD_DETAIL_CHARS = 120;
+/** The gate's refusal as an auto_merge.policy_reverify event keeps it. */
+const REFUSAL_CHARS = 400;
 /** What joins the pr_ready line and the auto-merge's progress (an auto-verify's says so). */
 const READY_SEPARATOR = "; auto-merge: ";
 const VERIFY_SEPARATOR = "; auto-verify: ";
@@ -447,6 +469,21 @@ function verifyOfHead(
     now,
   });
   return { state: "queued", requestId: request.id, verificationId: null, made: true };
+}
+
+/** Where a verify the row queues runs from: the lost request's fields when there is one, else the PR evidence (a local delivery: the run's worktree). */
+function deliveryWhere(
+  row: Pick<AutoMergeRow, "ref">,
+  run: Pick<RunWithPolicy, "worktree_path">,
+  evidence: Pick<PrEvidence, "number" | "head_ref"> | null,
+  from: VerifyRequest | null,
+): Pick<AutoMergeDelivery, "ref" | "prNumber" | "headRef" | "worktree"> {
+  return {
+    ref: row.ref,
+    prNumber: from?.pr_number ?? evidence?.number ?? null,
+    headRef: from?.head_ref ?? evidence?.head_ref ?? null,
+    worktree: from?.worktree ?? (row.ref.startsWith("local:") ? run.worktree_path : null),
+  };
 }
 
 // --- releasing a hold -----------------------------------------------------------------------
@@ -785,12 +822,7 @@ export class AutoMerger {
     const policy = verifyPolicyId(verify);
     const run = getRunWithPolicy(db, row.run_id)!;
     const evidence = prEvidence(db, row.run_id);
-    const where = {
-      ref: row.ref,
-      prNumber: from?.pr_number ?? evidence?.number ?? null,
-      headRef: from?.head_ref ?? evidence?.head_ref ?? null,
-      worktree: from?.worktree ?? (row.ref.startsWith("local:") ? run.worktree_path : null),
-    };
+    const where = deliveryWhere(row, run, evidence, from);
     const to = headMovedTo(from?.detail ?? null);
     const stale = to !== null && staleRead(db, { task_id: row.task_id, head_sha: row.head_sha }, to);
     if (to !== null && !stale && evidence?.head === row.head_sha) return row;
@@ -811,6 +843,43 @@ export class AutoMerger {
       return move(db, row, "superseded", { reason: "head_moved", detail: `the PR head moved to ${moved.slice(0, 8)} after ${lost}; its verify is ${at}, and a delivery of it starts a new auto-merge` }, now).row;
     }
     return move(db, row, verified.state, { request_id: verified.requestId, verification_id: verified.verificationId }, now).row;
+  }
+
+  /**
+   * The merge gate refused the row verify_stale: its head passed only under another verify policy. Queue a verify of
+   * that same head under today's policy (or follow one already queued or running) and wait on it as after a delivery,
+   * so a head now behind its base goes through mergeBaseIfBehind (or the landing queue's integrate) as any verify does.
+   * Once per task, head and policy (policyReverifyCount); a second refusal, a project with no valid verify steps now,
+   * or PR evidence that does not read the row's head holds as before (`already`: the bound is why). Call inside a transaction.
+   */
+  private reverifyStale(row: AutoMergeRow, refusal: string, now: number): { row: AutoMergeRow } | { already: boolean } {
+    const { db } = this.deps;
+    const fresh = getAutoMerge(db, row.id);
+    if (fresh?.state !== "waiting_checks") return { row: fresh ?? row };
+    let verify: ReturnType<typeof verifyConfig>;
+    try {
+      verify = verifyConfig(this.deps.config(), fresh.project_id);
+    } catch {
+      // An invalid [projects.<id>] table: the gate's own refusal is what the leader sees.
+      return { already: false };
+    }
+    if (!verify) return { already: false };
+    const evidence = prEvidence(db, fresh.run_id);
+    if (evidence && evidenceHead(db, fresh, evidence) !== "delivered") return { already: false };
+    const policy = verifyPolicyId(verify);
+    if (policyReverifyCount(db, fresh.task_id, fresh.head_sha, policy) > 0) return { already: true };
+    const run = getRunWithPolicy(db, fresh.run_id)!;
+    const verified = verifyOfHead(db, run, policy, { ...deliveryWhere(fresh, run, evidence, null), head: fresh.head_sha }, true, now);
+    appendEvent(db, {
+      source: "daemon",
+      kind: POLICY_REVERIFY_KIND,
+      runId: fresh.run_id,
+      taskId: fresh.task_id,
+      payload: { auto_merge: fresh.id, head: fresh.head_sha, policy, refusal: sanitizeLine(refusal, REFUSAL_CHARS), state: verified.state, request: verified.requestId, verification: verified.verificationId, made: verified.made },
+      ts: now,
+    });
+    if (verified.made) this.deps.kickScheduler();
+    return { row: move(db, fresh, verified.state, { request_id: verified.requestId, verification_id: verified.verificationId }, now).row };
   }
 
   /**
@@ -992,6 +1061,12 @@ export class AutoMerger {
         return row;
       }
       if (error.code === "merge_check_required") return this.startMergeCheck(row, error.message);
+      let detail = error.message;
+      if (error.code === "verify_stale") {
+        const reverified = tx(db, () => this.reverifyStale(row, error.message, this.deps.now()));
+        if ("row" in reverified) return reverified.row;
+        if (reverified.already) detail = `one automatic re-verify of this head under today's verify policy already ran; ${error.message}`;
+      }
       if (RETRY_CODES.has(error.code)) {
         if (error.code !== "head_moved") return row;
         const now = this.deps.now();
@@ -1001,7 +1076,7 @@ export class AutoMerger {
       return tx(db, () => {
         const fresh = getAutoMerge(db, row.id);
         if (fresh?.state !== "waiting_checks") return fresh ?? row;
-        return this.hold(fresh, error.code, error.message, error.help ?? `flowryn show ${row.task_id}`, this.deps.now());
+        return this.hold(fresh, error.code, detail, error.help ?? `flowryn show ${row.task_id}`, this.deps.now());
       });
     }
     if (!applied) return getAutoMerge(db, row.id) ?? row;

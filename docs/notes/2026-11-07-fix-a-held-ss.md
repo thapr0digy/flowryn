@@ -24,6 +24,19 @@ A released row gets one `auto_merge.hold_released` event, and its auto_merge_hel
 
 Holds for other reasons are not released by a passing verify: red checks, a gate refusal, checks timing out, a moved head. The merge gates are unchanged, and the verify is still at the exact head.
 
+## A verify_stale refusal re-verifies the head once instead of holding
+
+On 2026-12-28 at 16:31 one step was added to `[projects.appsec-signal] verify`. That held three green Signal PRs with `verify_stale` (am2815, am2816, am2817): each head had passed, but under the old verify steps. The leader then ran `flowryn verify` by hand for each one, found their bases had moved, and steered three workers (task an-auto-merge-ez).
+
+Now, when the merge gate refuses a waiting row with `verify_stale`, `AutoMerger.reverifyStale` (`src/verify/auto-merge.ts`) verifies the same head under today's policy. It does not hold the row.
+
+- It queues a request with source `auto`, or follows a verify of that head and policy that is already queued or running (`verifyOfHead`, the delivery's own path). It moves the row to `queued`, or to `verifying`. It appends one `auto_merge.policy_reverify` event: `{auto_merge, head, policy, refusal, state, request, verification, made}`, where `refusal` is the gate's line, capped at 400 characters.
+- From there the row goes through the states a delivery goes through. If the head is now behind its base, its verify fails only behind the base. Then `mergeBaseIfBehind` merges the base, carries the delivery and verifies it on a new row (docs/notes/2026-12-10-an-auto-merge-3i.md). A landing-queue entry is integrated by the queue as before. A pass returns the row to the gate, which merges it.
+- **Bound: once per task, head and policy** (`policyReverifyCount`, counted from the events). A second `verify_stale` at the same head and policy holds the row with code `verify_stale` and the auto_merge_held item, as before. Its detail starts "one automatic re-verify of this head under today's verify policy already ran". If the steps change again, the new policy gets its own re-verify.
+- The row holds as before, with no re-verify, when: the project has no verify steps now; its `[projects.<id>]` table is invalid; or the watcher's PR evidence shows a head other than the row's.
+- Every other refusal code is unchanged. The gate still merges only on a passing verify of exactly the head under today's policy. This change only starts that verify without a leader turn.
+- A `verify_stale` hold is still not released by a later passing verify. It is not in the verify holds listed above.
+
 ## A yolo run waiting for the leader gets a deadline
 
 The wait registry (`src/reconcile/waits.ts`) has a new kind, `leader`. It applies to a yolo run whose open why-waiting explanation is `merge.ready`, `merge.held` or `decision.leader`. Those are the lines fleet shows as "waiting for the leader". The wait counts from when that wait began, and it is due after 15 min (`[waits] leader_min`). Past the deadline the registry does what it does for any wait. It recovers first by kicking the auto-merger, which releases a hold a passing verify ended. A pass later it opens one wait_expired item, a P1 that wakes the leader. The item names the merge or decision, the leader's command (`flowryn merge <task>`) and the reason.
@@ -45,6 +58,7 @@ A request still waits, for up to `STALE_READ_WAIT_MS`, while every reading shows
 ## Tests
 
 - `test/unit/auto-merge.test.ts` "a later passing verify releases a hold": the resume to waiting_checks with its event and resolved item; an auto-verify ending verified; nothing released by a pass at another head, an older pass, or a run that moved on; a non-verify hold left alone.
+- `test/unit/merge-check.test.ts` "a merge refused only because the verify steps changed (verify_stale)": real git and the fake forge driving the real gate. It checks: the gate's code for a same-head policy change; one queued re-verify with its event and no hold; a running verify followed, not duplicated; a second refusal holding with the item; new steps getting their own re-verify; and the re-verify's pass merging. "a verify_stale re-verify of a head now behind main…" checks that the re-verify goes through the same merge of main, with no send-back. These sit beside the gate-driven auto-merge tests, not in `test/unit/auto-merge.test.ts`, whose controller tests have no forge.
 - `test/unit/landing-queue.test.ts` "an entry that left on a verify hold joins the line again…": real git; the entry left at the head is taken again only after the release, and the new landing follows the passed verify.
 - `test/unit/waits.test.ts` "a yolo run waiting for the leader": the 15 min deadline, the recovery kick, the wait_expired item that wakes the leader, `leader_min`, covering by pr_ready, and no wait for a run that is not yolo.
 - `test/integration/auto-merge.test.ts` "a hold after a second failure is released…": a real daemon and the fake forge. A step fails twice at the same head, the run is held, the leader's `flowryn verify` passes, and the PR merges.
