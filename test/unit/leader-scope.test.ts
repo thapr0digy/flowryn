@@ -387,6 +387,13 @@ describe("the login decides a leader's account", () => {
     expect(launched.FLOWRYN_LEADER_SCOPE).toBe("work");
   });
 
+  test("a leader started from a worker's pane drops that run's marker and browser session", () => {
+    const files = { bin: "/b/flowryn", binDir: "/b" } as LeaderFiles;
+    const launched = leaderEnv({ PATH: "/usr/bin", FLOWRYN_RUN: "r01X", CHROME_DEVTOOLS_AXI_SESSION: "flowryn-r01X" }, { token: "fwl_x", session: "L1", files, inactiveMs: 1 });
+    expect(launched.FLOWRYN_RUN).toBeUndefined();
+    expect(launched.CHROME_DEVTOOLS_AXI_SESSION).toBeUndefined();
+  });
+
   test("the first hook must confirm the login: its own folder and Claude's transcript under the account's", () => {
     const config = twoScopes();
     const session = { account: "claude-work", harness: "claude" as const };

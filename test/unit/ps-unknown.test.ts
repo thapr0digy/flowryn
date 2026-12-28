@@ -7,8 +7,9 @@ import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { LavishPoller } from "../../src/lavish/poller.ts";
 import { processCwd } from "../../src/lease/repin.ts";
-import { reapedLine, StageReaper, type ReapedPayload } from "../../src/lifecycle/stage-reap.ts";
-import { helperRootOf, reapRun, reapUnder, type HelperRoot } from "../../src/policy/reap.ts";
+import { reapedLine, StageReaper, SWEEP_EVERY_MS, type ReapedPayload } from "../../src/lifecycle/stage-reap.ts";
+import { helperRootOf, orphanRunIds, reapRun, reapUnder, type HelperRoot } from "../../src/policy/reap.ts";
+import { runBrowserSession, scrubbedEnv } from "../../src/runtime/child-env.ts";
 import { runBounded, TIMED_OUT, type BoundedResult } from "../../src/runtime/bounded.ts";
 import { envValue, envWithheld, hasControllingTerminal, parseProcArgs2, readProcArgs, readProcCwd } from "../../src/runtime/proc-env.ts";
 import { ulid } from "../../src/util/ulid.ts";
@@ -373,6 +374,150 @@ describe("a run's leftover processes", () => {
     expect(payload).toMatchObject({ at: "run_end", stage: "build", survivors: [] });
     expect(payload.processes.map((p) => p.pid)).toEqual([11]);
     expect(reapedLine(payload)).toStartWith("end of run: stopped 1 (node)");
+  });
+
+  describe("the sweep for ended runs' leftovers (a-run-s-sx)", () => {
+    const BRIDGE_ROOT = "/fake/node_modules/chrome-devtools-axi";
+    const bridgeHelpers: HelperRoot[] = [{ name: "chrome_devtools_axi", root: BRIDGE_ROOT, exact: false }];
+    const bridgeArgv = [`${BRIDGE_ROOT}/dist/bin/chrome-devtools-axi-bridge.js`];
+    const session = (id: string) => `CHROME_DEVTOOLS_AXI_SESSION=flowryn-${id}`;
+
+    /** reapDb's run, ended, plus a second, live run on its own task. */
+    function sweepDb(dir: string): { db: Db; ended: string; live: string } {
+      const { db, runId: ended } = reapDb(dir, dir);
+      db.query("UPDATE runs SET state = 'cancelled' WHERE id = ?1").run(ended);
+      const live = `r${ulid()}`;
+      db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES ('web-reap-b2', 'web', 'ship', 'no-mistakes', 0, 'fix', 1)").run();
+      db.query(
+        `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+         VALUES (?1, 'web-reap-b2', 'claude', '1', 'running', 'busy', 'fix', 'qa', ?2, 'b2', 'abc', 'h', 1, 1)`,
+      ).run(live, dir);
+      return { db, ended, live };
+    }
+
+    test("an orphaned bridge chain of an ended run is reaped and recorded; a live run's, the leader's, an unproven one and a shared one are spared", async () => {
+      const dir = tempDir();
+      const { db, ended, live } = sweepDb(dir);
+      const endedMark = `FLOWRYN_RUN=${ended}`;
+      const liveMark = `FLOWRYN_RUN=${live}`;
+      const w = world([
+        // The ended run's chain: bridge (ppid 1), npm exec, chrome-devtools-mcp, headless Chrome and the MCP's helper.
+        // The bridge passes on neither the marker nor the session: its children's environments are withheld or unmarked.
+        { pid: 80, ppid: 1, pgid: 80, exe: "/usr/bin/node", argv: bridgeArgv, env: [endedMark, session(ended)] },
+        { pid: 81, ppid: 80, pgid: 80, exe: "/usr/bin/npm", argv: ["exec", "chrome-devtools-mcp@latest"], env: [] },
+        { pid: 82, ppid: 81, pgid: 80, exe: "/usr/bin/node", argv: ["/x/chrome-devtools-mcp"], env: [] },
+        { pid: 83, ppid: 82, pgid: 80, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", argv: ["--headless"], env: [] },
+        { pid: 84, ppid: 82, pgid: 80, exe: "/usr/bin/node", argv: ["/x/chrome-devtools-mcp/watchdog"], env: HOME_ENV },
+        // A live run's chain.
+        { pid: 90, ppid: 1, pgid: 90, exe: "/usr/bin/node", argv: bridgeArgv, env: [liveMark, session(live)] },
+        { pid: 91, ppid: 90, pgid: 90, exe: "/usr/bin/npm", env: HOME_ENV },
+        // The leader's bridge: no run's marker.
+        { pid: 95, ppid: 1, pgid: 95, exe: "/usr/bin/node", argv: bridgeArgv, env: ["CHROME_DEVTOOLS_AXI_SESSION=default"] },
+        // No proof: a platform binary whose environment the kernel withholds.
+        { pid: 96, ppid: 1, pgid: 96, exe: "/usr/bin/yes", env: [], cwd: dir },
+        // Started by the ended run under a shared session: another session may be attached.
+        { pid: 97, ppid: 1, pgid: 97, exe: "/usr/bin/node", argv: bridgeArgv, env: [endedMark, "CHROME_DEVTOOLS_AXI_SESSION=default"] },
+        // The ended run's marker under a process not the run's (a harness still under Herdr): not detached.
+        { pid: 100, ppid: 1, pgid: 100, exe: "/opt/bin/herdr", env: HOME_ENV },
+        { pid: 101, ppid: 100, pgid: 101, exe: "/opt/bin/claude", env: [endedMark] },
+      ]);
+      const config = parseConfig("", dir);
+      const reaper = new StageReaper({ db, config: () => config, lsof: () => null, ps: w.opts.ps, kill: w.opts.kill, now: Date.now, log: () => {}, scope: { ...w.scope, helpers: bridgeHelpers } });
+      reaper.kick();
+      await reaper.settled();
+      expect([...w.alive.keys()].toSorted((a, b) => a - b)).toEqual([90, 91, 95, 96, 97, 100, 101]);
+      expect(w.sent).toEqual(["-80:SIGTERM"]);
+      const event = db.query("SELECT payload FROM events WHERE run_id = ?1 AND kind = 'run.reaped'").get(ended) as { payload: string };
+      const payload = JSON.parse(event.payload) as ReapedPayload;
+      expect(payload).toMatchObject({ at: "run_end", stage: "build", survivors: [] });
+      expect(payload.processes.map((p) => [p.pid, p.command])).toEqual([
+        [80, "node"],
+        [81, "npm"],
+        [82, "node"],
+        [83, "Chrome"],
+        [84, "node"],
+      ]);
+      expect(payload.spared).toEqual([{ pid: 97, command: "node", why: "shared helper (chrome_devtools_axi)" }]);
+      expect(db.query("SELECT 1 FROM events WHERE run_id = ?1 AND kind LIKE 'run.reap%'").get(live)).toBeNull();
+    });
+
+    test.each([
+      { name: "is force-killed", reused: false, signals: ["-80:SIGTERM", "-83:SIGTERM", "-83:SIGKILL"], left: [87] },
+      { name: "is left alone once its pid is another process's", reused: true, signals: ["-80:SIGTERM", "-83:SIGTERM"], left: [83, 87] },
+    ])("a browser that outlives its bridge $name", async ({ reused, signals, left }) => {
+      const chrome = { pid: 83, ppid: 80, pgid: 83, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", env: HOME_ENV };
+      const w = world([
+        { pid: 80, ppid: 1, pgid: 80, exe: "/usr/bin/node", argv: bridgeArgv, env: [MARK, session(RUN)] },
+        chrome,
+        { pid: 87, ppid: 1, pgid: 87, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", env: HOME_ENV },
+      ]);
+      const kill = (pid: number, signal: NodeJS.Signals) => {
+        w.opts.kill(pid, signal);
+        if (pid === -83 && signal === "SIGTERM") w.alive.set(83, { ...chrome, ppid: 1, start: reused ? T0 + 5_000 : T0 });
+      };
+      const reap = await reapRun({ runId: RUN, helpers: bridgeHelpers, detachedOnly: true, ...w.scope }, { ...w.opts, kill });
+      expect(reap).toMatchObject({ ok: true, reaped: [80, 83] });
+      expect(w.sent).toEqual([...signals]);
+      expect([...w.alive.keys()].toSorted((a, b) => a - b)).toEqual([...left]);
+    });
+
+    test("it runs at most once per SWEEP_EVERY_MS", async () => {
+      const dir = tempDir();
+      const { db } = sweepDb(dir);
+      let reads = 0;
+      let clock = T0;
+      const w = world([]);
+      const table = async () => {
+        reads++;
+        return w.scope.table();
+      };
+      const reaper = new StageReaper({ db, config: () => parseConfig("", dir), lsof: () => null, ps: w.opts.ps, kill: w.opts.kill, now: () => clock, log: () => {}, scope: { ...w.scope, table, helpers: [] } });
+      reaper.kick();
+      await reaper.settled();
+      clock += SWEEP_EVERY_MS - 1;
+      reaper.kick();
+      await reaper.settled();
+      expect(reads).toBe(1);
+      clock += 1;
+      reaper.kick();
+      await reaper.settled();
+      expect(reads).toBe(2);
+    });
+
+    test("a process table it cannot read signals nothing and says why", async () => {
+      const dir = tempDir();
+      const { db } = sweepDb(dir);
+      const lines: string[] = [];
+      const w = world([]);
+      const table = async (): Promise<never> => {
+        throw new PsUnavailable("ps timed out");
+      };
+      const reaper = new StageReaper({ db, config: () => parseConfig("", dir), lsof: () => null, ps: w.opts.ps, kill: w.opts.kill, now: Date.now, log: (line) => lines.push(line), scope: { ...w.scope, table, helpers: [] } });
+      reaper.kick();
+      await reaper.settled();
+      expect(w.sent).toEqual([]);
+      expect(lines.some((line) => line.startsWith("reap sweep: cannot read the process table"))).toBe(true);
+    });
+
+    test("only a detached process's run-id-shaped marker names a run to look up", () => {
+      const rows = [
+        { pid: 1, ppid: 0, pgid: 1, command: "launchd" },
+        { pid: 10, ppid: 1, pgid: 10, command: "node" },
+        { pid: 11, ppid: 10, pgid: 10, command: "node" },
+        { pid: 12, ppid: 1, pgid: 12, command: "node" },
+        { pid: 13, ppid: 1, pgid: 13, command: "node" },
+      ];
+      const env: Record<number, string[]> = { 10: ["FLOWRYN_RUN=r01AAA"], 11: ["FLOWRYN_RUN=r01BBB"], 12: ["FLOWRYN_RUN=x'; DROP TABLE runs"], 13: ["FLOWRYN_RUN=r01AAA"] };
+      expect(orphanRunIds(rows, (pid) => (env[pid] ? { exe: "/usr/bin/node", argv: ["/usr/bin/node"], env: env[pid] } : null))).toEqual(["r01AAA"]);
+    });
+  });
+
+  test("the launcher's browser session is a name chrome-devtools-axi accepts (1 to 64 of [A-Za-z0-9._-])", () => {
+    expect(runBrowserSession(`r${ulid()}`)).toMatch(/^[A-Za-z0-9._-]{1,64}$/);
+  });
+
+  test("a command the daemon runs never carries a run's browser session", () => {
+    expect(scrubbedEnv({ PATH: "/usr/bin", CHROME_DEVTOOLS_AXI_SESSION: "flowryn-r01X", FLOWRYN_RUN: "r01X" })).toEqual({ PATH: "/usr/bin" });
   });
 
   // The kernel readers this proves are macOS's (KERN_PROCARGS2 withholding a platform binary's environment).

@@ -42,6 +42,8 @@ export interface Command {
   name: string;
   /** `VAR=value` assignments before it (and from `env`). */
   assignments: Record<string, string>;
+  /** Names an `env -u NAME` before it removes; `*` when `env -i` (or `env -`) clears the whole environment. */
+  unsets: string[];
   redirects: Redirect[];
   stdin: string;
   pipedOpaque: boolean;
@@ -70,15 +72,20 @@ interface Scan {
 
 /** The commands of a shell line, wrappers peeled, substitutions and `-c` strings included. */
 export function shellCommands(line: string): Command[] {
-  return commandsAt(line, 0);
+  return commandsAt(line, 0, []).filter((c) => c.argv.length > 0);
 }
 
-function commandsAt(line: string, depth: number): Command[] {
+/** The names a shell line assigns with no command after them (`NAME=x; …`), substitutions and `-c` strings included. */
+export function bareAssignments(line: string): string[] {
+  return commandsAt(line, 0, []).flatMap((c) => (c.argv.length === 0 ? Object.keys(c.assignments) : []));
+}
+
+function commandsAt(line: string, depth: number, unsets: string[]): Command[] {
   if (depth > MAX_DEPTH) return [];
   const { raw, nested } = rawCommands(line);
   const out: Command[] = [];
-  for (const command of raw) out.push(...peel(command, depth));
-  for (const inner of nested) out.push(...commandsAt(inner, depth + 1));
+  for (const command of raw) out.push(...peelWords(command.words, {}, command, depth, unsets));
+  for (const inner of nested) out.push(...commandsAt(inner, depth + 1, unsets));
   return out;
 }
 
@@ -109,7 +116,7 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
       current.pipedOut = piped;
       raw.push(current);
       pipedText = piped ? current.words.join(" ") + (current.stdin ? `\n${current.stdin}` : "") : "";
-      pipedOpaque = piped && !hereText && !LITERAL_SOURCES.has(peel(current, MAX_DEPTH)[0]?.name ?? "");
+      pipedOpaque = piped && !hereText && !LITERAL_SOURCES.has(peelWords(current.words, {}, current, MAX_DEPTH, [])[0]?.name ?? "");
     } else if (!piped) {
       pipedText = "";
       pipedOpaque = false;
@@ -498,11 +505,7 @@ export function basename(word: string): string {
   return (parts[parts.length - 1] ?? word).toLowerCase();
 }
 
-function peel(raw: RawCommand, depth: number): Command[] {
-  return peelWords(raw.words, {}, raw, depth);
-}
-
-function peelWords(words: string[], assignments: Record<string, string>, raw: RawCommand, depth: number): Command[] {
+function peelWords(words: string[], assignments: Record<string, string>, raw: RawCommand, depth: number, unsets: string[]): Command[] {
   let i = 0;
   const env = { ...assignments };
   while (i < words.length && ASSIGNMENT.test(words[i]!)) {
@@ -511,43 +514,60 @@ function peelWords(words: string[], assignments: Record<string, string>, raw: Ra
     i++;
   }
   const rest = words.slice(i);
-  if (rest.length === 0) return [];
   // A scoped package run by npx keeps its scope: `@playwright/mcp`, not `mcp`.
-  const name = rest[0]!.startsWith("@") ? rest[0]!.toLowerCase() : basename(rest[0]!);
-  const command: Command = { argv: rest, name, assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, expanding: raw.expanding, substitutions: raw.substitutions };
+  const first = rest[0] ?? "";
+  const name = first.startsWith("@") ? first.toLowerCase() : basename(first);
+  const command: Command = { argv: rest, name, assignments: env, unsets, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, expanding: raw.expanding, substitutions: raw.substitutions };
+  if (rest.length === 0) return [command];
 
   if (name === "command" && rest.slice(1).some((w) => w === "-v" || w === "-V")) return [command];
-  if (name === "env") return peelEnv(rest, env, raw, depth);
+  if (name === "env") return peelEnv(rest, env, raw, depth, unsets);
   const wrapper = WRAPPERS[name];
   if (wrapper) {
     const inner = skipFlags(rest, 1, wrapper.valued);
     const start = inner + (wrapper.positional ?? 0);
     if (start >= rest.length) return [command];
-    return peelWords(rest.slice(start), env, raw, depth);
+    return peelWords(rest.slice(start), env, raw, depth, unsets);
   }
   if (SHELLS.has(name)) {
     const script = shellScript(rest);
     if (script === null) return [command];
-    return [command, ...commandsAt(script, depth + 1)];
+    return [command, ...commandsAt(script, depth + 1, unsets)];
   }
-  if (name === "eval") return [command, ...commandsAt(rest.slice(1).join(" "), depth + 1)];
+  if (name === "eval") return [command, ...commandsAt(rest.slice(1).join(" "), depth + 1, unsets)];
   const runner = packageRun(rest);
-  if (runner) return peelWords(runner, env, raw, depth);
+  if (runner) return peelWords(runner, env, raw, depth, unsets);
   return [command];
 }
 
 /** `env [-i] [-u NAME] [-S 'string'] [VAR=value]... command`. */
-function peelEnv(words: string[], assignments: Record<string, string>, raw: RawCommand, depth: number): Command[] {
+function peelEnv(words: string[], assignments: Record<string, string>, raw: RawCommand, depth: number, unsetBefore: string[]): Command[] {
   const env = { ...assignments };
+  const unsets = [...unsetBefore];
   let i = 1;
   while (i < words.length) {
     const w = words[i]!;
-    if (w === "-u" || w === "--unset" || w === "-C" || w === "--chdir") {
+    if (w === "-u" || w === "--unset") {
+      unsets.push(words[i + 1] ?? "");
+      i += 2;
+      continue;
+    }
+    if (w.startsWith("--unset=") || (w.startsWith("-u") && !w.startsWith("--"))) {
+      unsets.push(w.startsWith("--") ? w.slice("--unset=".length) : w.slice(2));
+      i++;
+      continue;
+    }
+    if (w === "-C" || w === "--chdir") {
       i += 2;
       continue;
     }
     if (w === "-S" || w === "--split-string") {
-      return peelWords([...splitWords(words[i + 1] ?? ""), ...words.slice(i + 2)], env, raw, depth);
+      return peelWords([...splitWords(words[i + 1] ?? ""), ...words.slice(i + 2)], env, raw, depth, unsets);
+    }
+    if (w === "-" || w === "-i" || w === "--ignore-environment") {
+      unsets.push("*");
+      i++;
+      continue;
     }
     if (w.startsWith("-")) {
       i++;
@@ -561,8 +581,8 @@ function peelEnv(words: string[], assignments: Record<string, string>, raw: RawC
     }
     break;
   }
-  if (i >= words.length) return [{ argv: words, name: "env", assignments: env, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, expanding: raw.expanding, substitutions: raw.substitutions }];
-  return peelWords(words.slice(i), env, raw, depth);
+  if (i >= words.length) return [{ argv: words, name: "env", assignments: env, unsets, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, expanding: raw.expanding, substitutions: raw.substitutions }];
+  return peelWords(words.slice(i), env, raw, depth, unsets);
 }
 
 function splitWords(text: string): string[] {
