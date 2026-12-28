@@ -6,7 +6,7 @@ import type { FlowrynConfig } from "../config/config.ts";
 import { tx, type Db } from "../db/db.ts";
 import type { EventSource } from "../db/events.ts";
 import { deliveredOf } from "../lifecycle/delivery.ts";
-import { landRun, type LandedBy } from "../lifecycle/landing.ts";
+import { landedMergeSha, landRun, type LandedBy } from "../lifecycle/landing.ts";
 import { deliveryBasis, requireDeliveryBasis, staleBasis, type BasisPart, type DeliveryBasis } from "../lifecycle/observed.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import { findRun, getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
@@ -131,6 +131,12 @@ function requesterOf(caller: MergeCaller): MergeRequester {
   return { source: sourceOf(caller), by: caller.role === "leader" ? "leader" : caller.role === "daemon" ? "auto" : "human" };
 }
 
+/** What a caller is told of a merge proven at `sha` for a run already ended: its own landing, or a divergence (noteMergedAfterEnd). */
+function endedReply(db: Db, ended: RunWithPolicy, sha: string): { run_state: string; merged: "already" | "after_end"; detail: string } {
+  if (landedMergeSha(db, ended.id) === sha) return { run_state: ended.state, merged: "already", detail: `the run landed at ${sha.slice(0, 8)} before it was ${ended.state}` };
+  return { run_state: ended.state, merged: "after_end", detail: `the PR was merged after the run was ${ended.state}; the run is not revived and a divergence asks you` };
+}
+
 /** Request the merge the gate allowed: the approval used up, the merges row, the run merging. Call inside a transaction. */
 export function applyMerge(s: MergeServices, prepared: MergePrepared, caller: MergeCaller): HandlerResult {
   const { facts, gate, chosen, seen } = prepared;
@@ -145,7 +151,7 @@ export function applyMerge(s: MergeServices, prepared: MergePrepared, caller: Me
       noteMergedAfterEnd(s.db, ended, delivered, { mergeSha: sha, source: "github" }, now);
       const lateMerge = latestMerge(s.db, ended.task_id);
       return {
-        data: { task: ended.task_id, run: ended.id, run_state: ended.state, ...(lateMerge ? { state: lateMerge.state } : {}), merged: "after_end", sha, detail: `the PR was merged after the run was ${ended.state}; the run is not revived and a divergence asks you` },
+        data: { task: ended.task_id, run: ended.id, ...(lateMerge ? { state: lateMerge.state } : {}), sha, ...endedReply(s.db, ended, sha) },
         hints: [`flowryn show ${ended.task_id}`],
       };
     }
@@ -176,16 +182,17 @@ export function applyMerge(s: MergeServices, prepared: MergePrepared, caller: Me
 
 /**
  * Ask GitHub (or git, local-only) for the requested merge and record the
- * proof; cleanup follows a proven merge. Throws merge_refused or not_landed
+ * proof; cleanup follows a proven merge, unless the run had already ended
+ * (the reply carries its `run_state`). Throws merge_refused or not_landed
  * when it did not land, as the verb replies.
  */
 export async function settleMerge(s: MergeServices, result: HandlerResult, caller: MergeCaller): Promise<HandlerResult> {
+  if (result.data.run_state !== undefined) return result;
   const runId = String(result.data.run ?? "");
   if (result.data.merged === "already") {
     void s.delivery.cleanup(runId, { discardApproval: null, auto: true }).catch((error: unknown) => s.log(`cleanup ${runId}: ${(error as Error).message}`));
     return result;
   }
-  if (result.data.merged === "after_end") return result;
   const mergeId = String(result.data.merge ?? "");
   let row = s.db.query("SELECT * FROM merges WHERE id = ?1").get(mergeId) as MergeRow | null;
   if (!row) throw new FlowrynError("internal", `merge ${mergeId} is gone`);
@@ -217,7 +224,7 @@ export async function settleMerge(s: MergeServices, result: HandlerResult, calle
     throw new FlowrynError("not_landed", `merge ${mergeId} was requested but is not proven (${row.detail ?? "no answer yet"}); the task is not landed and flowrynd keeps checking`, `flowryn show ${result.data.task}`);
   }
   if (endedBefore) {
-    return { data: { ...data, run_state: (endedBefore as RunWithPolicy).state, merged: "after_end", detail: `the PR was merged after the run was ${(endedBefore as RunWithPolicy).state}; the run is not revived and a divergence asks you` }, hints: [`flowryn show ${result.data.task}`] };
+    return { data: { ...data, ...endedReply(s.db, endedBefore, row.merge_sha!) }, hints: [`flowryn show ${result.data.task}`] };
   }
   return { data: { ...data, cleanup: "running" }, hints: [...(result.hints ?? []), `flowryn show ${result.data.task}`] };
 }
