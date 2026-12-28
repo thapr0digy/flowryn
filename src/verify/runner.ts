@@ -1184,8 +1184,9 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
     const pinned = await mergeCheckPin(deps, v);
     if (halted()) return halt();
     if (pinned !== null && "error" in pinned) return finish({ state: "error", detail: pinned.error, binary: null });
-    // Before the slot is touched: a reused pass runs nothing there.
-    const key = await reuseKey(deps, v, plan);
+    // Before the slot is touched: a reused pass runs nothing there. A pinned merge check's steps read a base the key
+    // (the project's refs) does not describe, so it neither reuses a pass nor leaves one to reuse.
+    const key = pinned ? null : await reuseKey(deps, v, plan);
     if (halted()) return halt();
     const reused = key ? reusedPass(deps, v, steps, plan, key) : null;
     if (reused) return finish(reused);

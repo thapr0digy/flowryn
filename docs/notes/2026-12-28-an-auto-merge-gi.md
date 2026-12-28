@@ -34,7 +34,7 @@ The pin comes only from the commit Flowryn built, never from a PR branch. Only t
 - First parent of the merge, not `auto_merges.check_main`: the same value, read from the object Flowryn built, without tying the runner to the auto-merge's table; the gate already matches a check by its parents.
 - The project's `default_branch`: the name `startMergeCheck` read M from.
 - The local branch too, when present: a step may diff against `main` rather than `origin/main` (appsec-signal's `make slots` runs `-base 'main'`).
-- Reuse key (docs/notes/2026-11-25-skip-a-batch-z7.md) unchanged: it reads the project's refs, so for a merge check it is at most more conservative.
+- A pinned merge check neither reuses a pass nor records a reuse key (docs/notes/2026-11-25-skip-a-batch-z7.md): the key describes the project's refs, not the pinned base its steps read, so a plain verify of the same tree (a branch that merged the same main itself) could otherwise reuse a pass its own guard would refuse. A merge check's tree is new each time anyway.
 - Not rebuilding the merge with today's main at start: main can move during the run as well, and the gate would need to learn the new head.
 - Landing-train candidates and batch heads are also merges built in the store; not pinned here, as none was seen failing this way. A follow-up if one is.
 
@@ -43,6 +43,7 @@ The pin comes only from the commit Flowryn built, never from a PR branch. Only t
 `test/unit/verify-slots.test.ts`, "the main a merge check judges against" (real git; a `base-merged`-style guard):
 
 - a merge check passes the gate when main moved (origin/main and main both after M) before it started; its `origin/main` and `main` are M, `origin/HEAD` is still symbolic, the project's ref did move (fails without the pin);
+- a pinned merge check's pass records no reuse key, and a plain verify of the same tree runs its steps and fails;
 - a reused slot pins a merge check's main too (fails without the pin);
 - a plain PR verify of the same merge head behind a moved main still fails, read by `behindBaseOnly`;
 - a branch missing a commit of main still fails;

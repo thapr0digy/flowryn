@@ -484,6 +484,17 @@ describe("the main a merge check judges against", () => {
     expect(git(f.repo, ["rev-parse", "refs/remotes/origin/main"])).toBe(moved);
   }, 30_000);
 
+  test("a pinned merge check's pass is never reused: its steps saw a base other than the project's refs", async () => {
+    const f = await mergeFixture();
+    f.deps.build = "build-1";
+    mainLanded(f);
+    const check = await f.run(f.checkMerge([GUARD]));
+    expect(check).toMatchObject({ state: "passed", tree_sha: null, base_key: null, reused_from: null });
+    // A plain verify of the same tree, under the same steps, runs them and fails behind the moved main.
+    const plain = await f.run(f.admit([GUARD], f.merge));
+    expect(plain).toMatchObject({ state: "failed", reused_from: null });
+  }, 30_000);
+
   test("a reused slot pins a merge check's main too", async () => {
     const f = await mergeFixture();
     expect((await f.run(f.admit([GUARD], f.two))).state).toBe("passed");
