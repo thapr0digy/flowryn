@@ -19,7 +19,16 @@ import {
   toolRuns,
   type MaintainabilityPass,
 } from "../../src/leader/maintainability.ts";
-import { isVerifySkillRefresh, requireVerifySkillOnly, VERIFY_SKILL_FILER, VERIFY_SKILL_PASS_KIND, verifySkillPass, type VerifySkillPass } from "../../src/leader/verify-skill.ts";
+import {
+  requireVerifySkillOnly,
+  VERIFY_SKILL_FILER,
+  VERIFY_SKILL_PASS_KIND,
+  VERIFY_SKILL_WRITER,
+  verifySkillPass,
+  verifySkillTaskKind,
+  type VerifySkillPass,
+} from "../../src/leader/verify-skill.ts";
+import { recordPlan } from "../../src/lifecycle/plans.ts";
 import { getProject, listProjects, type ProjectRow } from "../../src/lifecycle/projects.ts";
 import type { RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { gitRunner } from "../../src/policy/git.ts";
@@ -299,9 +308,10 @@ function giveVerifySkill(project: string): void {
   writeFileSync(join(skill, "SKILL.md"), `# Verify ${project}\n`);
 }
 
-function refreshWeek(at: number): VerifySkillPass {
+/** The weekly corrections pass at `at`, and the verify-skill pass upkeep runs after it; `checkout` is the running Flowryn's own. */
+function refreshWeek(at: number, checkout?: string | null, projects: ProjectRow[] = listProjects(db)): VerifySkillPass {
   tx(db, () => appendEvent(db, { source: "daemon", kind: CORRECTIONS_PASS_KIND, payload: {}, ts: at }));
-  return verifySkillPass(db, listProjects(db), at);
+  return verifySkillPass(db, projects, at, checkout);
 }
 
 describe("the weekly pass files a verify-skill refresh per project with a verify skill", () => {
@@ -324,8 +334,8 @@ describe("the weekly pass files a verify-skill refresh per project with a verify
     expect(brief).toContain("Change only files under .claude/skills/verify-*/");
     expect(brief).toContain("clean");
     expect(brief).toContain("blocked");
-    expect(isVerifySkillRefresh(db, task)).toBe(true);
-    expect(isVerifySkillRefresh(db, "web-a-a1")).toBe(false);
+    expect(verifySkillTaskKind(db, task)).toBe("refresh");
+    expect(verifySkillTaskKind(db, "web-a-a1")).toBeNull();
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(VERIFY_SKILL_PASS_KIND)).toEqual({ n: 1 });
   });
 
@@ -355,6 +365,144 @@ describe("the weekly pass files a verify-skill refresh per project with a verify
     const second = refreshWeek(NOW + WEEK);
     expect(second.filed).toEqual([]);
     expect(second.skipped).toEqual([{ project: "web", why: `${first.task}, the last verify-skill refresh, is still open` }]);
+  });
+});
+
+// --- the weekly verify-skill write (src/leader/verify-skill.ts), on the same weekly pass ------------------------
+
+function addProject(id: string, kind: "code" | "notes" = "code"): string {
+  const path = join(h.home, id);
+  mkdirSync(path, { recursive: true });
+  tx(db, () => db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode, workflow, kind) VALUES (?1, ?2, ?3, 'main', 'local-only', 'fix', ?4)").run(id, `https://example.test/${id}.git`, path, kind));
+  return path;
+}
+
+/** `count` ships of `project` landed in the week before `until`. */
+function landShips(project: string, count: number, until: number = NOW): void {
+  const week = (until - NOW) / WEEK;
+  for (let i = 1; i <= count; i++) landShip(`${project}-${week}w${i}-x${i}`, project, until - i * 3_600_000);
+}
+
+function landTask(task: string, at: number): void {
+  tx(db, () => {
+    db.query(
+      `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+       VALUES (?1, ?2, 'claude', '2.1.281', 'cleaned', 'gone', 'fix', 'build', '/tmp/wt', 'fm/x', 'abc123', 'h', ?3, ?3)`,
+    ).run(`r-${task}`, task, at);
+    appendEvent(db, { source: "daemon", kind: "run.landed", runId: `r-${task}`, taskId: task, payload: { how: "merge" }, ts: at });
+  });
+}
+
+/** An earlier approved verify-skill plan for `project` by `filedBy`, with its one task. */
+function earlierPlan(project: string, filedBy: string, at: number): { plan: string; task: string } {
+  const row = getProject(db, project)!;
+  const title = `Verify skill (${project}, earlier)`;
+  const plan = tx(db, () => recordPlan(db, { project: row, title, phases: [{ title, body: "earlier", workflow: "fix", harness: null, after: null }], sourceTask: null, gateId: null, workflow: "fix", filedBy, state: "approved", now: at }));
+  return { plan: plan.id, task: plan.phases[0]!.task_id };
+}
+
+const writes = (pass: VerifySkillPass): string[] => pass.filed.filter((f) => f.kind === "write").map((f) => f.project);
+
+describe("the weekly pass files one verify-skill write for the busiest project without a skill", () => {
+  test("a busy project without a skill gets one approved fix write beside the refreshes, in the one event", () => {
+    giveVerifySkill("web");
+    landShips("api", 3);
+    landShip("web-a-a1", "web", NOW - DAY);
+    const pass = refreshWeek(NOW);
+    expect(pass.filed.map((f) => [f.project, f.kind])).toEqual([["web", "refresh"], ["api", "write"]]);
+    const write = pass.filed[1]!;
+    expect(write).toMatchObject({ project: "api", kind: "write", skills: [] });
+    expect(db.query("SELECT title, state, filed_by FROM plans WHERE id = ?1").get(write.plan)).toEqual({ title: "Write a verify skill (api, week to 2026-12-01)", state: "approved", filed_by: VERIFY_SKILL_WRITER });
+    expect(db.query("SELECT kind, workflow FROM task_policy WHERE task_id = ?1").get(write.task)).toEqual({ kind: "ship", workflow: "fix" });
+    expect(db.query("SELECT COUNT(*) AS n FROM plan_phases WHERE plan_id = ?1").get(write.plan)).toEqual({ n: 1 });
+    const events = db.query("SELECT payload FROM events WHERE kind = ?1").all(VERIFY_SKILL_PASS_KIND) as { payload: string }[];
+    expect(events).toHaveLength(1);
+    expect((JSON.parse(events[0]!.payload) as VerifySkillPass).filed.map((f) => f.kind)).toEqual(["refresh", "write"]);
+  });
+
+  test("only the busiest candidate is filed, ties by id; one landed ship is not enough", () => {
+    addProject("box");
+    addProject("cli");
+    landShips("box", 3);
+    landShips("api", 3);
+    landShips("cli", 2);
+    expect(writes(refreshWeek(NOW))).toEqual(["api"]);
+  });
+
+  test("a project with a single landed ship gets no write", () => {
+    addProject("solo");
+    landShips("solo", 1);
+    expect(refreshWeek(NOW).filed).toEqual([]);
+  });
+
+  test("a notes project, a removed project and a project with a skill get no write", () => {
+    addProject("gone");
+    giveVerifySkill("web");
+    landShips("notes", 3);
+    landShips("gone", 3);
+    landShips("web", 3);
+    tx(db, () => db.query("UPDATE projects SET removed_at = ?1 WHERE id = 'gone'").run(NOW - DAY));
+    const pass = refreshWeek(NOW, undefined, listProjects(db, { removed: true }));
+    expect(pass.filed.map((f) => [f.project, f.kind])).toEqual([["web", "refresh"]]);
+  });
+
+  test("any earlier write for a project excludes it for good, open, landed or dropped; the next candidate is filed", () => {
+    addProject("box");
+    landShips("api", 3);
+    landShips("box", 2);
+    const open = earlierPlan("api", VERIFY_SKILL_WRITER, NOW - 3 * WEEK);
+    expect(writes(refreshWeek(NOW))).toEqual(["box"]);
+
+    landTask(open.task, NOW + DAY);
+    landShips("api", 3, NOW + WEEK);
+    expect(writes(refreshWeek(NOW + WEEK))).toEqual([]);
+
+    tx(db, () => db.query("UPDATE plans SET state = 'dropped' WHERE id = ?1").run(open.plan));
+    landShips("api", 3, NOW + 2 * WEEK);
+    expect(writes(refreshWeek(NOW + 2 * WEEK))).toEqual([]);
+  });
+
+  test("a landed refresh or write is not landed work: one ship and a refresh file no write, a landed write files no refresh", () => {
+    landShip("api-a-a1", "api", NOW - DAY);
+    const refresh = earlierPlan("api", VERIFY_SKILL_FILER, NOW - 3 * WEEK);
+    landTask(refresh.task, NOW - 2 * DAY);
+    expect(refreshWeek(NOW).filed).toEqual([]);
+    const write = earlierPlan("web", VERIFY_SKILL_WRITER, NOW - 3 * WEEK);
+    giveVerifySkill("web");
+    landTask(write.task, NOW + DAY);
+    expect(refreshWeek(NOW + WEEK).filed).toEqual([]);
+    expect([verifySkillTaskKind(db, refresh.task), verifySkillTaskKind(db, write.task), verifySkillTaskKind(db, "api-a-a1")]).toEqual(["refresh", "write", null]);
+  });
+
+  test("Flowryn's own checkout is never a candidate, however busy; the next candidate is filed", () => {
+    const fl = addProject("fl");
+    addProject("box");
+    landShips("fl", 4);
+    landShips("box", 2);
+    expect(writes(refreshWeek(NOW, fl))).toEqual(["box"]);
+  });
+
+  test("with no checkout known, the busiest project is filed even if it is Flowryn", () => {
+    addProject("fl");
+    landShips("fl", 4);
+    expect(writes(refreshWeek(NOW, null))).toEqual(["fl"]);
+  });
+
+  test("the first weekly pass ever files nothing", () => {
+    landShips("api", 3, NOW - WEEK);
+    expect(refreshWeek(NOW - WEEK).filed).toEqual([]);
+  });
+
+  test("the write brief carries the skill's shape, Flowryn's worker rules, the live proof and the no-surface ending", () => {
+    landShips("api", 2);
+    const task = refreshWeek(NOW).filed[0]!.task;
+    const brief = (db.query("SELECT body FROM plan_phases WHERE task_id = ?1").get(task) as { body: string }).body;
+    for (const words of ["No surface:", "127.0.0.1", "8082", "8081", "flowryn.run=$FLOWRYN_RUN", "$TMPDIR", "Launch", "Doctor", "Drive", "Evidence", "Cleanup", "features/README.md", "CLAUDE.md", "2 ships landed since 2026-11-24 with no skill to check them: api-0w2-x2, api-0w1-x1."]) {
+      expect(brief).toContain(words);
+    }
+    expect(brief.split("\n").some((line) => line.includes("&&") && line.includes("eval") && line.includes("export"))).toBe(true);
+    expect(brief).not.toContain("\u2014");
+    expect(verifySkillTaskKind(db, task)).toBe("write");
   });
 });
 

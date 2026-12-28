@@ -305,7 +305,7 @@ export class Upkeep {
       infoClosed: this.closeInfo(),
       corrections,
       maintainability: this.weeklyFiling(corrections, "maintainability scout", maintainabilityPass),
-      verifySkill: this.weeklyFiling(corrections, "verify-skill refresh", verifySkillPass),
+      verifySkill: this.weeklyFiling(corrections, "verify-skill task", verifySkillPass),
       repeats: this.repeats(corrections),
       synced: [],
       build: null,
