@@ -14,7 +14,7 @@ The appsec-signal corrections scout (corrections-become-check-6s) found 8 of 11 
 
 ## What it names
 
-The text names the branch the run lands on: `origin/<base>`, where the base is the run's own (`dispatch --base`, a stack) or else the project's default branch. Local-only work is told to merge the local default branch, with no fetch or push.
+The text names the branch the run lands on: `origin/<base>`, where the base is the run's own (`dispatch --base`, a stack) or else the project's default branch. Local-only work is told to merge the local default branch, with no fetch or push. The merge step itself is `mergeClause`, which every other merge-base instruction shares (docs/notes/2026-12-28-say-merge-main-5s.md).
 
 ## How it reaches the worker
 

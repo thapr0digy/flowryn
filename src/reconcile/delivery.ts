@@ -5,6 +5,7 @@ import type { ChecksSummary, PullRequest } from "../forge/types.ts";
 import { carryDelivery, deliveredOf, prEvidenceFrom, recordPrEvidence, type Delivered } from "../lifecycle/delivery.ts";
 import { isHeld } from "../lifecycle/hold.ts";
 import { landRun } from "../lifecycle/landing.ts";
+import { mergeClause } from "../lifecycle/merge-main.ts";
 import { askedCiWait, closeCiWaits } from "../lifecycle/ci-wait.ts";
 import { isTerminal, raiseRunItemOnce, recordEvidence, runBase, taskTitle, type RunRow, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { getProject } from "../lifecycle/projects.ts";
@@ -177,8 +178,8 @@ export function sendConflictBack(db: Db, run: RunWithPolicy, delivered: Delivere
       : `the landing queue's merge of ${local ? "" : "origin/"}${base} into ${conflict.head.slice(0, 8)} conflicted`);
   const files = conflict.files && conflict.files.length > 0 ? ` Conflicted: ${conflict.files.slice(0, 20).join(", ")}${conflict.files.length > 20 ? ` and ${conflict.files.length - 20} more` : ""}.` : "";
   const text = local
-    ? `Your branch ${run.branch} conflicts with ${base}: ${seen}.${files} Merge ${base} into your branch with a new commit (git merge ${base}), resolve the conflicts, run the tests, commit, then deliver --local again. Never rebase.`
-    : `Your PR ${conflict.url} conflicts with ${base}: ${seen}.${files} Merge origin/${base} into your branch with a new commit (git fetch origin, then git merge origin/${base}), resolve the conflicts, run the tests, then ship it again and deliver. Never rebase or force-push.`;
+    ? `Your branch ${run.branch} conflicts with ${base}: ${seen}.${files} ${mergeClause(base, { local: true })}, resolve the conflicts, run the tests, commit, then deliver --local again.`
+    : `Your PR ${conflict.url} conflicts with ${base}: ${seen}.${files} ${mergeClause(base)}, resolve the conflicts, run the tests, then ship it again and deliver.`;
   const { seq } = sendBack(db, run, { text, feedback: `conflicts with ${base}`, why: `the ${what} conflicts with its base`, event: { source: conflict.source, kind: "run.conflict_nudged", payload: { pr: conflict.url, base, nudge: nudges.length + 1, ...(conflict.files ? { files: conflict.files.slice(0, 20) } : {}) } } }, now);
   openItem(db, {
     kind: "conflict_nudged",
