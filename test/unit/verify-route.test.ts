@@ -19,6 +19,7 @@ import { getRequest, insertRequest, markStarted } from "../../src/verify/queue.t
 import { admitRequest } from "../../src/verify/start.ts";
 import { cleanTail, MAX_BEHIND_BASE_STEERS, MAX_VERIFY_SEND_BACKS, routeManualVerifies } from "../../src/verify/route.ts";
 import { TRAIN_RANK } from "../../src/verify/landing-queue.ts";
+import type { LawResult } from "../../src/verify/laws.ts";
 import { initialSteps } from "../../src/verify/runner.ts";
 import { finishVerification, insertVerification, type Verification, type VerifyStep } from "../../src/verify/store.ts";
 
@@ -519,6 +520,82 @@ describe("a task verify's flake rerun (docs/notes/2026-11-28-a-task-verify-5s.md
     expect(events(plain.db, "verify.flake_rerun")).toEqual([]);
     expect(events(plain.db, "verify.flake_refused")).toEqual([]);
     expect(events(plain.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: w.id })]);
+  });
+
+  describe("the laws step's lone failed law test", () => {
+    const LAW_TEST = "bun test test/unit/shared-failures.test.ts";
+    const LAW_COMMAND = "bun test ./test/unit/shared-failures.test.ts";
+    const failedLaw = (rule: string, rerun?: LawResult["rerun"]): LawResult => ({ rule, state: "failed", detail: `${LAW_TEST} timed out`, ...(rerun ? { rerun } : {}) });
+    const LONE = [{ rule: "ok", state: "passed", detail: "passed" }, failedLaw("held PRs", { command: LAW_COMMAND, test: LAW_TEST })] satisfies LawResult[];
+
+    /** A leader's verify red at the laws step (after `bun test` and `oxlint`) with `laws`, routed once: the rerun's request ("" when none). */
+    function redLaws(f: Fixture, laws: LawResult[]): { red: Verification; request: string } {
+      const red = tx(f.db, () => {
+        const v = verification(f, HEAD, "cli");
+        const steps = initialSteps(STEPS, [], true, true);
+        f.db.query("UPDATE verifications SET steps = ?2 WHERE id = ?1").run(v.id, JSON.stringify(steps));
+        return { ...v, steps };
+      });
+      fail(f, red, 2, { exit: 1, laws }, "--- bun test exited 1\n");
+      route(f);
+      const [rerun] = events(f.db, "verify.flake_rerun");
+      return { red, request: (rerun?.request as string | undefined) ?? "" };
+    }
+
+    test("passes on its rerun alone: the verify is green, with the flake recorded", () => {
+      const f = fixture(MANUAL);
+      const { red, request } = redLaws(f, LONE);
+      expect(events(f.db, "verify.sent_back")).toEqual([]);
+      expect(events(f.db, "verify.flake_rerun")).toEqual([expect.objectContaining({ of: red.id, step: "flowryn:laws", command: LAW_COMMAND, targets: [LAW_TEST], tests: [LAW_TEST] })]);
+      const rerun = admit(f, request);
+      expect(rerun.steps[2]).toMatchObject({ name: "flowryn:laws", rerun: { of: red.id, command: LAW_COMMAND, passes: 3, tests: [LAW_TEST] } });
+      tx(f.db, () => finishVerification(f.db, rerun, { state: "passed", steps: rerun.steps.map((s) => ({ ...s, state: "passed" as const, exit: 0 })), tests: null, detail: null, binary: null }, NOW + ++started));
+      expect(route(f, NOW + 600_000)).toEqual([rerun.id]);
+      expect(events(f.db, "verify.flake")).toEqual([expect.objectContaining({ of: red.id, rerun: rerun.id, step: "flowryn:laws", tests: [LAW_TEST], rerun_passed: true })]);
+      expect(events(f.db, "verify.sent_back")).toEqual([]);
+      expect(f.run().state).toBe("ready");
+    });
+
+    test("fails again on its rerun: the verify stays red and is sent back", () => {
+      const f = fixture(MANUAL);
+      const { red, request } = redLaws(f, LONE);
+      const rerun = admit(f, request);
+      fail(f, rerun, 2, { exit: 1 }, "--- flowryn: flake rerun 1 of 3\n(fail) held PRs [5000.00ms]\n");
+      expect(route(f, NOW + 600_000)).toEqual([rerun.id]);
+      expect(events(f.db, "verify.flake_rerun_failed")).toEqual([expect.objectContaining({ of: red.id, rerun: rerun.id, ran: true })]);
+      expect(events(f.db, "verify.flake")).toEqual([]);
+      expect(events(f.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: rerun.id, step: "flowryn:laws" })]);
+      expect(f.run().state).toBe("running");
+    });
+
+    test("two laws failed by the same test are one failing test: it is rerun once", () => {
+      const f = fixture(MANUAL);
+      const { red } = redLaws(f, [...LONE, failedLaw("also held", { command: LAW_COMMAND, test: LAW_TEST })]);
+      expect(events(f.db, "verify.flake_rerun")).toEqual([expect.objectContaining({ of: red.id, command: LAW_COMMAND, targets: [LAW_TEST], tests: [LAW_TEST] })]);
+      expect(events(f.db, "verify.flake_refused")).toEqual([]);
+      expect(events(f.db, "verify.sent_back")).toEqual([]);
+    });
+
+    test("one failed law test beside a law that failed another way earns no rerun", () => {
+      const f = fixture(MANUAL);
+      const { red } = redLaws(f, [...LONE, failedLaw("a new law needs Proven on")]);
+      expect(events(f.db, "verify.flake_rerun")).toEqual([]);
+      expect(events(f.db, "verify.flake_refused")).toEqual([expect.objectContaining({ of: red.id, tests: [LAW_TEST] })]);
+    });
+
+    test("no rerun for laws failed by two tests, or a law that failed without a test failing", () => {
+      const two = fixture(MANUAL);
+      const { red } = redLaws(two, [...LONE, failedLaw("other", { command: "bun test ./b.test.ts", test: "bun test b.test.ts" })]);
+      expect(events(two.db, "verify.flake_rerun")).toEqual([]);
+      expect(events(two.db, "verify.flake_refused")).toEqual([expect.objectContaining({ of: red.id, tests: [LAW_TEST, "bun test b.test.ts"] })]);
+      expect(events(two.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: red.id })]);
+
+      const plain = fixture(MANUAL);
+      const { red: unproven } = redLaws(plain, [failedLaw("a new law needs Proven on")]);
+      expect(events(plain.db, "verify.flake_rerun")).toEqual([]);
+      expect(events(plain.db, "verify.flake_refused")).toEqual([]);
+      expect(events(plain.db, "verify.sent_back")).toEqual([expect.objectContaining({ verification: unproven.id })]);
+    });
   });
 });
 

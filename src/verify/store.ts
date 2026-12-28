@@ -45,7 +45,7 @@ export interface VerifyStep {
   /**
    * A flake rerun, a landing batch's or a task verify's (src/verify/flake.ts): instead of its own command, the step ran
    * only the tests that failed in verification `of`, `passes` times in a row, with its `rerun_failed`
-   * command (`command`, the failing packages or files filled in). It passes only when every run did.
+   * command (`command`, the failing packages or files filled in) or, for the laws step, its failed law test's own. It passes only when every run did.
    */
   rerun?: { of: string; command: string; passes: number; tests: string[] };
   /** The laws step's result for each law of the table (src/verify/laws.ts). Absent on any other step. */

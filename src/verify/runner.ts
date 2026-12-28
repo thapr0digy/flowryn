@@ -1199,7 +1199,8 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
           if (result.timedOut === "step") step.hangs++;
           break;
         }
-        if (step.name === LAWS_STEP) {
+        // A laws step's flake rerun runs its one failed law test's command, as any step's rerun does.
+        if (step.name === LAWS_STEP && !step.rerun) {
           const laws = await lawsStep(deps, job, v, plan, join(v.dir, step.log), childEnv, deadline ? Date.now() + deadline.ms : runDeadline, runDeadline);
           ({ laws: step.laws, summary: builtInNote } = laws);
           result = laws;

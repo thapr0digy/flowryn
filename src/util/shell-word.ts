@@ -125,3 +125,8 @@ export function shellQuote(text: string, { bare = false }: { bare?: boolean } = 
   if (bare && text.length > 0 && !text.startsWith("=") && [...text].every((c) => BARE.test(c))) return text;
   return `'${text.replaceAll("'", `'\\''`)}'`;
 }
+
+/** An argument list as one shell line, as you would type it: each word quoted only when it must be (`sh -c '<script>'`). */
+export function commandLine(argv: readonly string[]): string {
+  return argv.map((part) => shellQuote(part, { bare: true })).join(" ");
+}

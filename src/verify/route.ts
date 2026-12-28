@@ -29,7 +29,7 @@ import { getVerification, interruptedByStop, parseVerification, type Verificatio
  *   leader.
  * - A task verify (a leader's or the auto-merge's) whose step exited non-zero
  *   first has its failing tests rerun alone once at the same head
- *   (rerunFailingTests, src/verify/flake.ts), when the step has `rerun_failed`;
+ *   (rerunFailingTests, src/verify/flake.ts), when the step has `rerun_failed` or is the laws step;
  *   a pass there is a flake, and the verify passes.
  * - A step that exited non-zero is the worker's to fix: sent back with the
  *   step, its exit, its log and its last 40 lines, control characters

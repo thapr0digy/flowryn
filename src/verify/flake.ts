@@ -10,7 +10,8 @@ import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { fenceFor, sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { liveBatchAt, type BatchRow } from "./batch-store.ts";
-import { BUILT_IN_STEPS, FAILED_PLACEHOLDER, verifyConfig, type VerifyConfig } from "./config.ts";
+import { BUILT_IN_STEPS, FAILED_PLACEHOLDER, LAWS_STEP, verifyConfig, type VerifyConfig } from "./config.ts";
+import { loneRerun } from "./laws.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { requeue, type VerifyRequest } from "./queue.ts";
 import { readTail } from "./runner.ts";
@@ -18,7 +19,8 @@ import { getVerification, type Verification, type VerifyStep } from "./store.ts"
 
 /**
  * Flakes earn one rerun (docs/notes/2026-11-22-phase-flake-earns-a3.md). A landing batch whose
- * full verify failed at a step with a `rerun_failed` command is verified once more at the same
+ * full verify failed at a step with a `rerun_failed` command, or at the laws step with one failing law
+ * test (its own command, LawResult.rerun), is verified once more at the same
  * head, with that step running only the packages or test files that failed, FLAKE_PASSES times in
  * a row. Green, the batch lands, a `verify.flake` event and a flaky_tests row per test record what
  * flaked, and one fix task is filed for the tests that have none. Red, the batch is split
@@ -228,7 +230,7 @@ export interface FlakeRerun {
   /** The failed step: its place in the verify steps and its name. */
   index: number;
   step: string;
-  /** The step's rerun_failed command, filled in. */
+  /** The step's rerun_failed command, filled in; for the laws step, its failed law test's own command. */
   command: string;
   targets: string[];
   tests: string[];
@@ -276,17 +278,39 @@ export function rerunOutcome(v: Verification): { state: Exclude<FlakeState, "pen
 
 /**
  * The rerun a red verify earns, or why it earns none (null: the step has no rerun_failed
- * command, so the red stands as before, with nothing to record).
+ * command, or for the laws step no law failed by its test, so the red stands as before, with nothing to record).
  */
 export function flakeCandidate(db: Db, config: VerifyConfig, v: Verification, step: VerifyStep, now: number): { flake: FlakeRerun } | { refused: string; tests: string[] } | null {
-  const index = v.steps.indexOf(step);
+  const failed = step.name === LAWS_STEP ? failedLawTest(step) : failedStepTests(config, v, step);
+  if (failed === null || "refused" in failed) return failed;
+  const recent = recentFlake(db, v.project_id, failed.tests, now);
+  if (recent) return { refused: recent, tests: failed.tests };
+  return { flake: { head: v.head_sha, of: v.id, index: v.steps.indexOf(step), step: step.name, command: failed.command, targets: failed.targets, tests: failed.tests, state: "pending", verification: null } };
+}
+
+type FailedRerun = (FailedTests & { command: string }) | { refused: string; tests: string[] } | null;
+
+/** A configured step's failing tests, read from its log, and its `rerun_failed` command filled in; null when it has none. */
+function failedStepTests(config: VerifyConfig, v: Verification, step: VerifyStep): FailedRerun {
   const template = config.rerun_failed?.[v.steps.filter((s) => !BUILT_IN_STEPS.has(s.name)).indexOf(step)] ?? null;
   if (!template) return null;
   const failed = failuresOf(v, step);
   if (!failed) return { refused: `its log names no failing tests a rerun can retry alone (Go or bun output, at most ${MAX_TARGETS} packages or files, no build failure)`, tests: [] };
-  const recent = recentFlake(db, v.project_id, failed.tests, now);
-  if (recent) return { refused: recent, tests: failed.tests };
-  return { flake: { head: v.head_sha, of: v.id, index, step: step.name, command: rerunCommand(template, failed.targets), targets: failed.targets, tests: failed.tests, state: "pending", verification: null } };
+  return { ...failed, command: rerunCommand(template, failed.targets) };
+}
+
+/**
+ * The laws step's lone failed law test and the command the step ran it with (LawResult.rerun); null when no law failed
+ * by one test alone, so the red stands as before. Laws that one shared test failed are one failure; any other mix is
+ * a real break, never a flake.
+ */
+function failedLawTest(step: VerifyStep): FailedRerun {
+  const failed = (step.laws ?? []).filter((l) => l.state === "failed");
+  const tests = [...new Set(failed.flatMap((l) => (l.rerun ? [sanitizeLine(l.rerun.test, 200)] : [])))];
+  if (tests.length === 0) return null;
+  const rerun = loneRerun(failed);
+  if (!rerun) return { refused: `${failed.length} laws failed, not all by one test; a rerun retries one failed law test alone`, tests };
+  return { command: rerun.command, targets: tests, tests };
 }
 
 interface FlakyRow {
@@ -426,8 +450,8 @@ function taskRerunAt(db: Db, ref: string, head: string): boolean {
  * non-zero earns its failing tests one rerun alone at the same head before it is sent back or
  * escalated: one verify request for that head under the full policy, made as the red one's was,
  * and the `verify.flake_rerun` event that holds the rerun until the runner admits the request
- * (pendingFlakeFor). Returns that request; null when it earns none: the step has no rerun_failed,
- * this head already reran, the policy changed since, or the log or the weekly rule refuses it
+ * (pendingFlakeFor). Returns that request; null when it earns none: the step has no rerun_failed
+ * (the laws step: no lone failed law test), this head already reran, the policy changed since, or the log or the weekly rule refuses it
  * (`verify.flake_refused`). Call inside a transaction.
  */
 export function startTaskFlakeRerun(db: Db, config: FlowrynConfig, v: Verification, step: VerifyStep, now: number): VerifyRequest | null {

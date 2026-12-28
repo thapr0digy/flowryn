@@ -9,7 +9,7 @@ import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { isAlive, readIdentity, terminate, type ProcIdentity } from "../../src/runtime/proc.ts";
 import { grantJobLease, liveCounts, recordJobProcess } from "../../src/sched/pools.ts";
-import { verifyConfig, type VerifyItem } from "../../src/verify/config.ts";
+import { LAWS_STEP, verifyConfig, type VerifyItem } from "../../src/verify/config.ts";
 import { deadlineLine, DEFAULT_STEP_TIMEOUT_MIN, STEP_DEADLINE_FLOOR_MS, stepDeadlines, type StepDeadline } from "../../src/verify/deadline.ts";
 
 const FIRST_RUN: StepDeadline = { ms: DEFAULT_STEP_TIMEOUT_MIN * 60_000, source: "default", usual_ms: null };
@@ -429,6 +429,17 @@ describe("a flake rerun step (docs/notes/2026-11-22-phase-flake-earns-a3.md)", (
     red.steps[0]!.rerun = { of: "v1", command: "exit 4", passes: 3, tests: ["pkg TestX"] };
     await runVerification(f.deps, red, { prNumber: 1, headRef: "flowryn/t", binary: null, timeoutMs: 60_000, path: null }, { PATH: process.env.PATH, HOME: process.env.HOME });
     expect(getVerification(f.db, red.id)!.steps[0]).toMatchObject({ state: "failed", exit: 4, detail: "flake rerun of v1: 1 failing test, 3 times, with `exit 4`" });
+  });
+
+  test("the laws step's rerun runs its one failed law test's command, not the whole laws check", async () => {
+    const f = fixture();
+    const v = f.insert([LAWS_STEP]);
+    v.steps[0]!.rerun = { of: "v1", command: "echo law-rerun-ran", passes: 3, tests: ["bun test t/a.test.ts"] };
+    await runVerification(f.deps, v, { prNumber: 1, headRef: "flowryn/t", binary: null, timeoutMs: 60_000, path: null }, { PATH: process.env.PATH, HOME: process.env.HOME });
+    const passed = getVerification(f.db, v.id)!;
+    expect(passed.steps[0]).toMatchObject({ name: LAWS_STEP, state: "passed", exit: 0 });
+    expect(passed.steps[0]!.laws).toBeUndefined();
+    expect(readFileSync(join(passed.dir, passed.steps[0]!.log), "utf8").match(/law-rerun-ran/g)).toHaveLength(3);
   });
 
   test("a passed rerun is no pass of the step: its time never sets the step's deadline", () => {

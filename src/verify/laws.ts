@@ -5,6 +5,7 @@ import { BUILT_IN_LAWS, BUILT_IN_PROOF } from "../policy/global-laws.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { HOOK_RULES } from "../policy/toolkit.ts";
 import type { BoundedResult } from "../runtime/bounded.ts";
+import { commandLine } from "../util/shell-word.ts";
 import { mergeBaseOf } from "./changed.ts";
 import { normalizeStep } from "./policy.ts";
 
@@ -14,7 +15,7 @@ import { normalizeStep } from "./policy.ts";
  * its enforcer fails at. The verify step `flowryn:laws` (src/verify/runner.ts) refuses a head
  * whose table has a row with no enforcer, an enforcer that is not there, a test enforcer that
  * fails, or a row added without its commit. Commands are built here from checked paths and
- * names, as argument lists: no text from the table ever reaches a shell.
+ * names, as argument lists. Only a failed test's flake rerun (LawResult.rerun) reaches a shell, as quoted words.
  *
  * Global laws (docs/notes/2026-11-27-phase-global-laws-iq.md) hold for every project: Flowryn's
  * built-in rows (src/policy/global-laws.ts) and the user's own in `<home>/laws.md`. Each names a
@@ -49,6 +50,20 @@ export interface LawResult {
   detail: string;
   /** A global law's result, not the project's. */
   global?: true;
+  /** Set when one test command is all that failed the law: a flake rerun can run it alone (src/verify/flake.ts). */
+  rerun?: LawRerun;
+}
+
+/** A test command that failed, not only to load: the command as one shell line, and what it ran. */
+export interface LawRerun {
+  command: string;
+  test: string;
+}
+
+/** The one test command behind every failure, or undefined when a failure has none or they name different ones. */
+export function loneRerun(failures: readonly { rerun?: LawRerun }[]): LawRerun | undefined {
+  const first = failures[0]?.rerun;
+  return failures.every((f) => f.rerun?.command === first?.command) ? first : undefined;
 }
 
 /** Split a table row on its unescaped pipes outside code spans. */
@@ -279,7 +294,33 @@ export function confirmNamed(e: Exclude<Enforcer, { kind: "path" }>, steps: read
   return new Set(steps.map(normalizeStep)).has(normalizeStep(e.step)) ? { done: `verify step ${e.step}` } : { error: `verify: ${e.step} is not one of the project's verify steps` };
 }
 
-/** Check one row: its enforcers, then its commit. */
+interface EnforcerFailure {
+  error: string;
+  rerun?: LawRerun;
+}
+
+/** Check one enforcer of a row: what was run or confirmed, or why it failed. */
+async function checkEnforcer(deps: LawsDeps, e: Enforcer, log: string[]): Promise<{ done: string } | EnforcerFailure> {
+  if (e.kind !== "path") return confirmNamed(e, deps.steps);
+  const plan = planPath(deps.worktree, e);
+  if ("error" in plan) return plan;
+  if ("confirmed" in plan) return { done: plan.confirmed };
+  const left = deps.deadline - deps.now();
+  if (left <= 0) return { error: `no time left to run ${plan.what}` };
+  const bin = Bun.which(plan.argv[0]!, { PATH: deps.env.PATH ?? "" });
+  if (!bin) return { error: `${plan.argv[0]} is not on the verify PATH, so ${plan.what} cannot run` };
+  const out = await deps.run([bin, ...plan.argv.slice(1)], { cwd: deps.worktree, env: deps.env, timeoutMs: left, signal: deps.signal, label: `laws ${plan.what}` });
+  const output = `${out.stdout}\n${out.stderr}`;
+  if (out.code !== 0) {
+    log.push(`--- ${plan.what} exited ${out.code}`, tail(output));
+    const error = out.code === 124 ? `${plan.what} timed out` : `${plan.what} exited ${out.code}`;
+    return failedOnlyToLoad(output) ? { error } : { error, rerun: { command: commandLine(plan.argv), test: plan.what } };
+  }
+  if (ranNoTests(output)) return { error: `${plan.what} ran no tests: an emptied test proves nothing` };
+  return { done: `${plan.what} passed` };
+}
+
+/** Check one row: its commit, then every enforcer, so one failing test never hides a later broken enforcer. */
 async function checkLaw(deps: LawsDeps, law: Law, known: Set<string> | null, log: string[]): Promise<LawResult> {
   const fail = (detail: string): LawResult => ({ rule: law.rule, enforced_by: law.enforced_by, state: "failed", detail });
   const parsed = parseEnforcers(law.enforced_by);
@@ -297,32 +338,17 @@ async function checkLaw(deps: LawsDeps, law: Law, known: Set<string> | null, log
     }
   }
   const done: string[] = [];
+  const failures: EnforcerFailure[] = [];
   for (const e of parsed.enforcers) {
-    if (e.kind !== "path") {
-      const named = confirmNamed(e, deps.steps);
-      if ("error" in named) return fail(named.error);
-      done.push(named.done);
-      continue;
-    }
-    const plan = planPath(deps.worktree, e);
-    if ("error" in plan) return fail(plan.error);
-    if ("confirmed" in plan) {
-      done.push(plan.confirmed);
-      continue;
-    }
-    const left = deps.deadline - deps.now();
-    if (left <= 0) return fail(`no time left to run ${plan.what}`);
-    const bin = Bun.which(plan.argv[0]!, { PATH: deps.env.PATH ?? "" });
-    if (!bin) return fail(`${plan.argv[0]} is not on the verify PATH, so ${plan.what} cannot run`);
-    const out = await deps.run([bin, ...plan.argv.slice(1)], { cwd: deps.worktree, env: deps.env, timeoutMs: left, signal: deps.signal, label: `laws ${plan.what}` });
-    if (out.code !== 0) {
-      log.push(`--- ${plan.what} exited ${out.code}`, tail(`${out.stdout}\n${out.stderr}`));
-      return fail(out.code === 124 ? `${plan.what} timed out` : `${plan.what} exited ${out.code}`);
-    }
-    if (ranNoTests(`${out.stdout}\n${out.stderr}`)) return fail(`${plan.what} ran no tests: an emptied test proves nothing`);
-    done.push(`${plan.what} passed`);
+    if (deps.signal?.aborted) break;
+    const checked = await checkEnforcer(deps, e, log);
+    if ("error" in checked) failures.push(checked);
+    else done.push(checked.done);
   }
-  return { rule: law.rule, enforced_by: law.enforced_by, state: "passed", detail: done.join("; ") };
+  if (failures.length === 0) return { rule: law.rule, enforced_by: law.enforced_by, state: "passed", detail: done.join("; ") };
+  const failed = fail(failures.map((f) => f.error).join("; "));
+  const rerun = loneRerun(failures);
+  return rerun ? { ...failed, rerun } : failed;
 }
 
 /** The rules of the base's table, or null when the base cannot be read. A base with no file or no table has none. */
