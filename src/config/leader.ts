@@ -2,7 +2,7 @@ import { FlowrynError } from "../api/errors.ts";
 import { parseWorkHours, type WorkHours } from "../attention/work-hours.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { FlowrynConfig } from "./config.ts";
+import { table, type FlowrynConfig } from "./config.ts";
 import { subagentModel } from "./workers.ts";
 
 /**
@@ -100,12 +100,6 @@ export const DEFAULT_NOTIFY: NotifyConfig = {
   command: "",
   command_timeout_s: 10,
 };
-
-function table(value: unknown, where: string): Record<string, unknown> {
-  if (value === undefined) return {};
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new FlowrynError("config_invalid", `${where} must be a table`);
-  return value as Record<string, unknown>;
-}
 
 function positiveInts<T extends object>(raw: Record<string, unknown>, defaults: T, where: string, keys: readonly (keyof T)[]): T {
   const out = { ...defaults };
