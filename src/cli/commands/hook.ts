@@ -90,7 +90,12 @@ function harnessOf(value: string | undefined): Harness {
 /** Flowryn's own files for the toolkit rules; the defaults when the config cannot be read (the rules still hold). */
 function toolkitPaths(io: CliIo): ToolkitPaths {
   const home = flowrynHome(io.env);
-  const config = homeConfig(home);
+  let config: FlowrynConfig;
+  try {
+    config = loadConfig(home).config;
+  } catch {
+    config = defaultConfig(home);
+  }
   return {
     home: io.env.HOME ?? homedir(),
     flowrynBacklog: config.tasks.backlog,
@@ -101,15 +106,6 @@ function toolkitPaths(io: CliIo): ToolkitPaths {
     ...leaderScopeLists(io, config),
     folderReader,
   };
-}
-
-/** The home's config, or its defaults when it cannot be read. */
-function homeConfig(home: string): FlowrynConfig {
-  try {
-    return loadConfig(home).config;
-  } catch {
-    return defaultConfig(home);
-  }
 }
 
 /**
@@ -365,7 +361,7 @@ function typedAnswerMayFollow(io: CliIo): boolean {
   if (!token?.startsWith("fwl_")) return false;
   let db: Db | null = null;
   try {
-    db = openDb(stateFiles(homeConfig(flowrynHome(io.env)).state_dir).db, { readonly: true });
+    db = openDb(toolkitPaths(io).flowrynDb, { readonly: true });
     return typedAnswerPending(db, hashToken(token), Date.now());
   } catch {
     return false;

@@ -346,11 +346,14 @@ export function recordPending(db: Db, a: { session: string; form: ChatForm; now:
  * daemon mints the grant whether or not the hook is still there to hand its line to the leader.
  */
 export function typedAnswerPending(db: Db, tokenHash: string, now: number): boolean {
-  return (
-    db
-      .query("SELECT 1 FROM chat_pending p JOIN leader_sessions s ON s.session_id = p.session_id WHERE s.token_hash = ?1 AND s.ended_at IS NULL AND p.created_at + ?2 > ?3")
-      .get(tokenHash, PENDING_TTL_MS, now) !== null
-  );
+  const session = db.query("SELECT session_id FROM leader_sessions WHERE token_hash = ?1 AND ended_at IS NULL").get(tokenHash) as { session_id: string } | null;
+  return session !== null && livePending(db, session.session_id, now) !== null;
+}
+
+/** The session's pending item while it is under PENDING_TTL_MS old, else null. */
+function livePending(db: Db, session: string, now: number): PendingRow | null {
+  const pending = db.query("SELECT * FROM chat_pending WHERE session_id = ?1").get(session) as PendingRow | null;
+  return pending && pending.created_at + PENDING_TTL_MS > now ? pending : null;
 }
 
 /** Whether a whole prompt reads as a typed answer at all, so a refusal is worth telling the leader. */
@@ -365,8 +368,8 @@ function looksTyped(prompt: string): boolean {
  * Call inside a transaction, after the session's earlier grants were voided.
  */
 export function typedAnswer(db: Db, a: { session: string; prompt: string; claudeSession: string; transcriptPath: string; merge: MergeConfig; now: number }): string[] {
-  const pending = db.query("SELECT * FROM chat_pending WHERE session_id = ?1").get(a.session) as PendingRow | null;
-  if (!pending || pending.created_at + PENDING_TTL_MS <= a.now) return [];
+  const pending = livePending(db, a.session, a.now);
+  if (!pending) return [];
   const toolUseId = `${TYPED_PREFIX}${a.session}:${pending.created_at}`;
   const refuse = (why: string): string[] => {
     db.query("DELETE FROM chat_pending WHERE session_id = ?1").run(a.session);
