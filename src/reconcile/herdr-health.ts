@@ -68,9 +68,15 @@ export function noteHerdrNeeded(db: Db, host: TerminalBackend, detail: string, s
   setMeta(db, keys(host).needed, String(now));
 }
 
-/** The host answered: ends its episode and resolves its P1. Returns whether an episode ended. Call inside a transaction. */
-export function noteHerdrUp(db: Db, host: TerminalBackend, source: EventSource, now: number): boolean {
-  return endHerdrEpisode(db, host, { kind: "herdr.reachable", resolution: "answered again" }, source, now);
+/**
+ * The host answered at `answeredAt`: ends its episode and resolves its P1. An answer older than the
+ * episode (a read that finished before the outage began, recorded later) ends nothing. Returns whether
+ * an episode ended. Call inside a transaction.
+ */
+export function noteHerdrUp(db: Db, host: TerminalBackend, source: EventSource, answeredAt: number): boolean {
+  const episode = herdrEpisode(db, host);
+  if (episode && episode.since > answeredAt) return false;
+  return endHerdrEpisode(db, host, { kind: "herdr.reachable", resolution: "answered again" }, source, answeredAt);
 }
 
 /** Nothing uses the host any more (its watcher stopped): ends its episode and resolves its P1, as nothing would answer it again. Call inside a transaction. */

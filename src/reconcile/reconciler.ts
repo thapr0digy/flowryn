@@ -316,6 +316,7 @@ export class Reconciler {
       }
       throw error;
     }
+    const hostAnsweredAt = now();
     const alive = identity ? await aliveOrUnknown(identity, this.deps.ps) : false;
     if (alive === null) {
       // ps could not read the process table: the worker is unknown this pass, never dead.
@@ -327,7 +328,7 @@ export class Reconciler {
     const cwdMatches = !leader || leader.cwd === "" || realOrSelf(leader.cwd) === realOrSelf(run.worktree_path);
     const t = now();
     tx(db, () => {
-      if (run.pane_id) noteHerdrUp(db, hostOf(runtime), "reconciler", t);
+      if (run.pane_id) noteHerdrUp(db, hostOf(runtime), "reconciler", hostAnsweredAt);
       recordEvidence(db, run.id, "process", 2, { pid: identity?.pid ?? null, alive, in_pane: inPane, pane: run.pane_id, pane_exists: panes !== null }, t);
     });
 
