@@ -195,18 +195,13 @@ function underRoot(path: string | undefined, helper: HelperRoot): boolean {
   return helper.exact ? resolved === helper.root : isAtOrUnder(resolved, helper.root);
 }
 
-/**
- * The shared helper this process is, or null. A chrome-devtools-axi bridge for
- * the run's own session (`runBrowserSession`, set in every worker's environment
- * at launch) is the run's, not shared.
- */
-export function sharedHelper(args: ProcArgs, helpers: HelperRoot[], runId: string): HelperRoot | null {
-  for (const helper of helpers) {
-    if (!underRoot(args.exe, helper) && !underRoot(args.argv[1], helper)) continue;
-    if (helper.name === "chrome_devtools_axi" && envValue(args, BROWSER_SESSION_VAR) === runBrowserSession(runId)) return null;
-    return helper;
-  }
-  return null;
+function helperOf(args: ProcArgs, helpers: HelperRoot[]): HelperRoot | null {
+  return helpers.find((helper) => underRoot(args.exe, helper) || underRoot(args.argv[1], helper)) ?? null;
+}
+
+/** A chrome-devtools-axi process in the run's own session (`runBrowserSession`, set in every worker's environment at launch): the run's, not shared. */
+function isRunBridge(args: ProcArgs, helpers: HelperRoot[], runId: string): boolean {
+  return envValue(args, BROWSER_SESSION_VAR) === runBrowserSession(runId) && helperOf(args, helpers)?.name === "chrome_devtools_axi";
 }
 
 /** A run id as a marker may name it (`r` and its ULID); anything else in a process's environment is not looked up. */
@@ -301,7 +296,10 @@ class Tree {
 
 /**
  * One scan for a run: the candidates are the processes the run owns (see the
- * top of this file; plus, at cleanup, those whose cwd is under the worktree);
+ * top of this file; plus, at cleanup, those whose cwd is under the worktree),
+ * with everything under its own browser bridge, which starts its children
+ * without the marker. Those stay the run's in later scans, by pid and start
+ * time, once the bridge has died and left them to launchd;
  * spared, in order: the reaper's own tree and
  * ancestors; at a stage's end the live harness's tree and ancestors; shared
  * helpers and their descendants; a process with a live descendant that is not
@@ -315,6 +313,7 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
   const terminalOf = scope.terminal ?? hasControllingTerminal;
   const self = scope.self ?? process.pid;
   const marker = `FLOWRYN_RUN=${scope.runId}`;
+  const bridgeStarts = new Map<number, number>();
   return async () => {
     const rows = await table();
     let cwdPids = new Set<number>();
@@ -346,11 +345,22 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
       const at = cwdOf(pid);
       return at !== null && homes.some((home) => isAtOrUnder(at, home)) && terminalOf(pid) === false;
     };
+    const bridged = new Set<number>();
+    for (const [pid, read] of args) {
+      if (!read.env.includes(marker) || !isRunBridge(read, scope.helpers, scope.runId)) continue;
+      for (const p of [pid, ...tree.descendants(pid)]) bridged.add(p);
+    }
+    const identities = await readIdentities([...new Set([...bridged, ...bridgeStarts.keys()])], opts.ps);
+    for (const [pid, { start }] of identities) {
+      if (bridged.has(pid)) bridgeStarts.set(pid, start);
+      else if (tree.rows.has(pid) && bridgeStarts.get(pid) === start) bridged.add(pid);
+    }
+    const isRuns = (pid: number): boolean => bridged.has(pid) || owned(pid);
     // Detached: the topmost ancestor below launchd (the process itself when its parent is launchd) is the run's.
-    const detached = (pid: number): boolean => owned([pid, ...tree.ancestors(pid)].at(-1)!);
+    const detached = (pid: number): boolean => isRuns([pid, ...tree.ancestors(pid)].at(-1)!);
     const candidates = new Set<number>();
     for (const row of rows) {
-      if (row.pid === self || !(cwdPids.has(row.pid) || owned(row.pid))) continue;
+      if (row.pid === self || !(cwdPids.has(row.pid) || isRuns(row.pid))) continue;
       if (scope.detachedOnly && !detached(row.pid)) continue;
       candidates.add(row.pid);
     }
@@ -360,7 +370,8 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
     const spared = new Map<number, string>();
     for (const pid of candidates) {
       const read = args.get(pid);
-      const helper = read ? sharedHelper(read, scope.helpers, scope.runId) : null;
+      if (!read || bridged.has(pid) || isRunBridge(read, scope.helpers, scope.runId)) continue;
+      const helper = helperOf(read, scope.helpers);
       if (!helper) continue;
       for (const p of [pid, ...tree.descendants(pid)]) if (!spared.has(p)) spared.set(p, `shared helper (${helper.name})`);
     }
@@ -373,7 +384,7 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
       if (bundle) helperApps.set(bundle, why);
     }
     for (const pid of candidates) {
-      const bundle = spared.has(pid) || tree.rows.get(pid)?.ppid !== 1 ? null : appBundleOf(args.get(pid)?.exe);
+      const bundle = spared.has(pid) || bridged.has(pid) || tree.rows.get(pid)?.ppid !== 1 ? null : appBundleOf(args.get(pid)?.exe);
       if (bundle && helperApps.has(bundle)) spared.set(pid, helperApps.get(bundle)!);
     }
     for (const pid of candidates) {

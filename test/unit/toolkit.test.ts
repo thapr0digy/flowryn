@@ -697,6 +697,12 @@ describe("rule: browser-session (a worker keeps the run's own chrome-devtools-ax
     "unset CHROME_DEVTOOLS_AXI_SESSION",
     "declare -x CHROME_DEVTOOLS_AXI_SESSION=x",
     "bash -c 'CHROME_DEVTOOLS_AXI_SESSION=x chrome-devtools-axi open y'",
+    "CHROME_DEVTOOLS_AXI_SESSION=g; chrome-devtools-axi open x",
+    "cd /x && CHROME_DEVTOOLS_AXI_SESSION=g && chrome-devtools-axi open x",
+    "bash -c 'CHROME_DEVTOOLS_AXI_SESSION=g; chrome-devtools-axi open x'",
+    "env -i PATH=/b bash -c 'chrome-devtools-axi open x'",
+    "export -n CHROME_DEVTOOLS_AXI_SESSION",
+    "declare +x CHROME_DEVTOOLS_AXI_SESSION",
   ])("denies %s", (cmd) => {
     expect(ruleOf(cmd)).toBe("browser-session");
   });
@@ -707,6 +713,9 @@ describe("rule: browser-session (a worker keeps the run's own chrome-devtools-ax
     "rg CHROME_DEVTOOLS_AXI_SESSION= src",
     "export PATH=/usr/bin:$PATH",
     "env -i PATH=/usr/bin ls",
+    "env -i PATH=/usr/bin bash -c 'ls'; chrome-devtools-axi open x",
+    "PORT=8083; chrome-devtools-axi open http://127.0.0.1:$PORT",
+    "export CHROME_DEVTOOLS_AXI_SESSION",
     "chrome-devtools-axi stop",
   ])("allows %s", (cmd) => {
     expect(ruleOf(cmd)).toBeNull();

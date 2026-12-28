@@ -401,14 +401,16 @@ describe("a run's leftover processes", () => {
       const endedMark = `FLOWRYN_RUN=${ended}`;
       const liveMark = `FLOWRYN_RUN=${live}`;
       const w = world([
-        // The ended run's chain: bridge (ppid 1), npm exec, chrome-devtools-mcp, headless Chrome.
+        // The ended run's chain: bridge (ppid 1), npm exec, chrome-devtools-mcp, headless Chrome and the MCP's helper.
+        // The bridge passes on neither the marker nor the session: its children's environments are withheld or unmarked.
         { pid: 80, ppid: 1, pgid: 80, exe: "/usr/bin/node", argv: bridgeArgv, env: [endedMark, session(ended)] },
-        { pid: 81, ppid: 80, pgid: 80, exe: "/usr/bin/npm", argv: ["exec", "chrome-devtools-mcp@latest"], env: [endedMark, session(ended)] },
-        { pid: 82, ppid: 81, pgid: 80, exe: "/usr/bin/node", argv: ["/x/chrome-devtools-mcp"], env: [endedMark, session(ended)] },
-        { pid: 83, ppid: 82, pgid: 80, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", argv: ["--headless"], env: [endedMark, session(ended)] },
+        { pid: 81, ppid: 80, pgid: 80, exe: "/usr/bin/npm", argv: ["exec", "chrome-devtools-mcp@latest"], env: [] },
+        { pid: 82, ppid: 81, pgid: 80, exe: "/usr/bin/node", argv: ["/x/chrome-devtools-mcp"], env: [] },
+        { pid: 83, ppid: 82, pgid: 80, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", argv: ["--headless"], env: [] },
+        { pid: 84, ppid: 82, pgid: 80, exe: "/usr/bin/node", argv: ["/x/chrome-devtools-mcp/watchdog"], env: HOME_ENV },
         // A live run's chain.
         { pid: 90, ppid: 1, pgid: 90, exe: "/usr/bin/node", argv: bridgeArgv, env: [liveMark, session(live)] },
-        { pid: 91, ppid: 90, pgid: 90, exe: "/usr/bin/npm", env: [liveMark, session(live)] },
+        { pid: 91, ppid: 90, pgid: 90, exe: "/usr/bin/npm", env: HOME_ENV },
         // The leader's bridge: no run's marker.
         { pid: 95, ppid: 1, pgid: 95, exe: "/usr/bin/node", argv: bridgeArgv, env: ["CHROME_DEVTOOLS_AXI_SESSION=default"] },
         // No proof: a platform binary whose environment the kernel withholds.
@@ -433,9 +435,30 @@ describe("a run's leftover processes", () => {
         [81, "npm"],
         [82, "node"],
         [83, "Chrome"],
+        [84, "node"],
       ]);
       expect(payload.spared).toEqual([{ pid: 97, command: "node", why: "shared helper (chrome_devtools_axi)" }]);
       expect(db.query("SELECT 1 FROM events WHERE run_id = ?1 AND kind LIKE 'run.reap%'").get(live)).toBeNull();
+    });
+
+    test.each([
+      { name: "is force-killed", reused: false, signals: ["-80:SIGTERM", "-83:SIGTERM", "-83:SIGKILL"], left: [87] },
+      { name: "is left alone once its pid is another process's", reused: true, signals: ["-80:SIGTERM", "-83:SIGTERM"], left: [83, 87] },
+    ])("a browser that outlives its bridge $name", async ({ reused, signals, left }) => {
+      const chrome = { pid: 83, ppid: 80, pgid: 83, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", env: HOME_ENV };
+      const w = world([
+        { pid: 80, ppid: 1, pgid: 80, exe: "/usr/bin/node", argv: bridgeArgv, env: [MARK, session(RUN)] },
+        chrome,
+        { pid: 87, ppid: 1, pgid: 87, exe: "/Apps/Chrome.app/Contents/MacOS/Chrome", env: HOME_ENV },
+      ]);
+      const kill = (pid: number, signal: NodeJS.Signals) => {
+        w.opts.kill(pid, signal);
+        if (pid === -83 && signal === "SIGTERM") w.alive.set(83, { ...chrome, ppid: 1, start: reused ? T0 + 5_000 : T0 });
+      };
+      const reap = await reapRun({ runId: RUN, helpers: bridgeHelpers, detachedOnly: true, ...w.scope }, { ...w.opts, kill });
+      expect(reap).toMatchObject({ ok: true, reaped: [80, 83] });
+      expect(w.sent).toEqual([...signals]);
+      expect([...w.alive.keys()].toSorted((a, b) => a - b)).toEqual([...left]);
     });
 
     test("it runs at most once per SWEEP_EVERY_MS", async () => {

@@ -72,15 +72,20 @@ interface Scan {
 
 /** The commands of a shell line, wrappers peeled, substitutions and `-c` strings included. */
 export function shellCommands(line: string): Command[] {
-  return commandsAt(line, 0);
+  return commandsAt(line, 0, []).filter((c) => c.argv.length > 0);
 }
 
-function commandsAt(line: string, depth: number): Command[] {
+/** The names a shell line assigns with no command after them (`NAME=x; …`), substitutions and `-c` strings included. */
+export function bareAssignments(line: string): string[] {
+  return commandsAt(line, 0, []).flatMap((c) => (c.argv.length === 0 ? Object.keys(c.assignments) : []));
+}
+
+function commandsAt(line: string, depth: number, unsets: string[]): Command[] {
   if (depth > MAX_DEPTH) return [];
   const { raw, nested } = rawCommands(line);
   const out: Command[] = [];
-  for (const command of raw) out.push(...peel(command, depth));
-  for (const inner of nested) out.push(...commandsAt(inner, depth + 1));
+  for (const command of raw) out.push(...peelWords(command.words, {}, command, depth, unsets));
+  for (const inner of nested) out.push(...commandsAt(inner, depth + 1, unsets));
   return out;
 }
 
@@ -111,7 +116,7 @@ export function rawCommands(line: string): { raw: RawCommand[]; nested: string[]
       current.pipedOut = piped;
       raw.push(current);
       pipedText = piped ? current.words.join(" ") + (current.stdin ? `\n${current.stdin}` : "") : "";
-      pipedOpaque = piped && !hereText && !LITERAL_SOURCES.has(peel(current, MAX_DEPTH)[0]?.name ?? "");
+      pipedOpaque = piped && !hereText && !LITERAL_SOURCES.has(peelWords(current.words, {}, current, MAX_DEPTH, [])[0]?.name ?? "");
     } else if (!piped) {
       pipedText = "";
       pipedOpaque = false;
@@ -500,10 +505,6 @@ export function basename(word: string): string {
   return (parts[parts.length - 1] ?? word).toLowerCase();
 }
 
-function peel(raw: RawCommand, depth: number): Command[] {
-  return peelWords(raw.words, {}, raw, depth, []);
-}
-
 function peelWords(words: string[], assignments: Record<string, string>, raw: RawCommand, depth: number, unsets: string[]): Command[] {
   let i = 0;
   const env = { ...assignments };
@@ -513,10 +514,11 @@ function peelWords(words: string[], assignments: Record<string, string>, raw: Ra
     i++;
   }
   const rest = words.slice(i);
-  if (rest.length === 0) return [];
   // A scoped package run by npx keeps its scope: `@playwright/mcp`, not `mcp`.
-  const name = rest[0]!.startsWith("@") ? rest[0]!.toLowerCase() : basename(rest[0]!);
+  const first = rest[0] ?? "";
+  const name = first.startsWith("@") ? first.toLowerCase() : basename(first);
   const command: Command = { argv: rest, name, assignments: env, unsets, redirects: raw.redirects, stdin: raw.stdin, pipedOpaque: raw.pipedOpaque, pipedOut: raw.pipedOut, globs: raw.globs, expanding: raw.expanding, substitutions: raw.substitutions };
+  if (rest.length === 0) return [command];
 
   if (name === "command" && rest.slice(1).some((w) => w === "-v" || w === "-V")) return [command];
   if (name === "env") return peelEnv(rest, env, raw, depth, unsets);
@@ -530,9 +532,9 @@ function peelWords(words: string[], assignments: Record<string, string>, raw: Ra
   if (SHELLS.has(name)) {
     const script = shellScript(rest);
     if (script === null) return [command];
-    return [command, ...commandsAt(script, depth + 1)];
+    return [command, ...commandsAt(script, depth + 1, unsets)];
   }
-  if (name === "eval") return [command, ...commandsAt(rest.slice(1).join(" "), depth + 1)];
+  if (name === "eval") return [command, ...commandsAt(rest.slice(1).join(" "), depth + 1, unsets)];
   const runner = packageRun(rest);
   if (runner) return peelWords(runner, env, raw, depth, unsets);
   return [command];

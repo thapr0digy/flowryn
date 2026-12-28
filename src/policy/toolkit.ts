@@ -5,7 +5,7 @@ import type { FolderReader } from "./scope-paths.ts";
 import { compileGlob } from "../verify/changed.ts";
 import { PIPELINE_DRIVE, PIPELINE_TIMEOUT } from "../harness/claude/wait.ts";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
-import { basename, lineCloses, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
+import { bareAssignments, basename, lineCloses, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
 
 /**
  * The toolkit rules (toolkit-enforcement scout, section 3): Flowryn's agents
@@ -178,7 +178,7 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
     const pushFacts: PushFacts | null = facts.pushedPaths ? { pushedPaths: facts.pushedPaths } : null;
     const law = globalLawHit(commands, call.role, pushFacts);
     if (law) return deny(law.rule, call, law.what);
-    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? rmTargetVerdict(command, commands, call) ?? browserSessionVerdict(commands, call) ?? scopeShellVerdict(command, commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
+    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? rmTargetVerdict(command, commands, call) ?? browserSessionVerdict(command, commands, call) ?? scopeShellVerdict(command, commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
   }
   if (FILE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
     const named = [call.toolInput.file_path, call.toolInput.path, call.toolInput.notebook_path].find((p): p is string => typeof p === "string" && p.length > 0);
@@ -437,6 +437,8 @@ function rmTargetVerdict(command: string, commands: Command[], call: ToolCall): 
 const BROWSER_SESSION_GUIDANCE = `your browser session is already your run's own (${BROWSER_SESSION_VAR}=${runBrowserSession("$FLOWRYN_RUN")}, set at launch), so Flowryn stops its browser with the run; drop the assignment and run chrome-devtools-axi as it is.`;
 /** Shell builtins that set or export a variable from a `NAME=value` operand. */
 const VARIABLE_SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
+/** Their flags that stop exporting the variables named: `export -n`, `declare +x`. */
+const UNEXPORT_FLAG = /^(?:-[a-zA-Z]*n|\+[a-zA-Z]*x)[a-zA-Z]*$/;
 
 /**
  * browser-session, workers only (both harnesses): a command that sets, unsets or clears the
@@ -444,13 +446,15 @@ const VARIABLE_SETTERS = new Set(["export", "declare", "typeset", "readonly", "l
  * session reads as a shared helper and outlives the run (67 leaked bridge chains on 2026-12-28). Any
  * value is refused, the run's own included: there is nothing to set. Reading the variable passes.
  */
-function browserSessionVerdict(commands: Command[], call: ToolCall): ToolkitVerdict | null {
+function browserSessionVerdict(line: string, commands: Command[], call: ToolCall): ToolkitVerdict | null {
   if (call.role !== "worker") return null;
+  if (bareAssignments(line).includes(BROWSER_SESSION_VAR)) return deny("browser-session", call, `setting ${BROWSER_SESSION_VAR}`);
   for (const c of commands) {
     if (BROWSER_SESSION_VAR in c.assignments) return deny("browser-session", call, `setting ${BROWSER_SESSION_VAR}`);
     if (c.unsets.includes(BROWSER_SESSION_VAR)) return deny("browser-session", call, `\`env -u ${BROWSER_SESSION_VAR}\``);
     if (c.unsets.includes("*") && c.name === "chrome-devtools-axi") return deny("browser-session", call, "chrome-devtools-axi under `env -i`");
     if (VARIABLE_SETTERS.has(c.name) && c.argv.slice(1).some((w) => w.startsWith(`${BROWSER_SESSION_VAR}=`))) return deny("browser-session", call, `\`${c.name} ${BROWSER_SESSION_VAR}=…\``);
+    if (VARIABLE_SETTERS.has(c.name) && c.argv.includes(BROWSER_SESSION_VAR) && c.argv.some((w) => UNEXPORT_FLAG.test(w))) return deny("browser-session", call, `un-exporting ${BROWSER_SESSION_VAR}`);
     if (c.name === "unset" && c.argv.slice(1).includes(BROWSER_SESSION_VAR)) return deny("browser-session", call, `\`unset ${BROWSER_SESSION_VAR}\``);
   }
   return null;
