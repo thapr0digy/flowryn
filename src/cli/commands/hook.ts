@@ -1,5 +1,5 @@
 import type { Reply } from "../../api/envelope.ts";
-import { WORKER_TIMEOUTS } from "../../api/worker-timeouts.ts";
+import { CONFIRM_TOOL_TIMEOUTS, WORKER_TIMEOUTS } from "../../api/worker-timeouts.ts";
 import { stringArg, type CliIo, type VerbSpec } from "../../api/verbs.ts";
 import { homedir } from "node:os";
 import { defaultConfig, loadConfig, type FlowrynConfig } from "../../config/config.ts";
@@ -332,12 +332,6 @@ async function pushFacts(command: string, cwd: string, home: string): Promise<Pu
   return { pushedPaths: paths };
 }
 
-/**
- * The Pi leader's confirm tools (flowryn_merge, flowryn_gate_pass, flowryn_decide) wait for the daemon's answer like a
- * CLI verb, not a busy-signal hook: you asked for the call and wait on it, so a daemon slowed by a loaded host must not
- * read as unreachable. The merge summary also reads GitHub before it answers.
- */
-const CONFIRM_TOOL_TIMEOUTS = { connectMs: 300, replyMs: 60_000 };
 const SLOW_HOOKS: Record<string, { connectMs: number; replyMs: number }> = { "merge-summary": CONFIRM_TOOL_TIMEOUTS, "gate-summary": CONFIRM_TOOL_TIMEOUTS, "approval-key": CONFIRM_TOOL_TIMEOUTS };
 
 /**

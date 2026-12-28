@@ -10,6 +10,13 @@ import type { RequestTimeouts } from "../transport/unix.ts";
 export const WORKER_TIMEOUTS: RequestTimeouts = { connectMs: 300, replyMs: 2_000 };
 
 /**
+ * The Pi leader's confirm tools (flowryn_merge, flowryn_gate_pass, flowryn_decide) wait for the daemon's answer like a
+ * CLI verb, not a busy-signal hook: you asked for the call and wait on it, so a daemon slowed by a loaded host must not
+ * read as unreachable. The merge summary also reads GitHub before it answers.
+ */
+export const CONFIRM_TOOL_TIMEOUTS: RequestTimeouts = { connectMs: 300, replyMs: 60_000 };
+
+/**
  * When a hook process that started at `startedAt` can no longer use a reply:
  * `budgetMs` after its start (by default the hook's own reply wait; its wait
  * starts after the process has started, so this errs early). Null when the
