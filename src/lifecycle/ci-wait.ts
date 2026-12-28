@@ -5,6 +5,7 @@ import type { GitRunner } from "../policy/landed.ts";
 import { durationSeconds, waitsOnlyOnCi, type NmRun } from "../policy/nomistakes.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { NO_CI_VIA, nextRunDecisionId, type DecisionRow } from "./decisions.ts";
+import { mergeClause } from "./merge-main.ts";
 import { taskTitle, type RunRow } from "./runs.ts";
 
 /**
@@ -235,7 +236,7 @@ export function ciWaitSteer(decisionId: string, choice: string, words: string | 
   if (choice === "merge-main") {
     return (
       `${who} chose merge-main for ${decisionId}: your no-mistakes pipeline waited in CI with no checks registered. ` +
-      `Merge origin/${base} into your branch with a new commit (git fetch origin, then git merge origin/${base}; never rebase or force-push), run the tests, ` +
+      `${mergeClause(base)}, run the tests, ` +
       "then no-mistakes rerun (it cancels this run's CI wait and validates the branch again) and drive it with no-mistakes axi as usual. " +
       `Then deliver as usual.${said}`
     );

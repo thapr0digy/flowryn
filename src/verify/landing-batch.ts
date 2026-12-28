@@ -473,8 +473,8 @@ export class LandingBatches {
   /**
    * A red verify's failing tests earn one rerun alone at the same head (src/verify/flake.ts): the
    * batch stays verifying, its request the rerun's, and the `verify.flake_rerun` event names the
-   * tests and the command. False when the step has no rerun_failed command, the batch already
-   * reran at this head, or the weekly rule refuses it (`verify.flake_refused`): the batch is split.
+   * tests and the command. False when the step has no rerun_failed command (the laws step: no
+   * lone failed law test), the batch already reran at this head, or the weekly rule refuses it (`verify.flake_refused`): the batch is split.
    */
   private startFlakeRerun(batch: BatchRow, v: Verification, step: VerifyStep): boolean {
     const { db } = this.deps;

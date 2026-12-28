@@ -8,7 +8,8 @@ import { DEFAULT_POLICY_MODE, POLICY_MODE_LINES, POLICY_MODES, type PolicyMode }
 import { canCreateOrWrite, ensureDir, writeFileAtomic } from "../util/fsx.ts";
 import { isRecord } from "../util/record.ts";
 import { PINNED_TASKS_AXI } from "../version.ts";
-import { commandLine, INSTALL_HINTS, INSTALLERS } from "./install.ts";
+import { commandLine } from "../util/shell-word.ts";
+import { INSTALL_HINTS, INSTALLERS } from "./install.ts";
 
 /**
  * Defaults for the sections later milestones read; written once so they are there to edit.

@@ -1,7 +1,7 @@
 # Flakes earn one rerun: a red landing batch reruns its failing tests before it splits
 
 - Status: done
-- Open: not run live. appsec-signal needs `rerun_failed` on its test step before any batch reruns (see "Turning it on"); until then nothing changes
+- Open: not run live. appsec-signal needs `rerun_failed` on its test step before a batch reruns that step's tests (see "Turning it on"); the laws step needs no config (see "The laws step")
 - Config: `[projects.<id>] verify` step table key `rerun_failed`
 
 Proposal 1 of plan p104 (scout how-lauren-tan-rx). From batch mode's start (2026-11-21 12:00) to the scout: 9 red batches opened 9 fix tasks. The leader retried 3 by hand, and 2 fixes were cancelled because the red was a load flake. Her rule: "Flake earns one fresh build. Only the diff's own failures get a commit." This change gives a red batch's failing tests one rerun alone at the same head. A pass there lands the batch, and the flake is recorded and ticketed instead of hidden. Plain code (a log parser, a weekly rule, the plan-filing path); no model.
@@ -22,10 +22,18 @@ Flowryn cannot know how a project runs one package's tests (build tags, a test d
 
 Put it only on a step that runs tests and nothing else. If the step also lints or builds, a failure there names no test, so it earns no rerun. But if the step fails tests and something else at once, the rerun checks only the tests.
 
+## The laws step
+
+The built-in laws step (`flowryn:laws`, docs/notes/2026-11-27-phase-the-laws-ib.md) takes no `rerun_failed`, so until verify-s-laws-y7 it never earned the rerun: a law's test that timed out under load (`test/unit/shared-failures.test.ts`, learning l129 and correction m3036) failed verify while the same test passed in the unit step. Now the laws step earns it on the same path, with its own command instead of a configured one:
+
+- The step checks every enforcer of a law, also after one failed. A law that failed only by one test command (`bun test ./<file>` or `go test … <package>`) exiting non-zero records that command in its result (`LawResult.rerun`), its words shell-quoted. When another of its enforcers failed too, it records none. A test file that only failed to load (`failedOnlyToLoad`) records none.
+- `flakeCandidate` reruns the laws step only when one test command is all that failed: one law, or several laws that name the same test. The rerun runs that command 3 times in the laws step's place, instead of the whole laws check. The weekly rule, the `flaky_tests` row and the fix task are as for any step; the test is named as the step ran it (`bun test test/unit/shared-failures.test.ts`).
+- Failed laws that do not all share one test are a real break: `verify.flake_refused`, when at least one of them recorded a command. When none did (no Proven on, a missing file, a test that ran nothing, two enforcers of one law failing), the step earns no rerun and records nothing, as a step without `rerun_failed`. A rerun that fails again stays red. The laws are never weakened: only a test that passes 3 of 3 alone is forgiven.
+
 ## What happens
 
-1. A batch's full verify fails at a step (a non-zero exit, not a timeout or an error) that has `rerun_failed`, and the batch has had no rerun at this head yet.
-2. **The failing tests.** `failedTests` (`src/verify/flake.ts`) reads the step's whole log, streaming, with control characters stripped and secrets redacted line by line, so a failure early in a long log is never missed. A log longer than 16 MiB (`FAILURE_LOG_BYTES`) earns no rerun (docs/notes/2026-11-28-a-task-verify-5s.md "Long logs"):
+1. A batch's full verify fails at a step (a non-zero exit, not a timeout or an error) that has `rerun_failed`, or at the laws step (above), and the batch has had no rerun at this head yet.
+2. **The failing tests.** For a step with `rerun_failed`, `failedTests` (`src/verify/flake.ts`) reads the step's whole log, streaming, with control characters stripped and secrets redacted line by line, so a failure early in a long log is never missed. A log longer than 16 MiB (`FAILURE_LOG_BYTES`) earns no rerun (docs/notes/2026-11-28-a-task-verify-5s.md "Long logs"):
    - Go: each top-level `--- FAIL: TestX` belongs to the next `FAIL <package>` line, and the test is `<package> TestX`. A package with no test named (a panic, a timeout) is itself the test. Subtests and `ok` packages are ignored.
    - bun: each `(fail) name` belongs to the `<file>.test.ts:` header above it, and the test is `<file> > name`. The `N tests failed:` summary at the end is not attributed to the last file. The next file header ends the summary, so a step that runs bun more than once (`bun test test/unit; bun test test/integration`) has every run's failures read.
    - **No rerun** for a log that names no failure, `[build failed]`, `[setup failed]`, `Unhandled error`, a bun failure with no file header, more than 10 packages or files (that is a real break), or a name that is not a plain word. The batch is split (docs/notes/2026-11-21-landing-batches-one-27.md "Split and retry") and `verify.flake_refused` says why.
@@ -55,7 +63,9 @@ The rerun's time never enters the step's deadline history (`recentPasses` skips 
 
 - `test/unit/flake.test.ts`: the parser (Go packages and tests, subtests and `ok` lines ignored, a package with no test; bun files, the closing summary, and a second bun run after it). A log longer than the read window earns no rerun (`failuresOf`). Its refusals: no names, build and setup failures, an unhandled error, a headerless `(fail)`, too many targets, unsafe names. The `{failed}` fill, the repeated shell through a real `/bin/sh` (3 marks green, one mark and the exit code red, a trailing `#` comment), `withRerun`, and the config key (flattened place, policy unchanged, refusals, `light_verify`).
 - `test/unit/verify-resume.test.ts`: a cut-off flake rerun is not resumed by a full verify.
-- `test/unit/verify-steps.test.ts`: the runner runs the rerun command instead of the step's own and records its detail. A failing rerun fails with its exit code. A rerun's pass never sets a deadline.
+- `test/unit/verify-steps.test.ts`: the runner runs the rerun command instead of the step's own and records its detail. A failing rerun fails with its exit code. A rerun's pass never sets a deadline. The laws step's rerun runs its failed law test's command, not the laws check.
+- `test/unit/laws.test.ts`: a failing law test records its rerun command; one that only failed to load records none, and neither does a law with another failed enforcer.
+- `test/unit/verify-route.test.ts`, "the laws step's lone failed law test": its rerun passes (verify green, the flake recorded) or fails again (sent back); two laws failed by one test earn one rerun, laws failed by two tests or in another way are refused, a law with no failed test gets no rerun.
 - `test/unit/landing-batch.test.ts`, "a flaky batch", with real git and the merge verb's path:
   - The rerun queued and admitted with the narrowed step; on its pass, the batch lands, the flake row is written, one fix task is filed (plan, brief, backlog intent) and the briefing line is shown.
   - A failed rerun fixes forward, with nothing recorded, no second rerun, and its briefing line.
