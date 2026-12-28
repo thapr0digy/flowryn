@@ -207,6 +207,40 @@ describe("reconciler", () => {
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'herdr.reachable'").get()).toEqual({ n: 1 });
   });
 
+  test("a Herdr read answered before an outage began does not end that outage, however long the pass's ps read takes", async () => {
+    const db = deadRunDb();
+    let clock = Date.now();
+    const runtime = {
+      processes: (paneId: string) => Promise.resolve({ paneId, shellPid: 1, foregroundGroup: 1, processes: [] }),
+      snapshotPanes: () => Promise.resolve([]),
+      agentStatus: () => Promise.resolve(null),
+    } as unknown as TerminalRuntime;
+    const reconciler = new Reconciler({
+      db,
+      runtime: () => runtime,
+      hostsInUse: () => (runtime ? [runtime] : []),
+      launch: () => {},
+      isLaunching: () => false,
+      bus: { notify() {} } as unknown as SteerBus,
+      timing: () => DEFAULT_TIMING,
+      log: () => {},
+      now: () => clock,
+      // Herdr goes away while ps reads the process table: the subscription's drop starts the episode.
+      ps: async () => {
+        clock += 1_000;
+        tx(db, () => noteHerdrDown(db, "herdr", "connect ENOENT", "herdr", clock));
+        clock += 1_000;
+        return "";
+      },
+    });
+
+    await reconciler.reconcileRun(getRun(db, "r1")!, "steady");
+    reconciler.stop();
+
+    expect(herdrEpisode(db, "herdr")).toMatchObject({ detail: "connect ENOENT" });
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'herdr.reachable'").get()).toEqual({ n: 0 });
+  });
+
   test("a dead run's open blocked_prompt item is resolved on its final death (resume_count already 1: no auto-resume to carry a hook)", async () => {
     const db = deadRunDb();
     db.query("UPDATE runs SET resume_count = 1 WHERE id = 'r1'").run();
