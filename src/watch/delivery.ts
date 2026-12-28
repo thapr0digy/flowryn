@@ -152,7 +152,7 @@ export class DeliveryWatcher {
   private nmReadAt = Number.NEGATIVE_INFINITY;
   /** When each PR's review threads were last read by a review read that applied. */
   private readonly threadsReadAt = new Map<string, number>();
-  /** When each PR's reviews and comments were last read. */
+  /** When each PR's reviews and comments were last read; cleared when that read is dropped as stale. */
   private readonly feedbackReadAt = new Map<string, number>();
   /** Each PR's last check summary, the head it is for and when it was read: a settled one is not read again for the same head. */
   private readonly lastChecks = new Map<string, { headSha: string; checks: ChecksSummary; notStarted: number[]; failures: RedCheckFailure[] | null; at: number }>();
