@@ -4,6 +4,7 @@ import type { FlowrynConfig } from "../config/config.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { deliveredOf } from "../lifecycle/delivery.ts";
+import { mergeClause } from "../lifecycle/merge-main.ts";
 import { getRunWithPolicy, isTerminal, openRunForTask, openRunItemOnce, taskTitle, type RunRow } from "../lifecycle/runs.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
 import { repeatLine } from "../lifecycle/premise.ts";
@@ -288,7 +289,7 @@ export function sentBackPayload(v: Verification, step: VerifyStep, path: "auto_m
 export function behindBaseText(v: Verification, step: VerifyStep, base: string, label: string): string {
   return [
     `${label}: the daemon's flowryn verify ${v.id} of your work at ${v.head_sha.slice(0, 8)} failed only because your branch is behind origin/${base}: ${base} moved after you delivered, and step \`${step.name}\` refuses a head that lacks it. Nothing in your change failed.`,
-    `Run git fetch origin, then git merge origin/${base} (never rebase, amend or force-push), rerun the tests your change touches, commit any fix the merge needs, push, and deliver again.`,
+    `${mergeClause(base)}, rerun the tests your change touches, commit any fix the merge needs, push, and deliver again.`,
     `This is not counted as a failed fix; after ${MAX_BEHIND_BASE_STEERS} of these in a row your leader hears of it.`,
   ].join("\n");
 }

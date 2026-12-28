@@ -17,6 +17,16 @@ import { sendBack } from "./send-back.ts";
 export const MERGE_MAIN_KIND = "run.merge_main";
 
 /**
+ * The one wording of "take the base in": merge origin/<base> (or, for `local` work, the local <base> with no fetch
+ * and no push) with a new commit, the git commands and the never-rewrite rule, as a clause with no trailing period.
+ * Every worker instruction to merge its base uses it, adding its own reason before and its next step after.
+ */
+export function mergeClause(base: string, opts: { local?: boolean } = {}): string {
+  if (opts.local) return `Merge ${base} into your branch with a new commit (git merge ${base}; never rebase or push)`;
+  return `Merge origin/${base} into your branch with a new commit (git fetch origin, then git merge origin/${base}; never rebase or force-push)`;
+}
+
+/**
  * The instruction: `why` (one sentence), then merge the branch the run lands on with a new commit: origin/<its base>
  * (runBase), or for local-only work the local default branch, with no fetch or push. A delivered ship pushes, lets
  * its checks (`checks`, when named) run again and delivers again; any other run carries on with its stage.
@@ -25,12 +35,12 @@ export function mergeMainText(db: Db, run: RunWithPolicy, why: string, after: { 
   const project = getProject(db, run.project_id) ?? { default_branch: "main" };
   if (deliveryModeNow(db, run) === "local-only") {
     const next = after.delivered ? "deliver again" : "carry on with your stage";
-    return `${why} Merge ${project.default_branch} into your branch with a new commit (git merge ${project.default_branch}), then ${next}. Never rebase or push.`;
+    return `${why} ${mergeClause(project.default_branch, { local: true })}, then ${next}.`;
   }
   const base = runBase(run, project);
   const rerun = after.checks ? `the failed checks (${after.checks})` : "its checks";
   const then = after.delivered ? `, push, and let ${rerun} run again on the new head; then deliver again.` : ", then carry on with your stage.";
-  return `${why} Merge origin/${base} into your branch with a new commit (git fetch origin, then git merge origin/${base})${then} Never rebase or force-push.`;
+  return `${why} ${mergeClause(base)}${then}`;
 }
 
 interface MergeMainSend {

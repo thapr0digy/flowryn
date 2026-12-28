@@ -295,7 +295,7 @@ describe("the head of line", () => {
     const steer = first.get().stage_note ?? "";
     expect(steer).toContain("the landing queue's merge of origin/main into");
     expect(steer).toContain("Conflicted: a.txt.");
-    expect(steer).toContain("Never rebase or force-push.");
+    expect(steer).toContain("never rebase or force-push)");
     expect(openItems("conflict_nudged")).toHaveLength(1);
     expect(kicks.length).toBeGreaterThan(0);
   });

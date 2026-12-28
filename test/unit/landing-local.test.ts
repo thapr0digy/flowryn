@@ -7,6 +7,7 @@ import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { deliveredOf } from "../../src/lifecycle/delivery.ts";
+import { mergeClause } from "../../src/lifecycle/merge-main.ts";
 import { getRunWithPolicy, type RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { liveAutoMerge } from "../../src/verify/auto-merge.ts";
@@ -267,6 +268,7 @@ describe("a conflict", () => {
     const steer = sentBackText(s2);
     expect(steer).toContain(`Your branch ${s2.branch} conflicts with main`);
     expect(steer).toContain("Conflicted: same.txt.");
+    expect(steer).toContain(`${mergeClause("main", { local: true })}, resolve the conflicts`);
     expect(steer).toContain("deliver --local again");
     expect(sh(s2.wt, ["rev-parse", "HEAD"])).toBe(s2.head);
     expect(sh(s2.wt, ["status", "--porcelain"])).toBe("");
