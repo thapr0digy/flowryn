@@ -121,6 +121,57 @@ describe("a worker on hc", () => {
   );
 });
 
+/** One worker slot held by a fix's build, and an auto ship whose design is done and whose build waits on it, parked. */
+async function parkedBehindHolder() {
+  const env = await fleet({ mode: "local-only", extraConfig: "[capacity]\nworker = 1\n[sched]\npass_ms = 500\npark_after_ms = 500\n" });
+  const dispatch = async (workflow: string, body: string) => {
+    const result = await env.json(["dispatch", "web", "--kind", "ship", "--workflow", workflow, "--body-file", "-"], { stdin: body });
+    expect(result.code).toBe(0);
+    return result.reply.data as { task: string; run: string };
+  };
+  const holder = await dispatch("fix", "Hold the slot\nFAKE: sleep 120000");
+  await env.waitRun(holder.run, (r) => r.liveness === "busy" && r.stage_state === "active", "the holder building");
+  // The design runs on a research slot; its build then waits for the worker slot with its worker idle.
+  const { task, run } = await dispatch("auto", "Park me\nFAKE: stage-done\nFAKE: commit p.txt built after the park\nFAKE: sleep 120000");
+  const parked = await env.waitRun(run, (r) => r.liveness === "parked", "the waiting run parked", 30_000);
+  return { env, holder, task, run, parked };
+}
+
+describe("a run waiting for a worker slot on hc (docs/notes/2026-12-28-a-run-waiting-3s.md)", () => {
+  test(
+    "cancelling a parked run ends it with no worker to stop",
+    async () => {
+      const { env, task, run } = await parkedBehindHolder();
+      expect((await env.json(["cancel", task])).code).toBe(0);
+      await env.waitRun(run, (r) => r.state === "cancelled", "the parked run cancelled");
+      expect(env.herdr.calls.filter((c) => c.method === "terminal.run" && (c.params as { env: Record<string, string> }).env.FLOWRYN_RUN === run)).toHaveLength(1);
+    },
+    { timeout: 90_000 },
+  );
+
+  test(
+    "its idle worker's terminal is removed after park_after_ms and the run reads parked; the grant resumes the same session in a new terminal",
+    async () => {
+      const { env, holder, task, run, parked } = await parkedBehindHolder();
+      expect(parked).toMatchObject({ stage: "build", stage_state: "waiting", pending_launch: "relaunch", state: "running" });
+      await waitUntil(() => !env.herdr.panes.has(parked.pane_id!), 10_000, "the parked worker's terminal removed");
+      const shown = (await env.json(["show", task])).reply.data as { liveness?: string; run?: { liveness?: string } };
+      expect(shown.liveness ?? shown.run?.liveness).toBe("parked");
+
+      // The slot frees: the grant relaunches the stored session in a new terminal, and it goes on with the build.
+      expect((await env.json(["cancel", holder.task])).code).toBe(0);
+      const resumed = await env.waitRun(run, (r) => r.stage_state === "active" && r.pane_id !== parked.pane_id && (r.liveness === "busy" || r.liveness === "idle"), "the build resumed", 30_000);
+      expect(resumed.agent_session).toBe(parked.agent_session);
+      const launches = env.herdr.calls.filter((c) => c.method === "terminal.run" && (c.params as { env: Record<string, string> }).env.FLOWRYN_RUN === run);
+      expect(launches).toHaveLength(2);
+      const argv = (launches[1]!.params as { argv: string[] }).argv;
+      expect(argv[argv.indexOf("--resume") + 1]).toBe(parked.agent_session!);
+      expect(env.events(run)).toEqual(expect.arrayContaining(["run.worker_retired", "run.relaunch"]));
+    },
+    { timeout: 90_000 },
+  );
+});
+
 /** Edit config.toml and have the daemon read it (SIGHUP), as you would. */
 async function editConfig(env: FleetEnv, edit: (text: string) => string): Promise<void> {
   const file = join(env.h.home, "config.toml");

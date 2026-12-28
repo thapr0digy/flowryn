@@ -13,10 +13,26 @@ import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
 import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { resumableSession, sendBack } from "../../src/lifecycle/send-back.ts";
 import type { StageDef } from "../../src/config/workflows.ts";
-import { createSteer } from "../../src/lifecycle/steers.ts";
+import { createSteer, flagUnackedSteers, unackedSteers } from "../../src/lifecycle/steers.ts";
+import { timingConfig } from "../../src/config/workers.ts";
+import { appendEvent } from "../../src/db/events.ts";
+import { BACKGROUND_STARTED } from "../../src/lifecycle/background-jobs.ts";
 import { SEES_ALL as ALL } from "../../src/leader/scope.ts";
 import type { HostVerdict } from "../../src/sched/host.ts";
-import { FREED_AT_DELIVERY, FREED_AT_LANDING, freeHeldWorkers, holdsLease, liveCounts, workerFreedAtDelivery, workerFreedWhileHeld, workersToRetire } from "../../src/sched/pools.ts";
+import {
+  FREED_AT_DELIVERY,
+  FREED_AT_LANDING,
+  FREED_FOR_WORKER,
+  freeHeldWorkers,
+  holdsLease,
+  liveCounts,
+  PARKED_FOR_GRANT,
+  releaseLeases,
+  workerFreedAtDelivery,
+  workerFreedWhileHeld,
+  workersToPark,
+  workersToRetire,
+} from "../../src/sched/pools.ts";
 import { Scheduler } from "../../src/sched/scheduler.ts";
 import { capacityView } from "../../src/sched/verbs.ts";
 
@@ -33,9 +49,12 @@ const CONFIG = `[tools]\nclaude = "/bin/true"\n`;
 
 let dir: string;
 let db: Db;
-const now = () => 1_000_000;
+const START = 1_000_000;
+let clock = START;
+const now = () => clock;
 
 beforeEach(() => {
+  clock = START;
   dir = mkdtempSync(join(tmpdir(), "fw-freed-"));
   db = openDb(join(dir, "flowryn.db"));
   migrate(db);
@@ -71,6 +90,10 @@ interface Recorded {
   exits: string[];
   launches: string[];
   logs: string[];
+  /** Runs whose workspace the scheduler closed. */
+  closes: string[];
+  /** Set to make each close fail with this message. */
+  closeFails?: string;
 }
 
 function scheduler(recorded: Recorded, exit: (runId: string) => { ok: boolean; detail?: string } = () => ({ ok: true, detail: "SIGTERM" }), config: FlowrynConfig = parseConfig(CONFIG, HOME)): Scheduler {
@@ -88,6 +111,10 @@ function scheduler(recorded: Recorded, exit: (runId: string) => { ok: boolean; d
       recorded.exits.push(runId);
       return exit(runId);
     },
+    closeWorkspace: async (runId) => {
+      if (recorded.closeFails) throw new Error(recorded.closeFails);
+      recorded.closes.push(runId);
+    },
     notify: () => {},
     startDeps: { db, config: () => config, runtime: () => null, harnessVersion: async () => "1", git: async () => null, signIn: async () => null, now },
     kickJournal: () => {},
@@ -96,13 +123,13 @@ function scheduler(recorded: Recorded, exit: (runId: string) => { ok: boolean; d
   });
 }
 
-async function pass(recorded: Recorded, exit?: (runId: string) => { ok: boolean; detail?: string }): Promise<void> {
-  const s = scheduler(recorded, exit);
+async function pass(recorded: Recorded, exit?: (runId: string) => { ok: boolean; detail?: string }, config?: FlowrynConfig): Promise<void> {
+  const s = scheduler(recorded, exit, config);
   await s.passNow();
   await s.stop();
 }
 
-const fresh = (): Recorded => ({ exits: [], launches: [], logs: [] });
+const fresh = (): Recorded => ({ exits: [], launches: [], logs: [], closes: [] });
 const kinds = (run: string) => (db.query("SELECT kind FROM events WHERE run_id = ?1 ORDER BY seq").all(run) as { kind: string }[]).map((e) => e.kind);
 
 function sendBackRun(run: string, text = "Light check: verify v9 failed: step `make vet` exited 1.\nIts last lines:\n\nvet: one.go:1: bad\n"): void {
@@ -129,6 +156,8 @@ describe("retiring the delivered worker", () => {
     const recorded = fresh();
     await pass(recorded);
     expect(recorded.exits).toEqual(["r1"]);
+    // It waits for no grant, so the scheduler leaves its workspace open.
+    expect(recorded.closes).toEqual([]);
     expect(kinds("r1")).toContain("run.worker_retired");
     const payload = JSON.parse((db.query("SELECT payload FROM events WHERE kind = 'run.worker_retired'").get() as { payload: string }).payload);
     expect(payload).toEqual({ pid: 4242, reason: FREED_AT_DELIVERY, detail: "SIGTERM" });
@@ -331,5 +360,234 @@ describe("a send-back after the slot was freed", () => {
     sendBackRun("r2");
     expect(getRunWithPolicy(db, "r1")!.pending_launch).toBeNull();
     expect(getRunWithPolicy(db, "r2")!.pending_launch).toBe("resume");
+  });
+});
+
+describe("a run waiting for its grant on no slot is parked (docs/notes/2026-12-28-a-run-waiting-3s.md)", () => {
+  const CAPPED = parseConfig(`${CONFIG}[capacity]\nworker = 1\n`, HOME);
+  const GRACE = 60_000;
+
+  /**
+   * A ship whose design ended: its build waits for a worker slot, its research slot given back at START (as
+   * waitForWorkerSlot does), its worker live and idle, and `launch` pending. r9 holds the one worker slot.
+   */
+  function buildWaiting(run: string, launch: "relaunch" | "stage" = "relaunch"): void {
+    const task = run.replace("r", "t");
+    tx(db, () => {
+      db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', 'ship', 'local-only', 0, 'auto', 0)").run(task);
+      db.query(
+        `INSERT INTO runs (id, task_id, harness, harness_version, model, state, liveness, workflow, stage, stage_state, waiting_since, pending_launch, agent_session,
+           worktree_path, branch, base_sha, token_hash, started_at, updated_at, proc_pid, proc_start, proc_exe, idle_since, pane_id, workspace_id)
+         VALUES (?1, ?2, 'claude', '1', 'opus', 'running', 'idle', 'auto', 'build', 'waiting', ?4, ?5, 'old-session', ?3, 'b', 'abc', 'h', 1, 1, 4242, 1, '/bin/claude', ?4, 'pane-1', 'ws-1')`,
+      ).run(run, task, join(dir, task), START, launch);
+      db.query("INSERT INTO pool_leases (pool, run_id, stage, granted_at, released_at, released_by) VALUES ('research', ?1, 'design', 0, ?2, ?3)").run(run, START, FREED_FOR_WORKER);
+    });
+    if (!getRun(db, "r9")) takeTheSlot();
+  }
+
+  /** r9 builds on the one worker slot. */
+  function takeTheSlot(): void {
+    delivered("r9", "live");
+    tx(db, () => db.query("UPDATE runs SET state = 'running', stage = 'build', stage_state = 'active' WHERE id = 'r9'").run());
+  }
+
+  const liveness = (run: string) => getRun(db, run)!.liveness;
+  const retired = (run: string) =>
+    (db.query("SELECT payload FROM events WHERE run_id = ?1 AND kind = 'run.worker_retired' ORDER BY seq").all(run) as { payload: string }[]).map((e) => JSON.parse(e.payload));
+  const freeTheSlot = () => tx(db, () => releaseLeases(db, "r9", "t9", { keepWorker: false }, "test", now()));
+
+  test("after park_after_ms an idle waiting worker exits, its terminal closes and the run reads parked; not before", async () => {
+    buildWaiting("r1");
+    const early = fresh();
+    clock = START + GRACE - 1;
+    await pass(early, undefined, CAPPED);
+    expect(early.exits).toEqual([]);
+    expect(liveness("r1")).toBe("idle");
+
+    clock = START + GRACE;
+    const recorded = fresh();
+    await pass(recorded, undefined, CAPPED);
+    expect(recorded.exits).toEqual(["r1"]);
+    expect(recorded.closes).toEqual(["r1"]);
+    expect(liveness("r1")).toBe("parked");
+    expect(retired("r1")).toEqual([{ pid: 4242, reason: PARKED_FOR_GRANT, slot: FREED_FOR_WORKER, detail: "SIGTERM", parked: true }]);
+    // The session stays, the launch stays pending, the stage still waits; nothing touches the backlog.
+    expect(getRun(db, "r1")).toMatchObject({ agent_session: "old-session", pending_launch: "relaunch", stage_state: "waiting", state: "running" });
+    expect(db.query("SELECT COUNT(*) AS n FROM intents WHERE task_id = 't1'").get()).toEqual({ n: 0 });
+    expect(recorded.logs.join("\n")).toContain("sched: parked t1 while it waits for its grant");
+
+    // A parked run is never parked again.
+    clock += GRACE;
+    const again = fresh();
+    await pass(again, undefined, CAPPED);
+    expect(again.exits).toEqual([]);
+  });
+
+  test("the grace counts from the latest of the slot's release, the wait's start and the worker's idle start", () => {
+    buildWaiting("r1");
+    tx(db, () => db.query("UPDATE runs SET idle_since = ?1 WHERE id = 'r1'").run(START + 30_000));
+    expect(workersToPark(db, START + GRACE, GRACE)).toEqual([]);
+    expect(workersToPark(db, START + 30_000 + GRACE, GRACE).map((w) => w.id)).toEqual(["r1"]);
+  });
+
+  test("a worker that is busy, owes an acknowledgement, has an open question, runs a background job or is held is kept", async () => {
+    for (const r of ["r1", "r2", "r3", "r4", "r5"]) buildWaiting(r);
+    tx(db, () => {
+      db.query("UPDATE runs SET busy_until = ?1 WHERE id = 'r1'").run(START + 10 * GRACE);
+      createSteer(db, getRunWithPolicy(db, "r2")!, "look at this", START);
+      db.query("INSERT INTO decisions (id, task_id, run_id, question, options, blocking, state) VALUES ('q1', 't3', 'r3', 'which?', '[]', 1, 'open')").run();
+      // A job whose transcript cannot be read stays running (the turn-end guard's reading).
+      appendEvent(db, { source: "hook", kind: BACKGROUND_STARTED, runId: "r4", taskId: "t4", payload: { tool_use_id: "tu1", tool: "Bash", job: "b1", transcript: null, offset: 0 }, ts: START });
+      holdRun(db, getRun(db, "r5")!, "wait", "leader", START);
+      db.query("UPDATE messages SET acked_at = ?1 WHERE run_id = 'r5'").run(START);
+    });
+    clock = START + 2 * GRACE;
+    const recorded = fresh();
+    await pass(recorded, undefined, CAPPED);
+    expect(recorded.exits).toEqual([]);
+    expect(["r1", "r2", "r3", "r4", "r5"].map(liveness)).toEqual(["idle", "idle", "idle", "idle", "idle"]);
+  });
+
+  test("the grant after a park resumes the same session in a new terminal; a fresh stage gets a new session", async () => {
+    buildWaiting("r1");
+    buildWaiting("r2", "stage");
+    clock = START + GRACE;
+    await pass(fresh(), undefined, CAPPED);
+    expect([liveness("r1"), liveness("r2")]).toEqual(["parked", "parked"]);
+
+    freeTheSlot();
+    clock += 1_000;
+    const first = fresh();
+    await pass(first, undefined, CAPPED);
+    expect(first.launches).toEqual(["r1:relaunch"]);
+    expect(getRun(db, "r1")).toMatchObject({ agent_session: "old-session", liveness: "starting", stage_state: "active", proc_pid: null });
+    expect(holdsLease(db, "r1", "worker")).toBe(true);
+
+    tx(db, () => releaseLeases(db, "r1", "t1", { keepWorker: false }, "test", now()));
+    const second = fresh();
+    await pass(second, undefined, CAPPED);
+    expect(second.launches).toEqual(["r2:stage"]);
+    expect(getRun(db, "r2")!.agent_session).not.toBe("old-session");
+  });
+
+  test("a steer sent while parked waits with no ring and no alarm, and is the first the resumed session reads", async () => {
+    buildWaiting("r1");
+    clock = START + GRACE;
+    await pass(fresh(), undefined, CAPPED);
+    expect(liveness("r1")).toBe("parked");
+    const steer = tx(db, () => createSteer(db, getRunWithPolicy(db, "r1")!, "Use the new schema.", now()));
+    clock += 10 * 60 * 60_000;
+    expect(tx(db, () => flagUnackedSteers(db, now(), timingConfig(CAPPED)))).toEqual([]);
+    expect(unackedSteers(db, "r1").map((m) => [m.id, m.rings])).toEqual([[steer.id, 0]]);
+
+    freeTheSlot();
+    const recorded = fresh();
+    await pass(recorded, undefined, CAPPED);
+    expect(recorded.launches).toEqual(["r1:relaunch"]);
+    const waiting = unackedSteers(db, "r1");
+    expect(waiting.map((m) => m.id)).toEqual([steer.id]);
+    expect(waiting[0]!.ring_state).toBeNull();
+  });
+
+  test("a delivered run sent back while its worker still lived is parked too", async () => {
+    delivered("r1", "freed");
+    sendBackRun("r1");
+    expect(getRun(db, "r1")).toMatchObject({ pending_launch: "relaunch", stage_state: "waiting" });
+    expect(workersToRetire(db)).toEqual([]);
+    clock = START + GRACE;
+    expect(workersToPark(db, now(), GRACE)).toEqual([{ id: "r1", task_id: "t1", proc_pid: 4242, liveness: "idle", gone: 0, reason: FREED_AT_DELIVERY }]);
+  });
+
+  test("a delivered run whose worker was retired before it was sent back gives up its terminal and reads parked, and the grant resumes its session", async () => {
+    delivered("r1", "freed");
+    takeTheSlot();
+    await pass(fresh(), undefined, CAPPED);
+    expect(retired("r1")).toHaveLength(1);
+    tx(db, () => db.query("UPDATE runs SET liveness = 'dead' WHERE id = 'r1'").run());
+    clock = START + 10 * GRACE;
+    const delivering = fresh();
+    await pass(delivering, undefined, CAPPED);
+    expect(delivering.closes).toEqual([]);
+
+    sendBackRun("r1");
+    const sentBack = now();
+    clock = sentBack + GRACE - 1;
+    const early = fresh();
+    await pass(early, undefined, CAPPED);
+    expect(early.closes).toEqual([]);
+    clock = sentBack + GRACE;
+    const recorded = fresh();
+    await pass(recorded, undefined, CAPPED);
+    expect(recorded.closes).toEqual(["r1"]);
+    expect(getRun(db, "r1")).toMatchObject({ liveness: "parked", pending_launch: "relaunch", agent_session: "old-session" });
+    // The worker was retired once, before the send-back.
+    expect(retired("r1")).toHaveLength(1);
+
+    freeTheSlot();
+    const granted = fresh();
+    await pass(granted, undefined, CAPPED);
+    expect(granted.launches).toEqual(["r1:relaunch"]);
+    expect(getRun(db, "r1")!.agent_session).toBe("old-session");
+  });
+
+  test.each(["dead", "idle"])("a held run whose worker was retired, still read %s at its release, is parked though the release steer is unacknowledged", async (read) => {
+    delivered("r1", "live");
+    tx(db, () => {
+      db.query("UPDATE runs SET state = 'running', stage = 'build', stage_state = 'active' WHERE id = 'r1'").run();
+      holdRun(db, getRun(db, "r1")!, "wait", "leader", now());
+      db.query("UPDATE messages SET acked_at = ?1 WHERE run_id = 'r1'").run(now());
+    });
+    await pass(fresh(), undefined, CAPPED);
+    expect(retired("r1")).toHaveLength(1);
+    takeTheSlot();
+    tx(db, () => db.query("UPDATE runs SET liveness = ?1 WHERE id = 'r1'").run(read));
+    const { steer } = tx(db, () => releaseRun(db, getRun(db, "r1")!, "go on with option b", "leader", now()));
+    clock = START + GRACE;
+    const recorded = fresh();
+    await pass(recorded, undefined, CAPPED);
+    expect(recorded.closes).toEqual(["r1"]);
+    expect(liveness("r1")).toBe("parked");
+    expect(retired("r1")).toHaveLength(1);
+    expect(unackedSteers(db, "r1").map((m) => m.id)).toEqual([steer!]);
+  });
+
+  test("a refused exit backs off and does not park", async () => {
+    buildWaiting("r1");
+    clock = START + GRACE;
+    const recorded = fresh();
+    await pass(recorded, () => ({ ok: false, detail: "ps cannot read the process table" }), CAPPED);
+    expect(recorded.exits).toEqual(["r1"]);
+    expect(recorded.closes).toEqual([]);
+    expect(liveness("r1")).toBe("idle");
+    expect(retired("r1")).toEqual([]);
+    expect(recorded.logs.join("\n")).toContain("the idle worker of r1, waiting for its grant, did not exit (ps cannot read the process table; attempt 1)");
+  });
+
+  test("a failed close is logged and recorded, and the run is parked all the same", async () => {
+    buildWaiting("r1");
+    clock = START + GRACE;
+    const recorded = { ...fresh(), closeFails: "its terminal host is not reachable" };
+    await pass(recorded, undefined, CAPPED);
+    expect(liveness("r1")).toBe("parked");
+    expect(kinds("r1")).toContain("run.workspace_close_failed");
+    expect(recorded.logs.join("\n")).toContain("t1's workspace was not closed: its terminal host is not reachable");
+  });
+
+  test("a parked run held and released keeps its pending launch; the release steer waits for the resume", async () => {
+    buildWaiting("r1");
+    clock = START + GRACE;
+    await pass(fresh(), undefined, CAPPED);
+    tx(db, () => holdRun(db, getRun(db, "r1")!, "wait", "leader", now()));
+    freeTheSlot();
+    const held = fresh();
+    await pass(held, undefined, CAPPED);
+    expect(held.launches).toEqual([]);
+    const released = tx(db, () => releaseRun(db, getRun(db, "r1")!, "go on with option b", "leader", now()));
+    expect(released.steer).not.toBeNull();
+    expect(getRun(db, "r1")).toMatchObject({ held_at: null, pending_launch: "relaunch", liveness: "parked" });
+    const recorded = fresh();
+    await pass(recorded, undefined, CAPPED);
+    expect(recorded.launches).toEqual(["r1:relaunch"]);
+    expect(unackedSteers(db, "r1").map((m) => m.id)).toContain(released.steer!);
   });
 });

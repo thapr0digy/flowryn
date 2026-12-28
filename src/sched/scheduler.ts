@@ -19,7 +19,8 @@ import type { LaunchMode } from "../lifecycle/launcher.ts";
 import { shownPhase, type PhaseRow } from "../lifecycle/plans.ts";
 import { phaseReadiness } from "../lifecycle/stacks.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
-import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { getRunWithPolicy, isTerminal, setLiveness, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { runningBackgroundJobs } from "../lifecycle/background-jobs.ts";
 import { resumableSession } from "../lifecycle/send-back.ts";
 import { activateStage, grantLimits, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
@@ -27,7 +28,7 @@ import { queuedRequests } from "../verify/queue.ts";
 import { waitDeadlines } from "../reconcile/wait-deadlines.ts";
 import { GoCacheTrimmer, type GoCacheTrimResult } from "./go-cache.ts";
 import { checkHost, dockerHoldFor, HOST_DISK_ITEM, HOST_DISK_RELEASE_GB, verdictFor, type HostHold, type HostReadingAt, type HostVerdict } from "./host.ts";
-import { freeHeldWorkers, freeResearchWhileWaiting, fullPools, liveCounts, OverCapacity, projectAtLimit, ProjectAtLimit, workerFreedForSlot, workerSlot, workersToRetire } from "./pools.ts";
+import { freeHeldWorkers, freeResearchWhileWaiting, fullPools, liveCounts, OverCapacity, PARKED_FOR_GRANT, projectAtLimit, ProjectAtLimit, workerFreedForSlot, workerSlot, workersToPark, workersToRetire } from "./pools.ts";
 import { forgetQuota, heldQuotaAccounts, probeQuota, quotaTarget, quotaHolds, quotaLine, quotaState, quotaStates, recordQuota, type QuotaReading } from "./quota.ts";
 import { claimProbe, clearUsageLimit, pausedAccounts, usageGate, usagePauses } from "./usage.ts";
 import { moveLegacyCapacity } from "./legacy.ts";
@@ -71,6 +72,8 @@ export interface SchedulerDeps {
   isLaunching(runId: string): boolean;
   /** Stop the run's worker process by its recorded identity (a fresh stage worker, a relaunch); whether it is gone. */
   exitWorker(runId: string): Promise<{ ok: boolean; detail?: string }>;
+  /** Close the run's workspace on the host it was recorded on (a parked worker's terminal); one already gone is not an error. */
+  closeWorkspace(runId: string): Promise<void>;
   /** A steer is waiting for this run's worker. */
   notify(runId: string): void;
   startDeps: StartDeps;
@@ -356,6 +359,63 @@ export class Scheduler {
       tx(db, () =>
         appendEvent(db, { source: "daemon", kind: "run.worker_retired", runId: candidate.id, taskId: candidate.task_id, payload: { pid: candidate.proc_pid, reason: candidate.reason, detail: exited.detail ?? null }, ts: now() }),
       );
+    }
+    await this.parkWaitingWorkers();
+  }
+
+  /**
+   * A run waiting for its grant on no slot gives up its idle worker and terminal once it has waited `[sched]
+   * park_after_ms` (docs/notes/2026-12-28-a-run-waiting-3s.md): the worker exits by its recorded identity, its
+   * workspace closes, and the run reads parked. Its session stays in runs.agent_session, and the grant's relaunch
+   * (or fresh stage worker) starts it again in a new terminal. A worker already gone leaves only its terminal to
+   * close. A refused exit backs off as a retirement does.
+   */
+  private async parkWaitingWorkers(): Promise<void> {
+    const { db, now } = this.deps;
+    const grace = schedTiming(this.deps.config()).park_after_ms;
+    for (const { id } of workersToPark(db, now(), grace)) {
+      // Read again: an earlier exit was awaited, and a steer, a send-back or a grant since then keeps this worker.
+      const candidate = workersToPark(db, now(), grace, id)[0];
+      if (!candidate || this.backingOff(id, now()) || this.relaunching.has(id) || this.deps.isLaunching(id)) continue;
+      if (!candidate.gone && this.runsBackgroundJob(id)) continue;
+      const exited = await this.verifiedExit(id);
+      if (!exited.ok) {
+        const attempts = this.backOff(id);
+        this.deps.log(`sched: the idle worker of ${id}, waiting for its grant, did not exit (${exited.detail ?? "unverified"}; attempt ${attempts})`);
+        continue;
+      }
+      this.exitRefusals.delete(id);
+      const parked = tx(db, () => {
+        const run = getRunWithPolicy(db, id);
+        if (!run || isTerminal(run.state) || run.liveness !== candidate.liveness || (run.pending_launch !== "relaunch" && run.pending_launch !== "stage")) return false;
+        setLiveness(db, run, "parked", "daemon", { reason: PARKED_FOR_GRANT }, now());
+        if (!candidate.gone) appendEvent(db, { source: "daemon", kind: "run.worker_retired", runId: id, taskId: run.task_id, payload: { pid: candidate.proc_pid, reason: PARKED_FOR_GRANT, slot: candidate.reason, detail: exited.detail ?? null, parked: true }, ts: now() });
+        return true;
+      });
+      if (!parked) continue;
+      this.deps.log(`sched: parked ${candidate.task_id} while it waits for its grant; its session resumes then`);
+      await this.closeRunWorkspace(id, candidate.task_id);
+    }
+  }
+
+  /** Whether the run's worker still runs a background job of its own (the turn-end guard's reading): it is not parked then. */
+  private runsBackgroundJob(runId: string): boolean {
+    const { db, now } = this.deps;
+    return tx(db, () => {
+      const run = getRunWithPolicy(db, runId);
+      return run !== null && runningBackgroundJobs(db, run, now(), "daemon").length > 0;
+    });
+  }
+
+  /** Close a parked worker's workspace; a failure is logged and recorded, and the grant's launch closes it again. */
+  private async closeRunWorkspace(runId: string, taskId: string): Promise<void> {
+    const { db, now } = this.deps;
+    try {
+      await this.deps.closeWorkspace(runId);
+    } catch (error) {
+      const message = (error as Error).message;
+      this.deps.log(`sched: ${taskId}'s workspace was not closed: ${message}`);
+      tx(db, () => appendEvent(db, { source: "daemon", kind: "run.workspace_close_failed", runId, taskId, payload: { error: message, at: "parked" }, ts: now() }));
     }
   }
 

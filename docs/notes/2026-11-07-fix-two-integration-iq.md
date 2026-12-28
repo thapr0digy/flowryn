@@ -12,7 +12,7 @@ The cause: a probe held its slot only while it was younger than the backoff, tim
 
 The fix keeps no timer:
 
-- A probe holds the slot while its run is alive, however slowly it launches or answers. Its death or end (failed, cancelled, cleaned, liveness dead) frees the slot for the next waiting run.
+- A probe holds the slot while its run is alive, however slowly it launches or answers. Its death or end (failed, cancelled, cleaned, liveness dead or parked) frees the slot for the next waiting run.
 - The probe's own first tool call lifts the pause (`noteProbeReply`, called from the worker `hook pre-tool`; a `sched.usage_resumed` event with source `hook`, why "the probe worker <task> got a reply (a tool call)"). A tool call means the model answered, so usage is available again. This takes over the job the old timer did: a long, healthy probe turn no longer holds everything else up until its `Stop`. Only the probe's call counts. A session that was already mid-turn when the limit hit proves nothing new.
 - A normal `Stop`, `quota_auto_resume_fired`, a `rate_limit` re-arm and `flowryn capacity resume` work as before.
 

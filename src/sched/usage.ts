@@ -80,11 +80,11 @@ function pauseLine(account: string, pause: UsagePause): string {
   return `Account ${account}: usage limit reached (${pause.who}); launches and stage starts on ${account} pause until ${clock(pause.until)}, then one run probes it; ${resumeCommand(account)} lifts it now`;
 }
 
-/** A probe is out while its run is alive, however long it takes to answer; a dead or finished probe frees the slot for another. */
+/** A probe is out while its run is alive, however long it takes to answer; a dead, parked or finished probe frees the slot for another. */
 function probeOut(db: Db, pause: UsagePause): boolean {
   if (!pause.probe) return false;
   const run = db.query("SELECT state, liveness FROM runs WHERE id = ?1").get(pause.probe.run) as { state: string; liveness: string } | null;
-  return run !== null && !["cleaned", "failed", "cancelled"].includes(run.state) && run.liveness !== "dead";
+  return run !== null && !["cleaned", "failed", "cancelled"].includes(run.state) && run.liveness !== "dead" && run.liveness !== "parked";
 }
 
 /** May this run (null: one not created yet) start on the account now? */

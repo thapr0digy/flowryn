@@ -92,6 +92,7 @@ async function pass(config: FlowrynConfig = parseConfig(CONFIG(), HOME)): Promis
     },
     isLaunching: () => false,
     exitWorker: async () => ({ ok: true }),
+    closeWorkspace: async () => {},
     notify: () => {},
     startDeps: { db, config: () => config, runtime: () => null, harnessVersion: async () => "1", git: async () => null, signIn: async () => null, now },
     kickJournal: () => {},
