@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hashToken } from "../../src/api/auth.ts";
@@ -12,6 +12,7 @@ import { summarize, type PullRequest } from "../../src/forge/types.ts";
 import { gatedCommands } from "../../src/leader/hooks.ts";
 import { ATTEMPT_WINDOW_MS, ChallengeStore, findAttempt, insertApproval, matchAttempt, recordAttempt, voidPendingAttempts } from "../../src/policy/approvals.ts";
 import { runCleanup } from "../../src/policy/cleanup.ts";
+import { helperRootOf } from "../../src/policy/reap.ts";
 import { pidExists, psRunner, readIdentities } from "../../src/runtime/proc.ts";
 import { waitUntil } from "../helpers/harness.ts";
 import { ulid } from "../../src/util/ulid.ts";
@@ -505,6 +506,59 @@ describe("a cleanup whose worktree is already gone", () => {
     } finally {
       stop(marked);
       stop(unmarked);
+    }
+  }, 30_000);
+
+  // a-run-s-sx: a bridge in the run's own session is the run's; one in a shared session is a shared helper.
+  test("with the run's marker, an orphaned bridge in the run's own session is reaped; one in a shared session is spared", async () => {
+    const { primary, worktree } = abandonedBranch();
+    const runId = `r${ulid()}`;
+    // A stand-in for the installed chrome-devtools-axi package: its bridge script sleeps.
+    const pkg = join(dir, "lib", "node_modules", "chrome-devtools-axi");
+    mkdirSync(join(pkg, "dist", "bin"), { recursive: true });
+    writeFileSync(join(pkg, "package.json"), "{}");
+    const script = join(pkg, "dist", "bin", "chrome-devtools-axi-bridge.js");
+    writeFileSync(script, "await Bun.sleep(600000);\n");
+    const bridge = async (session: string) => {
+      const childEnv: Record<string, string | undefined> = { ...process.env, FLOWRYN_RUN: runId, CHROME_DEVTOOLS_AXI_SESSION: session };
+      const sh = Bun.spawn(["/bin/sh", "-c", `'${process.execPath}' '${script}' >/dev/null 2>&1 & echo $!`], { cwd: dir, env: childEnv, stdin: "ignore", stdout: "pipe", stderr: "ignore", detached: true });
+      const pid = Number((await new Response(sh.stdout).text()).trim());
+      await sh.exited;
+      return pid;
+    };
+    const own = await bridge(`flowryn-${runId}`);
+    const shared = await bridge("default");
+    const stop = (pid: number) => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // already gone
+      }
+    };
+    try {
+      const execdBun = async () => [...(await readIdentities([own, shared])).values()].filter((p) => p.exe === process.execPath).length === 2;
+      await waitUntil(execdBun, 20_000, "both bridges to exec bun");
+      const helpers = [helperRootOf("chrome_devtools_axi", script)];
+      const outcome = await runCleanup(
+        { guard: { mode: "local-only", kind: "ship", worktree, branch: "fm/x", defaultBranch: "main", repo: null, recordedPrUrl: null, discardApproved: true }, primary, marker: { runId, helpers, homes: [worktree] } },
+        {
+          git: gitRunner(Bun.which("git") ?? "git"),
+          forge: null,
+          webUrl: "https://github.com",
+          lsof: null,
+          noMistakes: null,
+          ps: psRunner,
+          config: { ...cleanupConfig(parseConfig('data_dir = "/tmp/d"\nstate_dir = "/tmp/s"\n', "/tmp/h")), reap_grace_ms: 200 },
+          log: () => {},
+        },
+      );
+      expect(outcome).toMatchObject({ outcome: "removed", reaped: [own] });
+      expect(outcome.reap?.spared).toContainEqual({ pid: shared, command: "bun", why: "shared helper (chrome_devtools_axi)" });
+      expect(pidExists(own)).toBe(false);
+      expect(pidExists(shared)).toBe(true);
+    } finally {
+      stop(own);
+      stop(shared);
     }
   }, 30_000);
 });

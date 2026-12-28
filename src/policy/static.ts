@@ -1,6 +1,7 @@
 import { basename, join } from "node:path";
 import type { FlowrynConfig } from "../config/config.ts";
 import { globalLawsPath, stateFiles } from "../config/paths.ts";
+import { BROWSER_SESSION_VAR } from "../runtime/child-env.ts";
 import { KILL_BY_NAME } from "./toolkit.ts";
 
 /**
@@ -66,14 +67,17 @@ export const DENIED_BASH_PREFIXES = [
 /** The script-edit rule's plain in-place edits; the hook catches the rest (`sed -i.bak`, wrappers, scripts that write). */
 const IN_PLACE_EDIT_PREFIXES = ["sed -i", "gsed -i", "perl -i", "perl -pi", "ruby -i", "ruby -pi"] as const;
 
+/** The browser-session rule's plain forms; the hook catches the rest (`env NAME=`, `env -u`, `declare`, wrappers). */
+const BROWSER_SESSION_PREFIXES = [`${BROWSER_SESSION_VAR}=`, `export ${BROWSER_SESSION_VAR}=`, `unset ${BROWSER_SESSION_VAR}`] as const;
+
 /**
  * Workers only: the process-kill rule's backstop, for the commands that kill by name, the
- * script-edit rule's, for plain in-place edits, and the hc rule's. The hook's normalizer catches
- * the rest (`kill $(pgrep …)`, negative pids, wrappers, scripts that write); a leader and the user
- * keep them.
+ * script-edit rule's, for plain in-place edits, the hc rule's, and the browser-session rule's. The
+ * hook's normalizer catches the rest (`kill $(pgrep …)`, negative pids, wrappers, scripts that
+ * write); a leader and the user keep them.
  */
 export function workerBashDenies(): string[] {
-  return [...KILL_BY_NAME, ...IN_PLACE_EDIT_PREFIXES, "hc"].map((prefix) => `Bash(${prefix} *)`);
+  return [...[...KILL_BY_NAME, ...IN_PLACE_EDIT_PREFIXES, "hc"].map((prefix) => `Bash(${prefix} *)`), ...BROWSER_SESSION_PREFIXES.map((prefix) => `Bash(${prefix}*)`)];
 }
 
 /** A backstop for the jira rule's Skill check; Claude accepts it without voiding the file (verified live). */

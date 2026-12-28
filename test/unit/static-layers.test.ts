@@ -34,9 +34,12 @@ afterEach(() => {
 const PATHS = { backlog: "/h/data/backlog.md", todos: "/h/data/todos.md", db: "/h/state/flowryn.db", laws: "/h/laws.md" };
 
 /** Claude's prefix match for a `Bash(<prefix> *)` rule, as verified live: the bare command or the command and a space. */
+/** Claude's prefix rules: `Bash(x *)` matches `x` and `x …`; `Bash(x*)` matches anything starting with `x`. */
 function bashRuleMatches(rule: string, command: string): boolean {
   const prefix = /^Bash\((.*) \*\)$/.exec(rule)?.[1];
-  return prefix !== undefined && (command === prefix || command.startsWith(`${prefix} `));
+  if (prefix !== undefined) return command === prefix || command.startsWith(`${prefix} `);
+  const bare = /^Bash\(([^*]*)\*\)$/.exec(rule)?.[1];
+  return bare !== undefined && command.startsWith(bare);
 }
 
 describe("the toolkit's static layers", () => {
@@ -78,6 +81,15 @@ describe("the toolkit's static layers", () => {
     for (const command of ["hc", "hc ls", "hc connect", "hc send t1 x"]) expect(rules.some((rule) => bashRuleMatches(rule, command))).toBe(true);
     for (const command of ["hcl ls", "echo hc"]) expect(rules.some((rule) => bashRuleMatches(rule, command))).toBe(false);
     expect(layers.permissionsDeny.some((rule) => rule.startsWith("Bash(hc"))).toBe(false);
+  });
+
+  test("a worker's settings alone back up the browser-session rule's plain forms; the shared layers never do", () => {
+    const rules = workerBashDenies();
+    for (const command of ["CHROME_DEVTOOLS_AXI_SESSION=x chrome-devtools-axi open y", "export CHROME_DEVTOOLS_AXI_SESSION=x", "unset CHROME_DEVTOOLS_AXI_SESSION"]) {
+      expect(rules.some((rule) => bashRuleMatches(rule, command)), command).toBe(true);
+    }
+    for (const command of ["chrome-devtools-axi open y", 'echo "$CHROME_DEVTOOLS_AXI_SESSION"', "export PATH=/usr/bin"]) expect(rules.some((rule) => bashRuleMatches(rule, command)), command).toBe(false);
+    expect(layers.permissionsDeny.some((rule) => rule.includes("CHROME_DEVTOOLS_AXI_SESSION"))).toBe(false);
   });
 
   test("q31: no blanket sqlite3 deny, only Flowryn's own database", () => {

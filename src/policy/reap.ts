@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { resolveTool, whichTool, type FlowrynConfig, type ToolName } from "../config/config.ts";
+import { BROWSER_SESSION_VAR, runBrowserSession } from "../runtime/child-env.ts";
 import { isAtOrUnder } from "../runtime/paths.ts";
 import { envValue, envWithheld, hasControllingTerminal, PROC_ARGS_SUPPORTED, readProcArgs, readProcCwd, type ProcArgs } from "../runtime/proc-env.ts";
 import { pidExists, PsUnavailable, readIdentities, readProcessTable, type ProcRow, type PsRunner } from "../runtime/proc.ts";
@@ -196,16 +197,34 @@ function underRoot(path: string | undefined, helper: HelperRoot): boolean {
 
 /**
  * The shared helper this process is, or null. A chrome-devtools-axi bridge for
- * the run's own session (`flowryn-<run id>`, the one the qa and verify skills
- * use) is the run's, not shared.
+ * the run's own session (`runBrowserSession`, set in every worker's environment
+ * at launch) is the run's, not shared.
  */
 export function sharedHelper(args: ProcArgs, helpers: HelperRoot[], runId: string): HelperRoot | null {
   for (const helper of helpers) {
     if (!underRoot(args.exe, helper) && !underRoot(args.argv[1], helper)) continue;
-    if (helper.name === "chrome_devtools_axi" && envValue(args, "CHROME_DEVTOOLS_AXI_SESSION") === `flowryn-${runId}`) return null;
+    if (helper.name === "chrome_devtools_axi" && envValue(args, BROWSER_SESSION_VAR) === runBrowserSession(runId)) return null;
     return helper;
   }
   return null;
+}
+
+/** A run id as a marker may name it (`r` and its ULID); anything else in a process's environment is not looked up. */
+const MARKED_RUN = /^r[0-9A-Za-z]{1,40}$/;
+
+/**
+ * The runs whose marker (`FLOWRYN_RUN=<run id>`) a detached process carries: one whose parent is launchd
+ * (pid 1). The reaper's sweep looks these up and reaps those of runs that have ended.
+ */
+export function orphanRunIds(rows: ProcRow[], procArgs: (pid: number) => ProcArgs | null): string[] {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (row.ppid !== 1) continue;
+    const read = procArgs(row.pid);
+    const id = read && !envWithheld(read) ? envValue(read, "FLOWRYN_RUN") : null;
+    if (id && MARKED_RUN.test(id)) ids.add(id);
+  }
+  return [...ids].toSorted();
 }
 
 /** What one run's reap looks for. */
@@ -226,6 +245,11 @@ export interface RunReapScope {
    * withholds is the run's when its cwd is in one of them and it has no terminal.
    */
   homes?: string[];
+  /**
+   * For an ended run's sweep: only detached processes, those whose whole parent chain up to launchd is the
+   * run's. A live harness under Herdr's server, or anything under a process not the run's, is never a target.
+   */
+  detachedOnly?: boolean;
   /** Stand-ins for tests; the real process table and kernel readers by default. */
   table?: () => Promise<ProcRow[]>;
   procArgs?: (pid: number) => ProcArgs | null;
@@ -322,8 +346,14 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
       const at = cwdOf(pid);
       return at !== null && homes.some((home) => isAtOrUnder(at, home)) && terminalOf(pid) === false;
     };
+    // Detached: the topmost ancestor below launchd (the process itself when its parent is launchd) is the run's.
+    const detached = (pid: number): boolean => owned([pid, ...tree.ancestors(pid)].at(-1)!);
     const candidates = new Set<number>();
-    for (const row of rows) if (row.pid !== self && (cwdPids.has(row.pid) || owned(row.pid))) candidates.add(row.pid);
+    for (const row of rows) {
+      if (row.pid === self || !(cwdPids.has(row.pid) || owned(row.pid))) continue;
+      if (scope.detachedOnly && !detached(row.pid)) continue;
+      candidates.add(row.pid);
+    }
     const quiet = new Set<number>([self, ...tree.ancestors(self), ...tree.descendants(self)]);
     const harness = scope.stageEnd?.harnessPid ?? null;
     if (harness !== null) for (const pid of [harness, ...tree.ancestors(harness), ...tree.descendants(harness)]) quiet.add(pid);
