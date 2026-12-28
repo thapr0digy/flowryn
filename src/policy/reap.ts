@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { resolveTool, whichTool, type FlowrynConfig, type ToolName } from "../config/config.ts";
+import { BROWSER_SESSION_VAR, runBrowserSession } from "../runtime/child-env.ts";
 import { isAtOrUnder } from "../runtime/paths.ts";
 import { envValue, envWithheld, hasControllingTerminal, PROC_ARGS_SUPPORTED, readProcArgs, readProcCwd, type ProcArgs } from "../runtime/proc-env.ts";
 import { pidExists, PsUnavailable, readIdentities, readProcessTable, type ProcRow, type PsRunner } from "../runtime/proc.ts";
@@ -13,14 +14,16 @@ import { runCommand } from "./command.ts";
  *
  * - `reapUnder`: every process whose current working directory is inside the
  *   worktree, from one bounded system-wide `lsof -a -d cwd` scan.
- * - `reapRun`: every process the run owns, at a stage's end and at cleanup,
- *   less those it must spare (`runScanner`); at cleanup the cwd scan's join
- *   it. Ownership is the `FLOWRYN_RUN=<run id>` entry in the kernel
- *   environment block (every worker's Bash call and everything it starts
- *   inherits it); where macOS withholds that block (a platform binary such
- *   as /usr/bin/yes), the nearest ancestor with a readable block decides, and
- *   an orphan with none is the run's only with its cwd in the run's worktree
- *   or temp directory and no terminal.
+ * - `reapRun`: every process the run owns, at a stage's or run's end, in the
+ *   sweep for ended runs' leftovers and at cleanup, less those it must spare
+ *   (`runScanner`); at cleanup the cwd scan's join it. Ownership is the
+ *   `FLOWRYN_RUN=<run id>` entry in the kernel environment block (every
+ *   worker's Bash call and everything it starts inherits it); where macOS
+ *   withholds that block (a platform binary such as /usr/bin/yes), the
+ *   nearest ancestor with a readable block decides, and an orphan with
+ *   none is the run's only with its cwd in the run's worktree or temp
+ *   directory and no terminal. Everything under the run's own browser
+ *   bridge is the run's by descent: the bridge starts it without the marker.
  *
  * Each process is identified by its start time (a birth identity: an exec
  * keeps it), sent SIGTERM (to its whole process group when every live member
@@ -194,18 +197,31 @@ function underRoot(path: string | undefined, helper: HelperRoot): boolean {
   return helper.exact ? resolved === helper.root : isAtOrUnder(resolved, helper.root);
 }
 
+function helperOf(args: ProcArgs, helpers: HelperRoot[]): HelperRoot | null {
+  return helpers.find((helper) => underRoot(args.exe, helper) || underRoot(args.argv[1], helper)) ?? null;
+}
+
+/** A chrome-devtools-axi process in the run's own session (`runBrowserSession`, set in every worker's environment at launch): the run's, not shared. */
+function isRunBridge(args: ProcArgs, helpers: HelperRoot[], runId: string): boolean {
+  return envValue(args, BROWSER_SESSION_VAR) === runBrowserSession(runId) && helperOf(args, helpers)?.name === "chrome_devtools_axi";
+}
+
+/** A run id as a marker may name it (`r` and its ULID); anything else in a process's environment is not looked up. */
+const MARKED_RUN = /^r[0-9A-Za-z]{1,40}$/;
+
 /**
- * The shared helper this process is, or null. A chrome-devtools-axi bridge for
- * the run's own session (`flowryn-<run id>`, the one the qa and verify skills
- * use) is the run's, not shared.
+ * The runs whose marker (`FLOWRYN_RUN=<run id>`) a detached process carries: one whose parent is launchd
+ * (pid 1). The reaper's sweep looks these up and reaps those of runs that have ended.
  */
-export function sharedHelper(args: ProcArgs, helpers: HelperRoot[], runId: string): HelperRoot | null {
-  for (const helper of helpers) {
-    if (!underRoot(args.exe, helper) && !underRoot(args.argv[1], helper)) continue;
-    if (helper.name === "chrome_devtools_axi" && envValue(args, "CHROME_DEVTOOLS_AXI_SESSION") === `flowryn-${runId}`) return null;
-    return helper;
+export function orphanRunIds(rows: ProcRow[], procArgs: (pid: number) => ProcArgs | null): string[] {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (row.ppid !== 1) continue;
+    const read = procArgs(row.pid);
+    const id = read && !envWithheld(read) ? envValue(read, "FLOWRYN_RUN") : null;
+    if (id && MARKED_RUN.test(id)) ids.add(id);
   }
-  return null;
+  return [...ids].toSorted();
 }
 
 /** What one run's reap looks for. */
@@ -226,6 +242,11 @@ export interface RunReapScope {
    * withholds is the run's when its cwd is in one of them and it has no terminal.
    */
   homes?: string[];
+  /**
+   * For an ended run's sweep: only detached processes, those whose whole parent chain up to launchd is the
+   * run's. A live harness under Herdr's server, or anything under a process not the run's, is never a target.
+   */
+  detachedOnly?: boolean;
   /** Stand-ins for tests; the real process table and kernel readers by default. */
   table?: () => Promise<ProcRow[]>;
   procArgs?: (pid: number) => ProcArgs | null;
@@ -277,7 +298,10 @@ class Tree {
 
 /**
  * One scan for a run: the candidates are the processes the run owns (see the
- * top of this file; plus, at cleanup, those whose cwd is under the worktree);
+ * top of this file; plus, at cleanup, those whose cwd is under the worktree),
+ * with everything under its own browser bridge, which starts its children
+ * without the marker. Those stay the run's in later scans, by pid and start
+ * time, once the bridge has died and left them to launchd;
  * spared, in order: the reaper's own tree and
  * ancestors; at a stage's end the live harness's tree and ancestors; shared
  * helpers and their descendants; a process with a live descendant that is not
@@ -291,6 +315,7 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
   const terminalOf = scope.terminal ?? hasControllingTerminal;
   const self = scope.self ?? process.pid;
   const marker = `FLOWRYN_RUN=${scope.runId}`;
+  const bridgeStarts = new Map<number, number>();
   return async () => {
     const rows = await table();
     let cwdPids = new Set<number>();
@@ -322,15 +347,33 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
       const at = cwdOf(pid);
       return at !== null && homes.some((home) => isAtOrUnder(at, home)) && terminalOf(pid) === false;
     };
+    const bridged = new Set<number>();
+    for (const [pid, read] of args) {
+      if (!read.env.includes(marker) || !isRunBridge(read, scope.helpers, scope.runId)) continue;
+      for (const p of [pid, ...tree.descendants(pid)]) bridged.add(p);
+    }
+    const bridgeIdentities = await readIdentities([...new Set([...bridged, ...bridgeStarts.keys()])], opts.ps);
+    for (const [pid, { start }] of bridgeIdentities) {
+      if (bridged.has(pid)) bridgeStarts.set(pid, start);
+      else if (tree.rows.has(pid) && bridgeStarts.get(pid) === start) bridged.add(pid);
+    }
+    const isRuns = (pid: number): boolean => bridged.has(pid) || owned(pid);
+    // Detached: the topmost ancestor below launchd (the process itself when its parent is launchd) is the run's.
+    const detached = (pid: number): boolean => isRuns([pid, ...tree.ancestors(pid)].at(-1)!);
     const candidates = new Set<number>();
-    for (const row of rows) if (row.pid !== self && (cwdPids.has(row.pid) || owned(row.pid))) candidates.add(row.pid);
+    for (const row of rows) {
+      if (row.pid === self || !(cwdPids.has(row.pid) || isRuns(row.pid))) continue;
+      if (scope.detachedOnly && !detached(row.pid)) continue;
+      candidates.add(row.pid);
+    }
     const quiet = new Set<number>([self, ...tree.ancestors(self), ...tree.descendants(self)]);
     const harness = scope.stageEnd?.harnessPid ?? null;
     if (harness !== null) for (const pid of [harness, ...tree.ancestors(harness), ...tree.descendants(harness)]) quiet.add(pid);
     const spared = new Map<number, string>();
     for (const pid of candidates) {
       const read = args.get(pid);
-      const helper = read ? sharedHelper(read, scope.helpers, scope.runId) : null;
+      if (!read || bridged.has(pid) || isRunBridge(read, scope.helpers, scope.runId)) continue;
+      const helper = helperOf(read, scope.helpers);
       if (!helper) continue;
       for (const p of [pid, ...tree.descendants(pid)]) if (!spared.has(p)) spared.set(p, `shared helper (${helper.name})`);
     }
@@ -343,7 +386,7 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
       if (bundle) helperApps.set(bundle, why);
     }
     for (const pid of candidates) {
-      const bundle = spared.has(pid) || tree.rows.get(pid)?.ppid !== 1 ? null : appBundleOf(args.get(pid)?.exe);
+      const bundle = spared.has(pid) || bridged.has(pid) || tree.rows.get(pid)?.ppid !== 1 ? null : appBundleOf(args.get(pid)?.exe);
       if (bundle && helperApps.has(bundle)) spared.set(pid, helperApps.get(bundle)!);
     }
     for (const pid of candidates) {

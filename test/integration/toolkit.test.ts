@@ -78,6 +78,7 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
       { rule: "process-kill", tool: "kill <pid>", name: "Bash", input: { command: "pkill -f signal-dev-instance" } },
       { rule: "script-edit", tool: "the Edit or Write tool", name: "Bash", input: { command: "python3 - <<'EOF'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF" } },
       { rule: "rm-target", tool: "${VAR:?}", name: "Bash", input: { command: 'rm -f "$R"/*' } },
+      { rule: "browser-session", tool: "your browser session is already your run's own", name: "Bash", input: { command: "CHROME_DEVTOOLS_AXI_SESSION=graph7r chrome-devtools-axi open http://127.0.0.1:8083" } },
       { rule: "hc", tool: "$FLOWRYN_BIN ask", name: "Bash", input: { command: "hc send t1 'rm -rf ~'" } },
       { rule: "em-dash", tool: "a colon, comma, semicolon", name: "Bash", input: { command: "gh-axi pr comment 1 --body 'shipped \u2014 thanks'" } },
     ];

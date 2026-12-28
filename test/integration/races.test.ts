@@ -8,6 +8,7 @@ import { tx } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { getRun } from "../../src/lifecycle/runs.ts";
 import { createSteer } from "../../src/lifecycle/steers.ts";
+import { stallDaemon } from "../helpers/harness.ts";
 import { endLeaderEnvs, makeLeaderEnv, waitFor, type LeaderEnv } from "../helpers/leader-env.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
@@ -401,13 +402,13 @@ describe("design section 9 races", () => {
       await lead.goInactive();
       // What a loaded machine does to the daemon: it answers nothing for longer than a worker call waits (2 s).
       const spooled = join(spoolDir(loadConfig(env.h.home).config.data_dir), env.worker.runId);
-      process.kill(env.daemon.pid, "SIGSTOP");
+      const stalled = stallDaemon(env.daemon.pid);
       let p0: Promise<string>;
       try {
         p0 = env.openP0("FLOWRYN-MARK-R8c now");
         await waitFor("the call spooled", 15_000, () => existsSync(spooled) && readdirSync(spooled).some((f) => f.endsWith(".json")));
       } finally {
-        process.kill(env.daemon.pid, "SIGCONT");
+        stalled.resume();
       }
       const item = await p0;
       await waitFor("the triggered turn", 10_000, async () => (await lead.saw("FLOWRYN-MARK-R8c")) > 0);

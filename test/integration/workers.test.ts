@@ -533,6 +533,8 @@ describe("recovery", () => {
       const pane = env.herdr.panes.get(ready.pane_id!)!;
       expect(pane.env.FLOWRYN_RUN).toBe(run);
       expect(pane.env.FLOWRYN_BIN).toBeTruthy();
+      // The run's own browser session rides with its marker, so the reaper stops its bridge with the run.
+      expect(pane.env.CHROME_DEVTOOLS_AXI_SESSION).toBe(`flowryn-${run}`);
       expect(ready.workspace_id).not.toBe(busy.workspace_id);
       await waitUntil(() => !env.herdr.workspaces.has(busy.workspace_id!), 5_000, "the replaced workspace closed");
     },

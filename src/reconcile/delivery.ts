@@ -4,7 +4,7 @@ import { appendEvent } from "../db/events.ts";
 import type { ChecksSummary, PullRequest } from "../forge/types.ts";
 import { carryDelivery, deliveredOf, prEvidenceFrom, recordPrEvidence, type Delivered } from "../lifecycle/delivery.ts";
 import { isHeld } from "../lifecycle/hold.ts";
-import { landRun } from "../lifecycle/landing.ts";
+import { landedMergeSha, landRun } from "../lifecycle/landing.ts";
 import { mergeClause } from "../lifecycle/merge-main.ts";
 import { askedCiWait, closeCiWaits } from "../lifecycle/ci-wait.ts";
 import { isTerminal, raiseRunItemOnce, recordEvidence, runBase, taskTitle, type RunRow, type RunWithPolicy } from "../lifecycle/runs.ts";
@@ -426,10 +426,12 @@ export function applyPrObservation(
  * read): the run is not revived, but the fact is kept. An open merge request
  * is recorded merged, and a divergence (P1) says the work landed under an
  * ended run, so you decide what the task is now. Returns whether it applied.
- * Call inside a transaction.
+ * A run that landed at this very merge commit before it was cleaned (Flowryn's
+ * own merge, read again by a watcher whose read raced the cleanup) has nothing
+ * left to reconcile: it does not apply. Call inside a transaction.
  */
 export function noteMergedAfterEnd(db: Db, run: RunRow, delivered: Delivered, proof: { mergeSha: string; source: "github" | "daemon" }, now: number): boolean {
-  if (!isTerminal(run.state)) return false;
+  if (!isTerminal(run.state) || landedMergeSha(db, run.id) === proof.mergeSha) return false;
   const merge = latestMerge(db, run.task_id);
   if (merge && (merge.state === "requested" || merge.state === "unproven")) {
     db.query("UPDATE merges SET state = 'merged', merge_sha = ?2, proven_at = ?3, checked_at = ?3, detail = COALESCE(detail || '; ', '') || ?4 WHERE id = ?1").run(
