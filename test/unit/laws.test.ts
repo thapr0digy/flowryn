@@ -210,6 +210,31 @@ describe("checking the laws", () => {
     expect(out.laws[0]!.rerun).toBeUndefined();
   });
 
+  test("a law's later enforcers are checked after one fails, and only a single failing test earns the flake rerun", async () => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({
+      "AGENTS.md": table([
+        `| Second broken | t/b.test.ts; t/gone.test.ts | fails at ${at} |`,
+        `| Second wrong step | t/b.test.ts; \`verify: make vet\` | fails at ${at} |`,
+        `| Both fail | t/b.test.ts; t/c.test.ts | fails at ${at} |`,
+        `| Second holds | t/b.test.ts; t/a.test.ts | fails at ${at} |`,
+        `| Same test twice | t/b.test.ts \`breaks\`; t/b.test.ts \`expect\` | fails at ${at} |`,
+      ]),
+      "t/a.test.ts": PASSING_TEST,
+      "t/b.test.ts": FAILING_TEST,
+      "t/c.test.ts": FAILING_TEST,
+    });
+    const out = await lawsOf(r.repo);
+    expect(out.laws.map((l) => [l.state, l.detail, l.rerun?.command])).toEqual([
+      ["failed", "bun test t/b.test.ts exited 1; t/gone.test.ts does not exist", undefined],
+      ["failed", "bun test t/b.test.ts exited 1; verify: make vet is not one of the project's verify steps", undefined],
+      ["failed", "bun test t/b.test.ts exited 1; bun test t/c.test.ts exited 1", undefined],
+      ["failed", "bun test t/b.test.ts exited 1", "bun test ./t/b.test.ts"],
+      ["failed", "bun test t/b.test.ts exited 1; bun test t/b.test.ts exited 1", "bun test ./t/b.test.ts"],
+    ]);
+  });
+
   test("a test enforcer that runs no test fails its law: an emptied test passes but proves nothing", async () => {
     const r = repoWith({});
     r.commit({ "AGENTS.md": table([`| Emptied | t/e.test.ts | fails at ${r.base.slice(0, 8)} |`, `| Kept | t/k.test.ts | fails at ${r.base.slice(0, 8)} |`]), "t/e.test.ts": "", "t/k.test.ts": PASSING_TEST });

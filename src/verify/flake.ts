@@ -11,6 +11,7 @@ import { redactSecrets } from "../util/redact.ts";
 import { fenceFor, sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { liveBatchAt, type BatchRow } from "./batch-store.ts";
 import { BUILT_IN_STEPS, FAILED_PLACEHOLDER, LAWS_STEP, verifyConfig, type VerifyConfig } from "./config.ts";
+import { loneRerun } from "./laws.ts";
 import { verifyPolicyId } from "./policy.ts";
 import { requeue, type VerifyRequest } from "./queue.ts";
 import { readTail } from "./runner.ts";
@@ -18,7 +19,7 @@ import { getVerification, type Verification, type VerifyStep } from "./store.ts"
 
 /**
  * Flakes earn one rerun (docs/notes/2026-11-22-phase-flake-earns-a3.md). A landing batch whose
- * full verify failed at a step with a `rerun_failed` command, or at the laws step with one failed law
+ * full verify failed at a step with a `rerun_failed` command, or at the laws step with one failing law
  * test (its own command, LawResult.rerun), is verified once more at the same
  * head, with that step running only the packages or test files that failed, FLAKE_PASSES times in
  * a row. Green, the batch lands, a `verify.flake` event and a flaky_tests row per test record what
@@ -300,14 +301,15 @@ function failedStepTests(config: VerifyConfig, v: Verification, step: VerifyStep
 
 /**
  * The laws step's lone failed law test and the command the step ran it with (LawResult.rerun); null when no law failed
- * by its test, so the red stands as before. Two or more failed laws are a real break, never a flake.
+ * by one test alone, so the red stands as before. Laws that one shared test failed are one failure; any other mix is
+ * a real break, never a flake.
  */
 function failedLawTest(step: VerifyStep): FailedRerun {
   const failed = (step.laws ?? []).filter((l) => l.state === "failed");
-  const tests = failed.flatMap((l) => (l.rerun ? [sanitizeLine(l.rerun.test, 200)] : []));
+  const tests = [...new Set(failed.flatMap((l) => (l.rerun ? [sanitizeLine(l.rerun.test, 200)] : [])))];
   if (tests.length === 0) return null;
-  const rerun = failed.length === 1 ? failed[0]!.rerun : undefined;
-  if (!rerun) return { refused: `${failed.length} laws failed; a rerun retries one failed law test alone`, tests };
+  const rerun = loneRerun(failed);
+  if (!rerun) return { refused: `${failed.length} laws failed, not all by one test; a rerun retries one failed law test alone`, tests };
   return { command: rerun.command, targets: tests, tests };
 }
 
