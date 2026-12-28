@@ -1,8 +1,11 @@
 import { FlowrynError } from "../api/errors.ts";
+import type { StageDef } from "../config/workflows.ts";
 import type { Db } from "../db/db.ts";
+import { BUG_FIX_SKILL_NAME } from "../skills/bug-fix.ts";
 import { sanitizeBlock } from "../util/sanitize.ts";
 import { docProblems } from "./brief.ts";
 import { PREMISE_LABELS, premiseProblems } from "./premise.ts";
+import { REPRO_FORMS, reproProblems } from "./repro.ts";
 
 /**
  * Stage handoffs (docs/notes/2026-11-05-workers-get-rich-hx.md): `stage done
@@ -12,8 +15,22 @@ import { PREMISE_LABELS, premiseProblems } from "./premise.ts";
  */
 
 export const HANDOFF_MAX_CHARS = 8 * 1024;
-/** The stage whose handoff is required (while [briefs] enforce is on). */
-export const HANDOFF_REQUIRED_SKILL = "flowryn-build-test";
+
+/** A build stage by either build skill ends with a required handoff (while [briefs] enforce is on). */
+export function owesHandoff(stage: Pick<StageDef, "skill">): boolean {
+  return stage.skill === "flowryn-build-test" || owesRepro(stage);
+}
+
+/** A bug-fix stage's handoff must also carry its `## Repro` section (src/lifecycle/repro.ts). */
+export function owesRepro(stage: Pick<StageDef, "skill">): boolean {
+  return stage.skill === BUG_FIX_SKILL_NAME;
+}
+
+/** The sections a handoff owes beside its own three. `premise`: what a repeat's send-back asked the premise of (src/lifecycle/premise.ts). */
+export interface ExtraSections {
+  premise: string | null;
+  repro: boolean;
+}
 
 export interface Handoff {
   stage: string;
@@ -28,22 +45,23 @@ export function startedUnderRichBriefs(db: Db, startedAt: number): boolean {
   return row?.applied_at != null && startedAt >= row.applied_at;
 }
 
-/**
- * A handoff as the worker wrote it, cleaned and checked: refused with every problem. `premise`: what a repeat's
- * send-back asked the premise of (src/lifecycle/premise.ts); the handoff must then carry its `## Premise` section.
- */
-export function checkHandoff(raw: string, premise: string | null = null): string {
+/** A handoff as the worker wrote it, cleaned and checked, with the extra sections it owes: refused with every problem. */
+export function checkHandoff(raw: string, owes: ExtraSections = { premise: null, repro: false }): string {
   const text = sanitizeBlock(raw).trim();
   if (text.length === 0) throw new FlowrynError("handoff_invalid", "the handoff is empty", "$FLOWRYN_BIN template handoff prints its shape");
   if (text.length > HANDOFF_MAX_CHARS) throw new FlowrynError("handoff_invalid", `the handoff is ${text.length} characters; keep it to ${HANDOFF_MAX_CHARS}`, "the detail belongs in commits and the PR; the handoff says what the next stage must know");
-  const problems = [...docProblems("handoff", text), ...(premise !== null ? premiseProblems(text) : [])];
-  if (problems.length > 0) throw new FlowrynError("handoff_invalid", `the handoff is incomplete: ${problems.join("; ")}`, premise !== null ? premiseHint(premise) : "$FLOWRYN_BIN template handoff prints its shape");
+  const problems = [...docProblems("handoff", text), ...(owes.premise !== null ? premiseProblems(text) : []), ...(owes.repro ? reproProblems(text) : [])];
+  if (problems.length > 0) throw new FlowrynError("handoff_invalid", `the handoff is incomplete: ${problems.join("; ")}`, extraSectionsHint(owes) ?? "$FLOWRYN_BIN template handoff prints its shape");
   return text;
 }
 
-/** The hint of a refusal while a premise is owed. */
-export function premiseHint(what: string): string {
-  return `${what} failed again after a fix: add a ## Premise section (${PREMISE_LABELS.map((l) => `${l}:`).join(", ")}) to your handoff ($FLOWRYN_BIN template handoff prints the rest)`;
+/** The hint of a refusal while extra sections are owed, naming each; null when none is. */
+export function extraSectionsHint(owes: ExtraSections): string | null {
+  const parts = [
+    owes.premise !== null ? `${owes.premise} failed again after a fix: add a ## Premise section (${PREMISE_LABELS.map((l) => `${l}:`).join(", ")}) to your handoff` : null,
+    owes.repro ? `a bug fix's handoff carries ${REPRO_FORMS}` : null,
+  ].filter((p) => p !== null);
+  return parts.length > 0 ? `${parts.join("; ")} ($FLOWRYN_BIN template handoff prints the rest)` : null;
 }
 
 /** Keep a stage's handoff. Call inside a transaction, with the stage.done event. */

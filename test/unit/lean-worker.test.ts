@@ -11,6 +11,7 @@ import { STYLE_BLOCK, workerContract } from "../../src/harness/contract-text.ts"
 import { noMistakesSettingsPath, refreshNoMistakesSettings } from "../../src/harness/claude/nomistakes-settings.ts";
 import { noMistakesProjects } from "../../src/lifecycle/projects.ts";
 import type { RunContext } from "../../src/harness/types.ts";
+import { BUG_FIX_PLAYBOOK } from "../../src/skills/bug-fix.ts";
 import { skillMarkdown, STAGE_SKILLS } from "../../src/skills/stages.ts";
 
 // A worker starts without the user's plugins, skills, MCP servers and claude.ai connectors it never uses
@@ -169,7 +170,8 @@ describe("lean worker settings", () => {
 
   test("no bundled skill switched off is one a stage skill or the worker contract names", () => {
     const texts = [
-      ...STAGE_SKILLS.flatMap((s) => [skillMarkdown(s), ...Object.values(s.files ?? {})]),
+      // pstack's playbook is copied unchanged and says /loop; our part of that skill says it is not available.
+      ...STAGE_SKILLS.flatMap((s) => [skillMarkdown(s).replace(BUG_FIX_PLAYBOOK, ""), ...Object.values(s.files ?? {})]),
       ...(["claude", "pi"] as const).map((h) => workerContract(h, STYLE_BLOCK, { defaultBranch: "main" })),
     ];
     for (const { name } of BUNDLED_SKILLS_OFF) expect({ name, named: texts.some((t) => namesSkill(name).test(t)) }).toEqual({ name, named: false });

@@ -337,7 +337,7 @@ describe("capacity is the contract for a delivery", () => {
       const steps = ["Skips the slot", "FAKE: commit b.txt b", "FAKE: push", `FAKE: pr ${e.github.apiUrl} acme/web`, "FAKE: deliver-pr", "FAKE: sleep 600000"].join("\n");
       const { task, run } = await f.dispatch(steps, { kind: "ship" });
       const [refused] = await e.replies(task, 1);
-      expect(refused!.reply.error).toMatchObject({ code: "stage_waiting", help: "$FLOWRYN_BIN stage begin ship, then run the pipeline and deliver" });
+      expect(refused!.reply.error).toMatchObject({ code: "stage_waiting", help: "$FLOWRYN_BIN stage begin ship --handoff-file <your handoff>, then run the pipeline and deliver" });
       expect(f.run(run)).toMatchObject({ state: "running", stage: "build", stage_state: "active" });
       expect(rows(f, "SELECT 1 FROM pool_leases WHERE run_id = ?1 AND pool = 'validation'", run)).toEqual([]);
       expect(rows(f, "SELECT 1 FROM artifacts WHERE task_id = ?1", task)).toEqual([]);

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { FlowrynError } from "../api/errors.ts";
 import { STYLE_BLOCK } from "../harness/contract-text.ts";
 import { HARNESS_IDS, type HarnessId } from "../harness/types.ts";
-import type { FlowrynConfig } from "./config.ts";
+import { table, type FlowrynConfig } from "./config.ts";
 import { checkEffort, checkModelName, NO_PINS, overPins, STAGE_EFFORT_LEVELS, type ModelPins } from "./model-choice.ts";
 import { toAbsolute } from "./paths.ts";
 import { GlobListError, readGlobList } from "../verify/changed.ts";
@@ -221,7 +221,8 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
   fix: {
     id: "fix",
     stages: [
-      stage("build"),
+      // Reproduce first (docs/notes/2026-12-28-reproduce-first-fix.md): its handoff shows the bug before and after.
+      stage("build", { skill: "flowryn-bug-fix" }),
       // One lens keeps it cheap (docs/notes/2026-12-01-the-fix-workflow-ty.md).
       stage("review", { fanout: [lensDef("maintainability")], send_back: true }),
       shipStage(),
@@ -328,12 +329,6 @@ const WORKFLOW_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const SKILL_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const POOL_NAME = /^[a-z][a-z0-9_]{0,31}$/;
 const LENS_NAME = /^[a-z][a-z0-9-]{0,23}$/;
-
-function table(value: unknown, where: string): Record<string, unknown> {
-  if (value === undefined) return {};
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new FlowrynError("config_invalid", `${where} must be a table`);
-  return value as Record<string, unknown>;
-}
 
 function unknownKeys(raw: Record<string, unknown>, known: readonly string[], where: string): void {
   for (const key of Object.keys(raw)) if (!known.includes(key)) throw new FlowrynError("config_invalid", `${where} ${key} is not a known setting`);

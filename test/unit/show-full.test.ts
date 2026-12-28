@@ -8,6 +8,7 @@ import { writeSnapshot } from "../../src/journal/snapshot.ts";
 import type { BacklogTask } from "../../src/journal/tasks-axi.ts";
 import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
 import { recordPlan } from "../../src/lifecycle/plans.ts";
+import { stateRepro } from "../../src/lifecycle/repro.ts";
 import { getProject } from "../../src/lifecycle/projects.ts";
 import { recordDelivery } from "../../src/lifecycle/delivery.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
@@ -187,6 +188,22 @@ describe("show --full on a decision", () => {
     const whole = show("k1", true).data;
     expect(whole).toMatchObject({ decision: "k1", question: LONG_LINE, blocks: LONG_LINE });
     expect(whole.truncated).toBeUndefined();
+  });
+});
+
+describe("a bug fix's repro on show", () => {
+  function state(section: string): void {
+    tx(db, () => stateRepro(db, { id: "r01A", task_id: "web-a-1" }, "build", section, 5));
+  }
+
+  test("the run's newest outcome on one line; nothing before one is stated", () => {
+    policy("web-a-1");
+    run("web-a-1", "r01A");
+    expect(show("web-a-1").data).not.toHaveProperty("repro");
+    state("## Repro\nNot a bug: a docs refresh");
+    expect(show("web-a-1").data.repro).toBe("not a bug, says the worker");
+    state("## Repro\nNot reproduced: 200 runs");
+    expect(show("web-a-1").data.repro).toBe("not reproduced; the build handoff says what was tried");
   });
 });
 

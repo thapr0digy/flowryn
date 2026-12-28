@@ -27,6 +27,10 @@ const ENFORCED = parseConfig(`${BASE}[briefs]\nenforce = true\n`, HOME);
 const LOOSE = parseConfig(`${BASE}[briefs]\nenforce = false\n`, HOME);
 
 const HANDOFF = "## Done\nBuilt the cache.\n\n## Deviations\nNone.\n\n## Risks\nThe cache grows without bound.";
+const REPRO = "## Repro\nCommand: bun test test/cache.test.ts\nBefore:\n```\n(fail) the ttl is one minute\n```\nAfter:\n```\n(pass) the ttl is one minute\n```";
+const FIX_HANDOFF = `${HANDOFF}\n\n${REPRO}`;
+/** The fix workflow as runs opened before the bug-fix skill were frozen with it. */
+const OLD_FIX: WorkflowDef = { ...DEFAULT_WORKFLOWS.fix!, stages: DEFAULT_WORKFLOWS.fix!.stages.map((s) => (s.id === "build" ? { ...s, skill: null } : s)) };
 const RUN = "r01BEGIN";
 const TASK = "web-cache-b1";
 
@@ -95,6 +99,73 @@ function doneEvents(): Record<string, unknown>[] {
   return (db.query("SELECT payload FROM events WHERE kind = 'stage.done' ORDER BY seq").all() as { payload: string }[]).map((r) => JSON.parse(r.payload) as Record<string, unknown>);
 }
 
+function reproStated(): Record<string, unknown>[] {
+  return (db.query("SELECT payload FROM events WHERE kind = 'repro.stated' ORDER BY seq").all() as { payload: string }[]).map((r) => JSON.parse(r.payload) as Record<string, unknown>);
+}
+
+/** The fix workflow's build ends with a ## Repro section (src/lifecycle/repro.ts, docs/notes/2026-12-28-reproduce-first-fix.md). */
+describe("the fix workflow's build shows its repro", () => {
+  test("refused without a handoff, naming the section; nothing moves", async () => {
+    seed("fix");
+    const error = await refusal(beginLastStage(ctxFor(ENFORCED), RUN, "review"));
+    expect(error.code).toBe("handoff_invalid");
+    expect(error.help).toContain("a ## Repro section");
+    expect(error.help).toContain("--handoff-file");
+    expect(stageOf()).toEqual({ stage: "build", stage_state: "active" });
+  });
+
+  test("refused without ## Repro, with every problem and the three forms; nothing is kept or recorded", async () => {
+    seed("fix");
+    const error = await refusal(beginLastStage(ctxFor(ENFORCED), RUN, "ship", "## Done\nFixed.\n\n## Risks\nNone."));
+    expect(error.message).toContain("Deviations");
+    expect(error.message).toContain("missing section: ## Repro");
+    for (const form of ['"Command:"', '"Not reproduced: ', '"Not a bug: ']) expect(error.help).toContain(form);
+    expect(stageOf().stage).toBe("build");
+    expect(handoffsOf(db, TASK)).toEqual([]);
+    expect(reproStated()).toEqual([]);
+  });
+
+  test.each([
+    ["reproduced", REPRO],
+    ["not_reproduced", "## Repro\nNot reproduced: 200 runs under load"],
+    ["not_a_bug", "## Repro\nNot a bug: a docs refresh"],
+  ])("%s passes and is recorded once, without its output", async (outcome, section) => {
+    seed("fix");
+    await beginLastStage(ctxFor(ENFORCED), RUN, "ship", `${HANDOFF}\n\n${section}`);
+    expect(reproStated()).toEqual([{ stage: "build", outcome }]);
+  });
+
+  test("owed again each time the build ends, as after a review sent it back", async () => {
+    seed("fix");
+    await beginLastStage(ctxFor(ENFORCED), RUN, "ship", FIX_HANDOFF);
+    db.query("UPDATE runs SET stage = 'build', stage_state = 'active' WHERE id = ?1").run(RUN);
+    expect((await refusal(beginLastStage(ctxFor(ENFORCED), RUN, "ship", HANDOFF))).message).toContain("missing section: ## Repro");
+    await beginLastStage(ctxFor(ENFORCED), RUN, "ship", FIX_HANDOFF);
+    expect(reproStated()).toHaveLength(2);
+  });
+
+  test("a flowryn-build-test stage, and [briefs] enforce off, owe no ## Repro", async () => {
+    seed("feature");
+    await beginLastStage(ctxFor(ENFORCED), RUN, "ship", HANDOFF);
+    db.query("DELETE FROM runs").run();
+    db.query("DELETE FROM task_policy").run();
+    seed("fix");
+    await beginLastStage(ctxFor(LOOSE), RUN, "ship", HANDOFF);
+    expect(reproStated()).toEqual([]);
+  });
+
+  test("a premise owed too: one refusal names the problems of both, and its hint both sections", async () => {
+    seed("fix");
+    askPremise(db, { id: RUN, task_id: TASK }, "`bun test`", "decline", Date.now());
+    const error = await refusal(beginLastStage(ctxFor(ENFORCED), RUN, "ship", HANDOFF));
+    expect(error.message).toContain("missing section: ## Premise");
+    expect(error.message).toContain("missing section: ## Repro");
+    expect(error.help).toContain("add a ## Premise section");
+    expect(error.help).toContain("a ## Repro section");
+    expect((await refusal(beginLastStage(ctxFor(ENFORCED), RUN, "ship"))).help).toContain("a ## Repro section");
+  });
+});
+
 describe("stage begin from a build stage", () => {
   test("refuses without a handoff, with stage done's error shape, and nothing moves", async () => {
     seed("feature");
@@ -139,11 +210,18 @@ describe("stage begin from a build stage", () => {
     expect(handoffsOf(db, TASK).map((h) => h.stage)).toEqual(["build"]);
   });
 
-  test("a build stage without the build skill (the fix workflow's) owes none; a one-line fix passes its review", async () => {
-    seed("fix");
+  test("a build stage without a build skill (a fix run frozen before the bug-fix skill) owes none", async () => {
+    seed("fix", { workflowDef: OLD_FIX });
     await beginLastStage(ctxFor(ENFORCED), RUN, "ship");
     expect(stageOf().stage).toBe("ship");
     expect(doneEvents()).toEqual([expect.not.objectContaining({ handoff: expect.anything() })]);
+  });
+
+  test("a one-line fix passes its review, with its handoff kept under build", async () => {
+    seed("fix");
+    await beginLastStage(ctxFor(ENFORCED), RUN, "ship", FIX_HANDOFF);
+    expect(stageOf().stage).toBe("ship");
+    expect(handoffsOf(db, TASK).map((h) => [h.stage, h.text])).toEqual([["build", FIX_HANDOFF]]);
     expect(db.query("SELECT payload FROM events WHERE kind = 'panel.skipped'").all().map((r) => JSON.parse((r as { payload: string }).payload))).toEqual([{ stage: "review", why: "2 code lines changed, under 10" }]);
   });
 
@@ -225,11 +303,17 @@ describe("a delivery straight from a build stage", () => {
     expect(doneEvents()[1]).toMatchObject({ stage: "a", next: "ship" });
   });
 
-  test("the fix workflow's build (no build skill) owes none; a one-line fix passes its review", async () => {
+  test("the fix workflow's build owes its repro when it delivers, recorded only when the call commits; a one-line fix passes its review", async () => {
     seed("fix", { mode: "direct-PR" });
     const small = await smallChangeSkips(ctxFor(ENFORCED), RUN);
     expect([...small]).toEqual([["review", "2 code lines changed, under 10"]]);
-    expect(deliveryHandoff(ctxFor(ENFORCED), getRunWithPolicy(db, RUN)!, undefined)).toBeNull();
+    const run = getRunWithPolicy(db, RUN)!;
+    expect(() => deliveryHandoff(ctxFor(ENFORCED), run, undefined)).toThrow(expect.objectContaining({ code: "handoff_invalid" }));
+    expect(() => deliveryHandoff(ctxFor(ENFORCED), run, HANDOFF)).toThrow(expect.objectContaining({ message: expect.stringContaining("missing section: ## Repro") }));
+    expect(deliveryHandoff(ctxFor(ENFORCED), run, FIX_HANDOFF)).toEqual({ stage: "build", text: FIX_HANDOFF });
+    expect(reproStated()).toEqual([]);
+    deliveryHandoff(ctxFor(ENFORCED), run, FIX_HANDOFF, Date.now());
+    expect(reproStated()).toEqual([{ stage: "build", outcome: "reproduced" }]);
     expect(deliveryStages(db, getRunWithPolicy(db, RUN)!, small)).toEqual(["review", "ship"]);
   });
 
@@ -262,8 +346,8 @@ describe("a premise a repeat's send-back asked for", () => {
     expect(stated()).toEqual([]);
   });
 
-  test("a fix workflow build that owes no handoff owes one now", async () => {
-    seed("fix");
+  test("a build that owes no handoff of its own (a fix run frozen before the bug-fix skill) owes one now", async () => {
+    seed("fix", { workflowDef: OLD_FIX });
     ask();
     const error = await refusal(beginLastStage(ctxFor(ENFORCED), RUN, "ship"));
     expect(error.message).toBe("your send-back asked for the premise of your last fix (`bun test` failed again after it): state it in a handoff");

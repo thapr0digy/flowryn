@@ -104,6 +104,9 @@ export const PLACEHOLDER = /^\s*\{\{[^\n]*\}\}\s*$/m;
 export const ONLY_TODO = /^(?:todo|tbd|tba|fixme|\.\.\.|…|-)\.?$/i;
 const NONE_WITH_REASON = /^none\s*[:.—-]\s*\S/i;
 
+/** A bug fix's extra handoff section (src/lifecycle/repro.ts), normalized: it holds program output and has its own check. */
+export const REPRO_HEADING = "repro";
+
 function sectionFor<S extends Section>(def: SectionDef, sections: S[]): S | undefined {
   const names = new Set([normalizeHeading(def.title), ...(def.aliases ?? []).map(normalizeHeading)]);
   return sections.find((s) => names.has(normalizeHeading(s.heading)));
@@ -144,7 +147,8 @@ export function docProblems(kind: DocKind, markdown: string): string[] {
   }
   const required = new Set(DOC_SECTIONS[kind].flatMap((d) => [d.title, ...(d.aliases ?? [])].map(normalizeHeading)));
   for (const extra of sections) {
-    if (!required.has(normalizeHeading(extra.heading)) && PLACEHOLDER.test(extra.body)) problems.push(`section "${extra.heading}" still holds a template placeholder: fill it or drop the section`);
+    const heading = normalizeHeading(extra.heading);
+    if (!required.has(heading) && heading !== REPRO_HEADING && PLACEHOLDER.test(extra.body)) problems.push(`section "${extra.heading}" still holds a template placeholder: fill it or drop the section`);
   }
   if (missing.length > 0) problems.unshift(`missing section${missing.length === 1 ? "" : "s"}: ${missing.map((m) => `## ${m}`).join(", ")}`);
   return problems;

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { FlowrynError } from "../api/errors.ts";
-import type { FlowrynConfig } from "./config.ts";
+import { table, type FlowrynConfig } from "./config.ts";
 import { checkModelName } from "./model-choice.ts";
 import { toAbsolute } from "./paths.ts";
 import { defaultTmpRoot } from "../lifecycle/run-tmp.ts";
@@ -115,12 +115,6 @@ export interface WorkersConfig {
   idle_nudge_max: number;
   claude: ClaudeWorkerConfig;
   pi: PiWorkerConfig;
-}
-
-function table(value: unknown, where: string): Record<string, unknown> {
-  if (value === undefined) return {};
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new FlowrynError("config_invalid", `${where} must be a table`);
-  return value as Record<string, unknown>;
 }
 
 function optString(value: unknown, where: string): string | null {
