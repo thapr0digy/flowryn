@@ -338,15 +338,16 @@ const CONFIRM_TOOL_TIMEOUTS = { connectMs: 300, replyMs: 60_000 };
 const SLOW_HOOKS: Record<string, { connectMs: number; replyMs: number }> = { "merge-summary": CONFIRM_TOOL_TIMEOUTS, "gate-summary": CONFIRM_TOOL_TIMEOUTS, "approval-key": CONFIRM_TOOL_TIMEOUTS };
 
 /**
- * How long a hook waits for the daemon. A Claude AskUserQuestion's PostToolUse waits like a confirm tool: you have just
+ * How long a hook waits for the daemon. A Claude leader's AskUserQuestion PostToolUse waits like a confirm tool: you have just
  * answered, and the daemon records your chat-answer grant whether or not the hook is still there to hand its line to
  * the leader. A hook that stepped aside after 2 s would leave a live grant the leader never hears of, and you asked again.
  */
 function hookTimeouts(io: CliIo, name: string, harness: Harness, input: string): { connectMs: number; replyMs: number } {
   const slow = SLOW_HOOKS[name];
   if (slow) return slow;
-  if (name === "post-tool" && harness === "claude" && hookToolCall(io, harness, input)?.toolName === "AskUserQuestion") return CONFIRM_TOOL_TIMEOUTS;
-  return WORKER_TIMEOUTS;
+  if (name !== "post-tool" || harness !== "claude") return WORKER_TIMEOUTS;
+  const toolCall = hookToolCall(io, harness, input);
+  return toolCall?.role === "leader" && toolCall.toolName === "AskUserQuestion" ? CONFIRM_TOOL_TIMEOUTS : WORKER_TIMEOUTS;
 }
 
 function signalHook(name: string, summary: string): VerbSpec {

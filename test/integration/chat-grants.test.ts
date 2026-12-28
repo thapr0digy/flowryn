@@ -4,7 +4,7 @@ import { hashToken } from "../../src/api/auth.ts";
 import { tx } from "../../src/db/db.ts";
 import { openDivergence } from "../../src/reconcile/divergence.ts";
 import type { FakeClaudeLeader } from "../helpers/fake-claude-leader.ts";
-import { stallDaemon } from "../helpers/harness.ts";
+import { seedRun, stallDaemon } from "../helpers/harness.ts";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
 import { transcriptFixture } from "../helpers/transcript-fixtures.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
@@ -120,6 +120,31 @@ describe("chat answers authorise captain actions", () => {
       const used = await leader.runBash(`flowryn grant use ${grant} --json`, { approve: false });
       expect(used).toMatchObject({ prompted: false, ran: true, code: 0 });
       expect(JSON.parse(used.stdout).data).toMatchObject({ decision, answer: "no", grant });
+    },
+    { timeout: 60_000 },
+  );
+
+  test(
+    "a stalled daemon never holds a worker's own AskUserQuestion",
+    async () => {
+      ship = await makeShipEnv({ mode: "local-only" });
+      const e = ship;
+      const worker = seedRun(e.fleet.h);
+      const answered = { tool_name: "AskUserQuestion", tool_input: { questions: [] }, tool_response: { answers: { "Which?": "a" } }, tool_use_id: "toolu_worker", cwd: e.fleet.repo };
+      let resumed = false;
+      const stalled = stallDaemon(e.fleet.daemon.pid);
+      const release = setTimeout(() => {
+        resumed = true;
+        stalled.resume();
+      }, 15_000);
+      try {
+        const hook = await e.fleet.cli(["hook", "post-tool", "--harness", "claude"], { env: { FLOWRYN_TOKEN: worker.token }, stdin: JSON.stringify(answered) });
+        expect(hook).toMatchObject({ code: 0, stdout: "" });
+        expect(resumed).toBe(false);
+      } finally {
+        clearTimeout(release);
+        stalled.resume();
+      }
     },
     { timeout: 60_000 },
   );
