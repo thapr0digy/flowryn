@@ -402,7 +402,6 @@ export class Launcher {
     };
 
     const paneId = await this.ensurePane(runtime, run, worktree, env);
-    tx(db, () => noteHerdrUp(db, hostOf(runtime), "daemon", now()));
     const beforeKeys = trust.reassert?.();
     if (beforeKeys && !beforeKeys.ok) throw new Error(`workspace trust: ${beforeKeys.detail}`);
     const trustDetail = beforeKeys?.wrote ? `${trust.detail}; written again before launch, after another write dropped it` : trust.detail;
@@ -428,6 +427,7 @@ export class Launcher {
     if (!claimed) return false;
     if (trust.reassert) this.guardTrust(run, launchedAt, trust.reassert, timing.trust_wedge_ms);
     await runtime.startAgent(paneId, { kind: plan.kind, name: agentName, args: plan.args, shell: paneShell });
+    tx(db, () => noteHerdrUp(db, hostOf(runtime), "daemon", now()));
     const harness = await runtime.harnessProcess(paneId, (p) => adapter.matchesProcess(p, binary), timing.launch_timeout_ms);
     if (!harness) throw new Error(`the ${run.harness} process did not appear in pane ${paneId} within ${timing.launch_timeout_ms} ms${paneEvidence(await this.paneScreen(runtime, paneId))}`);
     return this.recordWorker(run, mode, claimed, paneId, harness, choice, plan.subagentModel);
