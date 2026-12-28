@@ -81,6 +81,14 @@ export function landRun(db: Db, run: RunWithPolicy, proof: LandingProof, now: nu
   run.state = "landed";
 }
 
+/** The landing proof's merge commit for a run, from its run.landed event. */
+export function landedMergeSha(db: Db, runId: string): string | null {
+  const row = db.query("SELECT payload FROM events WHERE run_id = ?1 AND kind = 'run.landed' ORDER BY seq DESC LIMIT 1").get(runId) as { payload: string } | null;
+  if (!row) return null;
+  const sha = (JSON.parse(row.payload) as { merge_sha?: unknown }).merge_sha;
+  return typeof sha === "string" && sha.length > 0 ? sha : null;
+}
+
 /** What a landed item tells the leader to report: the task, where it landed, and the merge commit. */
 function landedLine(db: Db, run: RunWithPolicy, mergeSha: string): string {
   const delivered = deliveredOf(db, run.task_id);

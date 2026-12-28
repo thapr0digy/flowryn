@@ -781,7 +781,7 @@ export async function proveOnBase(git: GitRunner, fetchGit: GitRunner, project: 
 /**
  * Record what came of a merge request. Merged: the run lands (and cleanup
  * follows, outside this transaction), or, if it already ended, is kept as a
- * divergence (noteMergedAfterEnd). Unproven: the run stays merging, the
+ * divergence unless it had landed at this commit (noteMergedAfterEnd). Unproven: the run stays merging, the
  * task is not landed, and a P1 says so. Refused: the run is ready again.
  * A merge the auto-merge asked for under yolo lands `by: auto` whoever proves
  * it (its own settle, or the watcher after a restart); one that used a
