@@ -458,6 +458,21 @@ export interface DaemonProc {
   output(): Promise<string>;
 }
 
+/**
+ * What a loaded host does to the daemon: it answers nothing until resumed (SIGSTOP). With `resumeAfterMs` it resumes
+ * by itself then, so a caller waiting on it sees a slow daemon, not a dead one. Always call `resume()` in a finally.
+ */
+export function stallDaemon(pid: number, resumeAfterMs?: number): { resume(): void } {
+  process.kill(pid, "SIGSTOP");
+  const timer = resumeAfterMs === undefined ? undefined : setTimeout(() => process.kill(pid, "SIGCONT"), resumeAfterMs);
+  return {
+    resume() {
+      clearTimeout(timer);
+      process.kill(pid, "SIGCONT");
+    },
+  };
+}
+
 export async function waitUntil(check: () => boolean | Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
