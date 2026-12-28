@@ -199,7 +199,7 @@ export class Upkeep {
 
   /**
    * A weekly filing that rides the corrections pass's timer, whenever it ran: the maintainability scouts
-   * (src/leader/maintainability.ts) and the verify-skill refreshes (src/leader/verify-skill.ts).
+   * (src/leader/maintainability.ts) and the verify-skill tasks, refreshes and writes (src/leader/verify-skill.ts).
    */
   private weeklyFiling<P extends { filed: { project: string; task: string }[] }>(weekly: CorrectionsPass | null, what: string, file: (db: Db, projects: ProjectRow[], now: number) => P): P | null {
     if (!weekly) return null;
@@ -305,7 +305,7 @@ export class Upkeep {
       infoClosed: this.closeInfo(),
       corrections,
       maintainability: this.weeklyFiling(corrections, "maintainability scout", maintainabilityPass),
-      verifySkill: this.weeklyFiling(corrections, "verify-skill refresh", verifySkillPass),
+      verifySkill: this.weeklyFiling(corrections, "verify-skill task", verifySkillPass),
       repeats: this.repeats(corrections),
       synced: [],
       build: null,

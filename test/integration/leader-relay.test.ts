@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { VERIFY_SKILL_WRITER } from "../../src/leader/verify-skill.ts";
 import { RELAY_FOOTER, RELAY_HEADER } from "../../src/attention/router.ts";
 import { cliJson } from "../helpers/harness.ts";
 import { endLeaderEnvs, makeLeaderEnv, type LeaderEnv } from "../helpers/leader-env.ts";
@@ -134,6 +135,50 @@ describe("the leader's turn end carries items to relay", () => {
       expect(await lead.saw("FLOWRYN-MARK-RELAYGONE")).toBe(0);
       expect(await lead.saw("FLOWRYN-MARK-RELAYPROG")).toBe(0);
       expect(relayPushes(env)).toEqual([]);
+    },
+    T,
+  );
+});
+
+/** File the worker's task as the weekly verify-skill write: a plan by the writer that names it. */
+function fileAsVerifySkillWrite(e: LeaderEnv): void {
+  e.withDb((db) => {
+    db.query("INSERT INTO plans (id, project_id, title, state, filed_by, created_at) VALUES ('p-write', 'web', 'Write a verify skill', 'approved', ?1, ?2)").run(VERIFY_SKILL_WRITER, Date.now());
+    db.query("INSERT INTO plan_phases (plan_id, phase_no, task_id, title, body, workflow, blocked_by) VALUES ('p-write', 1, ?1, 'Write a verify skill', 'brief', 'fix', '[]')").run(e.worker.taskId);
+  });
+}
+
+const reportItems = (e: LeaderEnv): number => e.withDb((db) => (db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'worker_report'").get() as { n: number }).n);
+const cancels = (e: LeaderEnv): number => e.withDb((db) => (db.query("SELECT COUNT(*) AS n FROM operations WHERE run_id = ?1 AND kind = 'cancel'").get(e.worker.runId) as { n: number }).n);
+
+describe("a verify-skill write that finds nothing to drive", () => {
+  test(
+    "closes itself: its blocked No surface report opens no item and requests one cancel, once",
+    async () => {
+      env = await makeLeaderEnv({ extraConfig: CONFIG });
+      fileAsVerifySkillWrite(env);
+      expect(await report(env, "blocked", "No surface: Ansible roles only\nmake lint")).toBe("-");
+      expect(await report(env, "blocked", "No surface: Ansible roles only")).toBe("-");
+      expect(reportItems(env)).toBe(0);
+      expect(cancels(env)).toBe(1);
+      const events = env.withDb((db) => db.query("SELECT payload FROM events WHERE kind = 'verify_skill.no_surface'").all() as { payload: string }[]);
+      expect(events.map((e) => (JSON.parse(e.payload) as { reason: string }).reason)).toEqual(["No surface: Ansible roles only"]);
+    },
+    T,
+  );
+
+  test(
+    "any other blocked report from a write, or the marker from an ordinary task, opens its item as today",
+    async () => {
+      env = await makeLeaderEnv({ extraConfig: CONFIG });
+      fileAsVerifySkillWrite(env);
+      expect(await report(env, "blocked", "Launch fails: port 8082 is taken")).not.toBe("-");
+      expect(cancels(env)).toBe(0);
+      await endLeaderEnvs();
+      env = await makeLeaderEnv({ extraConfig: CONFIG });
+      expect(await report(env, "blocked", "No surface: x")).not.toBe("-");
+      expect(reportItems(env)).toBe(1);
+      expect(cancels(env)).toBe(0);
     },
     T,
   );

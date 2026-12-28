@@ -19,9 +19,21 @@ import {
   toolRuns,
   type MaintainabilityPass,
 } from "../../src/leader/maintainability.ts";
-import { isVerifySkillRefresh, requireVerifySkillOnly, VERIFY_SKILL_FILER, VERIFY_SKILL_PASS_KIND, verifySkillPass, type VerifySkillPass } from "../../src/leader/verify-skill.ts";
+import {
+  closeNoSurfaceWrite,
+  NO_SURFACE_MARKER,
+  requireVerifySkillOnly,
+  VERIFY_SKILL_FILER,
+  VERIFY_SKILL_NO_SURFACE_KIND,
+  VERIFY_SKILL_PASS_KIND,
+  VERIFY_SKILL_WRITER,
+  verifySkillPass,
+  verifySkillTaskKind,
+  type VerifySkillPass,
+} from "../../src/leader/verify-skill.ts";
+import { recordPlan } from "../../src/lifecycle/plans.ts";
 import { getProject, listProjects, type ProjectRow } from "../../src/lifecycle/projects.ts";
-import type { RunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { getRun, type RunRow, type RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 import { GIT_ENV, projectAt, sh } from "../helpers/scratch-git.ts";
@@ -299,9 +311,10 @@ function giveVerifySkill(project: string): void {
   writeFileSync(join(skill, "SKILL.md"), `# Verify ${project}\n`);
 }
 
-function refreshWeek(at: number): VerifySkillPass {
+/** The weekly corrections pass at `at`, and the verify-skill pass upkeep runs after it; `checkout` is the running Flowryn's own. */
+function refreshWeek(at: number, checkout?: string | null, projects: ProjectRow[] = listProjects(db)): VerifySkillPass {
   tx(db, () => appendEvent(db, { source: "daemon", kind: CORRECTIONS_PASS_KIND, payload: {}, ts: at }));
-  return verifySkillPass(db, listProjects(db), at);
+  return verifySkillPass(db, projects, at, checkout);
 }
 
 describe("the weekly pass files a verify-skill refresh per project with a verify skill", () => {
@@ -324,8 +337,8 @@ describe("the weekly pass files a verify-skill refresh per project with a verify
     expect(brief).toContain("Change only files under .claude/skills/verify-*/");
     expect(brief).toContain("clean");
     expect(brief).toContain("blocked");
-    expect(isVerifySkillRefresh(db, task)).toBe(true);
-    expect(isVerifySkillRefresh(db, "web-a-a1")).toBe(false);
+    expect(verifySkillTaskKind(db, task)).toBe("refresh");
+    expect(verifySkillTaskKind(db, "web-a-a1")).toBeNull();
     expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(VERIFY_SKILL_PASS_KIND)).toEqual({ n: 1 });
   });
 
@@ -358,22 +371,165 @@ describe("the weekly pass files a verify-skill refresh per project with a verify
   });
 });
 
-/** A refresh run whose branch, off a one-commit main, changes `paths`. */
-function refreshRun(paths: string[], task: string): RunWithPolicy {
+// --- the weekly verify-skill write (src/leader/verify-skill.ts), on the same weekly pass ------------------------
+
+function addProject(id: string, kind: "code" | "notes" = "code"): string {
+  const path = join(h.home, id);
+  mkdirSync(path, { recursive: true });
+  tx(db, () => db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode, workflow, kind) VALUES (?1, ?2, ?3, 'main', 'local-only', 'fix', ?4)").run(id, `https://example.test/${id}.git`, path, kind));
+  return path;
+}
+
+/** `count` ships of `project` landed in the week before `until`. */
+function landShips(project: string, count: number, until: number = NOW): void {
+  const week = (until - NOW) / WEEK;
+  for (let i = 1; i <= count; i++) landShip(`${project}-${week}w${i}-x${i}`, project, until - i * 3_600_000);
+}
+
+function landTask(task: string, at: number): void {
+  tx(db, () => {
+    db.query(
+      `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+       VALUES (?1, ?2, 'claude', '2.1.281', 'cleaned', 'gone', 'fix', 'build', '/tmp/wt', 'fm/x', 'abc123', 'h', ?3, ?3)`,
+    ).run(`r-${task}`, task, at);
+    appendEvent(db, { source: "daemon", kind: "run.landed", runId: `r-${task}`, taskId: task, payload: { how: "merge" }, ts: at });
+  });
+}
+
+/** An earlier approved verify-skill plan for `project` by `filedBy`, with its one task. */
+function earlierPlan(project: string, filedBy: string, at: number): { plan: string; task: string } {
+  const row = getProject(db, project)!;
+  const title = `Verify skill (${project}, earlier)`;
+  const plan = tx(db, () => recordPlan(db, { project: row, title, phases: [{ title, body: "earlier", workflow: "fix", harness: null, after: null }], sourceTask: null, gateId: null, workflow: "fix", filedBy, state: "approved", now: at }));
+  return { plan: plan.id, task: plan.phases[0]!.task_id };
+}
+
+const writes = (pass: VerifySkillPass): string[] => pass.filed.filter((f) => f.kind === "write").map((f) => f.project);
+
+describe("the weekly pass files one verify-skill write for the busiest project without a skill", () => {
+  test("a busy project without a skill gets one approved fix write beside the refreshes, in the one event", () => {
+    giveVerifySkill("web");
+    landShips("api", 3);
+    landShip("web-a-a1", "web", NOW - DAY);
+    const pass = refreshWeek(NOW);
+    expect(pass.filed.map((f) => [f.project, f.kind])).toEqual([["web", "refresh"], ["api", "write"]]);
+    const write = pass.filed[1]!;
+    expect(write).toMatchObject({ project: "api", kind: "write", skills: [] });
+    expect(db.query("SELECT title, state, filed_by FROM plans WHERE id = ?1").get(write.plan)).toEqual({ title: "Write a verify skill (api, week to 2026-12-01)", state: "approved", filed_by: VERIFY_SKILL_WRITER });
+    expect(db.query("SELECT kind, workflow FROM task_policy WHERE task_id = ?1").get(write.task)).toEqual({ kind: "ship", workflow: "fix" });
+    expect(db.query("SELECT COUNT(*) AS n FROM plan_phases WHERE plan_id = ?1").get(write.plan)).toEqual({ n: 1 });
+    const events = db.query("SELECT payload FROM events WHERE kind = ?1").all(VERIFY_SKILL_PASS_KIND) as { payload: string }[];
+    expect(events).toHaveLength(1);
+    expect((JSON.parse(events[0]!.payload) as VerifySkillPass).filed.map((f) => f.kind)).toEqual(["refresh", "write"]);
+  });
+
+  test("only the busiest candidate is filed, ties by id; one landed ship is not enough", () => {
+    addProject("box");
+    addProject("cli");
+    landShips("box", 3);
+    landShips("api", 3);
+    landShips("cli", 2);
+    expect(writes(refreshWeek(NOW))).toEqual(["api"]);
+  });
+
+  test("a project with a single landed ship gets no write", () => {
+    addProject("solo");
+    landShips("solo", 1);
+    expect(refreshWeek(NOW).filed).toEqual([]);
+  });
+
+  test("a notes project, a removed project and a project with a skill get no write", () => {
+    addProject("gone");
+    giveVerifySkill("web");
+    landShips("notes", 3);
+    landShips("gone", 3);
+    landShips("web", 3);
+    tx(db, () => db.query("UPDATE projects SET removed_at = ?1 WHERE id = 'gone'").run(NOW - DAY));
+    const pass = refreshWeek(NOW, undefined, listProjects(db, { removed: true }));
+    expect(pass.filed.map((f) => [f.project, f.kind])).toEqual([["web", "refresh"]]);
+  });
+
+  test("any earlier write for a project excludes it for good, open, landed or dropped; the next candidate is filed", () => {
+    addProject("box");
+    landShips("api", 3);
+    landShips("box", 2);
+    const open = earlierPlan("api", VERIFY_SKILL_WRITER, NOW - 3 * WEEK);
+    expect(writes(refreshWeek(NOW))).toEqual(["box"]);
+
+    landTask(open.task, NOW + DAY);
+    landShips("api", 3, NOW + WEEK);
+    expect(writes(refreshWeek(NOW + WEEK))).toEqual([]);
+
+    tx(db, () => db.query("UPDATE plans SET state = 'dropped' WHERE id = ?1").run(open.plan));
+    landShips("api", 3, NOW + 2 * WEEK);
+    expect(writes(refreshWeek(NOW + 2 * WEEK))).toEqual([]);
+  });
+
+  test("a landed refresh or write is not landed work: one ship and a refresh file no write, a landed write files no refresh", () => {
+    landShip("api-a-a1", "api", NOW - DAY);
+    const refresh = earlierPlan("api", VERIFY_SKILL_FILER, NOW - 3 * WEEK);
+    landTask(refresh.task, NOW - 2 * DAY);
+    expect(refreshWeek(NOW).filed).toEqual([]);
+    const write = earlierPlan("web", VERIFY_SKILL_WRITER, NOW - 3 * WEEK);
+    giveVerifySkill("web");
+    landTask(write.task, NOW + DAY);
+    expect(refreshWeek(NOW + WEEK).filed).toEqual([]);
+    expect([verifySkillTaskKind(db, refresh.task), verifySkillTaskKind(db, write.task), verifySkillTaskKind(db, "api-a-a1")]).toEqual(["refresh", "write", null]);
+  });
+
+  test("Flowryn's own checkout is never a candidate, however busy; the next candidate is filed", () => {
+    const fl = addProject("fl");
+    addProject("box");
+    landShips("fl", 4);
+    landShips("box", 2);
+    expect(writes(refreshWeek(NOW, fl))).toEqual(["box"]);
+  });
+
+  test("with no checkout known, the busiest project is filed even if it is Flowryn", () => {
+    addProject("fl");
+    landShips("fl", 4);
+    expect(writes(refreshWeek(NOW, null))).toEqual(["fl"]);
+  });
+
+  test("the first weekly pass ever files nothing", () => {
+    landShips("api", 3, NOW - WEEK);
+    expect(refreshWeek(NOW - WEEK).filed).toEqual([]);
+  });
+
+  test("the write brief carries the skill's shape, Flowryn's worker rules, the live proof and the no-surface ending", () => {
+    landShips("api", 2);
+    const task = refreshWeek(NOW).filed[0]!.task;
+    const brief = (db.query("SELECT body FROM plan_phases WHERE task_id = ?1").get(task) as { body: string }).body;
+    for (const words of ["No surface:", "127.0.0.1", "8082", "8081", "flowryn.run=$FLOWRYN_RUN", "$TMPDIR", "Launch", "Doctor", "Drive", "Evidence", "Cleanup", "features/README.md", "CLAUDE.md", "2 ships landed since 2026-11-24 with no skill to check them: api-0w2-x2, api-0w1-x1."]) {
+      expect(brief).toContain(words);
+    }
+    expect(brief.split("\n").some((line) => line.includes("&&") && line.includes("eval") && line.includes("export"))).toBe(true);
+    expect(brief).not.toContain("\u2014");
+    expect(verifySkillTaskKind(db, task)).toBe("write");
+  });
+});
+
+/** A run whose branch, off a main holding `baseFiles` (a.txt among them), commits `files` (path to content). */
+function branchRun(task: string, files: Record<string, string>, baseFiles: Record<string, string> = {}): RunWithPolicy {
   const repo = join(h.home, "repo");
   mkdirSync(repo, { recursive: true });
   sh(repo, ["init", "-q", "-b", "main"]);
-  writeFileSync(join(repo, "a.txt"), "one\n");
+  for (const [path, content] of Object.entries({ "a.txt": "one\n", ...baseFiles })) writeFileSync(join(repo, path), content);
   sh(repo, ["add", "."]);
   sh(repo, ["commit", "-q", "-m", "one"]);
   sh(repo, ["checkout", "-q", "-b", "refresh"]);
-  for (const path of paths) {
+  for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(repo, path, ".."), { recursive: true });
-    writeFileSync(join(repo, path), "changed\n");
+    writeFileSync(join(repo, path), content);
   }
   sh(repo, ["add", "."]);
   sh(repo, ["commit", "-q", "-m", "refresh"]);
   return { task_id: task, worktree_path: repo } as RunWithPolicy;
+}
+
+/** A refresh run whose branch, off a one-commit main, changes `paths`. */
+function refreshRun(paths: string[], task: string): RunWithPolicy {
+  return branchRun(task, Object.fromEntries(paths.map((path) => [path, "changed\n"])));
 }
 
 describe("a refresh's delivery changes only its skill", () => {
@@ -410,5 +566,124 @@ describe("a refresh's delivery changes only its skill", () => {
     expect((refused as FlowrynError).code).toBe("verify_skill_scope");
     expect((refused as FlowrynError).message).toContain(".claude/skills/other/SKILL.md, src/app.ts");
     await expect(requireVerifySkillOnly(db, git, { ...wide, task_id: "web-a-a1" }, "main")).resolves.toBeUndefined();
+  });
+});
+
+/** `n` distinct added lines. */
+const lines = (n: number): string => Array.from({ length: n }, (_, i) => `pointer ${i}\n`).join("");
+
+/** Files a write task for api, the busiest project without a skill, and returns its task id. */
+function writeTask(): string {
+  landShips("api", 2);
+  return refreshWeek(NOW).filed[0]!.task;
+}
+
+describe("a write's delivery may add its pointer line", () => {
+  const git = gitRunner("git", 10_000, GIT_ENV);
+  const SKILL = ".claude/skills/verify-api/SKILL.md";
+
+  async function deliver(run: RunWithPolicy): Promise<FlowrynError | undefined> {
+    return requireVerifySkillOnly(db, git, run, "main").then(
+      () => undefined,
+      (e: unknown) => e as FlowrynError,
+    );
+  }
+
+  test("the skill plus up to 3 added lines across the root CLAUDE.md and AGENTS.md passes, a new CLAUDE.md included", async () => {
+    const task = writeTask();
+    expect(await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": `kept\n${lines(1)}` }, { "CLAUDE.md": "kept\n" }))).toBeUndefined();
+    rmSync(join(h.home, "repo"), { recursive: true, force: true });
+    expect(await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": `kept\n${lines(2)}`, "AGENTS.md": `kept\n${lines(1)}` }, { "CLAUDE.md": "kept\n", "AGENTS.md": "kept\n" }))).toBeUndefined();
+    rmSync(join(h.home, "repo"), { recursive: true, force: true });
+    expect(await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": lines(1) }))).toBeUndefined();
+  });
+
+  test("a pointer line appended to a CLAUDE.md with no final newline passes, a changed line in it is refused", async () => {
+    const task = writeTask();
+    expect(await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": "kept\npointer\n" }, { "CLAUDE.md": "kept" }))).toBeUndefined();
+    rmSync(join(h.home, "repo"), { recursive: true, force: true });
+    const refused = await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": "changed\n" }, { "CLAUDE.md": "kept" }));
+    expect(refused!.code).toBe("verify_skill_scope");
+    expect(refused!.message).toContain("CLAUDE.md");
+  });
+
+  test("4 added lines in total, a changed line, an emptied pointer file or a nested CLAUDE.md is refused, naming the pointer file", async () => {
+    const task = writeTask();
+    const base = { "CLAUDE.md": "kept\n", "AGENTS.md": "kept\n" };
+    const cases: [Record<string, string>, string][] = [
+      [{ "CLAUDE.md": `kept\n${lines(3)}`, "AGENTS.md": `kept\n${lines(1)}` }, "CLAUDE.md"],
+      [{ "CLAUDE.md": "changed\n" }, "CLAUDE.md"],
+      [{ "AGENTS.md": "" }, "AGENTS.md"],
+      [{ "docs/CLAUDE.md": lines(1) }, "docs/CLAUDE.md"],
+    ];
+    for (const [files, named] of cases) {
+      rmSync(join(h.home, "repo"), { recursive: true, force: true });
+      const refused = await deliver(branchRun(task, { [SKILL]: "x\n", ...files }, { ...base }));
+      expect(refused).toBeInstanceOf(FlowrynError);
+      expect(refused!.code).toBe("verify_skill_scope");
+      expect(refused!.message).toContain(named);
+    }
+  });
+
+  test("product code is refused for a write as for a refresh, and a refresh may not add a line to CLAUDE.md", async () => {
+    const write = writeTask();
+    const wide = await deliver(branchRun(write, { [SKILL]: "x\n", "CLAUDE.md": lines(1), "src/app.ts": "x\n" }));
+    expect(wide!.code).toBe("verify_skill_scope");
+    expect(wide!.message).toContain("src/app.ts");
+    expect(wide!.help).toContain("at most 3 added lines in the root CLAUDE.md or AGENTS.md");
+    rmSync(join(h.home, "repo"), { recursive: true, force: true });
+    giveVerifySkill("web");
+    landShip("web-a-a1", "web", NOW + WEEK - DAY);
+    const refresh = refreshWeek(NOW + WEEK).filed.find((f) => f.kind === "refresh")!.task;
+    const refused = await deliver(branchRun(refresh, { ".claude/skills/verify-web/SKILL.md": "x\n", "CLAUDE.md": lines(1) }));
+    expect(refused!.code).toBe("verify_skill_scope");
+    expect(refused!.message).toContain("CLAUDE.md");
+  });
+});
+
+/** A running run of `task` (a task_policy row first), as the worker's report finds it. */
+function liveRunOf(task: string): RunRow {
+  tx(db, () => {
+    db.query("INSERT OR IGNORE INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'api', 'ship', 'local-only', 0, 'fix', ?2)").run(task, NOW);
+    db.query(
+      `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+       VALUES (?1, ?2, 'claude', '2.1.281', 'running', 'busy', 'fix', 'build', '/tmp/wt', 'fm/x', 'abc123', 'h', ?3, ?3)`,
+    ).run(`live-${task}`, task, NOW);
+  });
+  return getRun(db, `live-${task}`)!;
+}
+
+const cancelsOf = (run: RunRow): { reason: string; requested_by: string }[] => db.query("SELECT reason, requested_by FROM operations WHERE run_id = ?1 AND kind = 'cancel'").all(run.id) as { reason: string; requested_by: string }[];
+const noSurfaceEvents = (run: RunRow): number => (db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1 AND run_id = ?2").get(VERIFY_SKILL_NO_SURFACE_KIND, run.id) as { n: number }).n;
+
+const close = (run: RunRow, status: string, body: string): boolean => tx(db, () => closeNoSurfaceWrite(db, run, status, body, NOW));
+
+describe("a write that finds nothing to drive closes itself", () => {
+  test("a blank first line then the marker counts: one stop-cancel with the marker line as its reason, one event; a second report adds neither", () => {
+    const run = liveRunOf(earlierPlan("api", VERIFY_SKILL_WRITER, NOW).task);
+    expect(close(run, "blocked", "\nNo surface: Ansible roles only\nmake lint")).toBe(true);
+    expect(cancelsOf(run)).toEqual([{ reason: "No surface: Ansible roles only", requested_by: "daemon" }]);
+    expect(noSurfaceEvents(run)).toBe(1);
+    const event = db.query("SELECT payload FROM events WHERE kind = ?1").get(VERIFY_SKILL_NO_SURFACE_KIND) as { payload: string };
+    expect(JSON.parse(event.payload)).toEqual({ task: run.task_id, run: run.id, reason: "No surface: Ansible roles only" });
+    expect(close(run, "blocked", "No surface: Ansible roles only again")).toBe(true);
+    expect(cancelsOf(run)).toHaveLength(1);
+    expect(noSurfaceEvents(run)).toBe(1);
+  });
+
+  test("near-misses change nothing: lower case, the marker on line 2, status failed, a refresh, an ordinary task", () => {
+    const write = liveRunOf(earlierPlan("api", VERIFY_SKILL_WRITER, NOW).task);
+    expect(close(write, "blocked", "no surface: x")).toBe(false);
+    expect(close(write, "blocked", "Checked.\nNo surface: x")).toBe(false);
+    expect(close(write, "failed", "No surface: x")).toBe(false);
+    expect(close(write, "blocked", "")).toBe(false);
+    const refresh = liveRunOf(earlierPlan("api", VERIFY_SKILL_FILER, NOW).task);
+    expect(close(refresh, "blocked", "No surface: x")).toBe(false);
+    const ordinary = liveRunOf("api-ordinary-t1");
+    expect(close(ordinary, "blocked", `${NO_SURFACE_MARKER} x`)).toBe(false);
+    for (const run of [write, refresh, ordinary]) {
+      expect(cancelsOf(run)).toEqual([]);
+      expect(noSurfaceEvents(run)).toBe(0);
+    }
   });
 });
