@@ -198,8 +198,16 @@ describe("checking the laws", () => {
     const r = repoWith({});
     r.commit({ "AGENTS.md": table([`| Breaks | t/b.test.ts | fails at ${r.base.slice(0, 8)} |`]), "t/b.test.ts": FAILING_TEST });
     const out = await lawsOf(r.repo);
-    expect(out.laws[0]).toMatchObject({ state: "failed", detail: "bun test t/b.test.ts exited 1" });
+    expect(out.laws[0]).toMatchObject({ state: "failed", detail: "bun test t/b.test.ts exited 1", rerun: { command: "bun test ./t/b.test.ts", test: "bun test t/b.test.ts" } });
     expect(out.log).toContain("--- bun test t/b.test.ts exited 1");
+  });
+
+  test("a test enforcer that only failed to load earns its law no flake rerun", async () => {
+    const r = repoWith({});
+    r.commit({ "AGENTS.md": table([`| Broken | t/l.test.ts | fails at ${r.base.slice(0, 8)} |`]), "t/l.test.ts": "throw new Error('no load');\n" });
+    const out = await lawsOf(r.repo);
+    expect(out.laws[0]).toMatchObject({ state: "failed", detail: "bun test t/l.test.ts exited 1" });
+    expect(out.laws[0]!.rerun).toBeUndefined();
   });
 
   test("a test enforcer that runs no test fails its law: an emptied test passes but proves nothing", async () => {

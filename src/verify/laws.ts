@@ -5,6 +5,7 @@ import { BUILT_IN_LAWS, BUILT_IN_PROOF } from "../policy/global-laws.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { HOOK_RULES } from "../policy/toolkit.ts";
 import type { BoundedResult } from "../runtime/bounded.ts";
+import { shellQuote } from "../util/shell-word.ts";
 import { mergeBaseOf } from "./changed.ts";
 import { normalizeStep } from "./policy.ts";
 
@@ -14,7 +15,7 @@ import { normalizeStep } from "./policy.ts";
  * its enforcer fails at. The verify step `flowryn:laws` (src/verify/runner.ts) refuses a head
  * whose table has a row with no enforcer, an enforcer that is not there, a test enforcer that
  * fails, or a row added without its commit. Commands are built here from checked paths and
- * names, as argument lists: no text from the table ever reaches a shell.
+ * names, as argument lists. Only a failed test's flake rerun (LawResult.rerun) reaches a shell, as quoted words.
  *
  * Global laws (docs/notes/2026-11-27-phase-global-laws-iq.md) hold for every project: Flowryn's
  * built-in rows (src/policy/global-laws.ts) and the user's own in `<home>/laws.md`. Each names a
@@ -49,6 +50,11 @@ export interface LawResult {
   detail: string;
   /** A global law's result, not the project's. */
   global?: true;
+  /**
+   * A law that failed only because its test command failed (not a load failure): that command as one shell line and
+   * what it ran, so a flake rerun can run it alone (src/verify/flake.ts).
+   */
+  rerun?: { command: string; test: string };
 }
 
 /** Split a table row on its unescaped pipes outside code spans. */
@@ -316,8 +322,11 @@ async function checkLaw(deps: LawsDeps, law: Law, known: Set<string> | null, log
     if (!bin) return fail(`${plan.argv[0]} is not on the verify PATH, so ${plan.what} cannot run`);
     const out = await deps.run([bin, ...plan.argv.slice(1)], { cwd: deps.worktree, env: deps.env, timeoutMs: left, signal: deps.signal, label: `laws ${plan.what}` });
     if (out.code !== 0) {
-      log.push(`--- ${plan.what} exited ${out.code}`, tail(`${out.stdout}\n${out.stderr}`));
-      return fail(out.code === 124 ? `${plan.what} timed out` : `${plan.what} exited ${out.code}`);
+      const output = `${out.stdout}\n${out.stderr}`;
+      log.push(`--- ${plan.what} exited ${out.code}`, tail(output));
+      const failed = fail(out.code === 124 ? `${plan.what} timed out` : `${plan.what} exited ${out.code}`);
+      if (failedOnlyToLoad(output)) return failed;
+      return { ...failed, rerun: { command: plan.argv.map((arg) => shellQuote(arg, { bare: true })).join(" "), test: plan.what } };
     }
     if (ranNoTests(`${out.stdout}\n${out.stderr}`)) return fail(`${plan.what} ran no tests: an emptied test proves nothing`);
     done.push(`${plan.what} passed`);
