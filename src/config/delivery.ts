@@ -1,5 +1,5 @@
 import { FlowrynError } from "../api/errors.ts";
-import type { FlowrynConfig } from "./config.ts";
+import { table, type FlowrynConfig } from "./config.ts";
 
 /**
  * Typed views of the config sections M4 owns: [github] (the forge the
@@ -58,12 +58,6 @@ export const DEFAULT_CLEANUP: CleanupConfig = {
   reap_passes: 3,
   nomistakes_timeout_ms: 10_000,
 };
-
-function table(value: unknown, where: string): Record<string, unknown> {
-  if (value === undefined) return {};
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new FlowrynError("config_invalid", `${where} must be a table`);
-  return value as Record<string, unknown>;
-}
 
 function unknownKeys(raw: Record<string, unknown>, known: object, where: string): void {
   for (const key of Object.keys(raw)) if (!(key in known)) throw new FlowrynError("config_invalid", `${where} ${key} is not a known setting`);
