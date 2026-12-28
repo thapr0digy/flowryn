@@ -37,8 +37,9 @@ import { runTicket } from "./ticket.ts";
 import { checkDraftPage, DRAFT_SKILL, draftPageDigest, type DraftFile } from "./draft.ts";
 import { briefsConfig } from "../config/briefs.ts";
 import { pinDesign, readDesignSpec, requireSpecLinked, specAsShown, type DesignSpec } from "./design-spec.ts";
-import { checkHandoff, HANDOFF_REQUIRED_SKILL, handoffNote, premiseHint, recordHandoff, startedUnderRichBriefs } from "./handoffs.ts";
+import { checkHandoff, extraSectionsHint, handoffNote, owesHandoff, owesRepro, recordHandoff, startedUnderRichBriefs } from "./handoffs.ts";
 import { premiseOwed, statePremise } from "./premise.ts";
+import { REPRO_FORMS, stateRepro } from "./repro.ts";
 import { designPanelLine, designPanelSection, designUnread, findingLine } from "../panel/view.ts";
 import { NOT_A_PROBLEM_CITES, uncheckedNote } from "../panel/merge.ts";
 import {
@@ -338,7 +339,7 @@ export const FAILS_BEFORE_TEXT =
 
 /** An ungated stage goes straight on to the next one in the same turn (`stage begin`); only a stage that waits for its slots ends the turn. */
 function beginNextText(next: StageDef, stage: StageDef, answers = false): string {
-  const handoff = stage.skill === HANDOFF_REQUIRED_SKILL ? " --handoff-file <your handoff>" : "";
+  const handoff = owesHandoff(stage) ? " --handoff-file <your handoff>" : "";
   const answered = answers ? " --answers-file <your answers>" : "";
   return `When it is done: $FLOWRYN_BIN stage begin ${next.id}${handoff}${answered} and go on at once with the steps its reply gives; end your turn only on stage_waiting (a steer then starts it).`;
 }
@@ -811,7 +812,7 @@ export function requireLastStageStarted(db: Db, run: RunWithPolicy): void {
   throw new FlowrynError(
     "stage_waiting",
     `a no-mistakes ship delivers from stage ${last.id}, which has not started: its pipeline runs under that stage's slot`,
-    `$FLOWRYN_BIN stage begin ${last.id}${pos.stage.skill === HANDOFF_REQUIRED_SKILL ? " --handoff-file <your handoff>" : ""}, then run the pipeline and deliver`,
+    `$FLOWRYN_BIN stage begin ${last.id}${owesHandoff(pos.stage) ? " --handoff-file <your handoff>" : ""}, then run the pipeline and deliver`,
   );
 }
 
@@ -960,7 +961,7 @@ async function panelHead(ctx: HandlerCtx, runId: string): Promise<string | null>
  * direct-PR deliver straight from build): checked like stage done's, kept
  * under that stage. Null when none is owed nor given, from the last stage
  * (a given one is checked, not kept), or once the stages are over (a redelivery).
- * `recordAt`: when the call commits, the time its stated premise is recorded at; without it, the handoff is only checked.
+ * `recordAt`: when the call commits, the time its stated premise and repro outcome are recorded at; without it, the handoff is only checked.
  */
 export function deliveryHandoff(ctx: { db: Db; config: () => FlowrynConfig }, run: RunWithPolicy, text: string | undefined, recordAt?: number): { stage: string; text: string } | null {
   if (run.state === "ready" || run.stage_state === "done") return null;
@@ -983,25 +984,29 @@ export function deliveryHandoff(ctx: { db: Db; config: () => FlowrynConfig }, ru
  */
 function handoffOwedBy(ctx: { db: Db; config: () => FlowrynConfig }, run: RunWithPolicy, ending: readonly StageDef[]): StageDef | null {
   if (!briefsConfig(ctx.config()).enforce || !startedUnderRichBriefs(ctx.db, run.started_at)) return null;
-  return ending.findLast((s) => s.skill === HANDOFF_REQUIRED_SKILL) ?? null;
+  return ending.findLast(owesHandoff) ?? null;
 }
 
 /**
  * The handoff a call carries, cleaned and checked; refused when one is owed and missing. One rule for stage done,
  * stage begin and deliver. A premise a repeat's send-back asked for (src/lifecycle/premise.ts) makes the handoff owed
- * and adds its `## Premise` check; with `recordAt` the stated premise is recorded, answering the ask.
+ * and adds its `## Premise` check; a bug-fix stage's adds its `## Repro` check (src/lifecycle/repro.ts). With
+ * `recordAt` the stated premise is recorded, answering the ask, and so is the repro's outcome.
  */
 function takeHandoff(db: Db, run: Pick<RunRow, "id" | "task_id">, text: string | undefined, owed: StageDef | null, command: string, recordAt?: number): string | null {
   const premise = premiseOwed(db, run.id);
+  const owes = { premise, repro: owed !== null && owesRepro(owed) };
+  const hint = extraSectionsHint(owes);
   if (text === undefined && premise !== null) {
-    throw new FlowrynError("handoff_invalid", `your send-back asked for the premise of your last fix (${premise} failed again after it): state it in a handoff`, `${premiseHint(premise)}; then ${command}`);
+    throw new FlowrynError("handoff_invalid", `your send-back asked for the premise of your last fix (${premise} failed again after it): state it in a handoff`, `${hint}; then ${command}`);
   }
   if (text === undefined && owed !== null) {
-    throw new FlowrynError("handoff_invalid", `stage ${owed.id} ends with a handoff to the next stage: what you did, deviations from the spec and why, open risks`, `$FLOWRYN_BIN template handoff > "$TMPDIR/handoff.md", fill it, then ${command}`);
+    throw new FlowrynError("handoff_invalid", `stage ${owed.id} ends with a handoff to the next stage: what you did, deviations from the spec and why, open risks`, `$FLOWRYN_BIN template handoff > "$TMPDIR/handoff.md", fill it${owes.repro ? `, add ${REPRO_FORMS}` : ""}, then ${command}`);
   }
   if (text === undefined) return null;
-  const checked = checkHandoff(text, premise);
+  const checked = checkHandoff(text, owes);
   if (premise !== null && recordAt !== undefined) statePremise(db, run, premise, checked, recordAt);
+  if (owes.repro && recordAt !== undefined) stateRepro(db, run, owed!.id, checked, recordAt);
   return checked;
 }
 

@@ -1,8 +1,9 @@
 import { join } from "node:path";
 import { FAILED_ROUNDS_LIMIT } from "../claims/store.ts";
-import { buildStageBefore, sendsBack } from "../config/workflows.ts";
+import { buildStageBefore, sendsBack, type StageDef } from "../config/workflows.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
+import { owesHandoff } from "../lifecycle/handoffs.ts";
 import { askPremise, premiseSection, repeatLine } from "../lifecycle/premise.ts";
 import { getRunWithPolicy, isTerminal } from "../lifecycle/runs.ts";
 import { positionOf, requestStage } from "../lifecycle/stages.ts";
@@ -73,15 +74,16 @@ const panelWhat = (stage: string): string => `the ${stage} panel`;
  * The note that sends the run back to build: each major finding, then how to come back. `repeat`: the round before
  * also sent it back, so the premise section follows (src/lifecycle/premise.ts).
  */
-function sentBackNote(db: Db, round: RoundRow, findings: readonly FindingRow[], buildStage: string, review: string, repeat: boolean): string {
+function sentBackNote(db: Db, round: RoundRow, findings: readonly FindingRow[], build: StageDef, review: string, repeat: boolean): string {
   const majors = findings.filter(isMajor);
   const minors = findings.length - majors.length;
+  const begin = `begin ${review}${owesHandoff(build) ? " --handoff-file <your handoff>" : ""}`;
   const note = [
-    `${who(db, round)} found ${plural(majors.length, "major problem")}${at(round)}${minors > 0 ? ` and ${plural(minors, "minor one")}` : ""} (${fileOf(round)}): back to stage ${buildStage} (round ${round.round_no}; after ${FAILED_ROUNDS_LIMIT} in a row with major findings, you answer them instead). ${DATA}`,
+    `${who(db, round)} found ${plural(majors.length, "major problem")}${at(round)}${minors > 0 ? ` and ${plural(minors, "minor one")}` : ""} (${fileOf(round)}): back to stage ${build.id} (round ${round.round_no}; after ${FAILED_ROUNDS_LIMIT} in a row with major findings, you answer them instead). ${DATA}`,
     lines(majors),
-    `Fix what is real and commit, then $FLOWRYN_BIN stage begin ${review}: the panel reads the change again. A finding you judge not a problem: begin ${review} without a new commit, and you answer each finding instead (${NOT_A_PROBLEM_CITES}).`,
+    `Fix what is real and commit, then $FLOWRYN_BIN stage ${begin}: the panel reads the change again. A finding you judge not a problem: ${begin} without a new commit, and you answer each finding instead (${NOT_A_PROBLEM_CITES}).`,
   ].join(" ");
-  return repeat ? `${note}\n\n${premiseSection(panelWhat(round.stage), `$FLOWRYN_BIN stage begin ${review}`)}` : note;
+  return repeat ? `${note}\n\n${premiseSection(panelWhat(round.stage), `$FLOWRYN_BIN stage ${begin}`)}` : note;
 }
 
 /** The run's settled rounds at this stage, newest first, that had a major finding, in a row (cancelled ones skipped). */
@@ -130,7 +132,7 @@ export function routeSendBack(db: Db, round: RoundRow, now: number, unread: stri
   const build = buildStageBefore(pos.def, pos.index)!;
   // The round before also sent the run back: a repeat, so the builder states the premise of its last fix first.
   const repeat = streak.length >= 2;
-  requestStage(db, run, pos.def, build, sentBackNote(db, current, findings, pos.def.stages[build]!.id, round.stage, repeat), now);
+  requestStage(db, run, pos.def, build, sentBackNote(db, current, findings, pos.def.stages[build]!, round.stage, repeat), now);
   if (repeat) askPremise(db, run, panelWhat(round.stage), "panel", now);
   event(pos.def.stages[build]!.id);
 }

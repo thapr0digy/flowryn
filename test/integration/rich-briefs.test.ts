@@ -203,6 +203,38 @@ describe("rich briefs", () => {
   );
 
   test(
+    "fix: build ends only with a ## Repro section; flowryn show says what it stated",
+    async () => {
+      ship = await makeShipEnv({ mode: "local-only", extraConfig: ENFORCE });
+      const e = ship;
+      const f = e.fleet;
+      const steps = [
+        "FAKE: commit cache.ts export const ttl = 60;",
+        `FAKE: write handoff.md ${HANDOFF}`,
+        "FAKE: verb stage begin review --handoff-file $FLOWRYN_REPORT_DIR/handoff.md",
+        `FAKE: write handoff.md ${HANDOFF}\\n\\n## Repro\\nCommand: bun test cache.test.ts\\nBefore:\\n\`\`\`\\n(fail) FLOWRYN-REPRO-MARK\\n\`\`\`\\nAfter:\\n\`\`\`\\n(pass) FLOWRYN-REPRO-MARK\\n\`\`\``,
+        "FAKE: verb stage begin review --handoff-file $FLOWRYN_REPORT_DIR/handoff.md",
+        "FAKE: deliver-local",
+        "FAKE: sleep 120000",
+      ];
+      const dispatched = await f.json(["dispatch", "web", "--kind", "ship", "--workflow", "fix", "--body-file", "-"], { env: { FLOWRYN_TOKEN: e.leaderToken() }, stdin: brief(steps) });
+      expect(dispatched.code).toBe(0);
+      const { task, run } = dispatched.reply.data as { task: string; run: string };
+      await f.waitRun(run, (r) => r.state === "ready", "the delivery", 60_000);
+      const begins = (await e.replies(task, 3)).filter((r) => r.args.join(" ").startsWith("stage begin review"));
+      expect(begins.length).toBe(2);
+      expect(begins[0]!.reply.error).toMatchObject({ code: "handoff_invalid", message: expect.stringContaining("missing section: ## Repro") });
+      expect(begins[1]!.reply.ok).toBe(true);
+      const taskFile = readFileSync(join(f.h.stateDir, "runs", run, "task.md"), "utf8");
+      expect(taskFile).toContain("(fail) FLOWRYN-REPRO-MARK");
+      const shown = await f.json(["show", task], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
+      expect((shown.reply.data as { repro: string }).repro).toStartWith("reproduced before the fix");
+      expect(one<{ n: number }>(e, "SELECT COUNT(*) AS n FROM events WHERE kind = 'repro.stated' AND run_id = ?1", run)!.n).toBe(1);
+    },
+    { timeout: 150_000 },
+  );
+
+  test(
     "design → build → deliver --local straight from build: refused without a handoff, then kept and carried",
     async () => {
       ship = await makeShipEnv({ mode: "local-only", extraConfig: ENFORCE });

@@ -40,6 +40,7 @@ describe("workflows (design section 11)", () => {
     expect(flowLine(wf.feature!)).toBe("design (review) → build → ship (merge)");
     expect(flowLine(wf["feature-ui"]!)).toBe("design (review) → build → review → qa (review) → ship (merge)");
     expect(flowLine(wf.fix!)).toBe("build → review → ship (merge)");
+    expect(wf.fix!.stages.map((s) => s.skill)).toEqual(["flowryn-bug-fix", null, null]);
     expect(wf.fix!.stages[1]).toMatchObject({ send_back: true, fanout: [{ lens: "maintainability", model: null, lead: false }] });
     expect(flowLine(wf.scout!)).toBe("investigate");
     // A notes project's: no validation slot, since a draft has nothing to test.

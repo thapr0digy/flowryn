@@ -221,7 +221,8 @@ export const DEFAULT_WORKFLOWS: Record<string, WorkflowDef> = {
   fix: {
     id: "fix",
     stages: [
-      stage("build"),
+      // Reproduce first (docs/notes/2026-12-28-reproduce-first-fix.md): its handoff shows the bug before and after.
+      stage("build", { skill: "flowryn-bug-fix" }),
       // One lens keeps it cheap (docs/notes/2026-12-01-the-fix-workflow-ty.md).
       stage("review", { fanout: [lensDef("maintainability")], send_back: true }),
       shipStage(),

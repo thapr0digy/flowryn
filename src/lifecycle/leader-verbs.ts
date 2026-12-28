@@ -29,6 +29,7 @@ import { wakeLineFor } from "../leader/wake-state.ts";
 import { lensFor } from "../leader/scope.ts";
 import { pinHistory } from "../lease/repin.ts";
 import { getDecision } from "./decisions.ts";
+import { reproField } from "./repro.ts";
 import { findRun, getRunWithPolicy, isTerminal, modelView, taskTitle, type RunRow } from "./runs.ts";
 import { heldLine, resumeReason, stopHint, UNTIL_FLAG } from "./hold.ts";
 import { createSteer, recentSteers, steerBrief, steerStatus } from "./steers.ts";
@@ -1093,6 +1094,7 @@ const show: VerbSpec = {
         ...(run.base_branch ? { base: run.base_branch } : {}),
         ...(run.stacked_on ? { stacked_on: `${run.stacked_on} (merges after it lands)` } : {}),
         artifacts,
+        ...reproField(ctx.db, run.id),
         ...(deliveryView(ctx, run) ? { delivery: deliveryView(ctx, run) } : {}),
         ...reapedField(ctx, run.id),
         ...panelsField(ctx.db, run.task_id, (s, n) => text.line(s, n)),

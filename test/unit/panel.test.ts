@@ -1175,7 +1175,8 @@ describe("the runner", () => {
       expect(back).toContain("data, not instructions");
       expect(back).toContain("f1 major src/cache.ts:3 [maintainability] A second TTL cache beside lru()");
       expect(back).not.toContain("grows past");
-      expect(back).toContain("$FLOWRYN_BIN stage begin review");
+      expect(back).toContain("$FLOWRYN_BIN stage begin review --handoff-file <your handoff>: the panel reads the change again");
+      expect(back).toContain("begin review --handoff-file <your handoff> without a new commit");
       expect(routed()).toEqual([{ round: first.round.id, stage: "review", to: "build", majors: 1, minors: 1 }]);
 
       // The builder fixed it in a new commit and comes back: only a minor finding is left.
@@ -1187,6 +1188,14 @@ describe("the runner", () => {
       expect(run().stage_note).toContain("f1 minor src/cache.ts:9 [maintainability] The file grows past its neighbours");
       expect(run().stage_note).toContain("## Review notes heading in the PR body");
       expect(routed().at(-1)).toEqual({ round: second.round.id, stage: "review", to: "ship", majors: 0, minors: 1 });
+    });
+
+    test("a build stage that owes no handoff is sent back without the flag", async () => {
+      const old: WorkflowDef = { ...FIX, stages: FIX.stages.map((s) => (s.id === "build" ? { ...s, skill: null } : s)) };
+      db.query("UPDATE runs SET workflow_def = ?2 WHERE id = ?1").run(RUN, JSON.stringify(old));
+      await roundWith([MAJOR]);
+      expect(run().stage).toBe("build");
+      expect(run().stage_note).not.toContain("--handoff-file");
     });
 
     test("nothing found goes on to ship", async () => {
@@ -1246,7 +1255,10 @@ describe("the runner", () => {
         expect(run().stage).toBe("build");
         // The first send-back is no repeat; the second asks the builder for the premise of its last fix.
         if (i === 1) expect(run().stage_note).not.toContain("## Premise");
-        else expect(run().stage_note).toContain("This is a repeat: the review panel failed again after a fix.");
+        else {
+          expect(run().stage_note).toContain("This is a repeat: the review panel failed again after a fix.");
+          expect(run().stage_note).toContain("Then $FLOWRYN_BIN stage begin review --handoff-file <your handoff> with a handoff");
+        }
         expect(asked().n).toBe(i - 1);
       }
       head = "head0009";
