@@ -14,9 +14,11 @@ A probe in the test showed the send-back and the relaunch's stale `live_checks` 
 
 `threadsReadAt` is stamped only when the review observation applied. A dropped read recorded nothing, so the next review read asks GitHub again. Applied reads still hold to the five-minute gap.
 
+The feedback read's own gap (`feedbackReadAt`, every `QUIET_READ_POLLS` polls) follows the same rule since stamp-the-review-6a: it was stamped before the observation, so a dropped read still held off the next review read, and the threads re-read with it, for five polls. Both stamps now sit under `observed.applied`. A read that throws after GitHub answered stamps nothing either; the forge backoff spaces the retry.
+
 The integration test no longer expects exactly one GraphQL read: each review read dropped between the send-back and the answer also read GraphQL. It expects 1 + those dropped reads, and no more reads once the thread is answered. No retry, skip or longer timeout.
 
 ## Tests
 
-- `test/unit/github-spend.test.ts` "a review read dropped as stale reads the threads' resolution again at the next review read" moves the run's `stage_state` during the GraphQL read. It fails on the old code (no second GraphQL read, the comment left unanswered) and passes with the fix.
+- `test/unit/github-spend.test.ts` "a review read dropped as stale reads the threads' resolution again at the next review read" moves the run's `stage_state` during the GraphQL read. It fails on the old code (no second GraphQL read, the comment left unanswered) and passes with the fix. Since stamp-the-review-6a it also runs a pass with no clock advance right after the dropped read and expects a review read on it; that fails while the feedback stamp sits before the observation.
 - `test/integration/pr-reviews.test.ts`: the whole file passed 6 of 6 runs side by side.

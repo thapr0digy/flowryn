@@ -298,6 +298,13 @@ describe("a quiet delivered PR", () => {
     const stale = db.query("SELECT payload FROM events WHERE kind = 'run.observation_stale' AND json_extract(payload, '$.transition') = 'review_observation'").all();
     expect(stale).toHaveLength(1);
 
+    // The dropped read recorded nothing, so it does not start the feedback gap either: the very next pass reads again.
+    const reviewReadsAfterStale = reviewReads();
+    await w.pass();
+    expect(reviewReads()).toBe(reviewReadsAfterStale + 1);
+    expect(graphqlReads()).toBe(2);
+    expect(comment(`comment:${root}`)).toEqual({ state: "answered", answered_how: "thread resolved" });
+
     await nextReviewRead();
     expect(graphqlReads()).toBe(2);
     expect(comment(`comment:${root}`)).toEqual({ state: "answered", answered_how: "thread resolved" });
