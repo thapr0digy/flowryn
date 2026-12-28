@@ -6,7 +6,7 @@ import { recordPlan, type PlanPhase } from "../lifecycle/plans.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
 import type { RunWithPolicy } from "../lifecycle/runs.ts";
 import type { GitRunner } from "../policy/landed.ts";
-import { changedSinceFork } from "../verify/changed.ts";
+import { changedSinceFork, lineCountsSinceFork } from "../verify/changed.ts";
 import { inVerifySkill, projectVerifySkills } from "../skills/project-verify.ts";
 import { sameCheckout } from "../util/checkout.ts";
 import { openScout } from "./corrections.ts";
@@ -35,6 +35,10 @@ const VERIFY_SKILL_WORKFLOW = "fix";
 const WRITE_MIN_SHIPS = 2;
 /** The landed ships the brief names, newest last. */
 const LANDED_LISTED_MAX = 30;
+/** The repository-root files a write may add its pointer line to; a nested one is an ordinary out-of-scope path. */
+const POINTER_FILES = ["CLAUDE.md", "AGENTS.md"];
+/** Most lines a write adds across the pointer files. */
+const WRITE_POINTER_LINES = 3;
 /** Most paths a scope refusal names; the rest are counted. */
 const SHOWN_PATHS = 5;
 
@@ -168,17 +172,34 @@ export function verifySkillTaskKind(db: Db, taskId: string): VerifySkillTaskKind
   return row.filed_by === VERIFY_SKILL_FILER ? "refresh" : "write";
 }
 
-/** A refresh's delivery changes only files under `.claude/skills/verify-<name>/` against its base; any other task passes. */
+/**
+ * A verify-skill task's delivery changes only files under `.claude/skills/verify-<name>/` against its base; a write
+ * may also add a pointer line (at most WRITE_POINTER_LINES, none removed) to the repository-root CLAUDE.md or
+ * AGENTS.md. Any other task passes.
+ */
 export async function requireVerifySkillOnly(db: Db, git: GitRunner, run: RunWithPolicy, base: string): Promise<void> {
-  if (verifySkillTaskKind(db, run.task_id) !== "refresh") return;
+  const kind = verifySkillTaskKind(db, run.task_id);
+  if (kind === null) return;
   const changed = await changedSinceFork(git, run.worktree_path, base);
   if ("error" in changed) throw new FlowrynError("verify_skill_scope", `cannot list what your branch changes against ${base}: ${changed.error}`);
   const outside = changed.files.filter((path) => !inVerifySkill(path));
-  if (outside.length === 0) return;
-  const more = outside.length > SHOWN_PATHS ? ` (+${outside.length - SHOWN_PATHS} more)` : "";
+  const pointers = kind === "write" ? outside.filter((path) => POINTER_FILES.includes(path)) : [];
+  const stray = outside.filter((path) => !pointers.includes(path));
+  if (stray.length > 0) {
+    const more = stray.length > SHOWN_PATHS ? ` (+${stray.length - SHOWN_PATHS} more)` : "";
+    throw new FlowrynError(
+      "verify_skill_scope",
+      `a verify-skill ${kind} changes only its skill${kind === "write" ? " and adds a pointer line to CLAUDE.md or AGENTS.md" : ""}, but your branch also changes ${stray.slice(0, SHOWN_PATHS).join(", ")}${more}`,
+      "drop those changes from your branch (only files under .claude/skills/verify-*/ may differ from where it forks), then deliver again; a product bug goes in the pull request body",
+    );
+  }
+  if (pointers.length === 0) return;
+  const counts = await lineCountsSinceFork(git, run.worktree_path, base, pointers);
+  if ("error" in counts) throw new FlowrynError("verify_skill_scope", `cannot count what your branch changes in ${pointers.join(", ")}: ${counts.error}`);
+  if (counts.removed === 0 && counts.added <= WRITE_POINTER_LINES) return;
   throw new FlowrynError(
     "verify_skill_scope",
-    `a verify-skill refresh changes only its skill, but your branch also changes ${outside.slice(0, SHOWN_PATHS).join(", ")}${more}`,
-    "drop those changes from your branch (only files under .claude/skills/verify-*/ may differ from where it forks), then deliver again; a product bug goes in the pull request body",
+    `a verify-skill write adds at most ${WRITE_POINTER_LINES} lines and removes none in ${pointers.join(" and ")}, but your branch adds ${counts.added} and removes ${counts.removed}`,
+    "keep one pointer line in CLAUDE.md (or AGENTS.md) and revert every other change to it, then deliver again",
   );
 }

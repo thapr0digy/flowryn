@@ -506,22 +506,27 @@ describe("the weekly pass files one verify-skill write for the busiest project w
   });
 });
 
-/** A refresh run whose branch, off a one-commit main, changes `paths`. */
-function refreshRun(paths: string[], task: string): RunWithPolicy {
+/** A run whose branch, off a main holding `baseFiles` (a.txt among them), commits `files` (path to content). */
+function branchRun(task: string, files: Record<string, string>, baseFiles: Record<string, string> = {}): RunWithPolicy {
   const repo = join(h.home, "repo");
   mkdirSync(repo, { recursive: true });
   sh(repo, ["init", "-q", "-b", "main"]);
-  writeFileSync(join(repo, "a.txt"), "one\n");
+  for (const [path, content] of Object.entries({ "a.txt": "one\n", ...baseFiles })) writeFileSync(join(repo, path), content);
   sh(repo, ["add", "."]);
   sh(repo, ["commit", "-q", "-m", "one"]);
   sh(repo, ["checkout", "-q", "-b", "refresh"]);
-  for (const path of paths) {
+  for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(repo, path, ".."), { recursive: true });
-    writeFileSync(join(repo, path), "changed\n");
+    writeFileSync(join(repo, path), content);
   }
   sh(repo, ["add", "."]);
   sh(repo, ["commit", "-q", "-m", "refresh"]);
   return { task_id: task, worktree_path: repo } as RunWithPolicy;
+}
+
+/** A refresh run whose branch, off a one-commit main, changes `paths`. */
+function refreshRun(paths: string[], task: string): RunWithPolicy {
+  return branchRun(task, Object.fromEntries(paths.map((path) => [path, "changed\n"])));
 }
 
 describe("a refresh's delivery changes only its skill", () => {
@@ -558,5 +563,67 @@ describe("a refresh's delivery changes only its skill", () => {
     expect((refused as FlowrynError).code).toBe("verify_skill_scope");
     expect((refused as FlowrynError).message).toContain(".claude/skills/other/SKILL.md, src/app.ts");
     await expect(requireVerifySkillOnly(db, git, { ...wide, task_id: "web-a-a1" }, "main")).resolves.toBeUndefined();
+  });
+});
+
+/** `n` distinct added lines. */
+const lines = (n: number): string => Array.from({ length: n }, (_, i) => `pointer ${i}\n`).join("");
+
+/** Files a write task for api, the busiest project without a skill, and returns its task id. */
+function writeTask(): string {
+  landShips("api", 2);
+  return refreshWeek(NOW).filed[0]!.task;
+}
+
+describe("a write's delivery may add its pointer line", () => {
+  const git = gitRunner("git", 10_000, GIT_ENV);
+  const SKILL = ".claude/skills/verify-api/SKILL.md";
+
+  async function deliver(run: RunWithPolicy): Promise<FlowrynError | undefined> {
+    return requireVerifySkillOnly(db, git, run, "main").then(
+      () => undefined,
+      (e: unknown) => e as FlowrynError,
+    );
+  }
+
+  test("the skill plus up to 3 added lines across the root CLAUDE.md and AGENTS.md passes, a new CLAUDE.md included", async () => {
+    const task = writeTask();
+    expect(await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": `kept\n${lines(1)}` }, { "CLAUDE.md": "kept\n" }))).toBeUndefined();
+    rmSync(join(h.home, "repo"), { recursive: true, force: true });
+    expect(await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": `kept\n${lines(2)}`, "AGENTS.md": `kept\n${lines(1)}` }, { "CLAUDE.md": "kept\n", "AGENTS.md": "kept\n" }))).toBeUndefined();
+    rmSync(join(h.home, "repo"), { recursive: true, force: true });
+    expect(await deliver(branchRun(task, { [SKILL]: "x\n", "CLAUDE.md": lines(1) }))).toBeUndefined();
+  });
+
+  test("4 added lines in total, a changed line, an emptied pointer file or a nested CLAUDE.md is refused, naming the pointer file", async () => {
+    const task = writeTask();
+    const base = { "CLAUDE.md": "kept\n", "AGENTS.md": "kept\n" };
+    const cases: [Record<string, string>, string][] = [
+      [{ "CLAUDE.md": `kept\n${lines(3)}`, "AGENTS.md": `kept\n${lines(1)}` }, "CLAUDE.md"],
+      [{ "CLAUDE.md": "changed\n" }, "CLAUDE.md"],
+      [{ "AGENTS.md": "" }, "AGENTS.md"],
+      [{ "docs/CLAUDE.md": lines(1) }, "docs/CLAUDE.md"],
+    ];
+    for (const [files, named] of cases) {
+      rmSync(join(h.home, "repo"), { recursive: true, force: true });
+      const refused = await deliver(branchRun(task, { [SKILL]: "x\n", ...files }, { ...base }));
+      expect(refused).toBeInstanceOf(FlowrynError);
+      expect(refused!.code).toBe("verify_skill_scope");
+      expect(refused!.message).toContain(named);
+    }
+  });
+
+  test("product code is refused for a write as for a refresh, and a refresh may not add a line to CLAUDE.md", async () => {
+    const write = writeTask();
+    const wide = await deliver(branchRun(write, { [SKILL]: "x\n", "CLAUDE.md": lines(1), "src/app.ts": "x\n" }));
+    expect(wide!.code).toBe("verify_skill_scope");
+    expect(wide!.message).toContain("src/app.ts");
+    rmSync(join(h.home, "repo"), { recursive: true, force: true });
+    giveVerifySkill("web");
+    landShip("web-a-a1", "web", NOW + WEEK - DAY);
+    const refresh = refreshWeek(NOW + WEEK).filed.find((f) => f.kind === "refresh")!.task;
+    const refused = await deliver(branchRun(refresh, { ".claude/skills/verify-web/SKILL.md": "x\n", "CLAUDE.md": lines(1) }));
+    expect(refused!.code).toBe("verify_skill_scope");
+    expect(refused!.message).toContain("CLAUDE.md");
   });
 });
