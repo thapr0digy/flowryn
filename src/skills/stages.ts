@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { ensureDir, writeIfChanged } from "../util/fsx.ts";
 import { VERSION } from "../version.ts";
+import { BUG_FIX_BODY, BUG_FIX_DESCRIPTION, BUG_FIX_FILES, BUG_FIX_SKILL_NAME } from "./bug-fix.ts";
 import { CORRECT_BODY, CORRECT_DESCRIPTION, CORRECT_SKILL_NAME } from "./correct.ts";
 import { VERIFY_CLAIMS_BODY, VERIFY_CLAIMS_DESCRIPTION, VERIFY_CLAIMS_NAME } from "./verify-claims.ts";
 import { DESIGN_GAP_CHECK, DESIGN_GAP_CHECK_FILE } from "./design-gap-check.ts";
@@ -144,6 +145,7 @@ export const STAGE_SKILLS: readonly StageSkill[] = [
     description: "Flowryn build stage: build the approved design with tests per layer (front end, back end, database) and tests that check the design's assumptions. Use when your Flowryn stage is build.",
     body: BUILD_BODY,
   },
+  { name: BUG_FIX_SKILL_NAME, description: BUG_FIX_DESCRIPTION, body: BUG_FIX_BODY, files: BUG_FIX_FILES },
   {
     name: "flowryn-visual-qa",
     description: "Flowryn visual QA stage: run the app in Docker, check it against DESIGN.md and the approved design at three sizes, both themes and its states with chrome-devtools-axi, and publish the evidence in Lavish. Use when your Flowryn stage is qa.",
