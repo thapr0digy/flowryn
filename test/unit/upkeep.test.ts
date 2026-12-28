@@ -249,8 +249,32 @@ describe("pr_conflict once per head", () => {
     expect(conflictItems().map((i) => i.state)).toEqual(["dismissed", "open"]);
   });
 
+  test("a resumed worker launched before the item dies without a new head: one new item", async () => {
+    launchWorker();
+    ask(H1);
+    dismissConflicts();
+    await workerGone();
+    ask(H1);
+    ask(H1);
+    expect(conflictItems().map((i) => i.state)).toEqual(["dismissed", "open"]);
+  });
+
+  test("a next resume that reads dead while it waits for its grant is not a second death", async () => {
+    launchWorker();
+    ask(H1);
+    dismissConflicts();
+    await workerGone();
+    ask(H1);
+    dismissConflicts();
+    db.query("UPDATE runs SET liveness = 'starting' WHERE id = 'r1'").run();
+    await workerGone();
+    ask(H1);
+    expect(conflictItems().map((i) => i.state)).toEqual(["dismissed", "dismissed"]);
+  });
+
   test("the delivering worker's normal exit raises nothing", async () => {
     launchWorker();
+    tx(db, () => appendEvent(db, { source: "cli", kind: "run.delivered", runId: "r1", taskId: "t-r1", payload: {}, ts: at++ }));
     ask(H1);
     dismissConflicts();
     await workerGone();

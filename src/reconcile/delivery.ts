@@ -151,8 +151,9 @@ function standingConflict(db: Db, runId: string): RaisedRunItem | null {
 }
 
 /**
- * Whether a worker launched after event `since` died before it delivered or was retired. The reconciler appends no
- * `run.died` for a delivered run, whose worker normally exits: there its death is only a `run.liveness` to dead.
+ * Whether a launched worker died after event `since`, before it delivered or was retired. The reconciler appends no
+ * `run.died` for a delivered run, whose worker normally exits: there its death is only a `run.liveness` to dead, and
+ * one launch dies once (a later resume still waiting for its grant can read dead again).
  */
 function launchedWorkerDied(db: Db, runId: string, since: number): boolean {
   return (
@@ -161,7 +162,8 @@ function launchedWorkerDied(db: Db, runId: string, since: number): boolean {
         `SELECT 1 FROM events d
          WHERE d.run_id = ?1 AND d.seq > ?2 AND d.kind = 'run.liveness' AND json_extract(d.payload, '$.to') = 'dead'
            AND (SELECT w.kind FROM events w
-                WHERE w.run_id = ?1 AND w.seq > ?2 AND w.seq < d.seq AND w.kind IN ('run.launched', 'run.delivered', 'run.worker_retired')
+                WHERE w.run_id = ?1 AND w.seq < d.seq
+                  AND (w.kind IN ('run.launched', 'run.delivered', 'run.worker_retired') OR (w.kind = 'run.liveness' AND json_extract(w.payload, '$.to') = 'dead'))
                 ORDER BY w.seq DESC LIMIT 1) = 'run.launched'
          LIMIT 1`,
       )
