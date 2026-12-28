@@ -7,6 +7,7 @@ import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { deliveredOf, prEvidence, projectRepo } from "./delivery.ts";
 import { isDropped } from "./drop.ts";
 import { heldBlocker } from "./hold.ts";
+import { landedMergeSha } from "./landing.ts";
 import { getPlan, phasesOf, planAncestors, planNodes, waitingOn } from "./plans.ts";
 import { getProject } from "./projects.ts";
 import { getRunWithPolicy, runBase, taskTitle, type RunRow, type RunWithPolicy } from "./runs.ts";
@@ -187,14 +188,6 @@ export interface StackDeps {
   kickScheduler(): void;
   /** A steer was recorded for a live run: ring it now. */
   notifySteer?(runId: string): void;
-}
-
-/** The landing proof's merge commit for a run, from its run.landed event. */
-function landedMergeSha(db: Db, runId: string): string | null {
-  const row = db.query("SELECT payload FROM events WHERE run_id = ?1 AND kind = 'run.landed' ORDER BY seq DESC LIMIT 1").get(runId) as { payload: string } | null;
-  if (!row) return null;
-  const sha = (JSON.parse(row.payload) as { merge_sha?: unknown }).merge_sha;
-  return typeof sha === "string" && sha.length > 0 ? sha : null;
 }
 
 /** Why a stacked run's base can no longer land beneath it, or null while it still can. */

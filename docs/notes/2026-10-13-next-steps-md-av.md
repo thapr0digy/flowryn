@@ -90,7 +90,11 @@ new delivery, and a merged PR still reads merged then). The reversible effects
   `noteMergedAfterEnd` records the fact instead: an open merge request is
   marked `merged`, a `run.merged_after_end` event is appended, and a
   divergence (P1, GitHub or git over the run) says the work landed under an
-  ended run, so you decide what the task is now. The PR watcher, the local
+  ended run, so you decide what the task is now. A run that landed at that
+  very merge commit before it was cleaned (Flowryn's own yolo or auto-merge,
+  read again by a watcher whose read raced the cleanup) raises nothing: its
+  `run.landed` event already records the merge. A merge at any other commit
+  still raises the divergence. The PR watcher, the local
   proof and the merge verb all keep it. The merge verb does so on both of its
   proven reads: a PR the gate already reads merged (the cancel committed
   during the gate's read, the delivery unchanged) and its own merge's proof

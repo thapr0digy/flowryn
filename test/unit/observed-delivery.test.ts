@@ -240,6 +240,23 @@ function readyAtA(): void {
   deliverAt(HEAD_A);
 }
 
+/** GitHub reads the PR merged at MERGED; during that read, Flowryn's own merge lands the run at `landedAt` and its cleanup ends it. */
+async function landedAndCleanedDuringRead(landedAt: string): Promise<void> {
+  readyAtA();
+  github.pr = pr(HEAD_A, { state: "merged", mergeSha: MERGED, mergeable: null });
+  github.pullGate = barrier();
+  const gate = github.pullGate;
+  const pass = watcher().pass();
+  await gate.reached;
+  tx(db, () => {
+    landRun(db, getRunWithPolicy(db, "r1")!, { mergeSha: landedAt, how: "merge", by: "auto" }, now);
+    db.query("UPDATE runs SET state = 'cleaned', ended_at = ?2 WHERE id = ?1").run("r1", now);
+  });
+  gate.open();
+  await pass;
+  expect(state()).toBe("cleaned");
+}
+
 function cancelOperation(): { phase: string; detail: string | null } | null {
   return db.query("SELECT phase, detail FROM operations WHERE run_id = 'r1' AND kind = 'cancel'").get() as { phase: string; detail: string | null } | null;
 }
@@ -433,6 +450,18 @@ describe("pr_observation: the PR watcher", () => {
     expect(cleaned).toEqual([]);
     expect(count("run.merged_after_end")).toBe(1);
     expect(db.query("SELECT higher, lower FROM divergences WHERE run_id = 'r1' AND resolved_at IS NULL").all()).toEqual([{ higher: "github", lower: "run" }]);
+  });
+
+  test("a merged read of the commit Flowryn's own merge landed, the run cleaned meanwhile: nothing to reconcile, no divergence", async () => {
+    await landedAndCleanedDuringRead(MERGED);
+    expect(count("run.merged_after_end")).toBe(0);
+    expect(divergences()).toEqual([]);
+  });
+
+  test("a merged read of another commit than the run landed at, the run cleaned meanwhile: the merge is kept as a divergence", async () => {
+    await landedAndCleanedDuringRead(HEAD_B);
+    expect(count("run.merged_after_end")).toBe(1);
+    expect(divergences()).toEqual([`${PR_URL} merged at ${MERGED.slice(0, 8)} after the run was cleaned; the merge stands, the run is not revived`]);
   });
 });
 

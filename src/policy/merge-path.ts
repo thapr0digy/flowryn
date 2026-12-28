@@ -142,10 +142,11 @@ export function applyMerge(s: MergeServices, prepared: MergePrepared, caller: Me
     if (isTerminal(ended.state) && delivered && !staleBasis(seen, deliveryBasis(s.db, ended.id), ["delivered"]).delivered) {
       const sha = facts.pr!.mergeSha ?? facts.head;
       rememberFacts(s.db, facts, now);
-      noteMergedAfterEnd(s.db, ended, delivered, { mergeSha: sha, source: "github" }, now);
+      const kept = noteMergedAfterEnd(s.db, ended, delivered, { mergeSha: sha, source: "github" }, now);
       const lateMerge = latestMerge(s.db, ended.task_id);
+      const detail = kept ? `the PR was merged after the run was ${ended.state}; the run is not revived and a divergence asks you` : `the run landed at ${sha.slice(0, 8)} before it was ${ended.state}`;
       return {
-        data: { task: ended.task_id, run: ended.id, run_state: ended.state, ...(lateMerge ? { state: lateMerge.state } : {}), merged: "after_end", sha, detail: `the PR was merged after the run was ${ended.state}; the run is not revived and a divergence asks you` },
+        data: { task: ended.task_id, run: ended.id, run_state: ended.state, ...(lateMerge ? { state: lateMerge.state } : {}), merged: kept ? "after_end" : "already", sha, detail },
         hints: [`flowryn show ${ended.task_id}`],
       };
     }
