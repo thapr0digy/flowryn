@@ -121,6 +121,7 @@ function scheduler(opts: {
     },
     isLaunching: () => false,
     exitWorker: async () => ({ ok: true }),
+    closeWorkspace: async () => {},
     notify: () => {},
     startDeps: { db, config: () => config, runtime: () => null, harnessVersion: opts.harnessVersion ?? (async () => "1"), git: async () => null, now: opts.now },
     kickJournal: () => {},

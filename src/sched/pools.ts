@@ -256,6 +256,38 @@ export function workersToRetire(db: Db, runId: string | null = null): { id: stri
     .all(runId, ...FREED_WHILE_WAITING) as { id: string; task_id: string; proc_pid: number; reason: string }[];
 }
 
+/** The reason a parked run's worker was exited (run.worker_retired): it waits for a grant on no slot. */
+export const PARKED_FOR_GRANT = "parked for a grant";
+
+/** Slot release reasons after which a run waits on no slot while its worker may still live. */
+const WAITS_ON_NO_SLOT = [FREED_FOR_WORKER, ...FREED_WHILE_WAITING] as const;
+
+/**
+ * Live, idle workers of runs waiting for a grant on no slot (docs/notes/2026-12-28-a-run-waiting-3s.md): the run's
+ * latest worker slot was released while it waits (WAITS_ON_NO_SLOT), the grant will replace the worker anyway (a
+ * `relaunch` or `stage` launch is pending), the worker's turn ended (idle, no lease), nothing is under way, no
+ * decision of the run is open, the leader does not hold it, and it has waited and been idle at least `graceMs`. The
+ * scheduler exits these workers and closes their terminals (liveness parked); the grant resumes their session. A
+ * running background job is checked by the caller (it reads the transcript).
+ */
+export function workersToPark(db: Db, now: number, graceMs: number, runId: string | null = null): { id: string; task_id: string; proc_pid: number; reason: string }[] {
+  const reasons = WAITS_ON_NO_SLOT.map((_, i) => `?${i + 4}`).join(", ");
+  const latest = (column: string) => `(SELECT l.${column} FROM pool_leases l WHERE l.run_id = r.id AND l.pool IN (${SLOT_POOLS_SQL}) ORDER BY l.id DESC LIMIT 1)`;
+  return db
+    .query(
+      `SELECT id, task_id, proc_pid, reason FROM (
+         SELECT r.id, r.task_id, r.proc_pid, r.waiting_since, r.idle_since, ${latest("released_by")} AS reason, ${latest("released_at")} AS released_at FROM runs r
+         WHERE (?1 IS NULL OR r.id = ?1) AND r.state NOT IN ('cleaned','failed','cancelled') AND r.held_at IS NULL
+           AND r.pending_launch IN ('relaunch','stage') AND r.proc_pid IS NOT NULL AND r.liveness = 'idle'
+           AND (r.busy_until IS NULL OR r.busy_until <= ?2) AND ${NOTHING_UNDER_WAY}
+           AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run_id = r.id AND d.state = 'open'))
+       WHERE released_at IS NOT NULL AND reason IN (${reasons})
+         AND MAX(released_at, COALESCE(waiting_since, 0), COALESCE(idle_since, 0)) <= ?2 - ?3
+       ORDER BY id`,
+    )
+    .all(runId, now, graceMs, ...WAITS_ON_NO_SLOT) as { id: string; task_id: string; proc_pid: number; reason: string }[];
+}
+
 /**
  * Job leases (docs/notes/2026-10-12-next-steps-md-64.md): heavy work that is
  * not a run, a `flowryn verify`, holds a slot of a pool in job_leases. It is

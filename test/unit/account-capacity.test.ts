@@ -100,6 +100,7 @@ function scheduler(stand: Stand, overflow = false, now = () => 1_000_000, text =
     },
     isLaunching: () => false,
     exitWorker: async () => ({ ok: true }),
+    closeWorkspace: async () => {},
     notify: () => {},
     startDeps: {
       db,
