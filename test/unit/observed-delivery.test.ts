@@ -240,6 +240,14 @@ function readyAtA(): void {
   deliverAt(HEAD_A);
 }
 
+/** Flowryn's own merge lands the run at `sha` and its cleanup ends it. */
+function landAndClean(sha: string): void {
+  tx(db, () => {
+    landRun(db, getRunWithPolicy(db, "r1")!, { mergeSha: sha, how: "merge", by: "auto" }, now);
+    db.query("UPDATE runs SET state = 'cleaned', ended_at = ?2 WHERE id = ?1").run("r1", now);
+  });
+}
+
 /** GitHub reads the PR merged at MERGED; during that read, Flowryn's own merge lands the run at `landedAt` and its cleanup ends it. */
 async function landedAndCleanedDuringRead(landedAt: string): Promise<void> {
   readyAtA();
@@ -248,10 +256,7 @@ async function landedAndCleanedDuringRead(landedAt: string): Promise<void> {
   const gate = github.pullGate;
   const pass = watcher().pass();
   await gate.reached;
-  tx(db, () => {
-    landRun(db, getRunWithPolicy(db, "r1")!, { mergeSha: landedAt, how: "merge", by: "auto" }, now);
-    db.query("UPDATE runs SET state = 'cleaned', ended_at = ?2 WHERE id = ?1").run("r1", now);
-  });
+  landAndClean(landedAt);
   gate.open();
   await pass;
   expect(state()).toBe("cleaned");
@@ -559,6 +564,32 @@ describe("merge: a proven merge after the run ended", () => {
     expect(count("run.merged_after_end")).toBe(1);
     expect(db.query("SELECT higher, lower FROM divergences WHERE run_id = 'r1' AND resolved_at IS NULL").all()).toEqual([{ higher: "github", lower: "run" }]);
   });
+});
+
+describe("merge: the run landed at that merge and was cleaned meanwhile", () => {
+  for (const [during, park] of [
+    ["the gate's read", () => {
+      github.pr = pr(HEAD_A, { state: "merged", mergeSha: MERGED, mergeable: null });
+      return (github.pullGate = barrier());
+    }],
+    ["GitHub's merge", () => (github.mergeGate = barrier())],
+  ] as const) {
+    test(`during ${during}: told it landed, no second cleanup and no divergence`, async () => {
+      readyAtA();
+      const gate = park();
+      const replying = call("merge", { task: "t1" }, "human");
+      await gate.reached;
+      landAndClean(MERGED);
+      gate.open();
+      const reply = await replying;
+      expect(reply.ok).toBe(true);
+      expect(reply.data).toMatchObject({ merged: "already", run_state: "cleaned", sha: MERGED });
+      expect(state()).toBe("cleaned");
+      expect(cleaned).toEqual([]);
+      expect(count("run.merged_after_end")).toBe(0);
+      expect(divergences()).toEqual([]);
+    });
+  }
 });
 
 /** GitHub still reports HEAD_A for the PR after the worker pushed HEAD_B (a merge on top of it). */

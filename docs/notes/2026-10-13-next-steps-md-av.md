@@ -100,8 +100,9 @@ new delivery, and a merged PR still reads merged then). The reversible effects
   during the gate's read, the delivery unchanged) and its own merge's proof
   (the cancel committed while GitHub merged; `recordMergeResult` calls
   `noteMergedAfterEnd` instead of `landRun` for a run already ended). Either
-  way its caller is told the PR merged after the run ended and a divergence
-  asks; nothing lands and no cleanup starts.
+  way nothing lands and no cleanup starts, and its caller is told which it
+  was: `merged: after_end` (a divergence asks), or `merged: already` when the
+  run landed at that commit before it ended (no divergence).
 
 **Taking the basis.** The watchers read it for each run right before that
 run's own awaits (not when the pass lists its runs), so a slow read of one run
