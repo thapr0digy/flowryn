@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeShipEnv, type ShipEnv } from "../helpers/ship-env.ts";
 import { sh } from "../helpers/scratch-git.ts";
+import { waitUntil } from "../helpers/harness.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 
 useIntegrationTimeout();
@@ -76,20 +77,32 @@ describe("notes projects", () => {
       expect(replies[0]!.reply.data).toMatchObject({ draft: "q4.md" });
       expect(replies[1]!.code).toBe(3);
       expect((replies[1]!.reply.error as { code: string }).code).toBe("draft_page_invalid");
-      const gate = one<{ id: string; draft_path: string; draft_blob: string; page_path: string }>(e, "SELECT id, draft_path, draft_blob, page_path FROM gates WHERE run_id = ?1 AND kind = 'review' AND state = 'open'", run)!;
+      const gate = one<{ id: string; draft_path: string; draft_blob: string; page_path: string; source_page: string }>(e, "SELECT id, draft_path, draft_blob, page_path, source_page FROM gates WHERE run_id = ?1 AND kind = 'review' AND state = 'open'", run)!;
       expect(gate.draft_path).toBe("q4.md");
       expect(gate.page_path.endsWith("/draft/draft.html")).toBe(true);
       const page = readFileSync(gate.page_path, "utf8");
       expect(page).toContain("Ship the notes kind, and more.");
       expect(page).toContain(gate.draft_blob.slice(0, 12));
 
-      // The page changed under the open review (by hand, or a render of other text): what the user sees is not what the gate keeps.
-      writeFileSync(gate.page_path, page.replace("and more.", "and less."));
+      // The worker's page changed under the open review (by hand, or a render of other text), and the daemon copied it to
+      // the page the user sees: what the user sees is not what the gate keeps. The test writes the worker's page and waits
+      // for each copy, because the poller copies the worker's page over the gate's copy when it first sees the gate, so
+      // an edit made to the copy itself is undone whenever that first sighting comes after it (a loaded machine).
+      expect(readFileSync(gate.source_page, "utf8")).toBe(page);
+      const copies = () => one<{ n: number }>(e, "SELECT count(*) AS n FROM events WHERE kind = 'gate.page_copied' AND json_extract(payload, '$.gate') = ?1", gate.id)!.n;
+      const reviseWorkerPage = async (html: string) => {
+        const before = copies();
+        writeFileSync(gate.source_page, html);
+        await waitUntil(() => copies() > before, 20_000, `gate ${gate.id}'s copy of the revised worker page`);
+        expect(readFileSync(gate.page_path, "utf8")).toBe(html);
+      };
+      // A different length, so the poller's fingerprint (size, mtime, inode) differs however fine the clock is.
+      await reviseWorkerPage(page.replace("and more.", "and much less."));
       const tampered = await e.approve(task, { gate: "draft" });
       expect(tampered.ok).toBe(false);
       expect((tampered as { error: { code: string } }).error.code).toBe("draft_changed");
       expect(one(e, "SELECT 1 FROM gates WHERE id = ?1 AND state = 'open'", gate.id)).not.toBeNull();
-      writeFileSync(gate.page_path, page);
+      await reviseWorkerPage(page);
 
       writeFileSync(join(project.path, "landed.md"), "Another task landed meanwhile.\n");
       sh(project.path, ["add", "landed.md"]);
