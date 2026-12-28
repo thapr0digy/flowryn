@@ -1,7 +1,7 @@
 # Flakes earn one rerun: a red landing batch reruns its failing tests before it splits
 
 - Status: done
-- Open: not run live. appsec-signal needs `rerun_failed` on its test step before any batch reruns (see "Turning it on"); until then nothing changes
+- Open: not run live. appsec-signal needs `rerun_failed` on its test step before a batch reruns that step's tests (see "Turning it on"); the laws step needs no config (see "The laws step")
 - Config: `[projects.<id>] verify` step table key `rerun_failed`
 
 Proposal 1 of plan p104 (scout how-lauren-tan-rx). From batch mode's start (2026-11-21 12:00) to the scout: 9 red batches opened 9 fix tasks. The leader retried 3 by hand, and 2 fixes were cancelled because the red was a load flake. Her rule: "Flake earns one fresh build. Only the diff's own failures get a commit." This change gives a red batch's failing tests one rerun alone at the same head. A pass there lands the batch, and the flake is recorded and ticketed instead of hidden. Plain code (a log parser, a weekly rule, the plan-filing path); no model.
@@ -32,8 +32,8 @@ The built-in laws step (`flowryn:laws`, docs/notes/2026-11-27-phase-the-laws-ib.
 
 ## What happens
 
-1. A batch's full verify fails at a step (a non-zero exit, not a timeout or an error) that has `rerun_failed`, and the batch has had no rerun at this head yet.
-2. **The failing tests.** `failedTests` (`src/verify/flake.ts`) reads the step's whole log, streaming, with control characters stripped and secrets redacted line by line, so a failure early in a long log is never missed. A log longer than 16 MiB (`FAILURE_LOG_BYTES`) earns no rerun (docs/notes/2026-11-28-a-task-verify-5s.md "Long logs"):
+1. A batch's full verify fails at a step (a non-zero exit, not a timeout or an error) that has `rerun_failed`, or at the laws step (above), and the batch has had no rerun at this head yet.
+2. **The failing tests.** For a step with `rerun_failed`, `failedTests` (`src/verify/flake.ts`) reads the step's whole log, streaming, with control characters stripped and secrets redacted line by line, so a failure early in a long log is never missed. A log longer than 16 MiB (`FAILURE_LOG_BYTES`) earns no rerun (docs/notes/2026-11-28-a-task-verify-5s.md "Long logs"):
    - Go: each top-level `--- FAIL: TestX` belongs to the next `FAIL <package>` line, and the test is `<package> TestX`. A package with no test named (a panic, a timeout) is itself the test. Subtests and `ok` packages are ignored.
    - bun: each `(fail) name` belongs to the `<file>.test.ts:` header above it, and the test is `<file> > name`. The `N tests failed:` summary at the end is not attributed to the last file. The next file header ends the summary, so a step that runs bun more than once (`bun test test/unit; bun test test/integration`) has every run's failures read.
    - **No rerun** for a log that names no failure, `[build failed]`, `[setup failed]`, `Unhandled error`, a bun failure with no file header, more than 10 packages or files (that is a real break), or a name that is not a plain word. The batch is split (docs/notes/2026-11-21-landing-batches-one-27.md "Split and retry") and `verify.flake_refused` says why.
