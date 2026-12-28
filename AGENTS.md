@@ -119,6 +119,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | While away, a Claude leader's lone reasoned `flowryn gate pass <task> --gate-id g<N> --rationale` is answered allow by its hook once the daemon did not ask; at the Mac, without a grant or in any other shape it still asks | test/unit/leader-prompt.test.ts; test/integration/design-gate-away.test.ts | fails at 4ae709b, passes at HEAD |
 | A Claude worker's `rm` whose target expands and is not led by `${NAME:?}` is refused with its fix, before Claude's removal dialog asks | hook: rm-target; test/unit/toolkit.test.ts `rule: rm-target`; test/integration/toolkit.test.ts | fails at 9015e480, passes at HEAD |
 | A gh-axi or jira-axi post whose text (any flag value, or a body file the hook can read) holds an em dash or a spaced en dash is refused, for leaders and workers | hook: em-dash; test/unit/toolkit.test.ts; test/integration/toolkit.test.ts | fails at 0fe7a0b4, passes at HEAD |
+| A worker keeps its run's own chrome-devtools-axi session (set at launch): setting, unsetting or clearing `CHROME_DEVTOOLS_AXI_SESSION` is refused, so the reaper stops its browser with the run | hook: browser-session; test/unit/toolkit.test.ts `rule: browser-session`; test/integration/toolkit.test.ts | fails at 22ec8d06, passes at HEAD |
 | A delivered head that adds or changes `.claude/SESSION.md` is refused (`deliver` names the file and `git rm --cached`) | test/unit/session-handoff-delivery.test.ts | fails at 7eee8f2c, passes at HEAD |
 
 ## Maintaining this file

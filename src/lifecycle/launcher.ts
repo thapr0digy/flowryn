@@ -26,6 +26,7 @@ import { ensureDir, writeFileAtomic } from "../util/fsx.ts";
 import { shellQuote } from "../util/shell-word.ts";
 import { spoolDir, stateFiles } from "../config/paths.ts";
 import { browserProfileReads, configStaticLayers, workerBashDenies } from "../policy/static.ts";
+import { BROWSER_SESSION_VAR, runBrowserSession } from "../runtime/child-env.ts";
 import { SNAPSHOT_ROOT } from "../lavish/snapshot.ts";
 import { PROTO } from "../version.ts";
 import { writeStageSkills } from "../skills/stages.ts";
@@ -392,13 +393,15 @@ export class Launcher {
       FLOWRYN_TASK_FILE: instructionsFile,
       // The daemon opens review pages in the user's browser (src/lavish/opener.ts); a worker's lavish-axi never tries.
       LAVISH_AXI_NO_OPEN: "1",
+      // The run's own browser session, for every call and subagent: the reaper stops its bridge with the run
+      // (src/policy/reap.ts), and the browser-session rule keeps a worker from changing it (src/policy/toolkit.ts).
+      [BROWSER_SESSION_VAR]: runBrowserSession(run.id),
       PATH: `${ensureHarnessShim(config.state_dir, run.harness, binary)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       // The pane's shell, which reads no rc file the user's startup prompts could eat the typed launch in (pane-shell.ts).
       SHELL: paneShell,
     };
 
     const paneId = await this.ensurePane(runtime, run, worktree, env);
-    tx(db, () => noteHerdrUp(db, hostOf(runtime), "daemon", now()));
     const beforeKeys = trust.reassert?.();
     if (beforeKeys && !beforeKeys.ok) throw new Error(`workspace trust: ${beforeKeys.detail}`);
     const trustDetail = beforeKeys?.wrote ? `${trust.detail}; written again before launch, after another write dropped it` : trust.detail;
@@ -424,6 +427,7 @@ export class Launcher {
     if (!claimed) return false;
     if (trust.reassert) this.guardTrust(run, launchedAt, trust.reassert, timing.trust_wedge_ms);
     await runtime.startAgent(paneId, { kind: plan.kind, name: agentName, args: plan.args, shell: paneShell });
+    tx(db, () => noteHerdrUp(db, hostOf(runtime), "daemon", now()));
     const harness = await runtime.harnessProcess(paneId, (p) => adapter.matchesProcess(p, binary), timing.launch_timeout_ms);
     if (!harness) throw new Error(`the ${run.harness} process did not appear in pane ${paneId} within ${timing.launch_timeout_ms} ms${paneEvidence(await this.paneScreen(runtime, paneId))}`);
     return this.recordWorker(run, mode, claimed, paneId, harness, choice, plan.subagentModel);

@@ -2,10 +2,17 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_TIMING } from "../../src/config/workers.ts";
 import { DEFAULT_UPKEEP, type UpkeepConfig } from "../../src/config/upkeep.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
-import { MAX_CONFLICT_NUDGES, conflictAction } from "../../src/reconcile/delivery.ts";
+import type { Delivered } from "../../src/lifecycle/delivery.ts";
+import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { createSteer, type SteerBus } from "../../src/lifecycle/steers.ts";
+import { MAX_CONFLICT_NUDGES, applyPrObservation, conflictAction, sendConflictBack } from "../../src/reconcile/delivery.ts";
+import { Reconciler } from "../../src/reconcile/reconciler.ts";
+import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
+import type { PullRequest } from "../../src/forge/types.ts";
 import type { BuildPass } from "../../src/upkeep/build.ts";
 import { sweepCandidates } from "../../src/upkeep/sweep.ts";
 import { Upkeep, type UpkeepDeps } from "../../src/upkeep/upkeep.ts";
@@ -84,6 +91,236 @@ describe("conflictAction", () => {
     expect(MAX_CONFLICT_NUDGES).toBe(3);
     expect(conflictAction(["h1", "h2"], "h3")).toBe("nudge");
     expect(conflictAction(["h1", "h2", "h3"], "h4")).toBe("ask");
+  });
+});
+
+function conflictItems(): { id: string; state: string; line: string; resolved_by: string | null }[] {
+  return db.query("SELECT id, state, line, resolved_by FROM items WHERE kind = 'pr_conflict' ORDER BY event_seq").all() as { id: string; state: string; line: string; resolved_by: string | null }[];
+}
+
+function conflictEvents(): number {
+  return (db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'pr.conflict'").get() as { n: number }).n;
+}
+
+/** The leader dismisses every open pr_conflict item. */
+function dismissConflicts(): void {
+  db.query("UPDATE items SET state = 'dismissed' WHERE kind = 'pr_conflict' AND state IN ('open', 'presented')").run();
+}
+
+/** The real reconciler reads the run's pane with no harness process left in it. */
+async function workerGone(): Promise<void> {
+  const runtime = {
+    processes: async (paneId: string) => ({ paneId, shellPid: 1, foregroundGroup: 1, processes: [] }),
+    snapshotPanes: async () => [],
+    agentStatus: async () => null,
+  } as unknown as TerminalRuntime;
+  const reconciler = new Reconciler({
+    db,
+    runtime: () => runtime,
+    hostsInUse: () => [runtime],
+    launch: () => {},
+    isLaunching: () => false,
+    bus: { notify() {}, hasWaiter: () => false } as unknown as SteerBus,
+    timing: () => DEFAULT_TIMING,
+    log: () => {},
+    now: Date.now,
+    ps: async () => "",
+  });
+  try {
+    expect(await reconciler.reconcileRun(getRun(db, "r1")!, "steady")).toBe("dead");
+  } finally {
+    reconciler.stop();
+  }
+}
+
+/**
+ * The pr_conflict item once its nudges are spent: raised once per PR head
+ * (open or dismissed holds), again for a new conflicting head or after the
+ * worker dies; never again each pass while a resumed worker waits.
+ */
+describe("pr_conflict once per head", () => {
+  const PR = "https://github.com/acme/p/pull/7";
+  const H1 = "1".repeat(40);
+  const H2 = "2".repeat(40);
+  let at = 1_000;
+
+  beforeEach(() => {
+    seedRun("r1", "ready", 0);
+    tx(db, () => {
+      for (const head of ["n1", "n2", "n3"]) {
+        appendEvent(db, { source: "github", kind: "run.conflict_nudged", runId: "r1", taskId: "t-r1", payload: { pr: PR, head, base: "main" }, ts: at++ });
+      }
+    });
+  });
+
+  function ask(head: string): boolean {
+    const run = getRunWithPolicy(db, "r1")!;
+    const delivered: Delivered = { kind: "pr", ref: PR, head, at: 0 };
+    return tx(db, () => sendConflictBack(db, run, delivered, { url: PR, base: "main", head, source: "github" }, "Fix it", at++));
+  }
+
+  test("control: the first ask at a head opens one item and its event", () => {
+    expect(ask(H1)).toBe(false);
+    expect(conflictItems()).toHaveLength(1);
+    expect(conflictItems()[0]!.line).toContain("after 3 nudges");
+    expect(conflictEvents()).toBe(1);
+  });
+
+  test("still open at the same head: no second item", () => {
+    ask(H1);
+    ask(H1);
+    expect(conflictItems()).toHaveLength(1);
+    expect(conflictEvents()).toBe(1);
+  });
+
+  test("same head after a dismiss: no new item, no new event", () => {
+    ask(H1);
+    dismissConflicts();
+    ask(H1);
+    ask(H1);
+    expect(conflictItems().map((i) => i.state)).toEqual(["dismissed"]);
+    expect(conflictEvents()).toBe(1);
+  });
+
+  test("a resumed run waiting for its grant with the leader's steer: no new item at the same head", () => {
+    ask(H1);
+    dismissConflicts();
+    tx(db, () => {
+      db.query("UPDATE runs SET liveness = 'dead', pending_launch = 'resume', waiting_since = ?1 WHERE id = 'r1'").run(at);
+      createSteer(db, getRunWithPolicy(db, "r1")!, "Merge origin/main, resolve the conflicts, deliver again.", at++, null, false, false, "leader");
+    });
+    ask(H1);
+    expect(conflictItems()).toHaveLength(1);
+    expect(conflictEvents()).toBe(1);
+  });
+
+  test("a new conflicting head: exactly one new item; an open one for the old head is resolved", () => {
+    ask(H1);
+    ask(H2);
+    ask(H2);
+    const list = conflictItems();
+    expect(list).toHaveLength(2);
+    expect(list[0]).toMatchObject({ state: "resolved", resolved_by: "new head" });
+    expect(list[1]!.state).toBe("open");
+    expect(list[1]!.line).toContain(`at ${H2.slice(0, 8)}`);
+  });
+
+  test("a new conflicting head after a dismiss: one new item", () => {
+    ask(H1);
+    dismissConflicts();
+    ask(H2);
+    ask(H2);
+    expect(conflictItems().map((i) => i.state)).toEqual(["dismissed", "open"]);
+  });
+
+  test("the worker died again with no new head: one new item at the same head", () => {
+    ask(H1);
+    dismissConflicts();
+    tx(db, () => appendEvent(db, { source: "reconciler", kind: "run.died", runId: "r1", taskId: "t-r1", payload: { resume_count: 1 }, ts: at++ }));
+    ask(H1);
+    ask(H1);
+    expect(conflictItems().map((i) => i.state)).toEqual(["dismissed", "open"]);
+  });
+
+  test("the worker died with the item still open at the same head: it is replaced as `worker died`, not `new head`", () => {
+    ask(H1);
+    tx(db, () => appendEvent(db, { source: "reconciler", kind: "run.died", runId: "r1", taskId: "t-r1", payload: { resume_count: 1 }, ts: at++ }));
+    ask(H1);
+    expect(conflictItems().map((i) => [i.state, i.resolved_by])).toEqual([["resolved", "worker died"], ["open", null]]);
+  });
+
+  /** A worker process starts for the delivered run, as the launcher records it. */
+  function launchWorker(): void {
+    tx(db, () => {
+      db.query("UPDATE runs SET liveness = 'idle', pane_id = 'w:1', agent_session = 's', proc_pid = 999999, proc_start = 1, proc_exe = 'claude', worker_started_at = 1 WHERE id = 'r1'").run();
+      appendEvent(db, { source: "daemon", kind: "run.launched", runId: "r1", taskId: "t-r1", payload: { mode: "resume" }, ts: at++ });
+    });
+  }
+
+  test("the delivered run's resumed worker dies without a new head: one new item", async () => {
+    ask(H1);
+    dismissConflicts();
+    launchWorker();
+    ask(H1);
+    expect(conflictItems()).toHaveLength(1);
+    await workerGone();
+    ask(H1);
+    ask(H1);
+    expect(conflictItems().map((i) => i.state)).toEqual(["dismissed", "open"]);
+  });
+
+  test("a resumed worker launched before the item dies without a new head: one new item", async () => {
+    launchWorker();
+    ask(H1);
+    dismissConflicts();
+    await workerGone();
+    ask(H1);
+    ask(H1);
+    expect(conflictItems().map((i) => i.state)).toEqual(["dismissed", "open"]);
+  });
+
+  test("a next resume that reads dead while it waits for its grant is not a second death", async () => {
+    launchWorker();
+    ask(H1);
+    dismissConflicts();
+    await workerGone();
+    ask(H1);
+    dismissConflicts();
+    db.query("UPDATE runs SET liveness = 'starting' WHERE id = 'r1'").run();
+    await workerGone();
+    ask(H1);
+    expect(conflictItems().map((i) => i.state)).toEqual(["dismissed", "dismissed"]);
+  });
+
+  test("the delivering worker's normal exit raises nothing", async () => {
+    launchWorker();
+    tx(db, () => appendEvent(db, { source: "cli", kind: "run.delivered", runId: "r1", taskId: "t-r1", payload: {}, ts: at++ }));
+    ask(H1);
+    dismissConflicts();
+    await workerGone();
+    ask(H1);
+    expect(conflictItems().map((i) => i.state)).toEqual(["dismissed"]);
+  });
+
+  test("a resumed worker that delivered or was retired before it exits raises nothing", async () => {
+    for (const kind of ["run.delivered", "run.worker_retired"]) {
+      ask(H1);
+      dismissConflicts();
+      launchWorker();
+      tx(db, () => appendEvent(db, { source: "daemon", kind, runId: "r1", taskId: "t-r1", payload: {}, ts: at++ }));
+      await workerGone();
+      ask(H1);
+      expect(conflictItems().map((i) => i.state)).toEqual(["dismissed"]);
+    }
+  });
+
+  /** One watcher read of the PR at H1. */
+  function observe(mergeable: boolean | null): void {
+    const delivered: Delivered = { kind: "pr", ref: PR, head: H1, at: 0 };
+    const pr: PullRequest = { number: 7, url: PR, title: "t", state: "open", draft: false, headSha: H1, headRef: "b", headRepo: "acme/p", baseRef: "main", mergeSha: null, mergedAt: null, mergeable };
+    tx(db, () => applyPrObservation(db, getRunWithPolicy(db, "r1")!, delivered, { pr, checks: null }, new Set(), at++, { nudgeConflicts: true }));
+  }
+
+  test.each([
+    ["open", "resolved"],
+    ["dismissed", "dismissed"],
+  ])("a mergeable read of an %s item lets a later conflict at the same head ask once more", (before, after) => {
+    observe(false);
+    if (before === "dismissed") dismissConflicts();
+    observe(true);
+    observe(true);
+    observe(false);
+    observe(false);
+    expect(conflictItems().map((i) => i.state)).toEqual([after, "open"]);
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = 'pr.mergeable'").get()).toEqual({ n: 1 });
+  });
+
+  test("a read whose mergeable GitHub is still computing keeps the dismissal", () => {
+    observe(false);
+    dismissConflicts();
+    observe(null);
+    observe(false);
+    expect(conflictItems().map((i) => i.state)).toEqual(["dismissed"]);
   });
 });
 

@@ -685,6 +685,60 @@ describe("rule: rm-target (a Claude worker's rm on an unresolvable target; docs/
   });
 });
 
+describe("rule: browser-session (a worker keeps the run's own chrome-devtools-axi session; docs/notes/2026-12-21-a-process-a-jk.md)", () => {
+  test.each([
+    "CHROME_DEVTOOLS_AXI_SESSION=graph7r chrome-devtools-axi open http://127.0.0.1:8083",
+    "export CHROME_DEVTOOLS_AXI_SESSION=verify-signal-8083-admin && chrome-devtools-axi snapshot",
+    "export CHROME_DEVTOOLS_AXI_SESSION=flowryn-$FLOWRYN_RUN; chrome-devtools-axi open x",
+    "env CHROME_DEVTOOLS_AXI_SESSION=x chrome-devtools-axi open x",
+    "env -u CHROME_DEVTOOLS_AXI_SESSION chrome-devtools-axi open x",
+    "env --unset=CHROME_DEVTOOLS_AXI_SESSION chrome-devtools-axi open x",
+    "env -i PATH=/usr/bin chrome-devtools-axi open x",
+    "unset CHROME_DEVTOOLS_AXI_SESSION",
+    "declare -x CHROME_DEVTOOLS_AXI_SESSION=x",
+    "bash -c 'CHROME_DEVTOOLS_AXI_SESSION=x chrome-devtools-axi open y'",
+    "CHROME_DEVTOOLS_AXI_SESSION=g; chrome-devtools-axi open x",
+    "cd /x && CHROME_DEVTOOLS_AXI_SESSION=g && chrome-devtools-axi open x",
+    "bash -c 'CHROME_DEVTOOLS_AXI_SESSION=g; chrome-devtools-axi open x'",
+    "env -i PATH=/b bash -c 'chrome-devtools-axi open x'",
+    "export -n CHROME_DEVTOOLS_AXI_SESSION",
+    "declare +x CHROME_DEVTOOLS_AXI_SESSION",
+  ])("denies %s", (cmd) => {
+    expect(ruleOf(cmd)).toBe("browser-session");
+  });
+
+  test.each([
+    "chrome-devtools-axi open http://127.0.0.1:8083",
+    'echo "$CHROME_DEVTOOLS_AXI_SESSION"',
+    "rg CHROME_DEVTOOLS_AXI_SESSION= src",
+    "export PATH=/usr/bin:$PATH",
+    "env -i PATH=/usr/bin ls",
+    "env -i PATH=/usr/bin bash -c 'ls'; chrome-devtools-axi open x",
+    "PORT=8083; chrome-devtools-axi open http://127.0.0.1:$PORT",
+    "export CHROME_DEVTOOLS_AXI_SESSION",
+    "chrome-devtools-axi stop",
+  ])("allows %s", (cmd) => {
+    expect(ruleOf(cmd)).toBeNull();
+  });
+
+  test("a leader is not held to it; a Pi worker is", () => {
+    expect(ruleOf("CHROME_DEVTOOLS_AXI_SESSION=x chrome-devtools-axi open y", { role: "leader" })).toBeNull();
+    expect(ruleOf("CHROME_DEVTOOLS_AXI_SESSION=x chrome-devtools-axi open y", { harness: "pi", toolName: "bash" })).toBe("browser-session");
+  });
+
+  test("the reason names the run's own session and the fix", () => {
+    const v = bash("export CHROME_DEVTOOLS_AXI_SESSION=graph7r")!;
+    expect(v.tool).toBe("chrome-devtools-axi in your run's own session");
+    expect(v.reason).toContain("CHROME_DEVTOOLS_AXI_SESSION=flowryn-$FLOWRYN_RUN");
+    expect(v.reason).toContain("drop the assignment");
+  });
+
+  test("the normalizer records env -u and env -i on the command they wrap", () => {
+    expect(shellCommands("env -u A -uB --unset=C -i x")[0]!.unsets).toEqual(["A", "B", "C", "*"]);
+    expect(shellCommands("ls")[0]!.unsets).toEqual([]);
+  });
+});
+
 describe("rule: config-reload (writesConfig: the PostToolUse hook reloads the daemon after it)", () => {
   const WITH_CONFIG: ToolkitPaths = { ...PATHS, config: "/Users/u/.flowryn/config.toml" };
   const writes = (toolName: string, toolInput: Record<string, unknown>, over: Partial<ToolCall> = {}) => writesConfig(call(toolName, toolInput, over), WITH_CONFIG);

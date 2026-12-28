@@ -1,10 +1,11 @@
 import { basename as pathBase, dirname, isAbsolute, join, resolve } from "node:path";
+import { BROWSER_SESSION_VAR, runBrowserSession } from "../runtime/child-env.ts";
 import { isAtOrUnder, isUnder } from "../runtime/paths.ts";
 import type { FolderReader } from "./scope-paths.ts";
 import { compileGlob } from "../verify/changed.ts";
 import { PIPELINE_DRIVE, PIPELINE_TIMEOUT } from "../harness/claude/wait.ts";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
-import { basename, lineCloses, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
+import { bareAssignments, basename, lineCloses, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
 
 /**
  * The toolkit rules (toolkit-enforcement scout, section 3): Flowryn's agents
@@ -19,7 +20,7 @@ import { basename, lineCloses, rawCommands, shellCommands, type Command, type Ra
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "rm-target", "leader-prompt", "hc", "em-dash", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "rm-target", "browser-session", "leader-prompt", "hc", "em-dash", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 /** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
 export const POST_TOOL_RULES = ["config-reload"] as const;
@@ -137,6 +138,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   "process-kill": "kill <pid>",
   "script-edit": "the Edit or Write tool",
   "rm-target": 'rm "${VAR:?}"/...',
+  "browser-session": "chrome-devtools-axi in your run's own session",
   "leader-prompt": "git -C <dir>, an absolute path or the Read tool",
   hc: "$FLOWRYN_BIN ask",
   "em-dash": "a colon, comma, semicolon, parentheses or a new sentence",
@@ -176,7 +178,7 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
     const pushFacts: PushFacts | null = facts.pushedPaths ? { pushedPaths: facts.pushedPaths } : null;
     const law = globalLawHit(commands, call.role, pushFacts);
     if (law) return deny(law.rule, call, law.what);
-    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? rmTargetVerdict(command, commands, call) ?? scopeShellVerdict(command, commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
+    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? rmTargetVerdict(command, commands, call) ?? browserSessionVerdict(command, commands, call) ?? scopeShellVerdict(command, commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
   }
   if (FILE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
     const named = [call.toolInput.file_path, call.toolInput.path, call.toolInput.notebook_path].find((p): p is string => typeof p === "string" && p.length > 0);
@@ -267,6 +269,8 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
       return SCRIPT_EDIT_GUIDANCE;
     case "rm-target":
       return RM_TARGET_GUIDANCE;
+    case "browser-session":
+      return BROWSER_SESSION_GUIDANCE;
     case "leader-prompt":
       return LEADER_PROMPT_GUIDANCE;
     case "hc":
@@ -426,6 +430,34 @@ function rmTargetVerdict(command: string, commands: Command[], call: ToolCall): 
     .flatMap((c) => rmOperands(c.argv).filter((word) => c.expanding.includes(word) && !GUARDED_TARGET.test(word)))[0];
   if (target === undefined || !lineCloses(command)) return null;
   return deny("rm-target", call, `\`rm ${target}\``);
+}
+
+// --- a worker's browser session (docs/notes/2026-12-21-a-process-a-jk.md) --------------------------
+
+const BROWSER_SESSION_GUIDANCE = `your browser session is already your run's own (${BROWSER_SESSION_VAR}=${runBrowserSession("$FLOWRYN_RUN")}, set at launch), so Flowryn stops its browser with the run; drop the assignment and run chrome-devtools-axi as it is.`;
+/** Shell builtins that set or export a variable from a `NAME=value` operand. */
+const VARIABLE_SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
+/** Their flags that stop exporting the variables named: `export -n`, `declare +x`. */
+const UNEXPORT_FLAG = /^(?:-[a-zA-Z]*n|\+[a-zA-Z]*x)[a-zA-Z]*$/;
+
+/**
+ * browser-session, workers only (both harnesses): a command that sets, unsets or clears the
+ * chrome-devtools-axi session the launcher put in the worker's environment. A browser under any other
+ * session reads as a shared helper and outlives the run (67 leaked bridge chains on 2026-12-28). Any
+ * value is refused, the run's own included: there is nothing to set. Reading the variable passes.
+ */
+function browserSessionVerdict(line: string, commands: Command[], call: ToolCall): ToolkitVerdict | null {
+  if (call.role !== "worker") return null;
+  if (bareAssignments(line).includes(BROWSER_SESSION_VAR)) return deny("browser-session", call, `setting ${BROWSER_SESSION_VAR}`);
+  for (const c of commands) {
+    if (BROWSER_SESSION_VAR in c.assignments) return deny("browser-session", call, `setting ${BROWSER_SESSION_VAR}`);
+    if (c.unsets.includes(BROWSER_SESSION_VAR)) return deny("browser-session", call, `\`env -u ${BROWSER_SESSION_VAR}\``);
+    if (c.unsets.includes("*") && c.name === "chrome-devtools-axi") return deny("browser-session", call, "chrome-devtools-axi under `env -i`");
+    if (VARIABLE_SETTERS.has(c.name) && c.argv.slice(1).some((w) => w.startsWith(`${BROWSER_SESSION_VAR}=`))) return deny("browser-session", call, `\`${c.name} ${BROWSER_SESSION_VAR}=…\``);
+    if (VARIABLE_SETTERS.has(c.name) && c.argv.includes(BROWSER_SESSION_VAR) && c.argv.some((w) => UNEXPORT_FLAG.test(w))) return deny("browser-session", call, `un-exporting ${BROWSER_SESSION_VAR}`);
+    if (c.name === "unset" && c.argv.slice(1).includes(BROWSER_SESSION_VAR)) return deny("browser-session", call, `\`unset ${BROWSER_SESSION_VAR}\``);
+  }
+  return null;
 }
 
 /** rm's operands: its words after the options (a `-` word before `--`; `--` ends them). */

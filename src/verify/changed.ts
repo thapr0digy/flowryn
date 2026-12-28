@@ -232,3 +232,22 @@ export async function changedSinceFork(git: GitRunner, cwd: string, base: string
   if ("error" in fork) return fork;
   return filesSince(git, cwd, fork.sha, fork.base, presentOnly);
 }
+
+/**
+ * The lines HEAD added and removed in `paths` since it left its base (mergeBaseOf), summed over them. Why not, when git
+ * cannot say or a path is binary (git reports no line counts for it).
+ */
+export async function lineCountsSinceFork(git: GitRunner, cwd: string, base: string, paths: readonly string[]): Promise<{ added: number; removed: number } | { error: string }> {
+  const fork = await mergeBaseOf(git, cwd, base);
+  if ("error" in fork) return fork;
+  const diff = await git(["diff", "--numstat", "--no-renames", "--ignore-cr-at-eol", fork.sha, "HEAD", "--", ...paths], cwd);
+  if (diff.code !== 0) return { error: `git diff against ${fork.base} failed: ${diff.stderr.trim() || `exit ${diff.code}`}` };
+  const counts = { added: 0, removed: 0 };
+  for (const row of diff.stdout.split("\n").filter((line) => line.length > 0)) {
+    const [added, removed, path] = row.split("\t");
+    if (added === "-" || removed === "-") return { error: `${path} is binary: its lines cannot be counted` };
+    counts.added += Number(added);
+    counts.removed += Number(removed);
+  }
+  return counts;
+}

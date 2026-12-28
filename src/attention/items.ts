@@ -547,6 +547,8 @@ export function findOpenRunItem(db: Db, kind: ItemKind, runId: string): ItemRow 
 
 /** A run's newest item of a kind, in any state, with the payload of the event it was raised on. */
 export interface RaisedRunItem {
+  /** The seq of the event it was raised on. */
+  seq: number;
   state: string;
   payload: Record<string, unknown>;
 }
@@ -559,15 +561,15 @@ export interface RaisedRunItem {
 export function lastRaisedRunItem(db: Db, kind: ItemKind, runId: string, since: readonly string[]): RaisedRunItem | null {
   const row = db
     .query(
-      `SELECT i.state, e.payload FROM items i JOIN events e ON e.seq = i.event_seq
+      `SELECT e.seq, i.state, e.payload FROM items i JOIN events e ON e.seq = i.event_seq
        WHERE i.kind = ?1 AND i.run_id = ?2
          AND i.event_seq > COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?2 AND kind IN (SELECT value FROM json_each(?3))), 0)
        ORDER BY i.event_seq DESC LIMIT 1`,
     )
-    .get(kind, runId, JSON.stringify(since)) as { state: string; payload: string } | null;
+    .get(kind, runId, JSON.stringify(since)) as { seq: number; state: string; payload: string } | null;
   if (!row) return null;
   const payload: unknown = JSON.parse(row.payload);
-  return { state: row.state, payload: isRecord(payload) ? payload : {} };
+  return { seq: row.seq, state: row.state, payload: isRecord(payload) ? payload : {} };
 }
 
 /** Resolve a run's open items of the given kinds (all kinds when none are named), and close the wait explanations they carried. */

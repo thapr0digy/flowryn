@@ -24,6 +24,7 @@ import { ulid } from "../../util/ulid.ts";
 import { PROTO } from "../../version.ts";
 import { hcLeaderPane } from "../../runtime/terminal.ts";
 import { notHumanReason } from "../human.ts";
+import { BROWSER_SESSION_VAR } from "../../runtime/child-env.ts";
 import { exitCodeOf, renderReply } from "../render.ts";
 
 /**
@@ -85,6 +86,8 @@ export function leaderEnv(base: NodeJS.ProcessEnv, input: LeaderEnvInput): Recor
   for (const [key, value] of Object.entries(base)) if (value !== undefined) env[key] = value;
   for (const key of BLANKED_ENV) delete env[key];
   delete env.FLOWRYN_RUN;
+  // A leader started from a worker's pane never shares that run's browser (or has it reaped with the run).
+  delete env[BROWSER_SESSION_VAR];
   env.FLOWRYN_TOKEN = input.token;
   env.FLOWRYN_LEADER_SESSION = input.session;
   env.FLOWRYN_BIN = input.files.bin;
