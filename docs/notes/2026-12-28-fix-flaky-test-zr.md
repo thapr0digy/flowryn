@@ -12,7 +12,7 @@ Hooks wait 2 s for the daemon (`WORKER_TIMEOUTS`, `src/api/worker-timeouts.ts`),
 
 ## The fix
 
-A Claude leader's AskUserQuestion PostToolUse waits 60 s, like the Pi confirm tools' hooks (`hookTimeouts` and `CONFIRM_TOOL_TIMEOUTS` in `src/cli/commands/hook.ts`). You have just answered and are waiting on the reply. Claude's own hook timeout (the leader settings set none, so its default) still bounds it. Every other hook, including PostToolUse after any other tool and a worker's AskUserQuestion (a worker gets no chat-answer grant), keeps the 2 s wait. The leader's later `flowryn grant use` is allowed by its static `Bash(flowryn *)` rule, so it needs no daemon answer in its PreToolUse.
+A Claude leader's AskUserQuestion PostToolUse waits 60 s, like the Pi confirm tools' hooks (`hookTimeouts` in `src/cli/commands/hook.ts`, `CONFIRM_TOOL_TIMEOUTS` in `src/api/worker-timeouts.ts`). You have just answered and are waiting on the reply. Claude's own hook timeout (the leader settings set none for PostToolUse, so its default) still bounds it. Every other hook, including PostToolUse after any other tool and a worker's AskUserQuestion (a worker gets no chat-answer grant), keeps the 2 s wait, except the leader's prompt hook while a typed answer is pending (docs/notes/2026-11-30-accept-the-user-bk.md). The leader's later `flowryn grant use` is allowed by its static `Bash(flowryn *)` rule, so it needs no daemon answer in its PreToolUse.
 
 A longer wait only for the daemon side (recording nothing once the hook gave up, as a late worker Stop does) was rejected: the grant would still be lost, only consistently.
 
