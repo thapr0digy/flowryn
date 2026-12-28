@@ -14,14 +14,16 @@ import { runCommand } from "./command.ts";
  *
  * - `reapUnder`: every process whose current working directory is inside the
  *   worktree, from one bounded system-wide `lsof -a -d cwd` scan.
- * - `reapRun`: every process the run owns, at a stage's end and at cleanup,
- *   less those it must spare (`runScanner`); at cleanup the cwd scan's join
- *   it. Ownership is the `FLOWRYN_RUN=<run id>` entry in the kernel
- *   environment block (every worker's Bash call and everything it starts
- *   inherits it); where macOS withholds that block (a platform binary such
- *   as /usr/bin/yes), the nearest ancestor with a readable block decides, and
- *   an orphan with none is the run's only with its cwd in the run's worktree
- *   or temp directory and no terminal.
+ * - `reapRun`: every process the run owns, at a stage's or run's end, in the
+ *   sweep for ended runs' leftovers and at cleanup, less those it must spare
+ *   (`runScanner`); at cleanup the cwd scan's join it. Ownership is the
+ *   `FLOWRYN_RUN=<run id>` entry in the kernel environment block (every
+ *   worker's Bash call and everything it starts inherits it); where macOS
+ *   withholds that block (a platform binary such as /usr/bin/yes), the
+ *   nearest ancestor with a readable block decides, and an orphan with
+ *   none is the run's only with its cwd in the run's worktree or temp
+ *   directory and no terminal. Everything under the run's own browser
+ *   bridge is the run's by descent: the bridge starts it without the marker.
  *
  * Each process is identified by its start time (a birth identity: an exec
  * keeps it), sent SIGTERM (to its whole process group when every live member
@@ -350,8 +352,8 @@ function runScanner(scope: RunReapScope, opts: ReapOptions): Scanner {
       if (!read.env.includes(marker) || !isRunBridge(read, scope.helpers, scope.runId)) continue;
       for (const p of [pid, ...tree.descendants(pid)]) bridged.add(p);
     }
-    const identities = await readIdentities([...new Set([...bridged, ...bridgeStarts.keys()])], opts.ps);
-    for (const [pid, { start }] of identities) {
+    const bridgeIdentities = await readIdentities([...new Set([...bridged, ...bridgeStarts.keys()])], opts.ps);
+    for (const [pid, { start }] of bridgeIdentities) {
       if (bridged.has(pid)) bridgeStarts.set(pid, start);
       else if (tree.rows.has(pid) && bridgeStarts.get(pid) === start) bridged.add(pid);
     }
