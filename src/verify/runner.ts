@@ -12,7 +12,8 @@ import { readIdentity, terminate, type ProcIdentity, type PsRunner, type Termina
 import { withRepoLock } from "../runtime/repo-lock.ts";
 import { leaseProcesses, liveJobLeases, recordJobProcess, releaseJobLeases, type JobRef } from "../sched/pools.ts";
 import { appendEvent } from "../db/events.ts";
-import { PROJECT_ID } from "../lifecycle/projects.ts";
+import { getProject, PROJECT_ID } from "../lifecycle/projects.ts";
+import { MERGE_REF_PREFIX } from "../policy/merge-check.ts";
 import { TASK_ENDED, type RunState } from "../lifecycle/runs.ts";
 import { failedReleases, projectRelease, runRelease } from "../lifecycle/release.ts";
 import type { FlowrynConfig } from "../config/config.ts";
@@ -751,12 +752,20 @@ function gitFailed(what: string, result: { code: number; stderr: string }): stri
   return `${what} failed: ${result.stderr.trim() || `exit ${result.code}`}`;
 }
 
+/** The main a merge check's merge was built on: its checkout's copy of that branch points there (docs/notes/2026-12-28-an-auto-merge-gi.md). */
+export interface BasePin {
+  branch: string;
+  sha: string;
+}
+
 /**
  * Make the checkout's refs exactly the project's as they are now: the base every step judges against
  * (docs/notes/2026-12-21-an-auto-merge-vh.md). A fetch in the project after this (a worker's, the daemon's)
- * moves the project's origin/main, never the checkout's. Null when copied; else why not.
+ * moves the project's origin/main, never the checkout's. With `pin` (a merge check), origin's copy of the
+ * pinned branch, and the local branch when there is one, then point at the main the merge was built on.
+ * Null when copied; else why not.
  */
-async function copyProjectRefs(git: GitRunner, path: string, projectPath: string): Promise<string | null> {
+async function copyProjectRefs(git: GitRunner, path: string, projectPath: string, pin: BasePin | null = null): Promise<string | null> {
   // A remote's HEAD is a symbolic ref (src/verify/changed.ts reads origin's default branch from it), which a fetch
   // would copy as a plain one: it is left out here and set as a symbolic ref below.
   const copied = await git(["fetch", "--quiet", "--no-tags", "--prune", "--no-write-fetch-head", projectPath, "+refs/*:refs/*", "^refs/remotes/*/HEAD"], path);
@@ -769,15 +778,47 @@ async function copyProjectRefs(git: GitRunner, path: string, projectPath: string
     const set = await git(["symbolic-ref", name, target], path);
     if (set.code !== 0) return gitFailed(`setting ${name}`, set);
   }
+  return pin ? pinBase(git, path, pin) : null;
+}
+
+/** Point origin's copy of the pinned branch, and the local branch when the checkout has one, at the pinned main. Null when pinned; else why not. */
+async function pinBase(git: GitRunner, path: string, pin: BasePin): Promise<string | null> {
+  const local = `refs/heads/${pin.branch}`;
+  const hasLocal = await git(["rev-parse", "--verify", "--quiet", local], path);
+  if (hasLocal.code !== 0 && hasLocal.code !== 1) return gitFailed(`reading ${local}`, hasLocal);
+  const refs = [`refs/remotes/origin/${pin.branch}`, ...(hasLocal.code === 0 ? [local] : [])];
+  for (const ref of refs) {
+    const set = await git(["update-ref", ref, pin.sha], path);
+    if (set.code !== 0) return gitFailed(`pinning ${ref} to ${pin.sha.slice(0, 8)}`, set);
+  }
   return null;
 }
 
 /**
- * A verification checkout at `path` (empty or absent), detached at `head`: a repository of its own that borrows the
- * project's objects (alternates) and config (an include), with a copy of the project's refs taken now. Not a worktree
- * of the project, whose refs every fetch there moves while the steps run. Null when made; else why not.
+ * The base a merge check's checkout pins (docs/notes/2026-12-28-an-auto-merge-gi.md): its head is a merge Flowryn
+ * built in the object store with main first (src/verify/object-merge.ts mergeInStore), so its first parent is the
+ * main it merged, however far main moved since. Taken from that commit, never from a branch. Null for any other
+ * verification; an error when the head is not a two-parent merge or the project is gone.
  */
-export async function addCheckout(git: GitRunner, path: string, projectPath: string, head: string): Promise<string | null> {
+export async function mergeCheckPin(deps: Pick<VerifyDeps, "db" | "git">, v: Pick<Verification, "pr_url" | "project_id" | "project_path" | "head_sha">): Promise<BasePin | null | { error: string }> {
+  if (!v.pr_url.startsWith(MERGE_REF_PREFIX)) return null;
+  const project = getProject(deps.db, v.project_id);
+  if (!project) return { error: `project ${v.project_id} is gone` };
+  const listed = await deps.git(["rev-list", "--parents", "-n", "1", v.head_sha], v.project_path);
+  const [, ...parents] = listed.stdout.trim().split(/\s+/);
+  const notMerge = `merge check head ${v.head_sha.slice(0, 8)} is not a merge of main and the PR head`;
+  if (listed.code !== 0) return { error: `${notMerge}: git rev-list failed: ${listed.stderr.trim() || `exit ${listed.code}`}` };
+  if (parents.length !== 2) return { error: `${notMerge}: it has ${parents.length} parent${parents.length === 1 ? "" : "s"}` };
+  return { branch: project.default_branch, sha: parents[0]! };
+}
+
+/**
+ * A verification checkout at `path` (empty or absent), detached at `head`: a repository of its own that borrows the
+ * project's objects (alternates) and config (an include), with a copy of the project's refs taken now (`pin`: a merge
+ * check's main, copyProjectRefs). Not a worktree of the project, whose refs every fetch there moves while the steps
+ * run. Null when made; else why not.
+ */
+export async function addCheckout(git: GitRunner, path: string, projectPath: string, head: string, pin: BasePin | null = null): Promise<string | null> {
   const gitDir = await projectGitDir(git, projectPath);
   if (gitDir === null) return `${projectPath} is not a git repository`;
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -790,7 +831,7 @@ export async function addCheckout(git: GitRunner, path: string, projectPath: str
   // Detached first: a fetch into the branch an unborn HEAD names is refused.
   const checkedOut = await git(["checkout", "--quiet", "--force", "--detach", head], path);
   if (checkedOut.code !== 0) return gitFailed(`git checkout of ${head.slice(0, 8)}`, checkedOut);
-  return copyProjectRefs(git, path, projectPath);
+  return copyProjectRefs(git, path, projectPath, pin);
 }
 
 /** Exactly a fresh checkout of `head`: HEAD there, and git sees no change, no untracked and no ignored file. */
@@ -811,7 +852,7 @@ function makeWritable(path: string): void {
  * Remove whatever is at the slot and check the head out there afresh (addCheckout), under the repository's worktree
  * lock: the prune drops a slot that was a worktree of the project (made before 2026-12-21). Null when added; else why not.
  */
-async function recreateSlot(deps: RemoveDeps, v: Removed & { head_sha: string }): Promise<string | null> {
+async function recreateSlot(deps: RemoveDeps, v: Removed & { head_sha: string }, pin: BasePin | null): Promise<string | null> {
   const slot = v.worktree_path;
   return withRepoLock(v.project_path, async () => {
     if (existsSync(slot)) {
@@ -823,7 +864,7 @@ async function recreateSlot(deps: RemoveDeps, v: Removed & { head_sha: string })
       }
     }
     await deps.git(["worktree", "prune"], v.project_path);
-    return addCheckout(deps.git, slot, v.project_path, v.head_sha);
+    return addCheckout(deps.git, slot, v.project_path, v.head_sha, pin);
   });
 }
 
@@ -839,12 +880,12 @@ function leavesSlot(deps: Pick<VerifyDeps, "db" | "root">, v: Pick<Verification,
  * Make the verification's slot exactly a fresh checkout of its head. A slot of this project (a checkout,
  * or a worktree of the project made before 2026-12-21): unless its recorded state says its services were released, they are released (by the commands of
  * the tree that started them); then this verification records the slot released, as its user, and
- * resets a checkout: a forced checkout of the head, `git clean -ffdx` and a fresh copy of the project's refs; anything
+ * resets a checkout: a forced checkout of the head, `git clean -ffdx` and a fresh copy of the project's refs (`pin`: a merge check's main); anything
  * else there (a worktree of the project included, once released), or a reset that does not come out clean, is recreated once
  * (addCheckout). Null when the slot is ready and proven clean; else why
  * the verification must not use it.
  */
-async function prepareSlot(deps: VerifyDeps, v: Verification): Promise<string | null> {
+async function prepareSlot(deps: VerifyDeps, v: Verification, pin: BasePin | null): Promise<string | null> {
   const slot = v.worktree_path;
   if (!ownPath(deps.root, slot, "wt")) return `${slot} is not a verification checkout (a symlink in its path?)`;
   const kind = existsSync(slot) ? await slotKind(deps.git, slot, v.project_path) : null;
@@ -853,9 +894,9 @@ async function prepareSlot(deps: VerifyDeps, v: Verification): Promise<string | 
   if (kind === "checkout") {
     const checkedOut = await deps.git(["checkout", "--quiet", "--force", "--detach", v.head_sha], slot);
     if (checkedOut.code === 0) await deps.git(["clean", "-ffdxq"], slot);
-    if (checkedOut.code === 0 && (await copyProjectRefs(deps.git, slot, v.project_path)) === null && (await cleanAt(deps.git, slot, v.head_sha))) return null;
+    if (checkedOut.code === 0 && (await copyProjectRefs(deps.git, slot, v.project_path, pin)) === null && (await cleanAt(deps.git, slot, v.head_sha))) return null;
   }
-  const failed = await recreateSlot(deps, v);
+  const failed = await recreateSlot(deps, v, pin);
   if (failed) return failed;
   return (await cleanAt(deps.git, slot, v.head_sha)) ? null : "a fresh checkout there is not clean";
 }
@@ -1140,21 +1181,25 @@ export async function runVerification(deps: VerifyDeps, admitted: Verification, 
     // Shutdown kills the setup's git (its fetch or checkout): that failure is the stop, not the head's.
     if (halted()) return halt();
     if (missing) return finish({ state: "error", detail: missing, binary: null });
-    // Before the slot is touched: a reused pass runs nothing there.
-    const key = await reuseKey(deps, v, plan);
+    const pinned = await mergeCheckPin(deps, v);
+    if (halted()) return halt();
+    if (pinned !== null && "error" in pinned) return finish({ state: "error", detail: pinned.error, binary: null });
+    // Before the slot is touched: a reused pass runs nothing there. A pinned merge check's steps read a base the key
+    // (the project's refs) does not describe, so it neither reuses a pass nor leaves one to reuse.
+    const key = pinned ? null : await reuseKey(deps, v, plan);
     if (halted()) return halt();
     const reused = key ? reusedPass(deps, v, steps, plan, key) : null;
     if (reused) return finish(reused);
     worktreeAdded = await resumeInSlot(deps, v, steps);
     if (halted()) return halt();
     if (!worktreeAdded && isSlotPath(deps.root, v.worktree_path)) {
-      const unusable = await prepareSlot(deps, v);
+      const unusable = await prepareSlot(deps, v, pinned);
       if (halted()) return halt();
       if (unusable === null) worktreeAdded = true;
       else v = fallBack(deps, v, unusable);
     }
     if (!worktreeAdded) {
-      const failed = await addCheckout(deps.git, v.worktree_path, v.project_path, v.head_sha);
+      const failed = await addCheckout(deps.git, v.worktree_path, v.project_path, v.head_sha, pinned);
       worktreeAdded = failed === null;
       if (halted()) return halt();
       if (failed !== null) return finish({ state: "error", detail: `checking out ${v.head_sha.slice(0, 8)} failed: ${failed}`, binary: null });

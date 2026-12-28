@@ -4,15 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
+import { insertProject } from "../../src/lifecycle/projects.ts";
 import { gitRunner } from "../../src/policy/git.ts";
+import { mergeCheckRef } from "../../src/policy/merge-check.ts";
 import { grantJobLease } from "../../src/sched/pools.ts";
 import type { VerifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { insertRequest } from "../../src/verify/queue.ts";
 import { behindBaseOnly } from "../../src/verify/route.ts";
-import { initialSteps, ownPath, pruneDirs, recoverVerifications, runVerification, slotPath, stopVerifications, type VerifyDeps } from "../../src/verify/runner.ts";
+import { mergeInStore } from "../../src/verify/object-merge.ts";
+import { initialSteps, mergeCheckPin, ownPath, pruneDirs, recoverVerifications, runVerification, slotPath, stopVerifications, type VerifyDeps } from "../../src/verify/runner.ts";
 import { admitRequest } from "../../src/verify/start.ts";
 import { getVerification, insertVerification, type Verification } from "../../src/verify/store.ts";
+import { projectAt } from "../helpers/scratch-git.ts";
 
 /**
  * Reusable verify checkouts (docs/notes/2026-11-24-verifies-reuse-one-a6.md): a verification runs
@@ -363,6 +367,14 @@ function landed(f: Fixture): string {
   return git(f.repo, ["commit-tree", `${f.two}^{tree}`, "-p", f.two, "-m", "landed"]);
 }
 
+/** Main moved on in the project before a check starts: origin/main and the local main both at a commit after `two`. */
+function mainLanded(f: Fixture): string {
+  const moved = landed(f);
+  git(f.repo, ["update-ref", "refs/remotes/origin/main", moved]);
+  git(f.repo, ["update-ref", "refs/heads/main", moved]);
+  return moved;
+}
+
 describe("the base a verify judges against", () => {
   test("origin/main moving in the project while the verify runs does not fail the gate", async () => {
     const f = fixture();
@@ -432,6 +444,93 @@ describe("the base a verify judges against", () => {
     const v = await f.run(f.admit(["true"], f.two));
     expect(v.worktree_path).not.toBe(slot);
     expect(events(f.db, "verify.slot_fallback")).toEqual([{ verification: v.id, slot, why: expect.stringContaining("release commands failed") }]);
+  }, 30_000);
+});
+
+/**
+ * A merge check (docs/notes/2026-12-28-an-auto-merge-gi.md): its head is the PR head merged into main M in the object
+ * store, main first. Main lands commits while it waits in the queue; its checkout's main is pinned to M, the merge's
+ * own first parent, so a gate comparing HEAD with origin/main judges the merge it was given.
+ */
+describe("the main a merge check judges against", () => {
+  const PR = "https://github.com/acme/web/pull/1";
+
+  /** M = `two` is origin/main and main; the PR branch left `one`, so it lacks `two`; the merge check's head merges it into M. */
+  async function mergeFixture(): Promise<Fixture & { branch: string; merge: string; checkMerge(steps: string[], head?: string): Verification }> {
+    const f = fixture();
+    tx(f.db, () => insertProject(f.db, projectAt(f.repo)));
+    git(f.repo, ["update-ref", "refs/remotes/origin/main", f.two]);
+    git(f.repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    const branch = git(f.repo, ["commit-tree", `${f.one}^{tree}`, "-p", f.one, "-m", "the PR"]);
+    const built = await mergeInStore(f.deps.git, f.repo, f.two, branch, "Merge check");
+    if (!("head" in built)) throw new Error(`merge not built: ${JSON.stringify(built)}`);
+    const checkMerge = (steps: string[], head = built.head) =>
+      tx(f.db, () => {
+        const config: VerifyConfig = { steps, review: null, binary: null, timeout_ms: 60_000, step_timeout_ms: null };
+        const request = insertRequest(f.db, { project_id: "web", pr_url: mergeCheckRef(PR), task_id: null, head_sha: head, policy_id: verifyPolicyId(config), pr_number: null, head_ref: null, worktree: null, source: "auto", path: null, now: Date.now() });
+        return admitRequest(f.db, request, config, CAPS, f.root, f.repo, Date.now());
+      });
+    return { ...f, branch, merge: built.head, checkMerge };
+  }
+
+  test("a merge check passes the gate when main moved while it waited: its main is the one it merged", async () => {
+    const f = await mergeFixture();
+    const moved = mainLanded(f);
+    const pinned = `test "$(git rev-parse origin/main)" = ${f.two} && test "$(git rev-parse refs/heads/main)" = ${f.two} && test "$(git symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main`;
+    const v = await f.run(f.checkMerge([GUARD, pinned]));
+    expect(v.steps.map((s) => s.state)).toEqual(["passed", "passed"]);
+    expect(v.state).toBe("passed");
+    // Only the check's own copy is pinned; the project's refs stay where main moved.
+    expect(git(f.repo, ["rev-parse", "refs/remotes/origin/main"])).toBe(moved);
+  }, 30_000);
+
+  test("a pinned merge check's pass is never reused: its steps saw a base other than the project's refs", async () => {
+    const f = await mergeFixture();
+    f.deps.build = "build-1";
+    mainLanded(f);
+    const check = await f.run(f.checkMerge([GUARD]));
+    expect(check).toMatchObject({ state: "passed", tree_sha: null, base_key: null, reused_from: null });
+    // A plain verify of the same tree, under the same steps, runs them and fails behind the moved main.
+    const plain = await f.run(f.admit([GUARD], f.merge));
+    expect(plain).toMatchObject({ state: "failed", reused_from: null });
+  }, 30_000);
+
+  test("a reused slot pins a merge check's main too", async () => {
+    const f = await mergeFixture();
+    expect((await f.run(f.admit([GUARD], f.two))).state).toBe("passed");
+    mainLanded(f);
+    const v = await f.run(f.checkMerge([GUARD]));
+    expect(v).toMatchObject({ state: "passed", worktree_path: slotPath(f.root, "web", 0) });
+  }, 30_000);
+
+  test("a plain PR verify is never pinned: the same merge head behind a moved main fails the gate", async () => {
+    const f = await mergeFixture();
+    mainLanded(f);
+    const v = await f.run(f.admit([GUARD], f.merge));
+    expect(v.state).toBe("failed");
+    expect(behindBaseOnly(v, "main")).toBe(true);
+  }, 30_000);
+
+  test("a branch missing a commit of main still fails the gate", async () => {
+    const f = await mergeFixture();
+    const v = await f.run(f.admit([GUARD], f.branch));
+    expect(v.state).toBe("failed");
+    expect(behindBaseOnly(v, "main")).toBe(true);
+  }, 30_000);
+
+  test("assumption: a merge check's head is a two-parent merge; any other head ends as an error naming it", async () => {
+    const f = await mergeFixture();
+    const v = await f.run(f.checkMerge([GUARD], f.two));
+    expect(v.state).toBe("error");
+    expect(v.detail).toBe(`merge check head ${f.two.slice(0, 8)} is not a merge of main and the PR head: it has 1 parent`);
+    expect(v.steps.map((s) => s.state)).toEqual(["waiting"]);
+  }, 30_000);
+
+  test("assumption: the merge check's first parent is the main it was built on", async () => {
+    const f = await mergeFixture();
+    expect(await mergeCheckPin(f.deps, { pr_url: mergeCheckRef(PR), project_id: "web", project_path: f.repo, head_sha: f.merge })).toEqual({ branch: "main", sha: f.two });
+    expect(await mergeCheckPin(f.deps, { pr_url: PR, project_id: "web", project_path: f.repo, head_sha: f.merge })).toBeNull();
+    expect(await mergeCheckPin(f.deps, { pr_url: mergeCheckRef(PR), project_id: "gone", project_path: f.repo, head_sha: f.merge })).toEqual({ error: "project gone is gone" });
   }, 30_000);
 });
 
