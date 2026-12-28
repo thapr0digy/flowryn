@@ -312,6 +312,8 @@ export interface SchedTiming {
   usage_backoff_max_ms: number;
   /** A quota-axi reading is reused this long. */
   quota_cache_ms: number;
+  /** An idle worker waiting this long for its grant on no slot is exited and its terminal closed; the grant resumes its session. */
+  park_after_ms: number;
 }
 
 export const DEFAULT_SCHED: SchedTiming = {
@@ -322,6 +324,7 @@ export const DEFAULT_SCHED: SchedTiming = {
   usage_backoff_ms: 15 * 60_000,
   usage_backoff_max_ms: 2 * 60 * 60_000,
   quota_cache_ms: 120_000,
+  park_after_ms: 60_000,
 };
 
 const STAGE_ID = /^[a-z][a-z0-9-]{0,23}$/;

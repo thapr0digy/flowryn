@@ -18,8 +18,11 @@ export const TERMINAL_STATES: readonly RunState[] = ["cleaned", "failed", "cance
 /** A task's work has ended once its run has landed (a scout's report delivered, a ship merged) or stopped. */
 export const TASK_ENDED: readonly RunState[] = ["landed", ...TERMINAL_STATES];
 
-/** Design section 6: runs.liveness, owned by the reconciler. */
-export const LIVENESS = ["starting", "busy", "idle", "blocked_dialog", "dead", "orphaned", "unknown"] as const;
+/**
+ * Design section 6: runs.liveness, owned by the reconciler. Except parked, set by the scheduler: the worker was exited
+ * while the run waits for a grant on no slot, and the grant resumes its session (docs/notes/2026-12-28-a-run-waiting-3s.md).
+ */
+export const LIVENESS = ["starting", "busy", "idle", "blocked_dialog", "dead", "orphaned", "unknown", "parked"] as const;
 export type Liveness = (typeof LIVENESS)[number];
 
 export interface RunRow {

@@ -43,6 +43,38 @@ function deadRunDb(): Db {
 const slow = <T>(value: T) => Bun.sleep(40).then(() => value);
 
 describe("reconciler", () => {
+  test("a parked run (docs/notes/2026-12-28-a-run-waiting-3s.md), its worker and terminal gone, raises nothing and is never resumed", async () => {
+    const db = deadRunDb();
+    db.query("UPDATE runs SET liveness = 'parked', stage = 'investigate', stage_state = 'waiting', waiting_since = 1, pending_launch = 'relaunch' WHERE id = 'r1'").run();
+    const launches: string[] = [];
+    const runtime = {
+      processes: () => Promise.resolve(null),
+      snapshotPanes: () => Promise.resolve([]),
+      agentStatus: () => Promise.resolve(null),
+    } as unknown as TerminalRuntime;
+    const reconciler = new Reconciler({
+      db,
+      runtime: () => runtime,
+      hostsInUse: () => [runtime],
+      launch: (runId, mode) => launches.push(`${runId}:${mode}`),
+      isLaunching: () => false,
+      bus: { notify() {} } as unknown as SteerBus,
+      timing: () => DEFAULT_TIMING,
+      log: () => {},
+      now: Date.now,
+      ps: () => Promise.resolve(""),
+    });
+
+    expect(await reconciler.reconcileRun(getRun(db, "r1")!, "steady")).toBe("launching");
+    await reconciler.passNow("steady");
+    reconciler.stop();
+
+    expect(launches).toEqual([]);
+    expect(getRun(db, "r1")).toMatchObject({ liveness: "parked", resume_count: 0, pending_launch: "relaunch" });
+    expect(db.query("SELECT COUNT(*) AS n FROM items WHERE run_id = 'r1'").get()).toEqual({ n: 0 });
+    expect(db.query("SELECT COUNT(*) AS n FROM divergences").get()).toEqual({ n: 0 });
+  });
+
   test("a startup pass racing the connect-scheduled pass resumes a dead run once", async () => {
     const db = deadRunDb();
     const launches: string[] = [];

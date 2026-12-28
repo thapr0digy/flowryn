@@ -1,10 +1,12 @@
 import type { Reply } from "../../api/envelope.ts";
-import { WORKER_TIMEOUTS } from "../../api/worker-timeouts.ts";
+import { CONFIRM_TOOL_TIMEOUTS, WORKER_TIMEOUTS } from "../../api/worker-timeouts.ts";
 import { stringArg, type CliIo, type VerbSpec } from "../../api/verbs.ts";
 import { homedir } from "node:os";
 import { defaultConfig, loadConfig, type FlowrynConfig } from "../../config/config.ts";
 import { configPath, flowrynHome, globalLawsPath, socketPath, stateFiles } from "../../config/paths.ts";
 import { pushedPathsArgv, pushSources, type PushFacts } from "../../policy/global-laws.ts";
+import { hashToken } from "../../api/auth.ts";
+import { typedAnswerPending } from "../../policy/grants.ts";
 import { shellCommands } from "../../policy/shell.ts";
 import { runBounded } from "../../runtime/bounded.ts";
 import { pidExists } from "../../runtime/proc.ts";
@@ -330,25 +332,36 @@ async function pushFacts(command: string, cwd: string, home: string): Promise<Pu
   return { pushedPaths: paths };
 }
 
-/**
- * The Pi leader's confirm tools (flowryn_merge, flowryn_gate_pass, flowryn_decide) wait for the daemon's answer like a
- * CLI verb, not a busy-signal hook: you asked for the call and wait on it, so a daemon slowed by a loaded host must not
- * read as unreachable. The merge summary also reads GitHub before it answers.
- */
-const CONFIRM_TOOL_TIMEOUTS = { connectMs: 300, replyMs: 60_000 };
 const SLOW_HOOKS: Record<string, { connectMs: number; replyMs: number }> = { "merge-summary": CONFIRM_TOOL_TIMEOUTS, "gate-summary": CONFIRM_TOOL_TIMEOUTS, "approval-key": CONFIRM_TOOL_TIMEOUTS };
 
 /**
  * How long a hook waits for the daemon. A Claude leader's AskUserQuestion PostToolUse waits like a confirm tool: you have just
  * answered, and the daemon records your chat-answer grant whether or not the hook is still there to hand its line to
  * the leader. A hook that stepped aside after 2 s would leave a live grant the leader never hears of, and you asked again.
+ * Its prompt hook waits the same way while `chat-question` has left an item you may answer by typing.
  */
 function hookTimeouts(io: CliIo, name: string, harness: Harness, input: string): { connectMs: number; replyMs: number } {
   const slow = SLOW_HOOKS[name];
   if (slow) return slow;
+  if (name === "prompt" && harness === "claude") return typedAnswerMayFollow(io) ? CONFIRM_TOOL_TIMEOUTS : WORKER_TIMEOUTS;
   if (name !== "post-tool" || harness !== "claude") return WORKER_TIMEOUTS;
   const toolCall = hookToolCall(io, harness, input);
   return toolCall?.role === "leader" && toolCall.toolName === "AskUserQuestion" ? CONFIRM_TOOL_TIMEOUTS : WORKER_TIMEOUTS;
+}
+
+/** A leader token's session has a live typed-answer item, read from flowryn.db; unreadable counts as none. */
+function typedAnswerMayFollow(io: CliIo): boolean {
+  const token = io.env.FLOWRYN_TOKEN;
+  if (!token?.startsWith("fwl_")) return false;
+  let db: Db | null = null;
+  try {
+    db = openDb(toolkitPaths(io).flowrynDb, { readonly: true });
+    return typedAnswerPending(db, hashToken(token), Date.now());
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
 }
 
 function signalHook(name: string, summary: string): VerbSpec {

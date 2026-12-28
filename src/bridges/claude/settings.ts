@@ -1,3 +1,4 @@
+import { CONFIRM_TOOL_TIMEOUTS } from "../../api/worker-timeouts.ts";
 import { NO_ATTRIBUTION, promptCacheTtl, SUBAGENT_MODEL_ENV, USAGE_NOTIFICATIONS } from "../../harness/claude/adapter.ts";
 import { pluginsOff } from "../../harness/claude/lean.ts";
 import type { StaticLayers } from "../../policy/static.ts";
@@ -13,6 +14,8 @@ import { shellQuote } from "../../util/shell-word.ts";
 
 /** The asyncRewake waiter's timeout: 8 h, re-armed by every Stop (design section 5, M0 c01). */
 export const LEADER_WAITER_TIMEOUT_S = 28_800;
+
+const LEADER_PROMPT_TIMEOUT_S = CONFIRM_TOOL_TIMEOUTS.replyMs / 1_000 + 10;
 
 /**
  * Permission rules (design section 12): the leader may run flowryn;
@@ -67,7 +70,7 @@ export function leaderSettings(input: LeaderSettingsInput): Record<string, unkno
     hooks: {
       // Arming the waiter at SessionStart also wakes a fresh idle session (M0 c01).
       SessionStart: [{ hooks: [command("session-start"), waiter] }],
-      UserPromptSubmit: [{ hooks: [command("prompt")] }],
+      UserPromptSubmit: [{ hooks: [{ ...command("prompt"), timeout: LEADER_PROMPT_TIMEOUT_S }] }],
       PreToolUse: [{ matcher: "*", hooks: [command("pre-tool")] }],
       PostToolUse: [{ matcher: "*", hooks: [command("post-tool")] }],
       Stop: [{ hooks: [command("stop"), waiter] }],

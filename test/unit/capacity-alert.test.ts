@@ -49,6 +49,7 @@ async function pass(opts: { extraConfig?: string; host?: () => HostVerdict; now?
     launch: () => {},
     isLaunching: () => true,
     exitWorker: async () => ({ ok: true }),
+    closeWorkspace: async () => {},
     notify: () => {},
     startDeps: { db, config: () => config, runtime: () => null, harnessVersion: async () => "1", git: async () => null, signIn: async () => null, now },
     kickJournal: () => {},

@@ -355,7 +355,15 @@ describe("chat answers authorise captain actions", () => {
       expect(rows(e, "SELECT item FROM chat_pending")).toEqual([{ item: gate }]);
       expect(rows(e, "SELECT id FROM captain_grants")).toEqual([]);
 
-      const grant = grantOf(await leader.type("Pass"));
+      // What a loaded host does to the daemon (verify v4179): no answer to the typed answer's prompt hook for longer than a hook's 2 s.
+      const stalled = stallDaemon(f.daemon.pid, 3_000);
+      let typed: string[];
+      try {
+        typed = await leader.type("Pass");
+      } finally {
+        stalled.resume();
+      }
+      const grant = grantOf(typed);
       const passed = await leader.runBash(`flowryn grant use ${grant} --json`, { approve: false });
       expect(passed).toMatchObject({ prompted: false, ran: true, code: 0 });
       expect(JSON.parse(passed.stdout).data).toMatchObject({ gate, channel: "claude-chat", grant });

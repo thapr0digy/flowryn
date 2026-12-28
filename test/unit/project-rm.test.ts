@@ -236,6 +236,7 @@ describe("a removed project is skipped", () => {
         launch: () => {},
         isLaunching: () => false,
         exitWorker: async () => ({ ok: true }),
+        closeWorkspace: async () => {},
         notify: () => {},
         // checkStart asks for the runtime first: a call here is a start attempted.
         startDeps: { db, config: () => config, runtime: () => (reached.push("t-a"), null), harnessVersion: async () => "1", git: async () => null, signIn: async () => null, now: () => NOW },

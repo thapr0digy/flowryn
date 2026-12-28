@@ -536,6 +536,14 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     };
     const deliveryGit = gitRunner(resolveTool(config, "git") ?? "git", 120_000);
     const headFetchGit = gitRunner(resolveTool(config, "git") ?? "git", HEAD_FETCH_TIMEOUT_MS);
+    // A run's workspace closes on the host it was recorded on; a run with one whose host is gone is an error to its caller.
+    const closeRunWorkspace = async (runId: string): Promise<void> => {
+      const run = getRun(database, runId);
+      if (!run?.workspace_id) return;
+      const host = runtime(run);
+      if (!host) throw new Error("its terminal host is not reachable");
+      await host.closeWorkspace(run.workspace_id);
+    };
     const landingDeps: LandingDeps = {
       db: database,
       forge,
@@ -548,11 +556,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         const exited = await exitRun(control, runId);
         return { ok: exited.ok, detail: exited.detail ?? exited.evidence };
       },
-      closeWorkspace: async (runId) => {
-        const run = getRun(database, runId);
-        const host = run ? runtime(run) : null;
-        if (run?.workspace_id && host) await host.closeWorkspace(run.workspace_id);
-      },
+      closeWorkspace: closeRunWorkspace,
       treehouse: () => {
         const bin = resolveTool(config, "treehouse");
         return bin ? { bin, worktreeRoot: workersConfig(config).worktree_root } : null;
@@ -682,6 +686,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         const exited = await exitRun(control, runId);
         return { ok: exited.ok, detail: exited.detail ?? exited.evidence };
       },
+      closeWorkspace: closeRunWorkspace,
       notify: (runId) => bus.notify(runId),
       startDeps,
       kickJournal: () => journal.kick(),
