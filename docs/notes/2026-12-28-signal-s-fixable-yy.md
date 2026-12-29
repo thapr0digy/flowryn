@@ -12,14 +12,15 @@ a fact of each row instead of the whole answer; the row checks cover every field
 ecosystem's ordinary values; the stuck item compares the target version; going live starts with
 `daily_cap = 0`, and phase 2's preview shows only the rows read; the last read is kept in memory for the
 preview, and the first pass after a daemon start is always due; Signal must read a Maven package name in
-a PR body; a scoped leader sees only its own scope's rows, and the rest as a count.
+a PR body; a scoped leader sees only its own scope's rows, and the rest as a count; no leader, reader or worker may reach the key file;
+an item someone closed is not opened again for the same fact.
 
 ## Phases
 
 | Phase | Project | Workflow | What it proves |
 |---|---|---|---|
 | S1. `GET /api/v1/decide/fixes` under `items:read`, with `pulls_read` on each row; a Fix ready test case for a Flowryn-made body, a Maven name included | appsec-signal (after service-accounts-api-ds lands) | signal | route-table scope test, `TestDecideFixes*`, a new `TestUpdatesParsesBotTitlesAndBodies` case |
-| 2. Key file and `flowryn signal` verbs, the Signal client, the hourly read, key items, toolkit rule, `flowryn signal fixes` with the count of rows read (read only, nothing filed) | flowryn (plan p703) | fix | fake-Signal integration test; the key in no log, event or item; a worker's read denied through the real hook |
+| 2. Key file and `flowryn signal` verbs, the Signal client, the hourly read, key items, toolkit rule, `flowryn signal fixes` with the count of rows read (read only, nothing filed) | flowryn (plan p703) | fix | fake-Signal integration test; the key in no log, event or item; a worker's and a leader's read denied through the real hook |
 | 3. Rule, the full preview in `flowryn signal fixes`, ledger, filing, brief, the delivery body-line check, the outside and stuck items | flowryn (plan p703) | fix | each skip reason alone; crafted rows dropped; deliver refuses, then accepts |
 
 **Going live** (the user's, after S1 and phase 3): a Signal admin creates service account `flowryn-fixes`
@@ -108,6 +109,18 @@ The only model is the worker that makes the upgrade, as for every ship.
    still lists the same key with a lowest safe version equal to the row's `to_version` and no fix PR
    (and `pulls_read` true) raises one item (`signal_fix_stuck`), never a second ship for that version.
    A different lowest safe version is a new upgrade: the rule files it and no item opens.
+9. **Items open once per fact.** A pass never opens again an item that was closed (dismissed, or an
+   info item kept its day) while the same fact holds. It decides from the items and events already
+   stored, in any state:
+   - `signal_outside`: rewritten while open; opened only when its text (repositories sorted) differs
+     from the newest `signal_outside` item's; closed when the list is empty.
+   - `signal_fix_stuck`: one per merged ship (kind and task id), naming its stuck packages; closed when a
+     good read no longer shows any of them stuck. A row with `pulls_read` false closes nothing.
+   - `signal_key`: one per cause (`unreadable`, `refused`, `failed`, `expiring`), each opened with a
+     `signal_fix.key` event that holds the cause and the key's fingerprint (null when unreadable).
+     `expiring` opens once per fingerprint and closes when the key is replaced. The others open once per
+     cause and fingerprint until a good read, which closes them and appends one `recovered` event;
+     after that the same cause is a new fact.
 
 ## Files and interfaces
 
@@ -166,16 +179,20 @@ The only model is the worker that makes the upgrade, as for every ship.
 - `src/harness/contract-text.ts` `deliveryLines`: the required lines for a Signal-fix run. No
   contract task is a Signal fix, so `CONTRACT_REVISIONS` is unchanged.
 - `src/attention/items.ts` `LANE_TABLE`: kinds `signal_key` (action lane: refused, unreadable,
-  expiring), `signal_outside` (info lane, line rewritten in place by `setItemLine`), `signal_fix_stuck`
+  failed, expiring), `signal_outside` (info lane, line rewritten in place by `setItemLine`), `signal_fix_stuck`
   (action lane). By scope: `signal_fix_stuck` carries the merged ship's task id, so only that task's
   scope sees it; `signal_outside` has no task and names repositories of any scope, so a scoped leader
   gets the existing `neutralLine`; `signal_key` names no repository or task and joins
   `PLAIN_GLOBAL_KINDS` (`src/leader/scope.ts`), shown whole to every leader.
-- `src/policy/toolkit.ts` rule `signal-key`: a worker's command or file read naming
-  `<state_dir>/secrets/` is refused; `src/policy/static.ts` in step; `src/harness/claude/adapter.ts`
-  adds the secrets folder to the sandbox's read deny list (assumption A3).
+- `src/policy/toolkit.ts` rule `signal-key`: a leader's, reader's or worker's command or file tool that
+  reaches `<state_dir>/secrets/` is refused, in a home with one scope too. It uses the scope-paths
+  rule's `reaches`, so a link to the folder or a recursive search from a folder above it is refused as
+  well. Deny rules run before `leaderAllow`, so the leader-prompt rule cannot approve such a read.
+  `configStaticLayers` (`src/policy/static.ts`), which worker and leader settings both use, gains a
+  `Read` deny on the folder; `src/harness/claude/adapter.ts` adds it to the worker sandbox's read deny
+  list (assumption A3).
 - Event kinds: `signal_fix.filed`, `signal_fix.pass` (counts only, at most hourly), `signal_fix.key`
-  (refused, unreadable, replaced, expiring).
+  (refused, unreadable, failed, expiring, recovered, replaced).
 - Docs: this file.
 
 ## Data and schema
@@ -224,13 +241,13 @@ approvals already wait, so the cap starts low.
 | Key file missing, wrong mode, owner or shape | No request; one `signal_key` item naming the fix (`flowryn signal key set`, or `chmod 600`) | item, preview |
 | 401 or 403 from Signal | Hourly polling stops; one `signal_key` item ("Signal refused the key: expired, revoked, outside its address list or missing items:read; tried again daily"); the next request is 24 hours after the refusal, or at the next pass once the key file's fingerprint changes; a good read closes the item and resumes hourly passes | item, log line without the key |
 | 429 | This pass ends; the next waits at least `Retry-After` (in memory, so a daemon restart ends the wait); no item | log, preview |
-| Network, timeout, 5xx, bad JSON, over 2 MiB, a redirect | This pass ends; one `signal_key`-lane item only after 6 failed passes in a row, closed by the next good read | log, preview |
+| Network, timeout, 5xx, bad JSON, over 2 MiB, a redirect | This pass ends; one `signal_key`-lane item only after 6 failed passes in a row, closed by the next good read | item, log, preview |
 | Signal did not read all of a repository's open pull requests (`pulls_read` false) | Nothing filed for that repository ("cannot tell" is never "no fix PR"); it is on the outside list as `pulls_unread`; other repositories file as usual | `signal_outside` item, preview |
 | A row of the wrong shape | Dropped, counted `bad_shape`, never filed | preview |
-| Key 80 days after it was set | One `signal_key` item: issue the next key in Signal, then `flowryn signal key set` | item |
+| Key 80 days after it was set | One `signal_key` item: issue the next key in Signal, then `flowryn signal key set`; once per key, closed when it is replaced | item |
 | `recordPlan` throws | The transaction rolls back; no ledger row; the log line names the project; the next pass tries again | log |
 | A worker's PR lacks the body lines | `deliver` refuses with the exact edit | the worker |
-| Merged but Signal still lists it at the same target version after 48 h | One `signal_fix_stuck` item; no second ship | item |
+| Merged but Signal still lists it at the same target version after 48 h | One `signal_fix_stuck` item per ship, not opened again once dismissed; no second ship | item |
 | CI fails on the PR | The worker's normal send-back and the fix workflow's review; nothing new | as any ship |
 
 ## Security
@@ -245,8 +262,10 @@ approvals already wait, so the cap starts low.
   sandbox below do not already stop; a launchd daemon cannot read a locked login keychain; and
   writing an item without the secret on argv needs an interactive prompt. The file works headless
   and is testable with a temporary home.
-- **Workers cannot read it**: toolkit rule `signal-key` refuses any worker command or Read naming the
-  secrets folder (Claude and Pi, in the hook process); Claude's per-run sandbox denies reading it.
+- **No agent can read it**: toolkit rule `signal-key` refuses any leader, reader or worker command or
+  file tool that reaches the secrets folder (Claude and Pi, in the hook process), before the
+  leader-prompt rule can allow it; the static settings deny `Read` there, and a Claude worker's per-run
+  sandbox denies reading it. A leader learns what is wrong with the key from the `signal_key` item.
 - **The request**: only to the configured host, https, no redirect followed, 15 s, 2 MiB per page,
   10 pages. Tests point it at a local fake; it never reaches the real Signal.
 - **Untrusted fields** (Signal's data is the repositories' data, attacker-influenced). Each must
@@ -319,6 +338,11 @@ approvals already wait, so the cap starts low.
   failure and the fake's second host never sees the header; the outside item is one item rewritten; at
   a cap of 0 `flowryn signal fixes` lists the held ship, and after a daemon restart the next upkeep pass
   reads again and it lists the ship again.
+- The same file, items once: with unchanged rows, a pass after the outside item was closed by its
+  retention opens none, and a changed list opens one; a dismissed stuck item stays closed on the next
+  pass, and an open one closes when Signal stops listing the row; a dismissed refused-key item stays
+  closed on the next daily refusal, and opens again on a refusal after a good read; a good read leaves
+  the expiring item open, and a dismissed one stays closed for that key.
 - `test/integration/leader-scope.test.ts` gains a two-scope Signal case: with a held ship, an outside
   project and a stuck ship in the work scope, and an unregistered repository, the personal leader's
   `flowryn signal fixes` (text and `--json`), briefing and digest never show their repository or package
@@ -326,8 +350,11 @@ approvals already wait, so the cap starts low.
   repository; the user's terminal sees all four; both leaders see the `signal_key` line whole.
 - `test/integration/delivery.test.ts`: a Signal-fix PR without the body lines is refused with the
   edit; accepted once fixed.
-- `test/integration/toolkit.test.ts`: one worker `cat <state_dir>/secrets/signal-key` denied through
-  the real hook.
+- `test/unit/toolkit.test.ts` `rule: signal-key`: for a leader, a reader and a worker, on Claude and Pi, a
+  shell read, a file tool's read, a link to the folder and a recursive search from `<state_dir>` are
+  refused.
+- `test/integration/toolkit.test.ts`: `cat <state_dir>/secrets/signal-key` denied through the real hook
+  for a worker and for a Claude leader, whose hook answers deny and never allow.
 - **Assumption tests** (fail the build if wrong): A1, the body line Flowryn requires is matched by
   Signal's current `bodyUpdates` (phase S1 adds one case to Signal's `TestUpdatesParsesBotTitlesAndBodies`
   and `TestMatchNeedsMinSafeOrAbove`: a Flowryn-made body, non-Dependabot author, two packages,
