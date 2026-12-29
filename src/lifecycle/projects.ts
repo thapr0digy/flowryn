@@ -29,7 +29,7 @@ export const NOTES_WORKFLOW = "draft";
 export function defaultWorkflow(kind: ProjectKind): string {
   return kind === "notes" ? NOTES_WORKFLOW : "fix";
 }
-/** The words `project set --yolo` takes. */
+/** The words `project set --yolo` and `--maintainability-scout` take. */
 export const ON_OFF = ["on", "off"] as const;
 const WORKFLOW_ID = /^[a-z][a-z0-9-]{0,31}$/;
 export const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -46,6 +46,8 @@ export interface ProjectRow {
   workflow: string;
   autonomy: (typeof AUTONOMY)[number];
   kind: ProjectKind;
+  /** 1 when the weekly maintainability scout runs here (src/leader/maintainability.ts); off by default. */
+  maintainability_scout: number;
   /** Set by `project rm` (src/lifecycle/project-rm.ts): the row stays for history, and live work skips it. */
   removed_at?: number | null;
   removed_reason?: string | null;
@@ -109,9 +111,9 @@ export function requireActiveProject(db: Db, id: string): ProjectRow {
 /** Insert a project row and its event (call inside a transaction). */
 export function insertProject(db: Db, row: ProjectRow): void {
   db.query(
-    `INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode, yolo, priority, harness, workflow, autonomy, kind)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
-  ).run(row.id, row.repo_url, row.path, row.default_branch, row.delivery_mode, row.yolo, row.priority, row.harness, row.workflow, row.autonomy, row.kind);
+    `INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode, yolo, priority, harness, workflow, autonomy, kind, maintainability_scout)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`,
+  ).run(row.id, row.repo_url, row.path, row.default_branch, row.delivery_mode, row.yolo, row.priority, row.harness, row.workflow, row.autonomy, row.kind, row.maintainability_scout);
   appendEvent(db, { source: "cli", kind: "project.added", payload: { ...row } });
 }
 
@@ -223,6 +225,7 @@ function projectView(p: ProjectRow): Record<string, unknown> {
     harness: p.harness,
     workflow: p.workflow,
     autonomy: p.autonomy,
+    maintainability_scout: p.maintainability_scout ? "on" : "off",
   };
 }
 
@@ -303,6 +306,7 @@ const projectAdd: VerbSpec = {
       workflow: workflowArg(args, ctx.config()) ?? defaultWorkflow(kind),
       autonomy: oneOf(stringArg(args, "autonomy"), AUTONOMY, "autonomy") ?? defaultAutonomy(ctx.config()),
       kind,
+      maintainability_scout: 0,
     };
     insertProject(ctx.db, row);
     // A scoped leader registers only its own scope's projects; refusing rolls the insert back.
@@ -329,11 +333,12 @@ const SETTABLE: Record<string, keyof ProjectRow> = {
   "default-branch": "default_branch",
   "repo-url": "repo_url",
   kind: "kind",
+  "maintainability-scout": "maintainability_scout",
 };
 
 const projectSet: VerbSpec = {
   name: "project set",
-  summary: "Change a project's kind, delivery mode, yolo posture, priority, defaults or checkout path",
+  summary: "Change a project's kind, delivery mode, yolo posture, priority, defaults, weekly maintainability scout or checkout path",
   positionals: [{ name: "id", required: true, help: "project id", complete: "project" }],
   flags: {
     mode: { type: "string", help: "no-mistakes, direct-PR or local-only", placeholder: "mode", values: DELIVERY_MODES },
@@ -345,6 +350,7 @@ const projectSet: VerbSpec = {
     "default-branch": { type: "string", help: "default branch", placeholder: "branch" },
     "repo-url": { type: "string", help: "remote URL", placeholder: "url" },
     kind: { type: "string", help: "code or notes (notes: local-only); a change of kind resets the workflow to fix or draft unless --workflow names one", placeholder: "kind", values: PROJECT_KINDS },
+    "maintainability-scout": { type: "string", help: "on or off: the weekly maintainability scout, and the fix ships it files, run here (default off)", placeholder: "on|off", values: ON_OFF },
     path: { type: "string", help: "the checkout's new absolute path after you moved it; relinks every task worktree (run it again to retry)", placeholder: "path" },
   },
   kind: "mutation",
@@ -364,6 +370,8 @@ const projectSet: VerbSpec = {
     if (mode) updates.delivery_mode = mode;
     const yolo = onOff(stringArg(args, "yolo"), "yolo");
     if (yolo !== undefined) updates.yolo = yolo;
+    const scout = onOff(stringArg(args, "maintainability-scout"), "maintainability-scout");
+    if (scout !== undefined) updates.maintainability_scout = scout;
     const priority = priorityArg(args);
     if (priority !== undefined) updates.priority = priority;
     const harness = oneOf(stringArg(args, "harness"), HARNESSES, "harness");
@@ -458,6 +466,7 @@ const projectList: VerbSpec = {
       yolo: p.yolo ? "on" : "off",
       priority: p.priority,
       harness: p.harness,
+      maintainability_scout: p.maintainability_scout ? "on" : "off",
       branch: p.default_branch,
       path: p.path,
       ...(all ? { removed: p.removed_at != null ? new Date(p.removed_at).toISOString() : "-" } : {}),

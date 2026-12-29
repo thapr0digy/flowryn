@@ -38,7 +38,7 @@ function task(id: string, state: BacklogTask["state"], deps: string[] = []): Bac
   return { id, title: id, state, kind: "ship", repo: "api", priority: null, body: "", created: null, closed: null, deps: deps.map((d) => `blocked-by:${d}`), hold: null, links: [] };
 }
 
-const project: ProjectRow = { id: "api", repo_url: "", path: join(WORK, "api"), default_branch: "main", delivery_mode: "local-only", yolo: 0, priority: 2, harness: "claude", workflow: "fix", autonomy: "plan", kind: "code" };
+const project: ProjectRow = { id: "api", repo_url: "", path: join(WORK, "api"), default_branch: "main", delivery_mode: "local-only", yolo: 0, priority: 2, harness: "claude", workflow: "fix", autonomy: "plan", kind: "code", maintainability_scout: 0 };
 
 function oldHome(backlog: BacklogTask[], phases: PhaseRow[] = []): OldHome {
   const plans: PlanRow[] = phases.length > 0 ? [{ id: "p1", project_id: "api", title: "plan", state: "approved", source_task: null, gate_id: null, filed_by: "worker", created_at: 1, approved_at: 1, approved_via: "tty", stack: 1 }] : [];
@@ -134,6 +134,17 @@ describe("home adopt assumptions", () => {
     old.policies = [{ ...old.policies[0]!, sensitive: 1, auto: 0, reason: "why", import_source: "legacy:7", mode_reason: "mode", base_branch: "release/2" }];
     tx(db, () => adoptHome(db, config, old, undefined, 1));
     expect(db.query("SELECT * FROM task_policy").all()).toEqual(old.policies);
+  });
+
+  test("an adopted project keeps its maintainability scout setting, on or off", () => {
+    const { db, config } = mainDb();
+    const old = oldHome([]);
+    old.projects = [{ ...project, maintainability_scout: 1 }, { ...project, id: "web", path: join(WORK, "web") }];
+    tx(db, () => adoptHome(db, config, old, undefined, 1));
+    expect(db.query("SELECT id, maintainability_scout FROM projects ORDER BY id").all()).toEqual([
+      { id: "api", maintainability_scout: 1 },
+      { id: "web", maintainability_scout: 0 },
+    ]);
   });
 
   test("a project removed in the old home stays removed here, with its reason, and live work skips it", () => {
