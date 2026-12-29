@@ -227,6 +227,21 @@ describe("GitHub forge client", () => {
       expect(forge.stats.notModified).toBe(1);
       expect(fake.requests.filter((r) => r.status === 304).map((r) => r.path)).toEqual(["/repos/acme/lib/pulls/2"]);
     });
+
+    test("large answers evict older entries by bytes: 40 answers of 900 KB keep the newest within 32 MB", async () => {
+      for (const number of range(40)) fake.addPr("acme/many", { number, headRef: `b${number}`, headSha: "a".repeat(40), body: "x".repeat(900 * 1024) });
+      for (let n = 1; n <= 40; n++) await pull(n);
+      await pull(40);
+      await pull(1);
+      expect(fake.requests.filter((r) => r.status === 304).map((r) => r.path)).toEqual(["/repos/acme/many/pulls/40"]);
+    });
+
+    test("an answer over 1 MB is read but not cached: the next read is a full answer", async () => {
+      fake.addPr("acme/many", { number: 1, headRef: "b1", headSha: "a".repeat(40), body: "x".repeat(1024 * 1024) });
+      expect((await pull(1)).number).toBe(1);
+      expect((await pull(1)).number).toBe(1);
+      expect(forge.stats.notModified).toBe(0);
+    });
   });
 
   test("a fresh read skips the ETag: a full answer, never a 304 (docs/notes/2026-11-07-fix-a-held-ss.md)", async () => {
