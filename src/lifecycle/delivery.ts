@@ -16,6 +16,7 @@ import { changedSinceFork } from "../verify/changed.ts";
 import { queueCarriedVerify } from "../verify/queue.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import { runTicketKeys, ticketTitle, ticketTitleProblem } from "./ticket.ts";
+import { missingBodyLines, signalFixBodyLines } from "../signal/body-lines.ts";
 
 /**
  * Delivery (design sections 8, 9 and 14, lifecycle/deliver). A ship ends in a
@@ -209,6 +210,20 @@ function requireTicketTitle(db: Db, run: RunWithPolicy, pr: PullRequest, url: st
   refuse(`${url}'s title ${JSON.stringify(sanitizeLine(pr.title))} ${problem}: this task's ticket is ${ticket.key}`, `gh-axi pr edit ${pr.number} --title ${JSON.stringify(sanitizeLine(ticketTitle(pr.title, ticket.key)))}, then deliver again`);
 }
 
+/**
+ * A Signal-fix task's open PR body holds each of its ``Updates `pkg` from A to B`` lines (and a
+ * major's first line), which Signal reads to show Fix ready (docs/notes/2026-12-29-signal-s-fixable-yy.md).
+ * A fixable worker mistake: refused with the edit, no divergence.
+ */
+function requireSignalBodyLines(db: Db, run: RunWithPolicy, pr: PullRequest, url: string): void {
+  const missing = missingBodyLines(pr.body, signalFixBodyLines(db, run.task_id));
+  if (missing.length === 0) return;
+  refuse(
+    `${url}'s body lacks ${missing.length === 1 ? "a line" : `${missing.length} lines`} Signal reads to show Fix ready: ${missing.map((l) => JSON.stringify(l)).join(", ")}`,
+    `write the PR body with each of those lines alone on its own line, exactly (nothing after the version), to a file; gh-axi pr edit ${pr.number} --body-file <file>, then deliver again`,
+  );
+}
+
 /** The named-head gate. Async reads only; the caller records the result in one transaction. */
 export async function verifyPrDelivery(deps: DeliveryDeps, run: RunWithPolicy, project: ProjectRow, rawUrl: string): Promise<VerifiedPr> {
   const ref = parsePrUrl(rawUrl, deps.webUrl);
@@ -236,6 +251,7 @@ export async function verifyPrDelivery(deps: DeliveryDeps, run: RunWithPolicy, p
   if (pr.baseRef !== base) refuse(`${url} targets ${pr.baseRef}, not ${base}`, run.base_branch ? `open it into ${base}: this task's base` : undefined);
   if (pr.state === "open") {
     requireTicketTitle(deps.db, run, pr, url);
+    requireSignalBodyLines(deps.db, run, pr, url);
     const onRemote = await remoteHead(deps.git, run.worktree_path, pr.headRef);
     const read = await awaitPushedHead(deps, run, ref, pr, onRemote);
     pr = read.pr;

@@ -34,6 +34,7 @@ import { getRunWithPolicy, isTerminal, taskTitle, type PendingLaunch, type RunRo
 import { summarizeReview } from "./review-chat.ts";
 import { createSteer } from "./steers.ts";
 import { runTicket } from "./ticket.ts";
+import { signalFixBodyLines } from "../signal/body-lines.ts";
 import { checkDraftPage, DRAFT_SKILL, draftPageDigest, type DraftFile } from "./draft.ts";
 import { briefsConfig } from "../config/briefs.ts";
 import { pinDesign, readDesignSpec, requireSpecLinked, specAsShown, type DesignSpec } from "./design-spec.ts";
@@ -397,6 +398,7 @@ export function runDelivery(db: Db, run: RunWithPolicy, defaultBranch: string): 
     lastStage: lastStageOf(db, run),
     harness: run.harness,
     ticket: run.kind === "ship" ? runTicket(db, run.id) : null,
+    bodyLines: run.kind === "ship" ? signalFixBodyLines(db, run.task_id) : [],
   };
 }
 

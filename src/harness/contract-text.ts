@@ -32,6 +32,8 @@ export interface ContractDelivery {
   harness?: HarnessId;
   /** The task's Jira ticket, which its PR title starts with (src/lifecycle/ticket.ts). */
   ticket?: Ticket | null;
+  /** A Signal fix's PR body lines (src/signal/body-lines.ts), which deliver requires. */
+  bodyLines?: string[];
 }
 
 interface PipelineWait {
@@ -105,6 +107,13 @@ function ticketLines(d: ContractDelivery): string[] {
   return lines;
 }
 
+/** A Signal fix's PR body (docs/notes/2026-12-29-signal-s-fixable-yy.md); deliver refuses a PR body without these lines. */
+function bodyLinesOf(d: ContractDelivery): string[] {
+  const lines = d.bodyLines ?? [];
+  if (lines.length === 0) return [];
+  return [`  PR body: each of these lines alone on its own line, exactly (Signal reads them; deliver refuses the PR without them): ${lines.map((l) => JSON.stringify(l)).join(", ")}; else gh-axi pr edit <n> --body-file <file> before deliver.`];
+}
+
 /**
  * After a PR's delivery the worker ends its turn and Flowryn watches the PR: a poll would re-read the whole
  * conversation each time to learn "still running" (docs/notes/2026-12-18-a-ship-worker-z3.md).
@@ -125,6 +134,7 @@ export function deliveryLines(d: ContractDelivery): string[] {
     return [
       `- Ship: commit, git push origin HEAD, open a PR into ${targetOf(d)} (gh-axi pr create).`,
       ...ticketLines(d),
+      ...bodyLinesOf(d),
       NO_AI_ATTRIBUTION_LINE,
       `  Finished, once the PR is open (not when its checks finish): $FLOWRYN_BIN deliver --pr <url>${handoffFlag(d)}. Verified: your HEAD must be the PR head.`,
       AFTER_PR_DELIVERY_LINE,
@@ -133,6 +143,7 @@ export function deliveryLines(d: ContractDelivery): string[] {
   return [
     "- Ship with no-mistakes: commit, then run its pipeline; it pushes and opens the PR.",
     ...ticketLines(d),
+    ...bodyLinesOf(d),
     NO_AI_ATTRIBUTION_LINE,
     ...baseLines(d),
     ...beginLines(d),

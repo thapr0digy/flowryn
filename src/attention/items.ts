@@ -129,6 +129,10 @@ export type ItemClass = "actionable" | "info";
  * signal_key: the read of Signal's fixable vulnerabilities cannot go on by itself (no key or a key file
  * Flowryn refuses, Signal refused the key, 6 failed reads in a row) or its key is 80 days old; one at a
  * time, and the fix is yours (`flowryn signal key set`; src/signal/watch.ts).
+ * signal_fix_stuck: a Signal-fix ship merged over 48 hours ago whose upgrade Signal still lists at the same
+ * target with no fix PR; signal_outside (informational): repositories with fixable rows Flowryn files no
+ * ship for (no project, local-only, skipped, pull requests not all read). Each opens once per list
+ * (src/signal/fixes.ts settleList).
  */
 export const LANE_TABLE = {
   worker_question_blocking: { lane: "P0", class: "actionable" },
@@ -210,6 +214,8 @@ export const LANE_TABLE = {
   preferences_expired: { lane: "P1", class: "actionable" },
   preferences_over_budget: { lane: "P1", class: "actionable" },
   signal_key: { lane: "P1", class: "actionable" },
+  signal_fix_stuck: { lane: "P1", class: "actionable" },
+  signal_outside: { lane: "P1", class: "info" },
   yolo_merged: { lane: "P1", class: "info" },
   contract_recorded: { lane: "P1", class: "info" },
   build_held: { lane: "P1", class: "info" },
@@ -354,6 +360,8 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   preferences_expired: "act",
   preferences_over_budget: "act",
   signal_key: "act",
+  signal_fix_stuck: "act",
+  signal_outside: "info",
   yolo_merged: "info",
   contract_recorded: "info",
   build_held: "info",

@@ -1617,6 +1617,30 @@ DROP TABLE panel_lenses;
 ALTER TABLE panel_lenses_skipped RENAME TO panel_lenses;
 `;
 
+/**
+ * The ledger of Signal fixes filed (docs/notes/2026-12-29-signal-s-fixable-yy.md): one row per package
+ * upgrade a filed ship makes, keyed by repository, ecosystem and package with the target version. A
+ * dropped or failed task keeps its row: it is the "do not file this version again" record.
+ */
+const SIGNAL_FIXES_SQL = /* sql */ `
+CREATE TABLE signal_fixes (
+  id INTEGER PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  fix_key TEXT NOT NULL,
+  package TEXT NOT NULL,
+  to_version TEXT NOT NULL,
+  from_version TEXT NOT NULL,
+  advisories TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  major INTEGER NOT NULL,
+  signal_group TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  filed_at INTEGER NOT NULL,
+  UNIQUE (fix_key, to_version));
+CREATE INDEX signal_fixes_filed ON signal_fixes(filed_at);
+CREATE INDEX signal_fixes_task ON signal_fixes(task_id);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1705,6 +1729,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 85, name: "panel-checker", sql: PANEL_CHECKER_SQL },
   { version: 86, name: "verify-queue-follows", sql: VERIFY_QUEUE_FOLLOWS_SQL },
   { version: 87, name: "panel-lens-skipped", sql: PANEL_LENS_SKIPPED_SQL },
+  { version: 88, name: "signal-fixes", sql: SIGNAL_FIXES_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
