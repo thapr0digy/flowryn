@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
 import { findOpenItem } from "../../src/attention/items.ts";
 import { hashToken } from "../../src/api/auth.ts";
 import { tx } from "../../src/db/db.ts";
@@ -327,17 +328,40 @@ describe("backlog watcher (fake hand edits)", () => {
     expect(intents(env.db).length).toBe(2);
   });
 
-  // macOS only: Bun's Linux directory watch goes quiet once tasks-axi renames its temp file over
-  // todos.md, so the edit raises no event there; the periodic hash check still catches it.
-  test.skipIf(process.platform !== "darwin")("the file watch notices an edit without waiting for the periodic check", async () => {
-    env = makeJournalEnv({ eraseWindowMs: 0 });
+  // The OS delivers directory events with no deadline (FSEvents under load took over 8 s), so these
+  // tests fire the directory watch's change event themselves and check what the watcher does with it.
+  async function handEditUnderFakeWatch(): Promise<(filename: string) => void> {
+    const listeners = new Map<string, (filename: string | null) => void>();
+    env = makeJournalEnv({
+      eraseWindowMs: 0,
+      watchDir: (dir, onChange) => {
+        listeners.set(dir, onChange);
+        return { close: () => listeners.delete(dir) };
+      },
+    });
     await env.watcher.start();
+    expect([...listeners.keys()]).toEqual([env.dir]);
     addTodo("a-a1", "task");
     await env.journal.drain();
     writeFileSync(env.files.todos, readFileSync(env.files.todos, "utf8").replace("task", "renamed"));
-    const deadline = Date.now() + 5_000;
+    return (filename) => listeners.get(env.dir)!(filename);
+  }
+
+  test("the file watch notices an edit without waiting for the periodic check", async () => {
+    const fireChange = await handEditUnderFakeWatch();
+    fireChange(basename(env.files.todos));
+    const deadline = Date.now() + 4_000;
     while (!eventKinds(env.db).includes("backlog.edited") && Date.now() < deadline) await Bun.sleep(25);
-    expect(eventKinds(env.db)).toContain("backlog.edited");
+    expect(lastEventPayload("backlog.edited")).toMatchObject({ reason: "fs-event", changed: [{ id: "a-a1", fields: ["title"] }] });
+  });
+
+  test("a change event for another file in the directory starts no check", async () => {
+    const fireChange = await handEditUnderFakeWatch();
+    const calls = env.runner.calls.length;
+    fireChange("notes.md");
+    await Bun.sleep(400); // past the 150 ms debounce: a scheduled check would have started by now
+    expect(env.runner.calls.length).toBe(calls);
+    expect(eventKinds(env.db)).not.toContain("backlog.edited");
   });
 });
 

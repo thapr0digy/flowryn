@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { Journal, recordIntent, type NewIntent, type IntentRow } from "../../src/journal/journal.ts";
-import { BacklogWatcher } from "../../src/journal/watcher.ts";
+import { BacklogWatcher, type WatchDir } from "../../src/journal/watcher.ts";
 import { processRunner, type TasksAxiRunner } from "../../src/journal/tasks-axi.ts";
 import type { JournalFile } from "../../src/journal/snapshot.ts";
 import { realTasksAxi } from "./harness.ts";
@@ -47,7 +47,7 @@ export interface JournalEnv {
   cleanup(): Promise<void>;
 }
 
-export function makeJournalEnv(options: { eraseWindowMs?: number; runnerMissing?: boolean } = {}): JournalEnv {
+export function makeJournalEnv(options: { eraseWindowMs?: number; runnerMissing?: boolean; watchDir?: WatchDir } = {}): JournalEnv {
   const dir = mkdtempSync(join(tmpdir(), "fw-j-"));
   const db = openDb(join(dir, "flowryn.db"));
   migrate(db);
@@ -70,6 +70,7 @@ export function makeJournalEnv(options: { eraseWindowMs?: number; runnerMissing?
     now: () => clock.now,
     log: (m) => logs.push(m),
     eraseWindowMs: options.eraseWindowMs,
+    watchDir: options.watchDir,
   });
   return {
     dir,
