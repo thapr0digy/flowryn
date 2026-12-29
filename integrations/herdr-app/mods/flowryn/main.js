@@ -32,17 +32,33 @@ const LANES = [
   { id: "flight", title: "In flight", color: "muted" },
 ];
 
-async function flowryn(args) {
+// Longer than the CLI's own limits (1 s to connect, 30 s for a reply: LEADER_TIMEOUTS in
+// src/cli/client.ts), so a slow answer is used and a real failure carries the CLI's message.
+const EXEC_TIMEOUT_MS = 35000;
+
+// Runs one read with `command`, or, until a command has worked, with `flowryn` and then the
+// leader install (Finder-launched apps may lack the shell PATH). `remember` keeps the command
+// that worked, so a later failure of it is not retried through the other.
+async function flowryn(args, command, remember) {
+  const argv = [...args, "--json"];
+  const run = bin => exec(bin, argv, { timeout: EXEC_TIMEOUT_MS }).then(result => (remember(bin), result));
   let result;
-  try {
-    result = await exec("flowryn", [...args, "--json"], { timeout: 15000 });
-  } catch {
-    // Finder-launched apps may lack the shell PATH: fall back to the leader install.
-    result = await exec(`${home()}/.flowryn/leader/bin/flowryn`, [...args, "--json"], { timeout: 15000 });
+  if (command) result = await run(command);
+  else {
+    try {
+      result = await run("flowryn");
+    } catch {
+      result = await run(`${home()}/.flowryn/leader/bin/flowryn`);
+    }
   }
   const reply = JSON.parse(result.stdout);
   if (!reply.ok) throw new Error(reply.error?.message ?? `flowryn ${args[0]} failed`);
   return reply.data;
+}
+
+// "10:07": the local time of a read, for the header's out-of-date mark.
+function clockTime(date) {
+  return date.toTimeString().slice(0, 5);
 }
 
 // The delivery's check words, as the daemon writes them: "green (13)", "pending: ci, …",
@@ -162,24 +178,32 @@ export default class FlowrynPanel extends View {
     this.posts = [];
     this.copied = null;
     this.error = null;
+    this.readAt = null;
+    this.command = null;
+    this.missedTick = false;
     this.loading = true;
     this.folds = readFolds();
     if (checking()) return;
     this.refresh(cx);
-    cx.timer.every(POLL_MS, cx => { if (window()?.visible !== false) this.refresh(cx); });
+    cx.timer.every(POLL_MS, cx => {
+      this.missedTick = window()?.visible === false;
+      if (!this.missedTick) this.refresh(cx);
+    });
   }
 
   refresh(cx) {
     if (this.busy) return;
     this.busy = true;
     cx.notify();
+    const remember = command => { this.command = command; };
     cx.spawn(async cx => {
       try {
-        const [fleet, brief] = await Promise.all([flowryn(["fleet"]), flowryn(["brief"])]);
+        const [fleet, brief] = await Promise.all([flowryn(["fleet"], this.command, remember), flowryn(["brief"], this.command, remember)]);
         this.workers = fleet.fleet.filter(w => !FINISHED.has(w.state));
         this.rows = [...(brief.decisions ?? []).map(decisionRow), ...(brief.needs ?? []).map(parseItem)];
         this.posts = Array.isArray(brief.posts) ? brief.posts : [];
         this.error = null;
+        this.readAt = new Date();
       } catch (error) {
         this.error = `Can't read Flowryn: ${error?.message ?? error}`;
       } finally {
@@ -392,6 +416,7 @@ export default class FlowrynPanel extends View {
     ].filter(([n]) => n > 0);
     return h_flex().h(32).flex_none().px(14).gap(6).items_center().overflow_hidden()
       .child(div().flex_none().font_medium().mr(2).child("Flowryn"))
+      .when(Boolean(this.error && this.readAt), el => el.child(this.staleMark(t)))
       .children(chips.map(([n, label, color]) => this.pill(`${n} ${label}`, t, color)))
       .child(div().flex_1())
       .child(div().id("flowryn-refresh").flex_none().size(22).flex().items_center().justify_center().rounded(5).cursor_pointer()
@@ -400,7 +425,22 @@ export default class FlowrynPanel extends View {
         .child(this.busy ? svg(SPINNER).size(12).spin(900) : div().text_size(13).child("↻")));
   }
 
-  render() {
+  // The rows drawn are from the last good read; a failure since then is the tooltip.
+  staleMark(t) {
+    return div().id("flowryn-stale").flex_none().tooltip(this.error)
+      .child(this.pill(`out of date · as of ${clockTime(this.readAt)}`, t, t.ansi1));
+  }
+
+  // Herdr keeps timers running while the window is hidden, and the tick skips its read then;
+  // the first draw once it is back reads at once. Deferred to a timer: notify throws in render.
+  catchUp(cx) {
+    if (!this.missedTick || window()?.visible === false) return;
+    this.missedTick = false;
+    cx.timer.after(0, cx => this.refresh(cx));
+  }
+
+  render(cx) {
+    this.catchUp(cx);
     const t = theme(), bare = props()?.bare === true;
     const nothing = !this.rows.length && !this.workers.length;
     const empty = this.error ?? (this.loading ? "Loading…" : nothing ? "Nothing needs you and nothing is in flight" : null);
@@ -409,8 +449,8 @@ export default class FlowrynPanel extends View {
       .child(this.header(t))
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("flowryn-list").absolute().inset_0().overflow_y_scroll().px(6).pb(10)
-          .children(this.lanes(t))
-          .when(Boolean(empty), el => el.child(div().p(8).text_color(this.error ? t.ansi1 : t.dim).child(empty))))
+          .when(Boolean(empty), el => el.child(div().p(8).text_color(this.error ? t.ansi1 : t.dim).child(empty)))
+          .children(this.lanes(t)))
         .child(Scrollbar.vertical("flowryn-list").absolute().inset_0()));
   }
 }

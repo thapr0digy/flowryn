@@ -3,7 +3,7 @@
 - Status: done
 - Open: the copied layout and tab bar (`flowryn`, `flowryn-tabs`) live only in `~/.config/herdr-app` and miss Herdr's later changes to `main` and `sheet-tabs`
 
-`integrations/herdr-app/mods/flowryn/` is a Herdr Desktop mod: a native panel beside Files and Changes. It reads `flowryn brief --json` and `flowryn fleet --json` every 30 s while the window is visible (Refresh reads at once).
+`integrations/herdr-app/mods/flowryn/` is a Herdr Desktop mod: a native panel beside Files and Changes. It reads `flowryn brief --json` and `flowryn fleet --json` every 30 s while the window is visible (Refresh reads at once), one refresh at a time. A tick skipped while the window was hidden is made up by one read on the first draw once it is visible again (`catchUp`, deferred through `cx.timer.after(0)` because `cx.notify` throws in `render`). Each call may run 35 s (`EXEC_TIMEOUT_MS`), longer than the CLI's own 1 s connect and 30 s reply limits (`LEADER_TIMEOUTS`, src/cli/client.ts), so a slow daemon's answer is used and a real failure carries the CLI's message. `flowryn` on the PATH is tried first, then `~/.flowryn/leader/bin/flowryn`, only until one has worked; the panel then keeps that command, so a timeout never starts a second pair of processes. After a failed refresh the rows of the last good read stay, the header shows `out of date · as of 10:07` (the error is its tooltip), and the error is drawn above the lanes; the next good read clears both.
 
 Count chips head it, then folding lanes by what you do next, each hidden when empty (`LANES` in `main.js`):
 
