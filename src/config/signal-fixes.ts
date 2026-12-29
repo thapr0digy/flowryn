@@ -14,8 +14,6 @@ import { table, type FlowrynConfig } from "./config.ts";
  * - `min_severity`: the lowest severity filed (critical, high, medium, low;
  *   default high).
  * - `skip_projects`: project ids never given an automatic fix.
- * - `interval_ms`: the read's period (default an hour, Signal's dependency
- *   round); it exists so tests can shrink it.
  */
 
 export const SEVERITIES = ["critical", "high", "medium", "low"] as const;
@@ -26,14 +24,12 @@ export interface SignalFixesConfig {
   daily_cap: number;
   min_severity: Severity;
   skip_projects: string[];
-  interval_ms: number;
 }
 
 export const DEFAULT_SIGNAL_FIXES: Omit<SignalFixesConfig, "url"> = {
   daily_cap: 3,
   min_severity: "high",
   skip_projects: [],
-  interval_ms: 3_600_000,
 };
 
 const KNOWN_KEYS = new Set(["url", ...Object.keys(DEFAULT_SIGNAL_FIXES)]);
@@ -80,7 +76,6 @@ export function signalFixesConfig(config: FlowrynConfig): SignalFixesConfig | nu
     daily_cap: wholeNumber(raw.daily_cap, "daily_cap", 0, MAX_DAILY_CAP, DEFAULT_SIGNAL_FIXES.daily_cap),
     min_severity: severity as Severity,
     skip_projects: [...(skip as string[])],
-    interval_ms: wholeNumber(raw.interval_ms, "interval_ms", 1, Number.MAX_SAFE_INTEGER, DEFAULT_SIGNAL_FIXES.interval_ms),
   };
   if (raw.url === undefined) return null;
   return { url: baseUrl(raw.url), ...resolved };

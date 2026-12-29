@@ -2,7 +2,7 @@
 
 - Status: partial
 - Open: phases 3-4 (the rule that picks ships, filing, the brief, the delivery check); Signal's S1 route (`GET /api/v1/decide/fixes`) is not on Signal's main yet, so no read has run against a real Signal
-- Config: `[signal_fixes] url`, `[signal_fixes] daily_cap`, `[signal_fixes] min_severity`, `[signal_fixes] skip_projects`, `[signal_fixes] interval_ms`
+- Config: `[signal_fixes] url`, `[signal_fixes] daily_cap`, `[signal_fixes] min_severity`, `[signal_fixes] skip_projects`
 
 Flowryn reads Signal's list of fixable dependency vulnerabilities, so that a later phase can file a ship per fix. This phase (2 of the design signal-s-fixable-yy) only reads: nothing is filed, no task is added, `daily_cap`, `min_severity` and `skip_projects` are validated and shown but used by no rule yet.
 
@@ -22,7 +22,7 @@ skip_projects = ["notes"]            # project ids never filed (used from phase 
 
 4. `flowryn signal fixes` shows the last read within the hour.
 
-No `url` turns the feature off (the other keys are still checked). `interval_ms` (default 3600000) is the read's period; it exists so tests can shrink it. Unknown keys are refused, so a key value pasted into the config by mistake fails the load.
+No `url` turns the feature off (the other keys are still checked). Unknown keys are refused, so a key value pasted into the config by mistake fails the load.
 
 ## Verbs
 
@@ -32,7 +32,7 @@ No `url` turns the feature off (the other keys are still checked). `interval_ms`
 
 ## The read
 
-The upkeep loop (`src/upkeep/upkeep.ts`, after the cost pass) calls `SignalWatch.pass` (`src/signal/watch.ts`); it sends a request at most once per `interval_ms`, or later when a 429 asked for longer. A replaced key reads at once.
+The upkeep loop (`src/upkeep/upkeep.ts`, after the cost pass) calls `SignalWatch.pass` (`src/signal/watch.ts`); it sends a request at most once an hour (Signal's dependency rescan; `READ_INTERVAL_MS`), or later when a 429 asked for longer. A replaced key reads at once.
 
 `src/signal/client.ts` sends `GET <url>/api/v1/decide/fixes?limit=200[&cursor=…]` with `Authorization: Bearer <key>`: 15 s per page, at most 2 MiB a page (read in chunks and cut, never buffered whole), at most 10 pages (past that it keeps what it read, marked truncated). `redirect: "manual"`: any 3xx is a failed read, so the key never follows to another host. The daemon's stop aborts a read in flight.
 

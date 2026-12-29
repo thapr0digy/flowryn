@@ -113,7 +113,7 @@ describe("[signal_fixes]", () => {
   test("off with no url; on with one, with the defaults", () => {
     expect(parse("")).toBeNull();
     expect(parse("[signal_fixes]\ndaily_cap = 2")).toBeNull();
-    expect(parse('[signal_fixes]\nurl = "https://signal.example.com/"')).toEqual({ url: "https://signal.example.com", daily_cap: 3, min_severity: "high", skip_projects: [], interval_ms: 3_600_000 });
+    expect(parse('[signal_fixes]\nurl = "https://signal.example.com/"')).toEqual({ url: "https://signal.example.com", daily_cap: 3, min_severity: "high", skip_projects: [] });
     expect(parse('[signal_fixes]\nurl = "http://127.0.0.1:8085"\ndaily_cap = 0\nmin_severity = "critical"\nskip_projects = ["web"]')).toMatchObject({ url: "http://127.0.0.1:8085", daily_cap: 0, min_severity: "critical", skip_projects: ["web"] });
   });
 
@@ -126,6 +126,7 @@ describe("[signal_fixes]", () => {
     ['url = "https://s"\nmin_severity = "urgent"', "min_severity must be one of"],
     ['url = "https://s"\nskip_projects = ["Web App"]', "skip_projects must be a list of project ids"],
     ['url = "https://s"\nkey = "sigsvc_x"', "key is not a known setting"],
+    ['url = "https://s"\ninterval_ms = 60000', "interval_ms is not a known setting"],
   ])("refuses %s", (body, message) => {
     expect(() => parse(`[signal_fixes]\n${body}`)).toThrow(message);
     expect(configSectionProblems(parseConfig(`[signal_fixes]\n${body}`, "/h")).join("\n")).toContain(message);

@@ -1,7 +1,7 @@
 import { findOpenItem, openItem, resolveItem } from "../attention/items.ts";
 import type { FlowrynConfig } from "../config/config.ts";
 import { githubConfig } from "../config/delivery.ts";
-import { signalFixesConfig, type SignalFixesConfig } from "../config/signal-fixes.ts";
+import { signalFixesConfig } from "../config/signal-fixes.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { checkRows, type FixRow } from "../leader/signal-fixes.ts";
@@ -13,7 +13,7 @@ import { KEY_LIFETIME_DAYS, KEY_WARN_DAYS, keyAgeDays, keyDaysLeft, readKey, typ
 
 /**
  * The daemon's read of Signal's fixable vulnerabilities (docs/notes/2026-12-29-signal-s-fixable-yy.md),
- * on the upkeep loop (src/upkeep/upkeep.ts): at most every `[signal_fixes] interval_ms` (an hour), and
+ * on the upkeep loop (src/upkeep/upkeep.ts): at most hourly (READ_INTERVAL_MS), and
  * at once after the key file changes. Read only: nothing is filed yet. Plain code: each pass reads the
  * key file, decides from the last pass in `meta` whether a request is due, and settles the one
  * `signal_key` item to the key's state:
@@ -31,6 +31,18 @@ import { KEY_LIFETIME_DAYS, KEY_WARN_DAYS, keyAgeDays, keyDaysLeft, readKey, typ
 export const SIGNAL_PASS_KIND = "signal_fix.pass";
 export const SIGNAL_KEY_KIND = "signal_fix.key";
 export const FAILURES_BEFORE_ITEM = 6;
+/** Signal rescans dependencies hourly, so a read more often finds nothing new. */
+export const READ_INTERVAL_MS = 3_600_000;
+
+/** The next read: an hour after the last, and not before a 429's Retry-After. */
+function nextReadAt(last: LastPass): number {
+  return Math.max(last.at + READ_INTERVAL_MS, last.retry_at);
+}
+
+/** A read is due at nextReadAt, or at once for a key not yet used. */
+function due(last: LastPass | null, facts: KeyFacts, now: number): boolean {
+  return !last || last.fingerprint !== facts.fingerprint || now >= nextReadAt(last);
+}
 
 const META = {
   refused: "signal_key_refused",
@@ -180,18 +192,12 @@ export class SignalWatch {
       this.deps.log("signal: the key file changed since Signal refused the key; reading Signal again");
     }
     const last = lastPass(db);
-    if (!replaced && !this.due(last, key.facts, settings, now)) return { outcome: "not_due", requested: false, item: this.settle(standingProblem(last, key.facts, now)) };
+    if (!replaced && !due(last, key.facts, now)) return { outcome: "not_due", requested: false, item: this.settle(standingProblem(last, key.facts, now)) };
     const read = await readFixes(settings.url, key.key, stop, this.deps.fetch, this.deps.now);
     if ("failed" in read && read.failed === "stopped") return { outcome: "not_due", requested: true, item: null };
     const recorded = this.record(read, last, key.facts);
     const problem = recorded.outcome === "refused" ? refusedProblem(keyRefusal(db)!) : standingProblem(recorded, key.facts, this.deps.now());
     return { outcome: recorded.outcome, requested: true, item: this.settle(problem) };
-  }
-
-  /** A read is due an interval after the last (and after a 429's Retry-After), or at once for a key not yet used. */
-  private due(last: LastPass | null, facts: KeyFacts, settings: SignalFixesConfig, now: number): boolean {
-    if (!last || last.fingerprint !== facts.fingerprint) return true;
-    return now >= Math.max(last.at + settings.interval_ms, last.retry_at);
   }
 
   /** Record one read: the pass in meta, a good read's rows, a refusal, and one signal_fix.pass event of counts. */
@@ -318,7 +324,7 @@ export function signalFixesReport(db: Db, config: FlowrynConfig, now: number, le
   const pass = lastPass(db);
   const read = lastRead(db);
   const rows = read ? visibleRows(db, config, lens, read.rows) : [];
-  const nextAt = pass ? Math.max(pass.at + settings.interval_ms, pass.retry_at) : now;
+  const nextAt = pass ? nextReadAt(pass) : now;
   return {
     state: "on (read only: nothing is filed yet)",
     url: settings.url,
