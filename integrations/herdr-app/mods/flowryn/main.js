@@ -41,14 +41,18 @@ const EXEC_TIMEOUT_MS = 35000;
 // that worked, so a later failure of it is not retried through the other.
 async function flowryn(args, command, remember) {
   const argv = [...args, "--json"];
-  const run = bin => exec(bin, argv, { timeout: EXEC_TIMEOUT_MS }).then(result => (remember(bin), result));
+  const attempt = async bin => {
+    const result = await exec(bin, argv, { timeout: EXEC_TIMEOUT_MS });
+    remember(bin);
+    return result;
+  };
   let result;
-  if (command) result = await run(command);
+  if (command) result = await attempt(command);
   else {
     try {
-      result = await run("flowryn");
+      result = await attempt("flowryn");
     } catch {
-      result = await run(`${home()}/.flowryn/leader/bin/flowryn`);
+      result = await attempt(`${home()}/.flowryn/leader/bin/flowryn`);
     }
   }
   const reply = JSON.parse(result.stdout);

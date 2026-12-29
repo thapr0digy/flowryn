@@ -16,7 +16,12 @@ function element(tag: string): unknown {
       if (typeof key === "symbol" || key === "then") return undefined;
       if (key === "child") return (kid: unknown) => (target.kids.push(kid), proxy);
       if (key === "children") return (kids: unknown[]) => (target.kids.push(...kids), proxy);
-      if (key === "when") return (cond: unknown, build: (el: unknown) => unknown) => (cond ? build(proxy) : proxy, proxy);
+      if (key === "when") {
+        return (cond: unknown, build: (el: unknown) => unknown) => {
+          if (cond) build(proxy);
+          return proxy;
+        };
+      }
       return (...args: unknown[]) => {
         target.props[key] = args[0];
         return proxy;
