@@ -55,9 +55,9 @@ import { createRound, isReading, latestRound, roundLenses } from "../panel/store
  * src/reconcile/wait-deadlines.ts), oldest first, so newer short work cannot
  * starve a long workflow's early stage.
  * The rest drain before they fill: stages closer to shipping first (fewest
- * stages left), then project priority, then age; a scout's research stage
- * comes after them, so a queue of scouts never starves a ship's design stage
- * of research slots. A run that cannot be granted
+ * stages left), then project priority, then age. A scout's research stage
+ * comes after them all, however long it has waited, so a queue of scouts never
+ * starves a ship's design stage of research slots. A run that cannot be granted
  * is skipped, so a run that needs a free pool is never held up by one that
  * waits for a full pool. The host check runs before any grant that takes a
  * new slot; while it fails, nothing new is granted and running work carries on.
@@ -150,12 +150,12 @@ export function grantCandidate(db: Db, run: RunWithPolicy & { priority: number }
 /**
  * Grant order (see the class doc): a run whose task fixes main first, then a run waiting
  * past the wait registry's capacity deadline, each oldest first; the rest drain before
- * they fill, a scout's research stage after every other. The scheduler grants in this
+ * they fill. A scout's research stage ranks after every other, overdue or not. The scheduler grants in this
  * order and `flowryn capacity` lists in it.
  */
 export function grantOrder(config: FlowrynConfig, now: number): (a: GrantRank, b: GrantRank) => number {
   const overdueSince = now - waitDeadlines(config).capacity;
-  const tier = (r: GrantRank) => (r.fixesMain ? 0 : r.since <= overdueSince ? 1 : r.researchScout ? 3 : 2);
+  const tier = (r: GrantRank) => (r.fixesMain ? 0 : r.researchScout ? 3 : r.since <= overdueSince ? 1 : 2);
   return (a, b) => {
     const aTier = tier(a);
     return (

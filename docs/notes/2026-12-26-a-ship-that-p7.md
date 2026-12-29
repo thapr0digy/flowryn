@@ -9,11 +9,11 @@ A fix for main used to wait like any other run. On 2026-12-26 a `dispatch --fixe
 `grantOrder` (src/sched/scheduler.ts) now ranks in four tiers:
 
 1. A run whose task fixes main, oldest first.
-2. A run waiting past `[waits] capacity_min` (10 min by default), oldest first, so newer short work cannot starve a long workflow's early stage.
+2. A run waiting past `[waits] capacity_min` (10 min by default), oldest first, so newer short work cannot starve a long workflow's early stage. A scout's stage on a research slot never enters this tier.
 3. The rest, drain before fill: fewest stages left, then project priority, then age.
-4. A scout's stage on a research slot (`slotPool`), in the same order among scouts.
+4. Every scout's stage on a research slot (`slotPool`), overdue or not, in tier 3's order among scouts.
 
-Tier 4 came on 2026-12-29: 44 review scouts queued in the research pool starved every Signal design stage for hours, because a one-stage scout always had fewer stages left than a ship's design stage. Now a ship's research stage (a design stage) is granted a research slot before any scout that is not overdue. A worker-pool stage, a scout's included, ranks as before, so the worker pool's order is unchanged.
+Tier 4 came on 2026-12-29: 44 review scouts queued in the research pool starved every Signal design stage for hours, because a one-stage scout always had fewer stages left than a ship's design stage. Now a ship's research stage (a design stage) is granted a research slot before any scout whose task does not fix main. Overdue scouts stay in tier 4 because a long queue passes the 10 min deadline together, and would then starve newer design stages again. The cost is that a steady flow of design stages can hold scouts back. A worker-pool stage, a scout's included, ranks as before, so the worker pool's order is unchanged.
 
 A task fixes main when either is true:
 
@@ -26,4 +26,4 @@ Only the leader's dispatch and the shared-failure link write either source. A wo
 
 ## Tests
 
-`test/unit/capacity-view-order.test.ts` checks that a fix for main comes before an overdue run and before a stage closer to shipping. It also checks that a linked shared-failure fix ranks as one, that the oldest of several fixes goes first, and that a fixed failure's link does not rank. It checks too that a ship's waiting design stage comes before an older scout, that scouts keep their order among themselves, that an overdue scout still goes first, and that worker-pool stages keep their order beside scouts.
+`test/unit/capacity-view-order.test.ts` checks that a fix for main comes before an overdue run and before a stage closer to shipping. It also checks that a linked shared-failure fix ranks as one, that the oldest of several fixes goes first, and that a fixed failure's link does not rank. It checks too that a ship's waiting design stage comes before older scouts, overdue ones included, that scouts keep their order among themselves, and that worker-pool stages keep their order beside overdue scouts, an overdue build still first.

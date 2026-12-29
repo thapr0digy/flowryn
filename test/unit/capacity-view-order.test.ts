@@ -67,12 +67,20 @@ describe("a ship's research stage before a scout's (docs/notes/2026-12-26-a-ship
     expect(order()).toEqual(["t-design", "t-scout-old", "t-scout-new"]);
   });
 
-  test("an overdue scout still comes first; the worker pool's order is unchanged beside scouts", () => {
-    scout("t-scout-overdue", 30);
+  test("a newer design stage is listed before overdue scouts, which stay oldest first", () => {
+    scout("t-scout-overdue", 20);
+    scout("t-scout-oldest", 30);
     scout("t-scout", 2);
+    waiting("t-design", "design", 1, { workflow: "auto" });
+    expect(order()).toEqual(["t-design", "t-scout-oldest", "t-scout-overdue", "t-scout"]);
+  });
+
+  test("worker-pool stages keep their order beside overdue scouts: an overdue build, then the stage closest to shipping", () => {
+    scout("t-scout-overdue", 30);
     waiting("t-far", "build", 9);
     waiting("t-near", "ship", 1);
-    expect(order()).toEqual(["t-scout-overdue", "t-near", "t-far", "t-scout"]);
+    waiting("t-build-overdue", "build", 11);
+    expect(order()).toEqual(["t-build-overdue", "t-near", "t-far", "t-scout-overdue"]);
   });
 });
 
