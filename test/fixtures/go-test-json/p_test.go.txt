@@ -1,0 +1,7 @@
+package p
+import "testing"
+func TestA(t *testing.T) { t.Log("hi") }
+func TestB(t *testing.T) { t.Run("sub", func(t *testing.T){ t.Fatal("bad") }) }
+func TestC(t *testing.T) { t.Skip("nope") }
+func TestD(t *testing.T) { panic("boom") }
+func TestE(t *testing.T) {}
