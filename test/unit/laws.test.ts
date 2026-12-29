@@ -405,6 +405,25 @@ describe("Go law tests run once per package", () => {
   test.each([
     [1, "exited 1"],
     [124, "timed out"],
+  ])("a run that ends with %i inside a test logs that test's output, so it reads apart from one that never started", async (code, why) => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({
+      "internal/db/db_test.go": goFile(["TestA", "TestB", "TestC", "TestD"]),
+      "AGENTS.md": table([`| A | \`internal/db\` \`TestA\` | fails at ${at} |`, `| B | \`internal/db\` \`TestB\` \`TestC\` | fails at ${at} |`, `| D | \`internal/db\` \`TestD\` | fails at ${at} |`]),
+    });
+    const fatal = JSON.stringify({ Action: "output", Package: "ex", Test: "TestC", Output: "2026/12/28 23:13:43 cannot connect to db\n" });
+    const out = await lawsOf(r.repo, async () => ({ code, stdout: `${goEvents({ TestA: "pass", TestB: "fail", TestC: null })}${fatal}\n`, stderr: "" }), { PATH: `${fakeGo()}:${env.PATH}` });
+    expect(out.laws.map((l) => [l.rule, l.state])).toEqual([["A", "passed"], ["B", "failed"], ["D", "failed"]]);
+    expect(out.laws[2]!.detail).toBe(`go test ./internal/db -run TestD ${why}`);
+    expect(out.log).toContain("--- go test ./internal/db -run TestB,TestC: TestB failed in go test ./internal/db\n=== RUN   TestB\n    x_test.go:9: TestB broke");
+    expect(out.log).toContain("--- go test ./internal/db -run TestB,TestC: TestC did not finish in go test ./internal/db\n=== RUN   TestC\n2026/12/28 23:13:43 cannot connect to db");
+    expect(out.log).not.toContain("TestD did not finish");
+  });
+
+  test.each([
+    [1, "exited 1"],
+    [124, "timed out"],
     [125, "exited 125"],
   ])("a run that ends with %i although every test passed or skipped fails each of its laws", async (code, why) => {
     const r = repoWith({});

@@ -398,9 +398,12 @@ async function fromBatch(deps: LawsDeps, plan: RunPlan & { go: NonNullable<RunPl
   const result = batch.result;
   if ("notRun" in result) return { error: result.notRun(plan.what) };
   const rerun = { command: commandLine(plan.argv), test: plan.what };
-  const failed = plan.go.names.filter((name) => result.read.tests.get(name)?.action === "fail");
-  if (failed.length > 0) {
-    for (const name of failed) log.push(`--- ${plan.what}: ${name} failed in go test ${plan.go.pkg}`, tail(result.read.tests.get(name)!.output.join("")));
+  for (const name of plan.go.names) {
+    const test = result.read.tests.get(name);
+    if (!test || test.action === "pass" || test.action === "skip") continue;
+    log.push(`--- ${plan.what}: ${name} ${test.action === "fail" ? "failed" : "did not finish"} in go test ${plan.go.pkg}`, tail(test.output.join("")));
+  }
+  if (plan.go.names.some((name) => result.read.tests.get(name)?.action === "fail")) {
     return { error: result.code === 124 ? `${plan.what} failed before the run timed out` : `${plan.what} exited ${result.code}`, rerun };
   }
   const unfinished = plan.go.names.filter((name) => result.read.tests.get(name)?.action === undefined);
