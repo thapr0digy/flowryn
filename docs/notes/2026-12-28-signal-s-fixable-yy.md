@@ -7,21 +7,24 @@ The user, looking at Signal's Decide group "Upgrade vite to 8.3.7 or later in 12
 a fix ready in only 4 of 12 repositories, each a Dependabot PR quiet 12 days), asked for fixes to be sent
 by themselves. This note is the build spec the review approved. Later phases build from it and edit this
 file as they land (add a `Config:` line once the keys exist, move Status to `partial`, then `done`).
-Three rules changed in the review of this note, after the approval: a refused key is retried daily,
-`pulls_read` is a fact of each row instead of the whole answer, and the version and advisory patterns
-accept every listed ecosystem's ordinary values.
+Changed in the review of this note, after the approval: a refused key is retried daily; `pulls_read` is
+a fact of each row instead of the whole answer; the row checks cover every field and accept every listed
+ecosystem's ordinary values; the stuck item compares the target version; going live starts with
+`daily_cap = 0`, and phase 2's preview shows only the rows read.
 
 ## Phases
 
 | Phase | Project | Workflow | What it proves |
 |---|---|---|---|
 | S1. `GET /api/v1/decide/fixes` under `items:read`, with `pulls_read` on each row; a Fix ready test case for a Flowryn-made body | appsec-signal (after service-accounts-api-ds lands) | signal | route-table scope test, `TestDecideFixes*`, a new `TestUpdatesParsesBotTitlesAndBodies` case |
-| 2. Key file and `flowryn signal` verbs, the Signal client, the hourly read, key items, toolkit rule, preview (read only, nothing filed) | flowryn (plan p703) | fix | fake-Signal integration test; the key in no log, event or item; a worker's read denied through the real hook |
-| 3. Rule, ledger, filing, brief, the delivery body-line check, the outside and stuck items | flowryn (plan p703) | fix | each skip reason alone; crafted rows dropped; deliver refuses, then accepts |
+| 2. Key file and `flowryn signal` verbs, the Signal client, the hourly read, key items, toolkit rule, `flowryn signal fixes` with the count of rows read (read only, nothing filed) | flowryn (plan p703) | fix | fake-Signal integration test; the key in no log, event or item; a worker's read denied through the real hook |
+| 3. Rule, the full preview in `flowryn signal fixes`, ledger, filing, brief, the delivery body-line check, the outside and stuck items | flowryn (plan p703) | fix | each skip reason alone; crafted rows dropped; deliver refuses, then accepts |
 
 **Going live** (the user's, after S1 and phase 3): a Signal admin creates service account `flowryn-fixes`
 (team security, ceiling viewer, scope `items:read` only, CIDR this Mac's address as Signal sees it, 90
-days); `flowryn signal key set`; add `[signal_fixes] url = "…"`; check `flowryn signal fixes`.
+days); `flowryn signal key set`; add `[signal_fixes]` with `url = "…"` and `daily_cap = 0`, so nothing is
+filed; after the first pass (within an hour) check `flowryn signal fixes`; then remove `daily_cap` (the
+default is 3) or set the cap wanted, and filing starts at the next pass.
 
 **The empty person list on Signal's Developer access.** Not needed for this feature: a person's developer
 token is the wrong credential for automation, and developer tokens are not accepted on `/api/v1`. Signal's
@@ -66,7 +69,8 @@ The only model is the worker that makes the upgrade, as for every ship.
    7. no open Signal-fix task in that project (one at a time per repository, so two bumps never
       fight over one lockfile);
    8. the daily cap: fewer than `[signal_fixes] daily_cap` (default 3) ships filed in the last 24
-      hours, rolling. Candidates are taken in Signal's order.
+      hours, rolling. Candidates are taken in Signal's order. A ship only the cap holds back is
+      `over_cap`, and the preview lists it in full, so a cap of 0 still shows what would be filed.
    A project's eligible rows become **one ship**: every patch or minor upgrade (up to 5 packages) in
    one ship; when none is left, the first major (or unknown-distance) upgrade alone in its own ship.
    A major is never batched with anything.
@@ -96,8 +100,9 @@ The only model is the worker that makes the upgrade, as for every ship.
    the update has no directory, so it matches the finding whatever its lockfiles' folders. The next
    pass then sees `fix_pr` set and skips the row for good.
 8. **Merged but not cleared.** A ledger row whose task merged more than 48 hours ago while Signal
-   still lists the same key with no fix PR (and `pulls_read` true) raises one item (`signal_fix_stuck`), never a second ship
-   for that version.
+   still lists the same key with a lowest safe version equal to the row's `to_version` and no fix PR
+   (and `pulls_read` true) raises one item (`signal_fix_stuck`), never a second ship for that version.
+   A different lowest safe version is a new upgrade: the rule files it and no item opens.
 
 ## Files and interfaces
 
@@ -135,11 +140,12 @@ The only model is the worker that makes the upgrade, as for every ship.
 - `src/cli/commands/signal.ts` (new): `flowryn signal key set` (needs a real terminal by
   `notHumanReason`, as `approve`; reads the key with echo off; never argv), `flowryn signal key show`
   (last 4, set on, days to the assumed 90-day end, refused or not), `flowryn signal key clear`,
-  `flowryn signal fixes` (the last pass and what the next would file: rows read, filed, skipped by
-  reason, outside repositories, the cap left; `--json`). Scopes (`src/leader/scope.ts`): `key *`
+  `flowryn signal fixes` (phase 2: the last pass and its rows read; phase 3 adds what the next would
+  file: filed, skipped by reason, the ships the cap holds back, outside repositories, the cap left;
+  `--json`). Scopes (`src/leader/scope.ts`): `key *`
   user-only (no leader scope, so a leader or reader is refused); `fixes` leader read.
 - `src/leader/signal-fixes.ts` (new): `validRow`, `pickShips(rows, projects, ledger, openTasks, now,
-  settings) → {ships, skipped, outside}`, `fixBrief(ship, settings)`, `requiredBodyLines(ship)`,
+  settings) → {ships, skipped, outside, stuck}`, `fixBrief(ship, settings)`, `requiredBodyLines(ship)`,
   `signalFixesPass(deps)` (the I/O shell the upkeep loop calls).
 - `src/upkeep/upkeep.ts`: `signalFixes()` in `UpkeepDeps`, run at most every 60 min, after the cost pass.
 - `src/lifecycle/delivery.ts`: the body-lines refusal (`delivery_refused`) next to the ticket title check.
@@ -207,7 +213,7 @@ approvals already wait, so the cap starts low.
 | Key 80 days after it was set | One `signal_key` item: issue the next key in Signal, then `flowryn signal key set` | item |
 | `recordPlan` throws | The transaction rolls back; no ledger row; the log line names the project; the next pass tries again | log |
 | A worker's PR lacks the body lines | `deliver` refuses with the exact edit | the worker |
-| Merged but Signal still lists it after 48 h | One `signal_fix_stuck` item; no second ship | item |
+| Merged but Signal still lists it at the same target version after 48 h | One `signal_fix_stuck` item; no second ship | item |
 | CI fails on the PR | The worker's normal send-back and the fix workflow's review; nothing new | as any ship |
 
 ## Security
@@ -269,7 +275,9 @@ approvals already wait, so the cap starts low.
 - `test/unit/signal-fixes-rule.test.ts`: each skip reason alone; severity floor; 24 h floor; an open
   Dependabot fix PR skips; a project match by both URL forms; local-only is outside; batch of minors,
   a major alone and never batched; one open per project; the rolling daily cap; Signal's order; a
-  repository with `pulls_read` false is outside while another repository in the same answer files.
+  repository with `pulls_read` false is outside while another repository in the same answer files; a
+  cap of 0 files nothing and returns every held ship as `over_cap`; 48 hours after a merge, the same
+  target version is stuck and files nothing, while a raised one files a new ship and is not stuck.
 - `test/unit/signal-fixes-shape.test.ts`: every pattern accepts the real shapes (vite, `@types/node`,
   `golang.org/x/net`, `org.apache:commons`, `v0.33.0`, `1.2.3-rc.1`, `4.1.100.Final`,
   `5.3.0.RELEASE`, `7.0.0.rc1`, `2.0rc1`, `1.0.post1`, `RUSTSEC-2021-0001`) and refuses a newline, a
@@ -330,7 +338,7 @@ approvals already wait, so the cap starts low.
 ## Not checked at design time
 
 - How many rows the rule would pick today (Signal's production data is not readable from the Mac's
-  worker); phase 2's preview shows it before anything is filed.
+  worker); phase 3's preview shows it at `daily_cap = 0`, before anything is filed.
 - A fix ship's cost; this Mac's address as Signal sees it (likely its NetBird address, a guess);
   whether a repository's branch protection asks for a reviewer Flowryn's approval does not satisfy (if
   so, the PR waits on GitHub as Dependabot's do today).
