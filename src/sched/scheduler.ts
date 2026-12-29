@@ -23,7 +23,7 @@ import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, setLiveness, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { runningBackgroundJobs } from "../lifecycle/background-jobs.ts";
 import { resumableSession } from "../lifecycle/send-back.ts";
-import { activateStage, grantLimits, neededPools, positionOf, projectLimit, type StagePos } from "../lifecycle/stages.ts";
+import { activateStage, grantLimits, neededPools, positionOf, projectLimit, slotPool, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
 import { queuedRequests } from "../verify/queue.ts";
 import { waitDeadlines } from "../reconcile/wait-deadlines.ts";
@@ -55,7 +55,10 @@ import { createRound, isReading, latestRound, roundLenses } from "../panel/store
  * src/reconcile/wait-deadlines.ts), oldest first, so newer short work cannot
  * starve a long workflow's early stage.
  * The rest drain before they fill: stages closer to shipping first (fewest
- * stages left), then project priority, then age. A run that cannot be granted
+ * stages left), then project priority, then age. A scout's research stage
+ * comes after them all, however long it has waited, so a queue of scouts never
+ * starves a ship's design stage of research slots; among scouts, those past the
+ * deadline go first, oldest first, and the rest drain before they fill. A run that cannot be granted
  * is skipped, so a run that needs a free pool is never held up by one that
  * waits for a full pool. The host check runs before any grant that takes a
  * new slot; while it fails, nothing new is granted and running work carries on.
@@ -106,10 +109,12 @@ interface Candidate {
   startedAt: number;
   /** Its task fixes main (src/sched/scheduler.ts mainFixTasks). */
   fixesMain: boolean;
+  /** A scout's stage on a research slot (slotPool), ranked after a ship's research stage. */
+  researchScout: boolean;
 }
 
 /** What grant order ranks a waiting run by. */
-export type GrantRank = Pick<Candidate, "remaining" | "priority" | "since" | "startedAt" | "fixesMain">;
+export type GrantRank = Pick<Candidate, "remaining" | "priority" | "since" | "startedAt" | "fixesMain" | "researchScout">;
 
 /**
  * The tasks that fix main, read once per grant pass: each ship the leader filed with
@@ -139,22 +144,30 @@ export function grantCandidate(db: Db, run: RunWithPolicy & { priority: number }
     since: run.waiting_since ?? now,
     startedAt: run.started_at,
     fixesMain: mainFixes.has(run.task_id),
+    researchScout: run.kind === "scout" && slotPool(run, pos) === RESEARCH_POOL,
   };
 }
 
 /**
  * Grant order (see the class doc): a run whose task fixes main first, then a run waiting
  * past the wait registry's capacity deadline, each oldest first; the rest drain before
- * they fill. The scheduler grants in this order and `flowryn capacity` lists in it.
+ * they fill. Scouts' research stages come after every other, in the same two groups:
+ * overdue, then the rest. The scheduler grants in this order and `flowryn capacity` lists in it.
  */
 export function grantOrder(config: FlowrynConfig, now: number): (a: GrantRank, b: GrantRank) => number {
   const overdueSince = now - waitDeadlines(config).capacity;
-  const tier = (r: GrantRank) => (r.fixesMain ? 0 : r.since <= overdueSince ? 1 : 2);
+  const tier = (r: GrantRank) => {
+    if (r.fixesMain) return 0;
+    const overdue = r.since <= overdueSince;
+    if (r.researchScout) return overdue ? 3 : 4;
+    return overdue ? 1 : 2;
+  };
   return (a, b) => {
     const aTier = tier(a);
+    const drains = aTier === 2 || aTier === 4;
     return (
       aTier - tier(b) ||
-      (aTier < 2 ? 0 : a.remaining - b.remaining || a.priority - b.priority) ||
+      (drains ? a.remaining - b.remaining || a.priority - b.priority : 0) ||
       a.since - b.since ||
       a.startedAt - b.startedAt
     );
