@@ -10,6 +10,14 @@ The daemon answers on its socket (and `flowryn config` works) before its startup
 
 Fix (`src/daemon/daemon.ts`): SIGHUP is handled from the start, with SIGTERM and SIGINT. One that comes during startup is remembered and applied once, as soon as the reload is in place; after that each SIGHUP reloads at once. What a reload accepts or rejects is unchanged, and a rejected reload still keeps the last valid configuration.
 
+## A startup SIGHUP is applied at once, not at the end of startup (2026-12-29)
+
+Verify v4413 (task file-one-fix-g6) went red on test/integration/toolkit.test.ts "an Edit is in force before the next step": the config-reload hook answered "SIGHUP sent, but the daemon has not recorded the reload yet", although the next `flowryn config` showed the edit in force. The reload was in place only after the whole startup (harness check, Herdr watchers, the reconciler's first pass), but the socket serves verbs from `resolveReady()`, before all of that, and a dispatch is granted and launched at once (`grantNow` does not wait for `scheduler.start()`). So a worker could be running, edit config.toml, and send its SIGHUP while startup still ran; the hook waits 3 s for the reload, and on a loaded host startup took longer. Holding startup 3.8 s or more after its reconciler pass made the test fail every time.
+
+Fix (`src/daemon/daemon.ts`): the reload is installed just before `resolveReady()`, so it is in place before the socket serves any verb. The hook pings the daemon before it sends SIGHUP, so its SIGHUP is now always applied at once. A raw SIGHUP before that point is still remembered and applied when the reload is installed.
+
+Test: `test/integration/cli.test.ts` "a SIGHUP once the daemon answers is applied at once, while the rest of startup still runs, and does not stop it" holds startup at the harness check and requires the reload recorded before the reconciler's startup pass has run. Before the fix it times out waiting for the reload.
+
 ## An auto-merge's verify reruns a lone failing test
 
 docs/notes/2026-11-28-a-task-verify-5s.md gave a leader's `flowryn verify` one rerun of its failing tests alone before the red is reported. An auto-merge's verify (and an auto-verify's) now gets the same one. In `fromVerifying` (`src/verify/auto-merge.ts`), a red at a step that exited non-zero first goes through `rerunFailingTests` (`src/verify/route.ts`), the one rule both paths call. When a rerun is earned, the row goes back to `queued` on the rerun's request (the same head, source `auto`), and nothing is sent back. When the rerun finishes, `judgeTaskFlake` judges it before the row moves on:

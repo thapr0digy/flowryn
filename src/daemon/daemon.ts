@@ -1127,6 +1127,30 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     } catch (error) {
       log(`run tmp: the startup sweep failed: ${(error as Error).message}`);
     }
+    // In place before the socket serves a verb: the config-reload hook pings first, so its SIGHUP is applied at once,
+    // even while the rest of startup (harness check, reconciler pass) still runs beside the workers it may launch.
+    reload = () => {
+      try {
+        const next = loadConfig(home).config;
+        const configProblems = configSectionProblems(next, env, deliveryModes(database));
+        if (configProblems.length > 0) throw new Error(configProblems.join("; "));
+        if (next.state_dir !== config.state_dir) log("SIGHUP: state_dir changed; restart the daemon to use it");
+        config = { ...next, state_dir: config.state_dir };
+        const at = Date.now();
+        tx(database, () => adoptLegacyScope(database, config, at));
+        configStatus = { loaded_at: at, reload: { at, outcome: "accepted", error: null } };
+        watcher.rewatch();
+        void watcher.checkAll("sighup");
+        // A project moved to another terminal host: watch it from now, so its next worker is seen at once.
+        void syncWatchers().catch((error: unknown) => log(`terminal: syncing event subscriptions failed: ${(error as Error).message}`));
+        log("SIGHUP: configuration reloaded");
+      } catch (error) {
+        // The last valid configuration stays in force; only the outcome is recorded.
+        configStatus = { ...configStatus, reload: { at: Date.now(), outcome: "rejected", error: (error as Error).message } };
+        log(`SIGHUP: configuration not reloaded: ${(error as Error).message}`);
+      }
+    };
+    if (hupDuringStartup) reload();
     resolveReady();
     // The last restart's helper gave up and this daemon came up another way: one P1 says so.
     // Only once ready, so a helper probing after it writes the record always sees a daemon that missed it.
@@ -1222,29 +1246,6 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         }
       })());
     }, options.passMs ?? DEFAULT_PASS_MS);
-
-    reload = () => {
-      try {
-        const next = loadConfig(home).config;
-        const configProblems = configSectionProblems(next, env, deliveryModes(database));
-        if (configProblems.length > 0) throw new Error(configProblems.join("; "));
-        if (next.state_dir !== config.state_dir) log("SIGHUP: state_dir changed; restart the daemon to use it");
-        config = { ...next, state_dir: config.state_dir };
-        const at = Date.now();
-        tx(database, () => adoptLegacyScope(database, config, at));
-        configStatus = { loaded_at: at, reload: { at, outcome: "accepted", error: null } };
-        watcher.rewatch();
-        void watcher.checkAll("sighup");
-        // A project moved to another terminal host: watch it from now, so its next worker is seen at once.
-        void syncWatchers().catch((error: unknown) => log(`terminal: syncing event subscriptions failed: ${(error as Error).message}`));
-        log("SIGHUP: configuration reloaded");
-      } catch (error) {
-        // The last valid configuration stays in force; only the outcome is recorded.
-        configStatus = { ...configStatus, reload: { at: Date.now(), outcome: "rejected", error: (error as Error).message } };
-        log(`SIGHUP: configuration not reloaded: ${(error as Error).message}`);
-      }
-    };
-    if (hupDuringStartup) reload();
 
     const reason = await stopped;
     log(`stopping: ${reason}`);
