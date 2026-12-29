@@ -126,6 +126,9 @@ export type ItemClass = "actionable" | "info";
  * leader to stop following and delete; preferences_over_budget, the file over its character budget.
  * parked_idle: tasks the leader paused (cancelled or held with a resume condition) that nothing blocks any more, while
  * worker slots are free; raised when one not yet reported becomes ready (src/attention/parked-work.ts). P1, so it wakes the leader: a P2 never would, and the work would sit unseen.
+ * signal_key: the read of Signal's fixable vulnerabilities cannot go on by itself (no key or a key file
+ * Flowryn refuses, Signal refused the key, 6 failed reads in a row) or its key is 80 days old; one at a
+ * time, and the fix is yours (`flowryn signal key set`; src/signal/watch.ts).
  */
 export const LANE_TABLE = {
   worker_question_blocking: { lane: "P0", class: "actionable" },
@@ -206,6 +209,7 @@ export const LANE_TABLE = {
   leader_wake_runaway: { lane: "P0", class: "actionable" },
   preferences_expired: { lane: "P1", class: "actionable" },
   preferences_over_budget: { lane: "P1", class: "actionable" },
+  signal_key: { lane: "P1", class: "actionable" },
   yolo_merged: { lane: "P1", class: "info" },
   contract_recorded: { lane: "P1", class: "info" },
   build_held: { lane: "P1", class: "info" },
@@ -349,6 +353,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   leader_wake_runaway: "act",
   preferences_expired: "act",
   preferences_over_budget: "act",
+  signal_key: "act",
   yolo_merged: "info",
   contract_recorded: "info",
   build_held: "info",

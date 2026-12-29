@@ -12,6 +12,7 @@ import { contractsConfig } from "./contracts.ts";
 import { briefsConfig } from "./briefs.ts";
 import { waitDeadlines } from "../reconcile/wait-deadlines.ts";
 import { upkeepConfig } from "./upkeep.ts";
+import { signalFixesView } from "./signal-fixes.ts";
 import { parseTomlText } from "./toml-parse.ts";
 import { validationConfig } from "./validation.ts";
 import { hcConfig, herdrConfig, timingConfig, workersConfig } from "./workers.ts";
@@ -103,6 +104,7 @@ const RESOLVERS: Record<SnapshotKey, Resolver> = {
   briefs: briefsConfig,
   contracts: contractsConfig,
   waits: (c) => Object.fromEntries(Object.entries(waitDeadlines(c)).map(([kind, ms]) => [`${kind}_min`, ms / 60_000])),
+  signal_fixes: signalFixesView,
 };
 
 export interface EffectiveConfig {

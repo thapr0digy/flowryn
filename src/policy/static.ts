@@ -91,6 +91,8 @@ export interface StaticPaths {
   db: string;
   /** The global laws file, the user's alone to write. */
   laws: string;
+  /** The daemon's secrets folder (the Signal key): no agent reads it (the signal-key rule). */
+  secrets: string;
 }
 
 export interface StaticLayers {
@@ -116,6 +118,8 @@ export function staticLayers(paths: StaticPaths): StaticLayers {
       absoluteRule("Edit", paths.backlog),
       absoluteRule("Edit", paths.todos),
       absoluteRule("Edit", paths.laws),
+      // Claude applies Read denies to its file tools and to its Bash sandbox, so a shell line the hook cannot read is held too.
+      absoluteRule("Read", `${paths.secrets}/**`),
     ],
     denyWrite: [paths.backlog, paths.todos, `${paths.backlog}.lock`, `${paths.todos}.lock`, paths.laws],
   };
@@ -145,9 +149,10 @@ export function browserProfileReads(home: string): string[] {
   return BROWSER_PROFILE_DIRS.map((dir) => absoluteRule("Read", `${join(home, dir)}/**`));
 }
 
-/** The static layers for a config's own backlog, to-dos, database and global laws file. */
+/** The static layers for a config's own backlog, to-dos, database, global laws file and secrets folder. */
 export function configStaticLayers(config: Pick<FlowrynConfig, "tasks" | "state_dir" | "home">): StaticLayers {
-  return staticLayers({ backlog: config.tasks.backlog, todos: config.tasks.todos, db: stateFiles(config.state_dir).db, laws: globalLawsPath(config.home) });
+  const state = stateFiles(config.state_dir);
+  return staticLayers({ backlog: config.tasks.backlog, todos: config.tasks.todos, db: state.db, laws: globalLawsPath(config.home), secrets: state.secrets });
 }
 
 /**

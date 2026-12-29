@@ -32,6 +32,7 @@ import { COST_SERVER_VERBS } from "../cost/verbs.ts";
 import { ACCOUNT_VERBS } from "../lifecycle/account-verbs.ts";
 import { HOME_VERBS } from "../lifecycle/home-adopt.ts";
 import { LEARNING_VERBS } from "../leader/learning-verbs.ts";
+import { SIGNAL_SERVER_VERBS } from "../signal/verbs.ts";
 import type { VerbSpec } from "./verbs.ts";
 
 /** Every verb the daemon serves over the socket. The CLI adds its local verbs on top. */
@@ -70,6 +71,7 @@ export const SERVER_VERBS: readonly VerbSpec[] = [
   ...ACCOUNT_VERBS,
   ...HOME_VERBS,
   ...LEARNING_VERBS,
+  ...SIGNAL_SERVER_VERBS,
   ...systemVerbs(),
 ];
 

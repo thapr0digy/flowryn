@@ -20,7 +20,7 @@ import { bareAssignments, basename, lineCloses, rawCommands, shellCommands, type
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "rm-target", "browser-session", "leader-prompt", "hc", "em-dash", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "rm-target", "browser-session", "leader-prompt", "hc", "em-dash", "signal-key", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 /** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
 export const POST_TOOL_RULES = ["config-reload"] as const;
@@ -54,6 +54,8 @@ export interface ToolkitPaths {
   globalLaws?: string;
   /** The config.toml the daemon runs on, for the config-reload rule (writesConfig). */
   config?: string;
+  /** `<state_dir>/secrets`, the daemon's credentials (the Signal key): no agent names it (the signal-key rule). */
+  secrets?: string;
   /** TASKS_AXI_FILE in the hook's environment, if set. */
   tasksAxiFile?: string | null;
   /**
@@ -142,6 +144,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   "leader-prompt": "git -C <dir>, an absolute path or the Read tool",
   hc: "$FLOWRYN_BIN ask",
   "em-dash": "a colon, comma, semicolon, parentheses or a new sentence",
+  "signal-key": "flowryn signal fixes",
   rebase: "git merge origin/<base>",
   "force-push": "a plain git push",
   tags: "a new vMAJOR.MINOR.PATCH tag",
@@ -178,13 +181,22 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
     const pushFacts: PushFacts | null = facts.pushedPaths ? { pushedPaths: facts.pushedPaths } : null;
     const law = globalLawHit(commands, call.role, pushFacts);
     if (law) return deny(law.rule, call, law.what);
-    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? rmTargetVerdict(command, commands, call) ?? browserSessionVerdict(command, commands, call) ?? scopeShellVerdict(command, commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
+    return (
+      signalKeyShellVerdict(command, commands, call, paths) ??
+      processKillVerdict(commands, call) ??
+      scriptEditVerdict(commands, call) ??
+      rmTargetVerdict(command, commands, call) ??
+      browserSessionVerdict(command, commands, call) ??
+      scopeShellVerdict(command, commands, call, paths) ??
+      leaderCdVerdict(command, call, paths, facts.leader)
+    );
   }
   if (FILE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
     const named = [call.toolInput.file_path, call.toolInput.path, call.toolInput.notebook_path].find((p): p is string => typeof p === "string" && p.length > 0);
     const target = named ?? (CWD_TOOLS.has(tool) ? call.cwd : null);
     if (!target) return null;
     const what = `${call.toolName} on ${target}`;
+    if (namesSecrets(target, call.cwd, paths)) return deny("signal-key", call, what);
     return (
       (FILE_TOOLS.has(tool) && named ? fileVerdict(named, call, paths, what) : null) ??
       scopeVerdict(target, call, paths, what, RECURSIVE_TOOLS.has(tool), FILE_TOOLS.has(tool)) ??
@@ -277,9 +289,43 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
       return HC_GUIDANCE;
     case "em-dash":
       return EM_DASH_GUIDANCE;
+    case "signal-key":
+      return SIGNAL_KEY_GUIDANCE;
     default:
       return GUIDANCE[rule satisfies LawRule];
   }
+}
+
+// --- the daemon's secrets (docs/notes/2026-12-29-signal-s-fixable-yy.md) ---------------------------
+
+/**
+ * signal-key, leaders and workers: `<state_dir>/secrets` holds the Signal service-account key, read by
+ * the daemon alone. A file tool on a path in it, or a shell line with a word that resolves into it (a
+ * `cd` followed) or that spells the folder anywhere, is refused. Claude's per-run sandbox denies the
+ * read as well (src/policy/static.ts), for what the shell spells some other way.
+ */
+const SIGNAL_KEY_GUIDANCE =
+  "the daemon's secrets folder holds the Signal key, which only flowrynd reads. `flowryn signal fixes` shows what Signal answered and the key's state; only the user sets or shows the key, in their own terminal.";
+
+function namesSecrets(path: string, cwd: string | null, paths: ToolkitPaths): boolean {
+  if (!paths.secrets) return false;
+  const resolved = resolvePath(path, cwd, paths.home);
+  return isAbsolute(resolved) && isAtOrUnder(resolved, resolve(paths.secrets));
+}
+
+function signalKeyShellVerdict(line: string, commands: Command[], call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
+  if (!paths.secrets) return null;
+  if (line.includes(resolve(paths.secrets))) return deny("signal-key", call, "a command naming the daemon's secrets folder");
+  let cwd = call.cwd;
+  for (const c of commands) {
+    const words = [...c.argv.slice(1), ...c.redirects.map((r) => r.target), ...Object.values(c.assignments)];
+    for (const word of words) {
+      const path = pathWord(word);
+      if (path && namesSecrets(path, cwd, paths)) return deny("signal-key", call, `\`${c.argv[0]}\` on ${path}`);
+    }
+    if (c.name === "cd" && c.argv[1] !== undefined && !c.argv[1].startsWith("-")) cwd = resolvePath(c.argv[1], cwd, paths.home);
+  }
+  return null;
 }
 
 // --- a worker's hc (docs/notes/2026-12-14-hc-backend-s5.md) ---------------------------------------

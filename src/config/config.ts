@@ -129,6 +129,7 @@ export const CONFIG_SECTIONS = [
   "briefs",
   "contracts",
   "waits",
+  "signal_fixes",
 ] as const;
 export type SectionName = (typeof CONFIG_SECTIONS)[number];
 

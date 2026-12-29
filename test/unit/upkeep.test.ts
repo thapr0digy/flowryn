@@ -348,6 +348,7 @@ function loop(over: Partial<UpkeepConfig> = {}, build: BuildPass = { outcome: "s
       l.costPasses += 1;
       return cost ? cost() : { day: null, week: null, alerted: [] };
     },
+    signalFixes: async () => ({ outcome: "off", requested: false, item: null }),
     // No project has a checkout here, so a sync is a quiet skip.
     git: async (args) => {
       l.calls.push(`git ${args[0]}`);

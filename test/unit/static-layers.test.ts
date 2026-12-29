@@ -31,7 +31,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const PATHS = { backlog: "/h/data/backlog.md", todos: "/h/data/todos.md", db: "/h/state/flowryn.db", laws: "/h/laws.md" };
+const PATHS = { backlog: "/h/data/backlog.md", todos: "/h/data/todos.md", db: "/h/state/flowryn.db", laws: "/h/laws.md", secrets: "/h/state/secrets" };
 
 /** Claude's prefix match for a `Bash(<prefix> *)` rule, as verified live: the bare command or the command and a space. */
 /** Claude's prefix rules: `Bash(x *)` matches `x` and `x …`; `Bash(x*)` matches anything starting with `x`. */
@@ -90,6 +90,12 @@ describe("the toolkit's static layers", () => {
     }
     for (const command of ["chrome-devtools-axi open y", 'echo "$CHROME_DEVTOOLS_AXI_SESSION"', "export PATH=/usr/bin"]) expect(rules.some((rule) => bashRuleMatches(rule, command)), command).toBe(false);
     expect(layers.permissionsDeny.some((rule) => rule.includes("CHROME_DEVTOOLS_AXI_SESSION"))).toBe(false);
+  });
+
+  test("signal-key: every agent's settings deny reading the daemon's secrets folder (file tools and the Bash sandbox)", () => {
+    expect(layers.permissionsDeny).toContain("Read(//h/state/secrets/**)");
+    const config = { tasks: { backlog: PATHS.backlog, todos: PATHS.todos }, state_dir: "/h/state", home: "/h" } as never;
+    expect(configStaticLayers(config).permissionsDeny).toContain("Read(//h/state/secrets/**)");
   });
 
   test("q31: no blanket sqlite3 deny, only Flowryn's own database", () => {

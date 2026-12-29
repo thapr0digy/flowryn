@@ -168,6 +168,7 @@ describe("presented info items close after the retention window", () => {
       sweep: async () => ({ outcome: "kept", reason: "-", task: "-" }),
       reprove: async (project) => ({ project: project.id, head: null, skipped: "not under test", laws: [] }),
       cost: async () => ({ day: null, week: null, alerted: [] }),
+      signalFixes: async () => ({ outcome: "off", requested: false, item: null }),
     });
     const report = await upkeep.pass();
     expect(report.waited).toBe("a restart is asked for or under way");

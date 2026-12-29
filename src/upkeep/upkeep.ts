@@ -6,6 +6,7 @@ import { classPass, correctionsDueAt, correctionsPass, CORRECTIONS_WINDOW_MS, ty
 import { maintainabilityPass, type MaintainabilityPass } from "../leader/maintainability.ts";
 import { verifySkillPass, type VerifySkillPass } from "../leader/verify-skill.ts";
 import { COST_CHECK_MS, type CostPassReport } from "../cost/watch.ts";
+import type { SignalPassReport } from "../signal/watch.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import { lastReproved, recordReproof, reproveDue, reproveDueAt, type ProjectReproof } from "../verify/reprove.ts";
@@ -31,6 +32,8 @@ import { recordSync, syncPrimary } from "./sync.ts";
  * (src/verify/reprove.ts), which runs on past the pass so later passes are not held up.
  * Each project's result is recorded as it finishes, so a build's restart loses at most the
  * project under way, and the next start re-proves only the projects not yet done this week.
+ * After the hourly cost pass, the read of Signal's fixable vulnerabilities (src/signal/watch.ts) runs
+ * every pass; it reads Signal itself at most hourly, or at once after its key file changes.
  * The fourth hook, the conflict nudge, rides the delivery watcher's PR reads
  * (src/reconcile/delivery.ts).
  *
@@ -61,6 +64,8 @@ export interface UpkeepDeps {
   reprove(project: ProjectRow, signal: AbortSignal): Promise<ProjectReproof>;
   /** The cost pass (src/cost/watch.ts), run at most hourly. */
   cost(): Promise<CostPassReport>;
+  /** The read of Signal's fixable vulnerabilities (src/signal/watch.ts), every pass: it decides itself when a request is due. The signal ends a read when the loop stops. */
+  signalFixes(stop: AbortSignal): Promise<SignalPassReport>;
 }
 
 export interface PassReport {
@@ -83,6 +88,8 @@ export interface PassReport {
   reproving?: Promise<ProjectReproof[] | undefined>;
   /** The hourly cost pass, or null when it was not due or failed; absent when the pass waited. */
   cost?: CostPassReport | null;
+  /** The Signal read's pass, or null when it failed; absent when the pass waited. */
+  signalFixes?: SignalPassReport | null;
 }
 
 export class Upkeep {
@@ -104,6 +111,8 @@ export class Upkeep {
   private reproving: AbortController | null = null;
   /** The re-prove under way, which outlives the pass that started it. */
   private reproveRun: Promise<ProjectReproof[] | undefined> | null = null;
+  /** Ends a Signal read under way when the loop stops. */
+  private stopping = new AbortController();
 
   constructor(deps: UpkeepDeps) {
     this.deps = deps;
@@ -111,6 +120,7 @@ export class Upkeep {
 
   start(): void {
     this.stopped = false;
+    if (this.stopping.signal.aborted) this.stopping = new AbortController();
     this.arm();
   }
 
@@ -122,6 +132,7 @@ export class Upkeep {
     this.timer = null;
     this.kickTimer = null;
     this.reproving?.abort();
+    this.stopping.abort();
     await this.running;
     await this.reproveRun;
   }
@@ -224,6 +235,17 @@ export class Upkeep {
     } catch (error) {
       // Tried again at the next hour; nothing it does holds up the rest.
       this.deps.log(`upkeep: the cost pass failed: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
+  /** Every pass: the Signal read settles its key item and reads Signal when a read is due (at most hourly). */
+  private async signalFixes(): Promise<SignalPassReport | null> {
+    try {
+      return await this.deps.signalFixes(this.stopping.signal);
+    } catch (error) {
+      // Tried again at the next pass; nothing it does holds up the rest.
+      this.deps.log(`upkeep: the Signal fixes pass failed: ${(error as Error).message}`);
       return null;
     }
   }
@@ -342,6 +364,7 @@ export class Upkeep {
       if (reproving) report.reproving = reproving;
     }
     if (!this.stopped) report.cost = await this.cost();
+    if (!this.stopped) report.signalFixes = await this.signalFixes();
     return report;
   }
 }
