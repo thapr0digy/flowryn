@@ -9,7 +9,7 @@ import type { ScopeLens } from "../leader/scope.ts";
 import { projectRepo } from "../lifecycle/delivery.ts";
 import { listProjects } from "../lifecycle/projects.ts";
 import { readFixes, type FetchFn, type FixesRead } from "./client.ts";
-import { KEY_LIFETIME_DAYS, KEY_WARN_DAYS, keyAgeDays, keyDaysLeft, readKey, type KeyFacts } from "./key.ts";
+import { KEY_LIFETIME_DAYS, KEY_WARN_DAYS, keyAgeDays, keyDaysLeft, readKey, SET_FIX, type KeyFacts } from "./key.ts";
 
 /**
  * The daemon's read of Signal's fixable vulnerabilities (docs/notes/2026-12-29-signal-s-fixable-yy.md),
@@ -50,8 +50,6 @@ const META = {
   lastRead: "signal_last_read",
   problem: "signal_key_problem",
 } as const;
-
-const SET_KEY = "flowryn signal key set (in your own terminal)";
 
 export interface KeyRefusal {
   fingerprint: string;
@@ -145,7 +143,7 @@ function refusedProblem(refusal: KeyRefusal): Problem {
   return {
     reason: "refused",
     identity: refusal.fingerprint,
-    line: `Signal refused the key (${refusal.status}): expired, revoked, outside its address list or missing items:read. Flowryn sends no request until the key changes: ${SET_KEY}`,
+    line: `Signal refused the key (${refusal.status}): expired, revoked, outside its address list or missing items:read. Flowryn sends no request until the key changes: ${SET_FIX}`,
   };
 }
 
@@ -156,7 +154,7 @@ function failingProblem(failures: number, why: string | null): Problem {
 function expiringProblem(facts: KeyFacts, now: number): Problem | null {
   const age = keyAgeDays(facts.setAt, now);
   if (age < KEY_WARN_DAYS) return null;
-  return { reason: "expiring", identity: facts.fingerprint, line: `The Signal key was set ${age} days ago (Signal keys last ${KEY_LIFETIME_DAYS}): issue the next key in Signal, then ${SET_KEY}` };
+  return { reason: "expiring", identity: facts.fingerprint, line: `The Signal key was set ${age} days ago (Signal keys last ${KEY_LIFETIME_DAYS}): issue the next key in Signal, then ${SET_FIX}` };
 }
 
 /** The key's state when no request settles it: failing reads first, else an old key. */
@@ -313,7 +311,7 @@ function keyState(db: Db, config: FlowrynConfig): string {
   const key = readKey(config.state_dir);
   if ("refused" in key) return `${key.refused}; ${key.fix}`;
   const refusal = keyRefusal(db);
-  if (refusal && refusal.fingerprint === key.facts.fingerprint) return `refused by Signal (${refusal.status}) on ${new Date(refusal.at).toISOString()}; ${SET_KEY}`;
+  if (refusal && refusal.fingerprint === key.facts.fingerprint) return `refused by Signal (${refusal.status}) on ${new Date(refusal.at).toISOString()}; ${SET_FIX}`;
   return "set";
 }
 

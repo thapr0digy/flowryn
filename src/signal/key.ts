@@ -45,7 +45,8 @@ function factsOf(key: string, setAt: number): KeyFacts {
   return { last4: key.slice(-4), setAt, fingerprint: fingerprintOf(key) };
 }
 
-const SET_FIX = "flowryn signal key set (in your own terminal)";
+/** How the user sets the key: every refusal and item that needs a new key names it. */
+export const SET_FIX ="flowryn signal key set (in your own terminal)";
 
 /**
  * The key and its facts, or why the file is refused and what fixes it. Never throws; a refusal never
