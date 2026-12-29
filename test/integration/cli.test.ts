@@ -393,11 +393,13 @@ describe("flowryn config", () => {
     expect(rejected.effective!.upkeep!.sync_primary).toBe(false);
   }, 30_000);
 
-  test("a SIGHUP while the daemon is still starting is applied once it is ready, and does not stop it", async () => {
+  test("a SIGHUP once the daemon answers is applied at once, while the rest of startup still runs, and does not stop it", async () => {
     const h = makeHome();
     homes.push(h);
     const env = { FLOWRYN_TOKEN: seedLeader(h) };
-    // The socket answers before startup ends: the startup check's `claude --version` holds it open until released.
+    // The socket answers (and a dispatch may launch a worker) before startup ends: the startup check's
+    // `claude --version` holds it open until released. The config-reload hook's SIGHUP lands in this window,
+    // and waits only a few seconds for the reload, so the reload must not wait for the end of startup.
     const release = join(h.home, "release-startup");
     writeFileSync(join(h.home, "bin", "harness-absent"), `#!/bin/sh\nwhile [ ! -e ${JSON.stringify(release)} ]; do sleep 0.05; done\nexit 1\n`);
     const db = h.db();
@@ -405,12 +407,19 @@ describe("flowryn config", () => {
     db.close();
     const d = await startDaemon(h);
     daemons.push(d);
-    writeFileSync(configFile(h), `${readFileSync(configFile(h), "utf8")}\n[upkeep]\nsync_primary = false\n`);
-    process.kill(d.pid, "SIGHUP");
-    writeFileSync(release, "");
-    const accepted = await recordedReload(h, env, undefined);
-    expect(accepted.daemon_reload).toStartWith("accepted at ");
-    expect(accepted.daemon).toBe("running; its accepted configuration matches the file");
+    const daemonLog = join(h.stateDir, "logs", "flowrynd.log");
+    try {
+      writeFileSync(configFile(h), `${readFileSync(configFile(h), "utf8")}\n[upkeep]\nsync_primary = false\n`);
+      process.kill(d.pid, "SIGHUP");
+      const accepted = await recordedReload(h, env, undefined);
+      expect(accepted.daemon_reload).toStartWith("accepted at ");
+      expect(accepted.daemon).toBe("running; its accepted configuration matches the file");
+      // Recorded while startup is still held: its reconciler pass, which comes after the held check, has not run.
+      expect(readFileSync(daemonLog, "utf8")).not.toContain("reconcile startup:");
+    } finally {
+      writeFileSync(release, "");
+    }
+    expect((await show(h, env)).daemon).toBe("running; its accepted configuration matches the file");
   }, 30_000);
 
   test("a worker sees the daemon's configuration with its secrets redacted", async () => {
