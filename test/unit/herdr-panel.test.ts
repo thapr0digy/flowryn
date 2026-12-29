@@ -1,7 +1,7 @@
 // The Herdr Desktop panel (integrations/herdr-app/mods/flowryn/main.js) run as Herdr loads it, against
 // small stand-ins for the `gpui-kit`, `gpui-base` and `herdr` modules it imports. No Herdr, no daemon.
 import { afterEach, beforeEach, describe, expect, mock, setSystemTime, test } from "bun:test";
-import { LEADER_TIMEOUTS } from "../../src/cli/client.ts";
+import { LEADER_TIMEOUTS, READ_ONLY_BANNER } from "../../src/cli/client.ts";
 
 type ElementNode = { tag: string; kids: unknown[]; props: Record<string, unknown> };
 type ExecCall = { cmd: string; verb: string; timeout: number | undefined };
@@ -73,12 +73,13 @@ const MAIN = "../../integrations/herdr-app/mods/flowryn/main.js";
 const { default: FlowrynPanel } = await import(MAIN);
 const LEADER_BIN = "/h/.flowryn/leader/bin/flowryn";
 
-function reply(verb: string, workers: number): string {
+function reply(verb: string, workers: number, banner?: string): string {
   const fleet = Array.from({ length: workers }, (_, i) => ({ id: `w${i}`, state: "running", live: "busy", stage: "build", age: "1m", project: "p", model: "m" }));
-  return JSON.stringify({ ok: true, data: verb === "fleet" ? { fleet } : { decisions: [], needs: [], posts: [] } });
+  return JSON.stringify({ ok: true, data: verb === "fleet" ? { fleet } : { decisions: [], needs: [], posts: [] }, banner });
 }
 
 const answersWith = (workers: number): Answer => async (_cmd, args) => ({ stdout: reply(args[0] ?? "", workers) });
+const savedState = (workers: number): Answer => async (_cmd, args) => ({ stdout: reply(args[0] ?? "", workers, READ_ONLY_BANNER) });
 const rejects: Answer = async cmd => {
   throw new Error(`${cmd} timed out`);
 };
@@ -189,6 +190,52 @@ describe("Herdr panel refresh", () => {
     expect(host.calls.map(c => `${c.cmd} ${c.verb}`)).toEqual([`${LEADER_BIN} fleet`, `${LEADER_BIN} brief`]);
   });
 
+  test("a first read that times out is reported, not retried through the leader path", async () => {
+    const { panel, run } = await mounted(async cmd => {
+      setSystemTime(new Date(Date.now() + (host.calls.at(-1)?.timeout ?? 0)));
+      throw new Error(`${cmd} timed out`);
+    });
+    expect(host.calls.map(c => `${c.cmd} ${c.verb}`)).toEqual(["flowryn fleet", "flowryn brief"]);
+    expect(draw(panel, run.cx).list.some(s => s.startsWith("Can't read Flowryn"))).toBe(true);
+  });
+
+  test("once one read of the first refresh has worked, the other's failure is not retried through the leader path", async () => {
+    const { panel, run } = await mounted(async (cmd, args) => {
+      if (args[0] === "fleet") return { stdout: reply("fleet", 1) };
+      await Bun.sleep(1);
+      throw new Error(`${cmd} failed`);
+    });
+    expect(host.calls.map(c => `${c.cmd} ${c.verb}`)).toEqual(["flowryn fleet", "flowryn brief"]);
+    expect(draw(panel, run.cx).list.some(s => s.startsWith("Can't read Flowryn"))).toBe(true);
+  });
+
+  test("a saved-state answer (daemon down) draws its rows and marks the header until a live read", async () => {
+    const { panel, run } = await mounted(answersWith(1));
+    setSystemTime(new Date(2026, 11, 29, 10, 9, 0));
+    host.answer = savedState(3);
+    await run.tick();
+
+    const saved = draw(panel, run.cx);
+    expect(saved.list).toContain("w2");
+    expect(saved.header).toContain("daemon down · as of 10:07");
+    expect(saved.headerTips).toContain(READ_ONLY_BANNER);
+    expect(saved.list.some(s => s.startsWith("Can't read Flowryn"))).toBe(false);
+
+    host.answer = answersWith(1);
+    await run.tick();
+    const live = draw(panel, run.cx);
+    expect(live.header).not.toContain("daemon down");
+    expect(live.headerTips).not.toContain(READ_ONLY_BANNER);
+  });
+
+  test("a saved-state answer before any live read is marked without a time", async () => {
+    const { panel, run } = await mounted(savedState(1));
+    const shown = draw(panel, run.cx);
+    expect(shown.list).toContain("w0");
+    expect(shown.header).toContain("daemon down");
+    expect(shown.header).not.toContain("as of");
+  });
+
   test("exec outwaits the CLI's own connect and reply limits", async () => {
     await mounted(answersWith(1));
     expect(host.calls.length).toBeGreaterThan(0);
@@ -213,5 +260,29 @@ describe("Herdr panel refresh", () => {
     draw(panel, run.cx);
     await run.fireAfter();
     expect(host.calls.length).toBe(2);
+  });
+
+  test("a skipped tick is still made up when the window returns during a slow read that then fails", async () => {
+    const { panel, run } = await mounted(answersWith(1));
+    const slow = Promise.withResolvers<{ stdout: string }>();
+    host.answer = () => slow.promise;
+    const slowTick = run.tick();
+    host.visible = false;
+    await run.tick();
+
+    host.visible = true;
+    host.calls = [];
+    draw(panel, run.cx);
+    await run.fireAfter();
+    await run.tick();
+    expect(host.calls.length).toBe(0);
+
+    slow.reject(new Error("flowryn timed out"));
+    await slowTick;
+    host.answer = answersWith(4);
+    draw(panel, run.cx);
+    await run.fireAfter();
+    expect(host.calls.length).toBe(2);
+    expect(draw(panel, run.cx).list).toContain("w3");
   });
 });
