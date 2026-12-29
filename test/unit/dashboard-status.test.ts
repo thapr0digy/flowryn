@@ -149,16 +149,58 @@ describe("buildStatus", () => {
     expect(text).not.toContain(".log");
   });
 
-  test("assumption: a summary over 200 finished verifications builds in under 50 ms", () => {
-    tx(db, () => {
-      for (let i = 0; i < 200; i++) {
-        insertVerification(db, { project_id: "web", pr_url: `https://github.com/acme/web/pull/${1000 + i}`, task_id: null, head_sha: "f".repeat(40), steps: [], policy_id: "p1", dir: () => "/tmp/x", worktree: () => "/tmp/x/wt", project_path: "/tmp/web", source: "cli", now: NOW - 200 * MIN + i });
-      }
-      db.query("UPDATE verifications SET state = 'passed', finished_at = started_at + 600000 WHERE state = 'running' AND id <> 'v4'").run();
-    });
-    status();
-    const started = performance.now();
-    status();
-    expect(performance.now() - started).toBeLessThan(50);
+  // Work, not wall-clock time: a time bound failed under a loaded host (fix-flaky-test-ba).
+  test("assumption: a summary's reads do not grow with finished verifications (200 or 400 read the same)", () => {
+    finishVerifications(0, 200);
+    const at200 = readsOfStatus();
+    finishVerifications(200, 200);
+    const at400 = readsOfStatus();
+    expect(at200.rows).toBeGreaterThan(0);
+    expect(at400).toEqual(at200);
   });
 });
+
+/** Adds `count` passed verifications of project web, numbered from `from`, each started after the last. */
+function finishVerifications(from: number, count: number) {
+  tx(db, () => {
+    for (let i = from; i < from + count; i++) {
+      insertVerification(db, { project_id: "web", pr_url: `https://github.com/acme/web/pull/${1000 + i}`, task_id: null, head_sha: "f".repeat(40), steps: [], policy_id: "p1", dir: () => "/tmp/x", worktree: () => "/tmp/x/wt", project_path: "/tmp/web", source: "cli", now: NOW - 400 * MIN + i });
+    }
+    db.query("UPDATE verifications SET state = 'passed', finished_at = started_at + 600000 WHERE state = 'running' AND id <> 'v4'").run();
+  });
+}
+
+const ROW_READS = new Set(["all", "get", "values", "iterate"]);
+
+/** The statements buildStatus runs and the rows they hand back, counted through a wrapped database. */
+function readsOfStatus(): { statements: number; rows: number } {
+  const reads = { statements: 0, rows: 0 };
+  const countRows = (result: unknown) => {
+    if (Array.isArray(result)) reads.rows += result.length;
+    else if (result !== null && result !== undefined) reads.rows += 1;
+    return result;
+  };
+  const counted = <T extends object>(statement: T): T =>
+    new Proxy(statement, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (typeof value !== "function") return value;
+        if (!ROW_READS.has(String(key))) return value.bind(target);
+        return (...args: unknown[]) => {
+          reads.statements += 1;
+          const result = value.apply(target, args);
+          return key === "iterate" ? [...(result as Iterable<unknown>)].map(countRows) : countRows(result);
+        };
+      },
+    });
+  const countingDb = new Proxy(db, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      if (key === "query" || key === "prepare") return (...args: unknown[]) => counted(value.apply(target, args));
+      return value.bind(target);
+    },
+  });
+  buildStatus({ db: countingDb, config, now: NOW, build: "b1", log: (line) => logged.push(line) });
+  return reads;
+}
