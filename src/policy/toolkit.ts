@@ -5,7 +5,7 @@ import type { FolderReader } from "./scope-paths.ts";
 import { compileGlob } from "../verify/changed.ts";
 import { PIPELINE_DRIVE, PIPELINE_TIMEOUT } from "../harness/claude/wait.ts";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
-import { bareAssignments, basename, lineCloses, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
+import { bareAssignments, basename, cdDestination, lineCloses, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
 
 /**
  * The toolkit rules (toolkit-enforcement scout, section 3): Flowryn's agents
@@ -20,7 +20,7 @@ import { bareAssignments, basename, lineCloses, rawCommands, shellCommands, type
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "rm-target", "browser-session", "leader-prompt", "hc", "em-dash", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "rm-target", "browser-session", "leader-prompt", "hc", "em-dash", "signal-key", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 /** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
 export const POST_TOOL_RULES = ["config-reload"] as const;
@@ -54,6 +54,8 @@ export interface ToolkitPaths {
   globalLaws?: string;
   /** The config.toml the daemon runs on, for the config-reload rule (writesConfig). */
   config?: string;
+  /** `<state_dir>/secrets`, the daemon's credentials (the Signal key): no agent names it (the signal-key rule). */
+  secrets?: string;
   /** TASKS_AXI_FILE in the hook's environment, if set. */
   tasksAxiFile?: string | null;
   /**
@@ -142,6 +144,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   "leader-prompt": "git -C <dir>, an absolute path or the Read tool",
   hc: "$FLOWRYN_BIN ask",
   "em-dash": "a colon, comma, semicolon, parentheses or a new sentence",
+  "signal-key": "flowryn signal fixes",
   rebase: "git merge origin/<base>",
   "force-push": "a plain git push",
   tags: "a new vMAJOR.MINOR.PATCH tag",
@@ -178,7 +181,15 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
     const pushFacts: PushFacts | null = facts.pushedPaths ? { pushedPaths: facts.pushedPaths } : null;
     const law = globalLawHit(commands, call.role, pushFacts);
     if (law) return deny(law.rule, call, law.what);
-    return processKillVerdict(commands, call) ?? scriptEditVerdict(commands, call) ?? rmTargetVerdict(command, commands, call) ?? browserSessionVerdict(command, commands, call) ?? scopeShellVerdict(command, commands, call, paths) ?? leaderCdVerdict(command, call, paths, facts.leader);
+    return (
+      processKillVerdict(commands, call) ??
+      scriptEditVerdict(commands, call) ??
+      rmTargetVerdict(command, commands, call) ??
+      browserSessionVerdict(command, commands, call) ??
+      scopeShellVerdict(command, commands, call, paths) ??
+      signalKeyShellVerdict(command, commands, call, paths) ??
+      leaderCdVerdict(command, call, paths, facts.leader)
+    );
   }
   if (FILE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
     const named = [call.toolInput.file_path, call.toolInput.path, call.toolInput.notebook_path].find((p): p is string => typeof p === "string" && p.length > 0);
@@ -188,7 +199,8 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
     return (
       (FILE_TOOLS.has(tool) && named ? fileVerdict(named, call, paths, what) : null) ??
       scopeVerdict(target, call, paths, what, RECURSIVE_TOOLS.has(tool), FILE_TOOLS.has(tool)) ??
-      (tool === "glob" ? globVerdict(target, call, paths) : null)
+      (tool === "glob" ? globVerdict(target, call, paths) : null) ??
+      signalKeyFileVerdict(target, call, paths, what)
     );
   }
   if (tool === "skill") {
@@ -277,9 +289,94 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
       return HC_GUIDANCE;
     case "em-dash":
       return EM_DASH_GUIDANCE;
+    case "signal-key":
+      return SIGNAL_KEY_GUIDANCE;
     default:
       return GUIDANCE[rule satisfies LawRule];
   }
+}
+
+// --- the daemon's secrets (docs/notes/2026-12-29-signal-s-fixable-yy.md) ---------------------------
+
+/**
+ * signal-key, leaders and workers: `<state_dir>/secrets` holds the Signal service-account key, read by
+ * the daemon alone. Refused with the scope-paths rule's own checks (reaches, globLinkRoot): a file tool or
+ * a shell word on a path in it, by name or through a link; a recursive search from a folder above it; a
+ * glob that matches it; and a line that spells the folder anywhere. After scope-paths, whose refusal of a wider search names
+ * what a scoped leader may search instead. Claude's per-run sandbox denies the read as well
+ * (src/policy/static.ts), for what the shell spells some other way.
+ */
+const SIGNAL_KEY_GUIDANCE =
+  "the daemon's secrets folder holds the Signal key, which only flowrynd reads. `flowryn signal fixes` shows what Signal answered and the key's state; only the user sets or shows the key, in their own terminal.";
+
+/** Says what carried a search or a glob into the folder, when the call does not name it. */
+function secretsHint(through: string): string {
+  return `It reaches that folder through ${through}: name a folder or file that does not hold it.`;
+}
+
+/** The secrets folder as spelled and by its real path (a state_dir behind a link); empty when the caller names none. */
+function secretsFolders(paths: ToolkitPaths): string[] {
+  if (!paths.secrets) return [];
+  const spelled = resolve(paths.secrets);
+  const real = paths.folderReader ? realPathOf(spelled, paths.folderReader) : null;
+  return real === null || real === spelled ? [spelled] : [spelled, real];
+}
+
+/**
+ * The path through which a glob reaches the secrets folder, or null: one it matches in the folder, or, for
+ * a `recursive` command, one that holds it. The folder the glob starts in decides instead (wildcardRoot) for
+ * a `**`, without a reader, and for a glob too big to walk, which is not refused for its size: the rule
+ * holds for every worker, whose globs over a large repository are ordinary.
+ */
+function globIntoSecrets(pattern: string, base: string, secrets: readonly string[], recursive: boolean, paths: ToolkitPaths): string | null {
+  const reader = paths.folderReader;
+  const start = () => wildcardRoot(pattern, base, secrets, paths);
+  if (!reader) return start();
+  const above = pattern.includes("**") ? start() : null;
+  if (above !== null) return above;
+  try {
+    return globLinkRoot(pattern, base, (match, last) => reaches(match, secrets, last && recursive, reader), paths)?.match ?? null;
+  } catch (error) {
+    if (error instanceof GlobTooBig) return start();
+    throw error;
+  }
+}
+
+function signalKeyFileVerdict(target: string, call: ToolCall, paths: ToolkitPaths, what: string): ToolkitVerdict | null {
+  const secrets = secretsFolders(paths);
+  const tool = call.toolName.toLowerCase();
+  const spelled = spellPath(target, call.cwd, paths.home);
+  if (reaches(spelled, secrets, false, paths.folderReader)) return deny("signal-key", call, what);
+  if (RECURSIVE_TOOLS.has(tool) && reaches(spelled, secrets, true, paths.folderReader)) return deny("signal-key", call, what, secretsHint(resolvePath(target, call.cwd, paths.home)));
+  const pattern = call.toolInput.pattern;
+  if (tool !== "glob" || typeof pattern !== "string") return null;
+  const through = globIntoSecrets(pattern, spelled, secrets, false, paths);
+  return through === null ? null : deny("signal-key", call, `${call.toolName} on ${pattern}`, secretsHint(through));
+}
+
+function signalKeyShellVerdict(line: string, commands: Command[], call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
+  const secrets = secretsFolders(paths);
+  if (secrets.some((folder) => line.includes(folder))) return deny("signal-key", call, "a command naming the daemon's secrets folder");
+  let cwd = call.cwd;
+  for (const c of commands) {
+    const patterns = searchPatterns(c);
+    for (const word of commandWords(c, patterns)) {
+      const path = pathWord(word);
+      if (!path) continue;
+      const what = `\`${c.argv[0]}\` on ${path}`;
+      if (reaches(spellPath(path, cwd, paths.home), secrets, false, paths.folderReader)) return deny("signal-key", call, what);
+      const through = c.globs.includes(word) ? globIntoSecrets(path, cwd ?? ".", secrets, recursiveCommand(c), paths) : null;
+      if (through !== null) return deny("signal-key", call, what, secretsHint(through));
+    }
+    const root = recursiveRoots(c, patterns, searchesCwd).find((r) => reaches(spellPath(r, cwd, paths.home), secrets, true, paths.folderReader));
+    if (root !== undefined) {
+      const folder = resolvePath(root, cwd, paths.home);
+      return deny("signal-key", call, `\`${c.argv[0]}\` under ${folder}`, secretsHint(folder));
+    }
+    const dest = cdDestination(c);
+    if (dest !== null) cwd = spellPath(dest, cwd, paths.home);
+  }
+  return null;
 }
 
 // --- a worker's hc (docs/notes/2026-12-14-hc-backend-s5.md) ---------------------------------------
@@ -613,7 +710,7 @@ function expandBraces(pattern: string): string[] {
  * before its first wildcard, resolved against `base` (the base itself when the pattern names none),
  * checked as a recursive root.
  */
-function wildcardRoot(pattern: string, base: string, listed: readonly string[], paths: ScopedPaths): string | null {
+function wildcardRoot(pattern: string, base: string, listed: readonly string[], paths: ToolkitPaths): string | null {
   for (const { spelled, folder } of wildcardFolders(pattern, base, paths)) {
     if (reaches(spelled, listed, true, paths.folderReader)) return folder;
   }
@@ -624,7 +721,7 @@ function wildcardRoot(pattern: string, base: string, listed: readonly string[], 
  * Each `{a,b}` alternative of a wildcard pattern split at its folder before the first wildcard (the base
  * itself when it names none): that folder spelled and resolved against `base`, and the rest after it.
  */
-function wildcardFolders(pattern: string, base: string, paths: ScopedPaths): { spelled: string; folder: string; rest: string }[] {
+function wildcardFolders(pattern: string, base: string, paths: ToolkitPaths): { spelled: string; folder: string; rest: string }[] {
   return expandBraces(pattern).map((alternative) => {
     const literal = alternative.split(WILDCARD)[0]!;
     const cut = literal.lastIndexOf("/") + 1;
@@ -644,29 +741,29 @@ const GLOB_WALK_LEVELS = 16;
 class GlobTooBig extends Error {}
 
 /**
- * The folder through which a glob's matches could pass a link into a denied path, or null when none can;
- * throws GlobTooBig past the walk's bound (the rule then fails closed). Each alternative's parts after its folder
+ * The first match of a glob, whole or part way, that `hits` (told whether the glob ends there), with the
+ * folder it was matched in; null when none does. The scope-paths rule asks it for matches that could pass a
+ * link into a denied path. Throws GlobTooBig past the walk's bound (scope-paths then fails closed). Each alternative's parts after its folder
  * before the first wildcard (wildcardFolders) are expanded through the folder reader one level at a time:
  * a literal part names its path, a wildcard part the entries it matches, and `**` the folder and every
  * entry below it (a `**` the shell reads as `*` matches links too), descending into folders that are neither
  * links, dot folders, `node_modules` nor `.git` (GLOB_WALK_SKIPPED), and continuing later parts in neither of
- * the last two. A match that is, holds or sits under a denied path by its spelled or real path (`own/*` + `/notes/report.md` with `own/x`
- * linking to a task folder) names the folder it was matched in. Without a reader, null: the spelling
- * alone was checked (wildcardRoot).
+ * the last two: `own/*` + `/notes/report.md` with `own/x` linking to a task folder hits at `own/x`.
+ * Without a reader, null: the spelling alone was checked (wildcardRoot).
  */
-function globLinkRoot(pattern: string, base: string, paths: ScopedPaths): string | null {
-  const { folderReader: reader, scopeDenied: denied } = paths;
+function globLinkRoot(pattern: string, base: string, hits: (match: string, last: boolean) => boolean, paths: ToolkitPaths): { folder: string; match: string } | null {
+  const reader = paths.folderReader;
   if (!reader) return null;
   const walk = { reader, entries: 0 };
   for (const { spelled, rest } of wildcardFolders(pattern, base, paths)) {
     const parts = rest.split("/").filter((part) => part !== "");
     if (parts.length > GLOB_WALK_LEVELS) throw new GlobTooBig();
     let folders = [spelled];
-    for (const part of parts) {
+    for (const [i, part] of parts.entries()) {
       const next: string[] = [];
       for (const folder of folders) {
         for (const match of globPartMatches(folder, part, walk)) {
-          if (reaches(match, denied, true, reader)) return folder;
+          if (hits(match, i === parts.length - 1)) return { folder, match };
           if (part !== "**" || match === folder || !GLOB_WALK_SKIPPED.has(pathBase(match))) next.push(match);
         }
       }
@@ -747,11 +844,12 @@ function globTooBigDeny(call: ToolCall, what: string): ToolkitVerdict {
  * wildcard reaches one (wildcardRoot), or when its matches could pass a link into one (globLinkRoot).
  */
 function globDenyVerdict(pattern: string, base: string, call: ToolCall, paths: ScopedPaths, what: string): ToolkitVerdict | null {
-  const root = wildcardRoot(pattern, base, paths.scopeDenied, paths);
+  const denied = paths.scopeDenied;
+  const root = wildcardRoot(pattern, base, denied, paths);
   if (root !== null) return searchDeny(call, what, root, paths);
   try {
-    const linkRoot = globLinkRoot(pattern, base, paths);
-    return linkRoot === null ? null : searchDeny(call, what, linkRoot, paths);
+    const link = globLinkRoot(pattern, base, (match) => reaches(match, denied, true, paths.folderReader), paths);
+    return link === null ? null : searchDeny(call, what, link.folder, paths);
   } catch (error) {
     if (error instanceof GlobTooBig) return globTooBigDeny(call, what);
     throw error;
@@ -776,6 +874,13 @@ function recursiveCommand(c: Command): boolean {
   return false;
 }
 
+/** A grep or rg command's arguments split by its spec, or null for another command or arguments the spec cannot read for sure. */
+function searchArgs(c: Command): FilterArgs | null {
+  const spec = SEARCH_FILTERS[c.name];
+  const parsed = spec ? parseFilterArgs(spec, c.argv.slice(1)) : null;
+  return parsed?.unsure ? null : parsed;
+}
+
 /**
  * The argv indexes of a grep or rg pattern, read by the same parser as its known-safe check
  * (SEARCH_FILTERS): each `-e`/`--regexp` value, or else the first operand. With a flag that reads
@@ -784,9 +889,8 @@ function recursiveCommand(c: Command): boolean {
  * A shell wildcard word is never a pattern: the shell expands it into names first.
  */
 function searchPatterns(c: Command): Set<number> {
-  const spec = SEARCH_FILTERS[c.name];
-  const parsed = spec ? parseFilterArgs(spec, c.argv.slice(1)) : null;
-  if (!parsed || parsed.unsure) return new Set();
+  const parsed = searchArgs(c);
+  if (!parsed) return new Set();
   const at = [...parsed.patternValueAt, ...parsed.operandAt.slice(0, parsed.patternCount)].map((i) => i + 1);
   return new Set(at.filter((i) => !c.globs.includes(c.argv[i]!)));
 }
@@ -794,6 +898,40 @@ function searchPatterns(c: Command): Set<number> {
 /** A word that plainly names a folder rather than a pattern. */
 function looksLikePath(word: string): boolean {
   return word === "." || word === ".." || word.includes("/") || word.startsWith("~");
+}
+
+/** The words of a command that may name a path: a spelled-out program, its arguments but the search `patterns`, redirect targets and assigned values. */
+function commandWords(c: Command, patterns: ReadonlySet<number>): string[] {
+  return [...c.argv.filter((w, i) => (i > 0 || w.includes("/")) && !patterns.has(i)), ...c.redirects.map((r) => r.target), ...Object.values(c.assignments)];
+}
+
+/** Searches that read a pipe instead of the cwd when they name no path (GNU and BSD `grep -r` read the cwd all the same). */
+const PIPE_SEARCHES = new Set(["rg", "ag", "ack"]);
+
+type ReadsCwd = (c: Command, operands: readonly string[]) => boolean;
+
+/** The scope-paths rule's reading: a recursive command may read the cwd unless an operand plainly names a path. */
+const mayReadCwd: ReadsCwd = (_c, operands) => !operands.some(looksLikePath);
+
+/**
+ * The signal-key rule's closer reading, since it holds for every agent in any folder: a grep or rg reads
+ * the cwd when no operand follows its pattern; any other command, or one whose arguments are not read for
+ * sure, when no operand plainly names a path. Never one that reads its pipe; ag and ack count as reading it
+ * only without flags, since some of theirs take a list of files from it.
+ */
+const searchesCwd: ReadsCwd = (c, operands) => {
+  const parsed = searchArgs(c);
+  const namesPath = parsed ? parsed.operandAt.length > parsed.patternCount : !mayReadCwd(c, operands);
+  if (namesPath) return false;
+  const piped = (c.pipedOpaque || c.stdin !== "") && !c.viaXargs;
+  return !(piped && PIPE_SEARCHES.has(c.name) && (parsed !== null || operands.length === c.argv.length - 1));
+};
+
+/** The folders a recursive command reads everything under: its operands, and the cwd when `readsCwd` says so; none for any other command. */
+function recursiveRoots(c: Command, patterns: ReadonlySet<number>, readsCwd: ReadsCwd): string[] {
+  if (!recursiveCommand(c)) return [];
+  const operands = c.argv.filter((a, i) => i > 0 && !a.startsWith("-") && !patterns.has(i));
+  return readsCwd(c, operands) ? [...operands, "."] : operands;
 }
 
 /**
@@ -814,8 +952,7 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
   for (const c of commands) {
     if (cwd !== null && reaches(cwd, readOnly, false, reader)) readOnlyHit ??= at(".");
     const patterns = searchPatterns(c);
-    const words = [...c.argv.filter((w, i) => (i > 0 || w.includes("/")) && !patterns.has(i)), ...c.redirects.map((r) => r.target), ...Object.values(c.assignments)];
-    for (const word of words) {
+    for (const word of commandWords(c, patterns)) {
       const path = pathWord(word);
       if (!path) continue;
       const what = `\`${c.argv[0]}\` on ${path}`;
@@ -827,14 +964,11 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
       if (!onReadOnly) continue;
       readOnlyHit ??= at(path);
     }
-    if (recursiveCommand(c)) {
-      const operands = c.argv.filter((a, i) => i > 0 && !a.startsWith("-") && !patterns.has(i));
-      const roots = operands.some(looksLikePath) ? operands : [...operands, "."];
-      const root = roots.find((r) => reaches(spell(r), denied, true, reader));
-      if (root !== undefined) return searchDeny(call, `\`${c.argv[0]}\` under ${at(root)}`, at(root), paths);
-      const readable = roots.find((r) => reaches(spell(r), readOnly, true, reader));
-      if (readable !== undefined) readOnlyHit ??= at(readable);
-    }
+    const roots = recursiveRoots(c, patterns, mayReadCwd);
+    const root = roots.find((r) => reaches(spell(r), denied, true, reader));
+    if (root !== undefined) return searchDeny(call, `\`${c.argv[0]}\` under ${at(root)}`, at(root), paths);
+    const readable = roots.find((r) => reaches(spell(r), readOnly, true, reader));
+    if (readable !== undefined) readOnlyHit ??= at(readable);
     // tasks-axi reads backlog.md in its cwd (or TASKS_AXI_FILE) without naming it.
     if (c.name === "tasks-axi") {
       const file = c.assignments.TASKS_AXI_FILE ?? paths.tasksAxiFile ?? "backlog.md";
@@ -842,10 +976,8 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
         return deny("scope-paths", call, "`tasks-axi` on Flowryn's backlog");
       }
     }
-    if (c.name === "cd" || c.name === "pushd") {
-      const dest = c.argv.slice(1).find((a) => !a.startsWith("-"));
-      cwd = dest ? spell(dest) : paths.home;
-    }
+    const dest = cdDestination(c);
+    if (dest !== null) cwd = spell(dest);
   }
   if (readOnlyHit === null) return null;
   const offender = notPlainRead(line, paths);

@@ -1,17 +1,17 @@
 # Signal's fixable vulnerabilities become Flowryn fix PRs by themselves
 
-- Status: not built
-- Open: everything below is the approved design (gate g4131, 2026-12-28); Flowryn's phases 2 and 3 are plan p703; the Signal read (phase S1) and the optional Developer access empty-state fix are appsec-signal tasks the leader files; S1 waits for Signal's service accounts (service-accounts-api-ds) to land
+- Status: partial
+- Open: phase 2 is built (docs/notes/2026-12-29-signal-s-fixable-yy.md says how it works); phase 3 is not, and is the rest of the approved design below (gate g4131, 2026-12-28; plan p703); the Signal read (phase S1) and the optional Developer access empty-state fix are appsec-signal tasks the leader files; S1 waits for Signal's service accounts (service-accounts-api-ds) to land
 
 The user, looking at Signal's Decide group "Upgrade vite to 8.3.7 or later in 12 repositories" (Critical,
 a fix ready in only 4 of 12 repositories, each a Dependabot PR quiet 12 days), asked for fixes to be sent
 by themselves. This note is the build spec the review approved. Later phases build from it and edit this
 file as they land (add a `Config:` line once the keys exist, move Status to `partial`, then `done`).
-Changed in the review of this note, after the approval: a refused key is retried daily; `pulls_read` is
+Changed in the review of this note, after the approval: a refused key is not retried until its file or the url changes; `pulls_read` is
 a fact of each row instead of the whole answer; the row checks cover every field and accept every listed
 ecosystem's ordinary values; the stuck item compares the target version; going live starts with
-`daily_cap = 0`, and phase 2's preview shows only the rows read; the last read is kept in memory for the
-preview, and the first pass after a daemon start is always due; Signal must read a Maven package name in
+`daily_cap = 0`, and phase 2's preview shows only the rows read; the last pass and the last read are kept in
+`meta`, so a daemon restart neither loses the preview nor brings the next read forward; Signal must read a Maven package name in
 a PR body; a scoped leader sees only its own scope's rows, and the rest as a count; no leader, reader or worker may reach the key file;
 an item someone closed is not opened again for the same fact.
 
@@ -56,10 +56,9 @@ The only model is the worker that makes the upgrade, as for every ship.
 2. **Flowryn: a pass at most hourly** inside the upkeep loop (`src/upkeep/upkeep.ts`, beside the
    at-most-hourly cost pass). Fixed period 60 min (Signal's dependency round is hourly; a faster poll
    reads the same rows). It reads every page (at most 10 pages, 2,000 rows), validates each row,
-   applies the rule, files ships, updates the outside and stuck items (rule 9), and records the pass. The due time is held in
-   memory, as the cost pass's is, so the first pass after a daemon start is always due (a refused key
-   still waits its 24 hours, below). The daemon also keeps the last good read's rows and time in
-   memory; `flowryn signal fixes` runs the rule over them without filing.
+   applies the rule, files ships, updates the outside and stuck items (rule 9), and records the pass. The last
+   pass and the last good read's rows and time are kept in `meta`, so the hour, a 429's wait and a refused
+   key's stop (below) hold across a daemon restart; `flowryn signal fixes` runs the rule over them without filing.
 3. **The rule** (`src/leader/signal-fixes.ts`, pure, no I/O), in this order, each skip counted by
    reason for the preview:
    1. every field passes its check (Security below), else `bad_shape`;
@@ -127,11 +126,13 @@ The only model is the worker that makes the upgrade, as for every ship.
        most one item per list is open.
 
      A ship whose rows have `pulls_read` false keeps its stuck item as it is.
-   - `signal_key`: one per cause (`unreadable`, `refused`, `failed`, `expiring`), each opened with a
-     `signal_fix.key` event that holds the cause and the key's fingerprint (null when unreadable).
-     `expiring` opens once per fingerprint and closes when the key is replaced. The others open once per
-     cause and fingerprint until a good read, which closes them and appends one `recovered` event;
-     after that the same cause is a new fact.
+   - `signal_key`: one per cause (`unreadable`, `refused`, `failing`, `expiring`), each opened with a
+     `signal_fix.key` event that holds the cause. `expiring` opens once per fingerprint and closes when the
+     key is replaced; `refused` opens once per refusal; the others open once until the cause is gone. Another
+     cause supersedes an open item, which opens again if its own cause still holds afterwards, never once
+     dismissed for that key or refusal. The
+     item then closes with one `signal_fix.key` event (`{problem: null, was}`), and the same cause is a new
+     fact.
 
 ## Files and interfaces
 
@@ -174,7 +175,7 @@ The only model is the worker that makes the upgrade, as for every ship.
   `flowryn signal fixes` (phase 2: the last pass and its rows read; phase 3 adds what the next would
   file: filed, skipped by reason, the ships the cap holds back, outside repositories, the cap left;
   `--json`). The daemon answers from the last good read, with its time and the last pass's failure if
-  it failed; before the first good read since the daemon started it says so, never "nothing to file".
+  it failed; before the first good read it says so, never "nothing to file".
   Scopes (`src/leader/scope.ts`): `key *` user-only (no leader scope, so a leader or reader is
   refused); `fixes` leader read, scope kind `list`. Its answer, `--json` included, goes through
   `lensFor`: a scoped leader sees the ships, filed ships, skips by reason and outside entries whose
@@ -185,12 +186,13 @@ The only model is the worker that makes the upgrade, as for every ship.
 - `src/leader/signal-fixes.ts` (new): `validRow`, `pickShips(rows, projects, ledger, openTasks, now,
   settings) → {ships, skipped, outside, stuck}`, `fixBrief(ship, settings)`, `requiredBodyLines(ship)`,
   `signalFixesPass(deps)` (the I/O shell the upkeep loop calls).
-- `src/upkeep/upkeep.ts`: `signalFixes()` in `UpkeepDeps`, run at most every 60 min, after the cost pass.
+- `src/upkeep/upkeep.ts`: `signalFixes()` in `UpkeepDeps`, run every upkeep pass after the cost pass; it decides itself
+  when a read is due (at most every 60 min, or at once after the key file or `url` changes).
 - `src/lifecycle/delivery.ts`: the body-lines refusal (`delivery_refused`) next to the ticket title check.
 - `src/harness/contract-text.ts` `deliveryLines`: the required lines for a Signal-fix run. No
   contract task is a Signal fix, so `CONTRACT_REVISIONS` is unchanged.
 - `src/attention/items.ts` `LANE_TABLE`: kinds `signal_key` (action lane: refused, unreadable,
-  failed, expiring), `signal_outside` (info lane), `signal_fix_stuck`
+  failing, expiring), `signal_outside` (info lane), `signal_fix_stuck`
   (action lane); when each opens, changes and closes is rule 9 above. By scope: `signal_fix_stuck` carries the merged ship's task id, so only that task's
   scope sees it; `signal_outside` has no task and names repositories of any scope, so a scoped leader
   gets the existing `neutralLine`; `signal_key` names no repository or task and joins
@@ -200,10 +202,10 @@ The only model is the worker that makes the upgrade, as for every ship.
   rule's `reaches`, so a link to the folder or a recursive search from a folder above it is refused as
   well. Deny rules run before `leaderAllow`, so the leader-prompt rule cannot approve such a read.
   `configStaticLayers` (`src/policy/static.ts`), which worker and leader settings both use, gains a
-  `Read` deny on the folder; `src/harness/claude/adapter.ts` adds it to the worker sandbox's read deny
-  list (assumption A3).
+  `Read` deny on the folder, which Claude also applies to its Bash sandbox (assumption A3), so
+  `src/harness/claude/adapter.ts` needs no read deny list of its own.
 - Event kinds: `signal_fix.filed`, `signal_fix.pass` (counts only, at most hourly), `signal_fix.key`
-  (refused, unreadable, failed, expiring, recovered, replaced), `signal_fix.listed` (an outside or stuck
+  (a refusal, a changed key file or url after one, an item's cause opened or gone), `signal_fix.listed` (an outside or stuck
   item opened: kind, task id, the list's hash), `signal_fix.cleared` (an outside or
   stuck list became empty).
 - Docs: this file.
@@ -230,8 +232,9 @@ CREATE TABLE signal_fixes (
 CREATE INDEX signal_fixes_filed ON signal_fixes(filed_at);
 ```
 
-Key state in `meta`: `signal_key_refused` (fingerprint and time of the last refusal). The pass's
-own counts go in the `signal_fix.pass` event, and its rows stay in daemon memory, not in a table. Ledger rows are
+Key state in `meta`: `signal_key_refused` (the key's fingerprint, its file's mtime, the url and the time of
+the last refusal). The pass's own counts go in the `signal_fix.pass` event, and the last read's rows in
+`meta` (`signal_last_read`), not in a table. Ledger rows are
 kept (a few hundred a year); a dropped task keeps its row, which is the "do not retry this version" record.
 
 **Dedup cost.** The key is repository, ecosystem and package with the target version (one upgrade closes
@@ -252,8 +255,8 @@ approvals already wait, so the cap starts low.
 |---|---|---|
 | No `[signal_fixes]` section | Nothing runs | `signal fixes` says "off" |
 | Key file missing, wrong mode, owner or shape | No request; one `signal_key` item naming the fix (`flowryn signal key set`, or `chmod 600`) | item, preview |
-| 401 or 403 from Signal | Hourly polling stops; one `signal_key` item ("Signal refused the key: expired, revoked, outside its address list or missing items:read; tried again daily"); the next request is 24 hours after the refusal, or at the next pass once the key file's fingerprint changes; a good read closes the item and resumes hourly passes | item, log line without the key |
-| 429 | This pass ends; the next waits at least `Retry-After` (in memory, so a daemon restart ends the wait); no item | log, preview |
+| 401 or 403 from Signal | Hourly polling stops; one `signal_key` item ("Signal refused the key: expired, revoked, outside its address list or missing items:read"); no request is sent again by time, only at the next pass once the key file is written again (its mtime changes, the same key included) or `[signal_fixes] url` changes; a good read closes the item and resumes hourly passes | item, log line without the key |
+| 429 | This pass ends; the next waits at least `Retry-After` (kept in `meta`, so a daemon restart does not end the wait); no item | log, preview |
 | Network, timeout, 5xx, bad JSON, over 2 MiB, a redirect | This pass ends; one `signal_key`-lane item only after 6 failed passes in a row, closed by the next good read | item, log, preview |
 | Signal did not read all of a repository's open pull requests (`pulls_read` false) | Nothing filed for that repository ("cannot tell" is never "no fix PR"); it is on the outside list as `pulls_unread`; other repositories file as usual | `signal_outside` item, preview |
 | A row of the wrong shape | Dropped, counted `bad_shape`, never filed | preview |
@@ -347,17 +350,17 @@ approvals already wait, so the cap starts low.
 - `test/integration/signal-fixes.test.ts` (daemon with a local fake Signal over http on loopback,
   `requireNotificationsOff`): a pass files one approved plan with its ledger row and event; a second
   pass files nothing; 401 opens one item and stops hourly polling; a replaced key resumes at the next
-  pass; the same key, accepted again 24 hours after a 403, closes the item and resumes; a redirect is a
+  pass; the same key set again after a 403, once Signal accepts it, closes the item and resumes; a redirect is a
   failure and the fake's second host never sees the header; a changed outside list leaves one open item, the new one; at
-  a cap of 0 `flowryn signal fixes` lists the held ship, and after a daemon restart the next upkeep pass
-  reads again and it lists the ship again.
+  a cap of 0 `flowryn signal fixes` lists the held ship, and after a daemon restart it still
+  lists the ship, with no new read inside the hour.
 - The same file, items once: with unchanged rows, a pass after the outside item was closed by its
   retention opens none, and a changed list opens one; a repository added after the item was presented
   replaces it with a new one that the leader's next digest names, and so does one added after a digest
   carried the item but before that turn ended; an unchanged list longer than a stored line opens nothing; a list that empties closes the item, and
   the same list coming back opens one, also when retention had closed the item before the list emptied; a dismissed stuck item stays closed on the next pass, an open one
   closes when Signal stops listing the row, and one that cleared, dismissed before or not, opens again if the row returns; a dismissed refused-key item stays
-  closed on the next daily refusal, and opens again on a refusal after a good read; a good read leaves
+  closed while no request is sent, and a new refusal opens a new one; a good read leaves
   the expiring item open, and a dismissed one stays closed for that key.
 - `test/integration/leader-scope.test.ts` gains a two-scope Signal case: with a held ship, an outside
   project and a stuck ship in the work scope, and an unregistered repository, the personal leader's

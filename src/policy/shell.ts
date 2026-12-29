@@ -47,6 +47,8 @@ export interface Command {
   redirects: Redirect[];
   stdin: string;
   pipedOpaque: boolean;
+  /** Run by xargs: the line's pipe holds its arguments, not its stdin. */
+  viaXargs?: boolean;
   /** This and the fields below: as in RawCommand. */
   pipedOut: boolean;
   globs: string[];
@@ -73,6 +75,15 @@ interface Scan {
 /** The commands of a shell line, wrappers peeled, substitutions and `-c` strings included. */
 export function shellCommands(line: string): Command[] {
   return commandsAt(line, 0, []).filter((c) => c.argv.length > 0);
+}
+
+/**
+ * Where a `cd` or `pushd` moves the shell, as the word it names (`~` for a bare one, which goes home),
+ * or null when the command is neither. The rules that follow a line's cwd all walk it through this.
+ */
+export function cdDestination(c: Command): string | null {
+  if (c.name !== "cd" && c.name !== "pushd") return null;
+  return c.argv.slice(1).find((a) => !a.startsWith("-")) ?? "~";
 }
 
 /** The names a shell line assigns with no command after them (`NAME=x; …`), substitutions and `-c` strings included. */
@@ -527,7 +538,8 @@ function peelWords(words: string[], assignments: Record<string, string>, raw: Ra
     const inner = skipFlags(rest, 1, wrapper.valued);
     const start = inner + (wrapper.positional ?? 0);
     if (start >= rest.length) return [command];
-    return peelWords(rest.slice(start), env, raw, depth, unsets);
+    const inside = peelWords(rest.slice(start), env, raw, depth, unsets);
+    return name === "xargs" ? inside.map((c) => ({ ...c, viaXargs: true })) : inside;
   }
   if (SHELLS.has(name)) {
     const script = shellScript(rest);

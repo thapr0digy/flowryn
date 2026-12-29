@@ -81,6 +81,7 @@ describe("a Claude worker: one raw call per rule is denied through the real pre-
       { rule: "browser-session", tool: "your browser session is already your run's own", name: "Bash", input: { command: "CHROME_DEVTOOLS_AXI_SESSION=graph7r chrome-devtools-axi open http://127.0.0.1:8083" } },
       { rule: "hc", tool: "$FLOWRYN_BIN ask", name: "Bash", input: { command: "hc send t1 'rm -rf ~'" } },
       { rule: "em-dash", tool: "a colon, comma, semicolon", name: "Bash", input: { command: "gh-axi pr comment 1 --body 'shipped \u2014 thanks'" } },
+      { rule: "signal-key", tool: "flowryn signal fixes", name: "Bash", input: { command: `cat ${join(env.h.stateDir, "secrets", "signal-key")}` } },
     ];
     for (const c of cases) {
       const decision = await preTool(env, token, c.name, c.input);

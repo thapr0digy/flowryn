@@ -60,6 +60,8 @@ export function stateFiles(stateDir: string) {
     backups: join(stateDir, "backups"),
     /** Machine-wide lock files every run may write (`$FLOWRYN_LOCK_DIR`), such as the drift scout's Go lint lock. They hold nothing. */
     locks: join(stateDir, "locks"),
+    /** Credentials only the daemon reads (the Signal key, src/signal/key.ts); no agent may name this folder (toolkit rule signal-key). */
+    secrets: join(stateDir, "secrets"),
   };
 }
 

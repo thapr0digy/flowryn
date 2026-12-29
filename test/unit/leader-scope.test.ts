@@ -641,7 +641,8 @@ describe("the folder guard", () => {
     expect(multi.permissionsDeny).toContain(`Edit(/${join(CLAUDE_WORK, "projects")}/**/*.jsonl)`);
     expect(multi.permissionsDeny).toContain(`Edit(/${join(HOME, ".claude", "projects")}/**/*.jsonl)`);
     const single = leaderStaticLayers(oneScope(), "/u/.claude/projects");
-    expect(single.permissionsDeny.some((rule) => rule.startsWith("Read("))).toBe(false);
+    // One scope: only the daemon's secrets folder is unreadable (the signal-key rule), never the shared stores.
+    expect(single.permissionsDeny.filter((rule) => rule.startsWith("Read("))).toEqual([`Read(/${join(oneScope().state_dir, "secrets")}/**)`]);
   });
 });
 

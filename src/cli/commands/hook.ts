@@ -101,6 +101,7 @@ function toolkitPaths(io: CliIo): ToolkitPaths {
     flowrynBacklog: config.tasks.backlog,
     flowrynTodos: config.tasks.todos,
     flowrynDb: stateFiles(config.state_dir).db,
+    secrets: stateFiles(config.state_dir).secrets,
     globalLaws: globalLawsPath(home),
     tasksAxiFile: io.env.TASKS_AXI_FILE ?? null,
     ...leaderScopeLists(io, config),
