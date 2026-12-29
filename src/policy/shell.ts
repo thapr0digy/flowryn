@@ -75,6 +75,15 @@ export function shellCommands(line: string): Command[] {
   return commandsAt(line, 0, []).filter((c) => c.argv.length > 0);
 }
 
+/**
+ * Where a `cd` or `pushd` moves the shell, as the word it names (`~` for a bare one, which goes home),
+ * or null when the command is neither. The rules that follow a line's cwd all walk it through this.
+ */
+export function cdDestination(c: Command): string | null {
+  if (c.name !== "cd" && c.name !== "pushd") return null;
+  return c.argv.slice(1).find((a) => !a.startsWith("-")) ?? "~";
+}
+
 /** The names a shell line assigns with no command after them (`NAME=x; …`), substitutions and `-c` strings included. */
 export function bareAssignments(line: string): string[] {
   return commandsAt(line, 0, []).flatMap((c) => (c.argv.length === 0 ? Object.keys(c.assignments) : []));

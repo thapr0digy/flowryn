@@ -2,7 +2,8 @@ import { errorReply, okReply, type Reply } from "../../api/envelope.ts";
 import type { CliIo, VerbSpec } from "../../api/verbs.ts";
 import { loadConfig } from "../../config/config.ts";
 import { flowrynHome } from "../../config/paths.ts";
-import { clearKey, KEY_SHAPE, signalKeyPath, writeKey } from "../../signal/key.ts";
+import { FlowrynError } from "../../api/errors.ts";
+import { clearKey, signalKeyPath, writeKey, type KeyFacts } from "../../signal/key.ts";
 import { notHumanReason } from "../human.ts";
 import { exitCodeOf, renderReply } from "../render.ts";
 
@@ -96,8 +97,13 @@ const signalKeySet: VerbSpec = {
     const typed = await readHiddenLine(process.stdin, KEY_WAIT_MS);
     io.stdout("\n");
     if (typed === null) return print(io, errorReply({ code: "bad_args", message: "cancelled; nothing was saved" }));
-    if (!KEY_SHAPE.test(typed.trim())) return print(io, errorReply({ code: "bad_args", message: "that is not a Signal service-account key (sigsvc_ and 52 letters a-z and 2-7); nothing was saved" }));
-    const facts = writeKey(dir, typed);
+    let facts: KeyFacts;
+    try {
+      facts = writeKey(dir, typed);
+    } catch (error) {
+      if (error instanceof FlowrynError) return print(io, errorReply(error.toBody()));
+      throw error;
+    }
     return print(io, okReply({ saved: `sigsvc_…${facts.last4}`, file: signalKeyPath(dir), mode: "0600" }, ["The daemon reads Signal with it at its next upkeep pass; flowryn signal fixes shows the read"]));
   },
 };

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { signalKeyPath, writeKey } from "../../src/signal/key.ts";
 import { cliJson, daemonCall, makeHome, REPO_ROOT, seedLeader, startDaemon, waitUntil, type DaemonProc, type TestHome } from "../helpers/harness.ts";
@@ -147,6 +147,15 @@ test(
     const home = (h = makeHome());
     const piped = await cliJson(home, ["signal", "key", "set"], { stdin: `${testSignalKey()}\n` });
     expect(piped.reply.error).toMatchObject({ code: "human_only" });
+
+    const wrong = Pty.spawn(["bun", MAIN, "signal", "key", "set"], home.env, REPO_ROOT);
+    ptys.push(wrong);
+    await wrong.waitFor(/it is not shown, then press Enter/);
+    await wrong.type("sigsvc_TOO_SHORT\r");
+    expect(await wrong.exited).not.toBe(0);
+    expect(wrong.text()).toContain("that is not a Signal service-account key");
+    expect(wrong.text()).not.toContain("TOO_SHORT");
+    expect(existsSync(signalKeyPath(home.stateDir))).toBe(false);
 
     const key = testSignalKey(4);
     const pty = Pty.spawn(["bun", MAIN, "signal", "key", "set"], home.env, REPO_ROOT);

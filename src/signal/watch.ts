@@ -1,12 +1,12 @@
-import { openItem, resolveItem } from "../attention/items.ts";
+import { findOpenItem, openItem, resolveItem } from "../attention/items.ts";
 import type { FlowrynConfig } from "../config/config.ts";
 import { githubConfig } from "../config/delivery.ts";
 import { signalFixesConfig, type SignalFixesConfig } from "../config/signal-fixes.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
-import { repoOf } from "../forge/github.ts";
 import { checkRows, type FixRow } from "../leader/signal-fixes.ts";
 import type { ScopeLens } from "../leader/scope.ts";
+import { projectRepo } from "../lifecycle/delivery.ts";
 import { listProjects } from "../lifecycle/projects.ts";
 import { readFixes, type FetchFn, type FixesRead } from "./client.ts";
 import { KEY_LIFETIME_DAYS, KEY_WARN_DAYS, keyAgeDays, keyDaysLeft, readKey, type KeyFacts } from "./key.ts";
@@ -244,7 +244,7 @@ export class SignalWatch {
     const now = this.deps.now();
     const recorded = readJson<RecordedProblem>(db, META.problem);
     if (!problem && !recorded) return null;
-    if (problem && recorded && recorded.reason === problem.reason && recorded.identity === problem.identity) return this.openOrNull(recorded.item);
+    if (problem && recorded && recorded.reason === problem.reason && recorded.identity === problem.identity) return findOpenItem(this.deps.db, "signal_key", null)?.id ?? null;
     return tx(db, () => {
       if (recorded) resolveItem(db, recorded.item, problem ? `superseded: ${problem.reason}` : clearedBy, now);
       if (!problem) {
@@ -258,11 +258,6 @@ export class SignalWatch {
       this.deps.log(`signal: ${problem.line} (${item})`);
       return item;
     });
-  }
-
-  private openOrNull(item: string): string | null {
-    const row = this.deps.db.query("SELECT 1 FROM items WHERE id = ?1 AND state IN ('open','presented')").get(item);
-    return row ? item : null;
   }
 }
 
@@ -295,17 +290,15 @@ function shownFix(row: FixRow): ShownFix {
   };
 }
 
-/** The owner/name a project's repo_url names on GitHub, lower-cased; null for one that names none. */
-export function projectRepo(repoUrl: string, webUrl: string): string | null {
-  const ref = repoOf(repoUrl, webUrl);
-  return ref ? `${ref.owner}/${ref.repo}`.toLowerCase() : null;
-}
-
-/** A restricted caller sees the rows of repositories its scope's projects hold; everyone else sees all. */
+/** A restricted caller sees the rows of repositories its scope's projects hold (owner/name, any case); everyone else sees all. */
 function visibleRows(db: Db, config: FlowrynConfig, lens: ScopeLens, rows: FixRow[]): FixRow[] {
   if (!lens.restricted) return rows;
   const webUrl = githubConfig(config).web_url;
-  const seen = new Set(listProjects(db).filter((p) => lens.project(p.id)).map((p) => projectRepo(p.repo_url, webUrl)).filter((r): r is string => r !== null));
+  const seen = new Set<string>();
+  for (const project of listProjects(db)) {
+    const ref = lens.project(project.id) ? projectRepo(project, webUrl) : null;
+    if (ref) seen.add(`${ref.owner}/${ref.repo}`.toLowerCase());
+  }
   return rows.filter((row) => seen.has(row.repo.toLowerCase()));
 }
 

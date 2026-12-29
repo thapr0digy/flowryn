@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, rmSync, constants } from "node:fs";
 import { join } from "node:path";
+import { FlowrynError } from "../api/errors.ts";
 import { stateFiles } from "../config/paths.ts";
 import { writeFileAtomic } from "../util/fsx.ts";
 
@@ -83,7 +84,7 @@ export function readKey(stateDir: string, ownerUid: number | null = typeof proce
 /** Write the key, replacing any: the folder 0700, the file 0600, atomically. Throws on a value that is not a key (the error never holds it). */
 export function writeKey(stateDir: string, key: string): KeyFacts {
   const value = key.trim();
-  if (!KEY_SHAPE.test(value)) throw new Error("that is not a Signal service-account key (sigsvc_ and 52 letters a-z and 2-7)");
+  if (!KEY_SHAPE.test(value)) throw new FlowrynError("bad_args", "that is not a Signal service-account key (sigsvc_ and 52 letters a-z and 2-7); nothing was saved");
   const dir = stateFiles(stateDir).secrets;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);

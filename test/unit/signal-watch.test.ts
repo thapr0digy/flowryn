@@ -93,6 +93,16 @@ describe("a pass reads every page", () => {
     expect(logs.join("\n")).toContain("1 refused by shape (package)");
   });
 
+  test("a scoped leader sees only the rows of its projects' repositories, matched in any case", async () => {
+    writeKey(dir, KEY);
+    db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES ('web', 'https://github.com/Acme/Web.git', '/p/web', 'main', 'direct-PR'), ('api', 'git@github.com:acme/api.git', '/p/api', 'main', 'direct-PR')").run();
+    signal.rows = [fixRow(1), fixRow(2, { repo: "acme/api" }), fixRow(3, { repo: "other/web" })];
+    await watch.pass();
+    const scoped = { ...SEES_ALL, restricted: true, scope: "front", project: (id: string) => id === "web" };
+    expect((signalFixesReport(db, config, clock, scoped).rows as { package: string }[]).map((r) => r.package)).toEqual(["pkg-1"]);
+    expect((signalFixesReport(db, config, clock, SEES_ALL).rows as unknown[]).length).toBe(3);
+  });
+
   test("past 10 pages the read stops, keeping what it read", async () => {
     writeKey(dir, KEY);
     signal.pageSize = 2;

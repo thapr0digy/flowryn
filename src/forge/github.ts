@@ -1,4 +1,5 @@
 import { runBounded } from "../runtime/bounded.ts";
+import { readBodyTail } from "../util/bounded-body.ts";
 import { forgeCaller, SpendLog } from "./spend.ts";
 import {
   summarize,
@@ -610,39 +611,13 @@ function enc(part: string): string {
   return encodeURIComponent(part);
 }
 
-/**
- * The last `keep` bytes of a body, read as it streams; null once it passes `max` (the read stops there). The text
- * may start mid-line, and a cut multi-byte character decodes as a replacement character, never an error.
- */
+/** A log's last `keep` bytes (src/util/bounded-body.ts); null past `max`. */
 async function readTail(response: Response, keep: number, max: number, path: string): Promise<string | null> {
-  const reader = response.body?.getReader();
-  if (!reader) return "";
-  const chunks: Uint8Array[] = [];
-  let kept = 0;
-  let total = 0;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > max) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-      kept += value.byteLength;
-      while (chunks.length > 1 && kept - chunks[0]!.byteLength >= keep) kept -= chunks.shift()!.byteLength;
-    }
+    return await readBodyTail(response, keep, max);
   } catch (error) {
     throw new ForgeError("unreachable", `GET ${path}: reading the log: ${(error as Error).message}`, response.status);
   }
-  const joined = new Uint8Array(kept);
-  let at = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  return new TextDecoder().decode(joined.subarray(Math.max(0, kept - keep)));
 }
 
 /** A token is only ever sent to GitHub's own API: api.github.com, or an Enterprise API on the web host. */

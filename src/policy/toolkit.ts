@@ -5,7 +5,7 @@ import type { FolderReader } from "./scope-paths.ts";
 import { compileGlob } from "../verify/changed.ts";
 import { PIPELINE_DRIVE, PIPELINE_TIMEOUT } from "../harness/claude/wait.ts";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
-import { bareAssignments, basename, lineCloses, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
+import { bareAssignments, basename, cdDestination, lineCloses, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
 
 /**
  * The toolkit rules (toolkit-enforcement scout, section 3): Flowryn's agents
@@ -323,7 +323,8 @@ function signalKeyShellVerdict(line: string, commands: Command[], call: ToolCall
       const path = pathWord(word);
       if (path && namesSecrets(path, cwd, paths)) return deny("signal-key", call, `\`${c.argv[0]}\` on ${path}`);
     }
-    if (c.name === "cd" && c.argv[1] !== undefined && !c.argv[1].startsWith("-")) cwd = resolvePath(c.argv[1], cwd, paths.home);
+    const dest = cdDestination(c);
+    if (dest !== null) cwd = resolvePath(dest, cwd, paths.home);
   }
   return null;
 }
@@ -888,10 +889,8 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
         return deny("scope-paths", call, "`tasks-axi` on Flowryn's backlog");
       }
     }
-    if (c.name === "cd" || c.name === "pushd") {
-      const dest = c.argv.slice(1).find((a) => !a.startsWith("-"));
-      cwd = dest ? spell(dest) : paths.home;
-    }
+    const dest = cdDestination(c);
+    if (dest !== null) cwd = spell(dest);
   }
   if (readOnlyHit === null) return null;
   const offender = notPlainRead(line, paths);

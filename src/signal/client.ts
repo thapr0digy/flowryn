@@ -1,3 +1,4 @@
+import { readBodyTail } from "../util/bounded-body.ts";
 import { isRecord } from "../util/record.ts";
 
 /**
@@ -41,30 +42,6 @@ export function retryAfterMs(header: string | null, now: number): number | null 
   if (/^\d+$/.test(value)) return Number(value) * 1000;
   const at = Date.parse(value);
   return Number.isFinite(at) ? Math.max(0, at - now) : null;
-}
-
-/** The body as text, cut off past `max` bytes (null then). */
-async function boundedText(response: Response, max: number): Promise<string | null> {
-  const declared = Number(response.headers.get("content-length") ?? "NaN");
-  if (Number.isFinite(declared) && declared > max) {
-    await response.body?.cancel();
-    return null;
-  }
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 type Page = { items: unknown[]; next: string | null; total: number | null; pullsComplete: boolean };
@@ -136,7 +113,7 @@ export async function readFixes(base: string, key: string, stop?: AbortSignal, f
         await response.body?.cancel();
         return { failed: `Signal answered ${response.status}` };
       }
-      text = await boundedText(response, MAX_PAGE_BYTES);
+      text = await readBodyTail(response, MAX_PAGE_BYTES, MAX_PAGE_BYTES);
     } catch (error) {
       return { failed: networkWhy(error) };
     }

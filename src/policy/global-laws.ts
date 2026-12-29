@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from "node:path";
-import type { Command } from "./shell.ts";
+import { cdDestination, type Command } from "./shell.ts";
 
 /**
  * Laws that hold for every project (docs/notes/2026-11-27-phase-global-laws-iq.md), refused by
@@ -227,9 +227,9 @@ export function pushSources(commands: readonly Command[], cwd: string | null, ho
   let at = cwd;
   const here = (path: string, base: string | null) => (path === "~" || path.startsWith("~/") ? home + path.slice(1) : isAbsolute(path) ? resolve(path) : base ? resolve(base, path) : path);
   for (const c of commands) {
-    if (c.name === "cd" || c.name === "pushd") {
-      const dest = c.argv.slice(1).find((a) => !a.startsWith("-"));
-      at = dest ? here(dest, at) : home;
+    const dest = cdDestination(c);
+    if (dest !== null) {
+      at = here(dest, at);
       continue;
     }
     const git = gitCall(c);
