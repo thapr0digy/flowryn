@@ -129,6 +129,7 @@ export class BacklogWatcher {
     for (const [dir, watched] of byDir) {
       try {
         // Watch the directory, not the file: tasks-axi replaces the file, which ends a watch on its inode.
+        // Bun's Linux directory watch goes quiet after such a replace; there the periodic hash check catches edits.
         const watchDir = this.deps.watchDir ?? watchDirWithNode;
         const watcher = watchDir(
           dir,
