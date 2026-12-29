@@ -7,12 +7,15 @@ The user, looking at Signal's Decide group "Upgrade vite to 8.3.7 or later in 12
 a fix ready in only 4 of 12 repositories, each a Dependabot PR quiet 12 days), asked for fixes to be sent
 by themselves. This note is the build spec the review approved. Later phases build from it and edit this
 file as they land (add a `Config:` line once the keys exist, move Status to `partial`, then `done`).
+Three rules changed in the review of this note, after the approval: a refused key is retried daily,
+`pulls_read` is a fact of each row instead of the whole answer, and the version and advisory patterns
+accept every listed ecosystem's ordinary values.
 
 ## Phases
 
 | Phase | Project | Workflow | What it proves |
 |---|---|---|---|
-| S1. `GET /api/v1/decide/fixes` under `items:read`, with `pulls_complete`; a Fix ready test case for a Flowryn-made body | appsec-signal (after service-accounts-api-ds lands) | signal | route-table scope test, `TestDecideFixes*`, a new `TestUpdatesParsesBotTitlesAndBodies` case |
+| S1. `GET /api/v1/decide/fixes` under `items:read`, with `pulls_read` on each row; a Fix ready test case for a Flowryn-made body | appsec-signal (after service-accounts-api-ds lands) | signal | route-table scope test, `TestDecideFixes*`, a new `TestUpdatesParsesBotTitlesAndBodies` case |
 | 2. Key file and `flowryn signal` verbs, the Signal client, the hourly read, key items, toolkit rule, preview (read only, nothing filed) | flowryn (plan p703) | fix | fake-Signal integration test; the key in no log, event or item; a worker's read denied through the real hook |
 | 3. Rule, ledger, filing, brief, the delivery body-line check, the outside and stuck items | flowryn (plan p703) | fix | each skip reason alone; crafted rows dropped; deliver refuses, then accepts |
 
@@ -40,25 +43,25 @@ The only model is the worker that makes the upgrade, as for every ship.
    holds repo, min_safe, min_safe_distance, fix_pr and manifest_paths; it adds ecosystem, package,
    versions, advisories, severity, the finding's group id, first seen and the repository's Dependabot
    security-updates fact (`RepoPosture.SecurityUpdates`). Sorted severity (critical first), then due,
-   then finding id. The answer also carries `pulls_complete` (false when the last dependency round's
-   pull-request listing was partial: "open pull requests of N repositories not read" or "past the
-   newest 100"), so "no fix PR" is never read from a listing that did not happen.
+   then finding id. Each row also carries `pulls_read` (false when the last dependency round did not
+   read all of that repository's open pull requests: the listing failed, or went past the newest
+   100), so "no fix PR" is never read from a listing that did not happen, and one such repository
+   never stops the others.
 2. **Flowryn: a pass at most hourly** inside the upkeep loop (`src/upkeep/upkeep.ts`, beside the
    at-most-hourly cost pass). Fixed period 60 min (Signal's dependency round is hourly; a faster poll
    reads the same rows). It reads every page (at most 10 pages, 2,000 rows), validates each row,
    applies the rule, files ships, refreshes two items, and records the pass.
 3. **The rule** (`src/leader/signal-fixes.ts`, pure, no I/O), in this order, each skip counted by
    reason for the preview:
-   0. the answer's `pulls_complete` is true, else nothing is filed this pass (`pulls_unread`; the
-      rows are still shown in the preview);
-   1. every field passes its pattern (Security below), else `bad_shape`;
+   1. every field passes its check (Security below), else `bad_shape`;
    2. severity at or above `[signal_fixes] min_severity` (default `high`: Critical and High);
    3. `fix_pr` is null (any open fix PR counts, Dependabot's and Renovate's included);
    4. first seen at least 24 hours ago, so Dependabot, where it is on, opens its PR first (`too_new`);
    5. the repository equals a registered project's `repo_url` owner/name (case-insensitive, `.git`
       and `git@`/`https://` forms both parsed) whose delivery mode is direct-PR or no-mistakes and
-      which is not in `[signal_fixes] skip_projects`; otherwise the repository goes on the outside
-      list with its reason (no project, local-only, skipped), never registered by Flowryn;
+      which is not in `[signal_fixes] skip_projects`, and the row's `pulls_read` is true; otherwise
+      the repository goes on the outside list with its reason (no project, local-only, skipped,
+      `pulls_unread`), never registered by Flowryn;
    6. no ledger row for the same key and target version (`signal_fixes`, below);
    7. no open Signal-fix task in that project (one at a time per repository, so two bumps never
       fight over one lockfile);
@@ -93,19 +96,21 @@ The only model is the worker that makes the upgrade, as for every ship.
    the update has no directory, so it matches the finding whatever its lockfiles' folders. The next
    pass then sees `fix_pr` set and skips the row for good.
 8. **Merged but not cleared.** A ledger row whose task merged more than 48 hours ago while Signal
-   still lists the same key with no fix PR raises one item (`signal_fix_stuck`), never a second ship
+   still lists the same key with no fix PR (and `pulls_read` true) raises one item (`signal_fix_stuck`), never a second ship
    for that version.
 
 ## Files and interfaces
 
 **appsec-signal (phase S1)**
 - `internal/api/decide_fixes.go` (new): `GET /api/v1/decide/fixes`, `c.Read(web.RoleViewer, …).For(scopes.ItemsRead)`;
-  `FixList{Items []FixRow, NextCursor, Total, PullsComplete}`; `FixRow{Finding, Group, Repo, Ecosystem,
+  `FixList{Items []FixRow, NextCursor, Total}`; `FixRow{Finding, Group, Repo, Ecosystem,
   Package, Versions []string, MinSafe, Distance, ManifestPaths []string, Advisories []string, Severity,
-  Due, FirstSeen, FixPR *{Number, Opened}, SecurityUpdates "on"|"off"|"unknown"}`.
+  Due, FirstSeen, FixPR *{Number, Opened}, PullsRead bool, SecurityUpdates "on"|"off"|"unknown"}`.
 - Assumption for the build to test first: the store can select the Decide Waiting set of deps
   findings in one query beside the group facts (the upgrade groups already do, `findingFacts` in
   `cmd/signal/decide_bulk.go`); if the Waiting rule lives only in Go, the route reuses that function.
+- To check first as well: whether the dependency round stores which repositories' pull requests it
+  did not read in full. If it keeps only a count, S1 stores the fact per repository.
 - Waits for service-accounts-api-ds to land: `.For(scopes.ItemsRead)` does not exist on main yet.
 - `internal/api/contract.go`: the route's contract row. `internal/triage/store`: one query over the
   waiting deps findings with the group-facts fields (no new index; the Waiting read already scans
@@ -172,7 +177,7 @@ CREATE TABLE signal_fixes (
 CREATE INDEX signal_fixes_filed ON signal_fixes(filed_at);
 ```
 
-Key state in `meta`: `signal_key_refused` (fingerprint and time), `signal_last_pass` (time). The pass's
+Key state in `meta`: `signal_key_refused` (fingerprint and time of the last refusal), `signal_last_pass` (time). The pass's
 own counts go in the `signal_fix.pass` event, not a table. Rows are kept (a few hundred a year); a
 dropped task keeps its row, which is the "do not retry this version" record.
 
@@ -194,10 +199,10 @@ approvals already wait, so the cap starts low.
 |---|---|---|
 | No `[signal_fixes]` section | Nothing runs | `signal fixes` says "off" |
 | Key file missing, wrong mode, owner or shape | No request; one `signal_key` item naming the fix (`flowryn signal key set`, or `chmod 600`) | item, preview |
-| 401 or 403 from Signal | Polling stops; one `signal_key` item ("Signal refused the key: expired, revoked, outside its address list or missing items:read"); no retry until the key file's fingerprint changes | item, log line without the key |
+| 401 or 403 from Signal | Hourly polling stops; one `signal_key` item ("Signal refused the key: expired, revoked, outside its address list or missing items:read; tried again daily"); the next request is 24 hours after the refusal, or at the next pass once the key file's fingerprint changes; a good read closes the item and resumes hourly passes | item, log line without the key |
 | 429 | This pass ends; the next waits at least `Retry-After`; no item | log, preview |
 | Network, timeout, 5xx, bad JSON, over 2 MiB, a redirect | This pass ends; one `signal_key`-lane item only after 6 failed passes in a row, closed by the next good read | log, preview |
-| Signal's last pull-request listing was partial (`pulls_complete` false) | Nothing filed this pass ("cannot tell" is never "no fix PR"); rows still previewed | preview |
+| Signal did not read all of a repository's open pull requests (`pulls_read` false) | Nothing filed for that repository ("cannot tell" is never "no fix PR"); it is on the outside list as `pulls_unread`; other repositories file as usual | `signal_outside` item, preview |
 | A row of the wrong shape | Dropped, counted `bad_shape`, never filed | preview |
 | Key 80 days after it was set | One `signal_key` item: issue the next key in Signal, then `flowryn signal key set` | item |
 | `recordPlan` throws | The transaction rolls back; no ledger row; the log line names the project; the next pass tries again | log |
@@ -222,16 +227,19 @@ approvals already wait, so the cap starts low.
 - **The request**: only to the configured host, https, no redirect followed, 15 s, 2 MiB per page,
   10 pages. Tests point it at a local fake; it never reaches the real Signal.
 - **Untrusted fields** (Signal's data is the repositories' data, attacker-influenced). Each must
-  match or the row is dropped:
+  match or the row is dropped, except an advisory id, which is only left out of the list:
   - ecosystem in a closed set: `npm`, `Go`, `PyPI`, `Maven`, `NuGet`, `RubyGems`, `crates.io`,
     `Packagist`, `Pub`, `Hex`, `GitHub Actions`;
   - package: `^[A-Za-z0-9@][A-Za-z0-9@/._+:-]{0,213}$`, no `..` part (Signal's own `updateName` plus
     Maven's colon);
-  - version (from and to): `^v?[0-9]+(\.[0-9]+){0,3}([-+][0-9A-Za-z.-]{1,40})?$`;
+  - version (from and to): `^v?[0-9]+(\.[0-9]+){0,3}([-+.]?[0-9A-Za-z][0-9A-Za-z.+-]{0,39})?$`
+    (SemVer, Go pseudo-versions, Maven `.Final`, RubyGems `.rc1`, PyPI `rc1` and `.post1`);
   - repository: `^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`, and it must equal a project's;
   - manifest path: `^[A-Za-z0-9._/@+-]{1,200}$`, relative, no empty, `.` or `..` part, at most 20;
   - advisory id: `^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$`, `^CVE-[0-9]{4}-[0-9]{4,7}$`,
-    `^GO-[0-9]{4}-[0-9]{4,7}$`, `^PYSEC-[0-9]{4}-[0-9]{1,7}$`; at most 10, the rest counted;
+    `^GO-[0-9]{4}-[0-9]{4,7}$`, `^PYSEC-[0-9]{4}-[0-9]{1,7}$`,
+    `^RUSTSEC-[0-9]{4}-[0-9]{4}$`; at most 10 are listed, and the rest and any other id are only
+    counted;
   - severity, distance, security-updates: closed sets; group id 16 hex; finding id `finding:[0-9]+`.
   Values go into the brief inside a fenced data block that the brief says is data, never
   instructions; they are inert anyway by shape (no spaces, quotes, backticks or newlines can pass).
@@ -256,10 +264,13 @@ approvals already wait, so the cap starts low.
 **flowryn**
 - `test/unit/signal-fixes-rule.test.ts`: each skip reason alone; severity floor; 24 h floor; an open
   Dependabot fix PR skips; a project match by both URL forms; local-only is outside; batch of minors,
-  a major alone and never batched; one open per project; the rolling daily cap; Signal's order.
+  a major alone and never batched; one open per project; the rolling daily cap; Signal's order; a
+  repository with `pulls_read` false is outside while another repository in the same answer files.
 - `test/unit/signal-fixes-shape.test.ts`: every pattern accepts the real shapes (vite, `@types/node`,
-  `golang.org/x/net`, `org.apache:commons`, `v0.33.0`, `1.2.3-rc.1`) and refuses a newline, a space,
-  a backtick, `../`, an over-long value; a refused row is never filed.
+  `golang.org/x/net`, `org.apache:commons`, `v0.33.0`, `1.2.3-rc.1`, `4.1.100.Final`,
+  `5.3.0.RELEASE`, `7.0.0.rc1`, `2.0rc1`, `1.0.post1`, `RUSTSEC-2021-0001`) and refuses a newline, a
+  space, a backtick, `../`, an over-long value; a refused row is never filed; a row with an
+  unrecognised advisory id is filed without that id.
 - `test/unit/signal-fixes-brief.test.ts`: the brief holds no Signal free text; the body lines match
   Signal's `bodyUpdates` pattern (the same regular expression copied into the test, with a note
   naming its Signal file, so a drift is caught by the assumption tests below).
@@ -268,7 +279,8 @@ approvals already wait, so the cap starts low.
   log for the key).
 - `test/integration/signal-fixes.test.ts` (daemon with a local fake Signal over http on loopback,
   `requireNotificationsOff`): a pass files one approved plan with its ledger row and event; a second
-  pass files nothing; 401 opens one item and stops polling; a replaced key resumes; a redirect is a
+  pass files nothing; 401 opens one item and stops hourly polling; a replaced key resumes at the next
+  pass; the same key, accepted again 24 hours after a 403, closes the item and resumes; a redirect is a
   failure and the fake's second host never sees the header; the outside item is one item rewritten.
 - `test/integration/delivery.test.ts`: a Signal-fix PR without the body lines is refused with the
   edit; accepted once fixed.
@@ -276,8 +288,8 @@ approvals already wait, so the cap starts low.
   the real hook.
 - **Assumption tests** (fail the build if wrong): A1, the body line Flowryn requires is matched by
   Signal's current `bodyUpdates` (phase S1 adds one case to Signal's `TestUpdatesParsesBotTitlesAndBodies`
-  and `TestMatchNeedsMinSafeOrAbove`: a Flowryn-made body, non-Dependabot author, two packages, is
-  Fix ready for both, so a later Signal change cannot break it unseen); A2, Signal's fix-PR read
+  and `TestMatchNeedsMinSafeOrAbove`: a Flowryn-made body, non-Dependabot author, two packages, one
+  with a version such as `4.1.100.Final`, is Fix ready for both, so a later Signal change cannot break it unseen); A2, Signal's fix-PR read
   counts a non-Dependabot author (it does today: Signal's `docs/notes/fix-ready.md`, Security); A3,
   Claude Code's sandbox settings accept a filesystem read deny (else the hook rule alone stands, said
   in the PR); A4, the Decide Waiting set of dependency findings can be selected beside the group facts
