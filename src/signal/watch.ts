@@ -1,20 +1,19 @@
 import { findOpenItem, openItem, resolveItem } from "../attention/items.ts";
 import type { FlowrynConfig } from "../config/config.ts";
-import { githubConfig } from "../config/delivery.ts";
-import { signalFixesConfig } from "../config/signal-fixes.ts";
+import { signalFixesConfig, type SignalFixesConfig } from "../config/signal-fixes.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
-import { checkRows, pullsUnread, type FixRow } from "../leader/signal-fixes.ts";
+import { checkRows, pickShips, pullsUnread, type FixRow, type FixShip } from "../leader/signal-fixes.ts";
 import type { ScopeLens } from "../leader/scope.ts";
-import { projectRepo } from "../lifecycle/delivery.ts";
-import { listProjects } from "../lifecycle/projects.ts";
 import { readFixes, type FetchFn, type FixesRead } from "./client.ts";
+import { fileSignalFixes, fixProjects, ruleInput } from "./fixes.ts";
 import { KEY_LIFETIME_DAYS, KEY_WARN_DAYS, keyAgeDays, keyDaysLeft, readKey, SET_FIX, type KeyFacts } from "./key.ts";
 
 /**
  * The daemon's read of Signal's fixable vulnerabilities (docs/notes/2026-12-29-signal-s-fixable-yy.md),
  * on the upkeep loop (src/upkeep/upkeep.ts): at most hourly (READ_INTERVAL_MS), and
- * at once after the key file or `[signal_fixes] url` changes. Read only: nothing is filed yet. Plain code: each pass reads the
+ * at once after the key file or `[signal_fixes] url` changes. After a good read, src/signal/fixes.ts files
+ * what the rule picks and settles the outside and stuck items. Plain code: each pass reads the
  * key file, decides from the last pass in `meta` whether a request is due, and settles the one
  * `signal_key` item to the key's state:
  *
@@ -125,6 +124,8 @@ export interface SignalPassReport {
   requested: boolean;
   /** The open signal_key item after the pass, or null. */
   item: string | null;
+  /** The tasks this pass filed (src/signal/fixes.ts), when any. */
+  filed?: string[];
 }
 
 export interface SignalWatchDeps {
@@ -249,7 +250,9 @@ export class SignalWatch {
     if ("failed" in read && read.failed === "stopped") return { outcome: "not_due", requested: true, item: null };
     const recorded = this.record(read, last, accessOf(facts, settings.url));
     const problem = recorded.outcome === "refused" ? refusedProblem(keyRefusal(db)!) : standingProblem(recorded, facts, this.deps.now());
-    return { outcome: recorded.outcome, requested: true, item: this.settle(problem) };
+    const item = this.settle(problem);
+    const filed = recorded.outcome === "read" ? fileSignalFixes(db, this.deps.config(), settings, lastRead(db)!.rows, this.deps.now(), this.deps.log).filed : [];
+    return { outcome: recorded.outcome, requested: true, item, ...(filed.length > 0 ? { filed } : {}) };
   }
 
   /** Record one read: the pass in meta, a good read's rows, a refusal, and one signal_fix.pass event of counts. */
@@ -338,9 +341,11 @@ export interface ShownFix {
   advisories: string;
   fix_pr: string;
   first_seen: string;
+  /** What the next pass does with the row: `file`, or the reason it skips it. */
+  next: string;
 }
 
-function shownFix(row: FixRow): ShownFix {
+function shownFix(row: FixRow, next: string): ShownFix {
   return {
     repo: row.repo,
     package: row.package,
@@ -352,19 +357,40 @@ function shownFix(row: FixRow): ShownFix {
     advisories: [...row.advisories, ...(row.advisories_more > 0 ? [`+${row.advisories_more}`] : [])].join(" ") || "-",
     fix_pr: row.fix_pr ? `#${row.fix_pr.number}` : row.pulls_read ? "-" : "pulls_unread",
     first_seen: row.first_seen,
+    next,
   };
 }
 
-/** A restricted caller sees the rows of repositories its scope's projects hold (owner/name, any case); everyone else sees all. */
-function visibleRows(db: Db, config: FlowrynConfig, lens: ScopeLens, rows: FixRow[]): FixRow[] {
-  if (!lens.restricted) return rows;
-  const webUrl = githubConfig(config).web_url;
-  const seen = new Set<string>();
-  for (const project of listProjects(db)) {
-    const ref = lens.project(project.id) ? projectRepo(project, webUrl) : null;
-    if (ref) seen.add(`${ref.owner}/${ref.repo}`.toLowerCase());
-  }
-  return rows.filter((row) => seen.has(row.repo.toLowerCase()));
+/** Whether the caller may see a repository's rows: a restricted caller only those its scope's projects hold (owner/name, any case). */
+function repoLens(db: Db, config: FlowrynConfig, lens: ScopeLens): (repo: string) => boolean {
+  if (!lens.restricted) return () => true;
+  const seen = new Set(fixProjects(db, config).flatMap((project) => (project.repo && lens.project(project.id) ? [project.repo] : [])));
+  return (repo) => seen.has(repo.toLowerCase());
+}
+
+function shownShip(ship: FixShip): Record<string, unknown> {
+  return { project: ship.project, repo: ship.repo, major: ship.major, packages: ship.packages.map((p) => `${p.package} ${p.from.join(" ")} -> ${p.to}`) };
+}
+
+/** What the rule would do with the last read, as the caller may see it: ships, held ships, skips by reason, outside repositories and stuck ships. */
+function previewOf(db: Db, config: FlowrynConfig, settings: SignalFixesConfig, rows: FixRow[], now: number, visible: (repo: string) => boolean, lens: ScopeLens): { next: Map<FixRow, string>; view: Record<string, unknown> } {
+  const picked = pickShips(rows, ruleInput(db, config, settings, now));
+  const next = new Map<FixRow, string>(picked.skipped.map((s) => [s.row, s.reason]));
+  for (const ship of picked.ships) for (const pkg of ship.packages) for (const row of pkg.rows) next.set(row, "file");
+  const skipped: Record<string, number> = {};
+  for (const s of picked.skipped) if (visible(s.row.repo)) skipped[s.reason] = (skipped[s.reason] ?? 0) + 1;
+  return {
+    next,
+    view: {
+      daily_cap: settings.daily_cap,
+      cap_left: picked.cap_left,
+      would_file: picked.ships.filter((s) => visible(s.repo)).map(shownShip),
+      over_cap: picked.held.filter((s) => visible(s.repo)).map(shownShip),
+      skipped,
+      outside: picked.outside.filter((o) => visible(o.repo)).map((o) => `${o.repo} (${o.reason})`),
+      stuck: picked.stuck.filter((s) => lens.project(s.project)).map((s) => `${s.task} (${s.project}): ${s.packages.join(", ")}`),
+    },
+  };
 }
 
 /** The key's state in words a leader may see: never its letters. */
@@ -386,10 +412,13 @@ export function signalFixesReport(db: Db, config: FlowrynConfig, now: number, le
   if (!settings) return { state: "off: [signal_fixes] url is unset" };
   const pass = lastPass(db);
   const read = lastRead(db);
-  const rows = read ? visibleRows(db, config, lens, read.rows) : [];
+  const visible = repoLens(db, config, lens);
+  const rows = read ? read.rows.filter((row) => visible(row.repo)) : [];
+  const preview = read ? previewOf(db, config, settings, read.rows, now, visible, lens) : null;
   const plan = planRead(db, config.state_dir, settings.url, now);
+  const notShown = read ? read.rows.length - rows.length : 0;
   return {
-    state: "on (read only: nothing is filed yet)",
+    state: settings.daily_cap === 0 ? "on (daily_cap 0: read and previewed, nothing is filed)" : "on",
     url: settings.url,
     key: keyState(plan, now),
     last_pass: pass ? { at: new Date(pass.at).toISOString(), outcome: pass.outcome, why: pass.why ?? "-", failures_in_row: pass.failures_in_row } : "none yet",
@@ -397,7 +426,8 @@ export function signalFixesReport(db: Db, config: FlowrynConfig, now: number, le
     last_read: read
       ? { at: new Date(read.at).toISOString(), rows: read.rows.length, shown: rows.length, bad_shape: read.bad_shape, total: read.total ?? "-", pulls_unread: pullsUnread(read.rows), pages: read.pages, truncated: read.truncated }
       : "none yet",
-    rows: rows.map(shownFix),
+    next_pass: preview ? { ...preview.view, ...(notShown > 0 ? { not_shown: `${notShown} rows not shown` } : {}) } : "none yet: no good read",
+    rows: rows.map((row) => shownFix(row, preview?.next.get(row) ?? "-")),
   };
 }
 

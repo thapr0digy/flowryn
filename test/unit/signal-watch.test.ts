@@ -95,13 +95,13 @@ describe("a pass reads every page", () => {
     signal.rows = [fixRow(1), fixRow(2, { package: "a`b" }), fixRow(3, { fix_pr: { number: 7, opened: "2026-12-02T00:00:00Z" } }), fixRow(4, { repo: "acme/api", pulls_read: false }), fixRow(5, { repo: "Acme/API", pulls_read: false, advisories: ["odd"] })];
     await watch.pass();
     const report = signalFixesReport(db, config, clock, SEES_ALL);
-    expect(report).toMatchObject({ state: "on (read only: nothing is filed yet)", key: "set", last_pass: { outcome: "read", failures_in_row: 0 } });
+    expect(report).toMatchObject({ state: "on", key: "set", last_pass: { outcome: "read", failures_in_row: 0 } });
     expect(report.last_read).toMatchObject({ rows: 4, shown: 4, bad_shape: { package: 1 }, total: 5, pulls_unread: 1, pages: 1 });
     expect(report.rows).toEqual([
-      { repo: "acme/web", package: "pkg-1", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "GHSA-2345-6789-cfgh", fix_pr: "-", first_seen: "2026-12-01T10:00:00Z" },
-      { repo: "acme/web", package: "pkg-3", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "GHSA-2345-6789-cfgh", fix_pr: "#7", first_seen: "2026-12-01T10:00:00Z" },
-      { repo: "acme/api", package: "pkg-4", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "GHSA-2345-6789-cfgh", fix_pr: "pulls_unread", first_seen: "2026-12-01T10:00:00Z" },
-      { repo: "Acme/API", package: "pkg-5", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "+1", fix_pr: "pulls_unread", first_seen: "2026-12-01T10:00:00Z" },
+      { repo: "acme/web", package: "pkg-1", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "GHSA-2345-6789-cfgh", fix_pr: "-", first_seen: "2026-12-01T10:00:00Z", next: "no_project" },
+      { repo: "acme/web", package: "pkg-3", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "GHSA-2345-6789-cfgh", fix_pr: "#7", first_seen: "2026-12-01T10:00:00Z", next: "fix_pr" },
+      { repo: "acme/api", package: "pkg-4", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "GHSA-2345-6789-cfgh", fix_pr: "pulls_unread", first_seen: "2026-12-01T10:00:00Z", next: "no_project" },
+      { repo: "Acme/API", package: "pkg-5", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "+1", fix_pr: "pulls_unread", first_seen: "2026-12-01T10:00:00Z", next: "no_project" },
     ]);
     expect(logs.join("\n")).toContain("1 refused by shape (package); Signal did not read every open pull request of 1 repository");
   });
@@ -112,8 +112,15 @@ describe("a pass reads every page", () => {
     signal.rows = [fixRow(1), fixRow(2, { repo: "acme/api" }), fixRow(3, { repo: "other/web" })];
     await watch.pass();
     const scoped = { ...SEES_ALL, restricted: true, scope: "front", project: (id: string) => id === "web" };
-    expect((signalFixesReport(db, config, clock, scoped).rows as { package: string }[]).map((r) => r.package)).toEqual(["pkg-1"]);
-    expect((signalFixesReport(db, config, clock, SEES_ALL).rows as unknown[]).length).toBe(3);
+    const mine = signalFixesReport(db, config, clock, scoped);
+    expect((mine.rows as { package: string }[]).map((r) => r.package)).toEqual(["pkg-1"]);
+    // Its preview names only its own repository; the rest is one count with no name or reason.
+    expect(mine.next_pass).toMatchObject({ skipped: { filed: 1 }, outside: [], not_shown: "2 rows not shown" });
+    expect(JSON.stringify(mine)).not.toContain("other/web");
+    expect(JSON.stringify(mine)).not.toContain("acme/api");
+    const all = signalFixesReport(db, config, clock, SEES_ALL);
+    expect((all.rows as unknown[]).length).toBe(3);
+    expect(all.next_pass).toMatchObject({ outside: ["other/web (no_project)"] });
   });
 
   test("past 10 pages the read stops, keeping what it read", async () => {
