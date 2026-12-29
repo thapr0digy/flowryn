@@ -171,7 +171,7 @@ describe("migrations", () => {
     db.close();
   });
 
-  test("migration 89 opts the maintainability scout in by origin remote: slidehq/signal and every thapr0digy repository, in each stored form; the rest off", () => {
+  test("migration 90 opts the maintainability scout in by origin remote: slidehq/signal and every thapr0digy repository, in each stored form; the rest off", () => {
     const db = openDb(join(tempDir(), "flowryn.db"));
     const index = MIGRATIONS.findIndex((m) => m.name === "maintainability-opt-in");
     migrate(db, MIGRATIONS.slice(0, index));

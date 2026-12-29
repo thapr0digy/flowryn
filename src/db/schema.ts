@@ -1642,7 +1642,16 @@ CREATE INDEX signal_fixes_task ON signal_fixes(task_id);
 `;
 
 /**
- * Migration 89, the maintainability scout's opt-in (docs/notes/2026-12-01-a-weekly-maintainability-45.md):
+ * Migration 89 (docs/notes/2026-12-29-the-daemon-reads-2a.md): the manual verify router (src/verify/route.ts,
+ * every auto-merge pass) reads verifications finished since its mark, ordered by finished_at. Without this
+ * index that read scanned the whole table, pausing the daemon 0.5 to 4 s per pass on a 61 MB table.
+ */
+const VERIFICATIONS_FINISHED_INDEX_SQL = /* sql */ `
+CREATE INDEX verifications_finished ON verifications(finished_at);
+`;
+
+/**
+ * Migration 90, the maintainability scout's opt-in (docs/notes/2026-12-01-a-weekly-maintainability-45.md):
  * off by default; on, by origin remote, for slidehq/signal and every repository under github.com/thapr0digy
  * (the user's rule of 2026-12-29), in the https, scp and ssh forms `project add` stores.
  */
@@ -1747,7 +1756,8 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 86, name: "verify-queue-follows", sql: VERIFY_QUEUE_FOLLOWS_SQL },
   { version: 87, name: "panel-lens-skipped", sql: PANEL_LENS_SKIPPED_SQL },
   { version: 88, name: "signal-fixes", sql: SIGNAL_FIXES_SQL },
-  { version: 89, name: "maintainability-opt-in", sql: MAINTAINABILITY_OPT_IN_SQL },
+  { version: 89, name: "verifications-finished-index", sql: VERIFICATIONS_FINISHED_INDEX_SQL },
+  { version: 90, name: "maintainability-opt-in", sql: MAINTAINABILITY_OPT_IN_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

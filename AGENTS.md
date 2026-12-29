@@ -121,6 +121,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | A gh-axi or jira-axi post whose text (any flag value, or a body file the hook can read) holds an em dash or a spaced en dash is refused, for leaders and workers | hook: em-dash; test/unit/toolkit.test.ts; test/integration/toolkit.test.ts | fails at 0fe7a0b4, passes at HEAD |
 | A worker keeps its run's own chrome-devtools-axi session (set at launch): setting, unsetting or clearing `CHROME_DEVTOOLS_AXI_SESSION` is refused, so the reaper stops its browser with the run | hook: browser-session; test/unit/toolkit.test.ts `rule: browser-session`; test/integration/toolkit.test.ts | fails at 22ec8d06, passes at HEAD |
 | A delivered head that adds or changes `.claude/SESSION.md` is refused (`deliver` names the file and `git rm --cached`) | test/unit/session-handoff-delivery.test.ts | fails at 7eee8f2c, passes at HEAD |
+| The Herdr panel shows when its last read failed, outwaits the CLI's reply limit and refreshes when its window returns | test/unit/herdr-panel.test.ts | fails at 4192a4f4, passes at HEAD |
 
 ## Maintaining this file
 
