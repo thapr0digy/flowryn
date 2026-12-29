@@ -3,6 +3,7 @@ import type { HostCheckConfig } from "../config/workflows.ts";
 import { DOCKER_DISK_RELEASE_GB, hostNeeds, reasonFor, type GrantWeight, type HostVerdict } from "./host.ts";
 import type { Db } from "../db/db.ts";
 import { harnessFacts, harnessUnblock, harnessWaitReason, type AutoAttempt, type HarnessCheck } from "../lifecycle/harness-gate.ts";
+import { GIT_DEADLINE_RETRIES, type GitDeferrals } from "../lifecycle/launch-retry.ts";
 import type { OperationRow } from "../lifecycle/operations.ts";
 import { lensSummary } from "../panel/view.ts";
 import type { LensRow } from "../panel/store.ts";
@@ -174,6 +175,24 @@ export function projectLimitRefusal(db: Db, limit: ProjectLimit, now: number): R
     unblock: [
       { by: "flowryn", action: `grants when one of project ${limit.project}'s workers ends` },
       { by: "captain", action: `raise [projects.${limit.project}] max_workers in config.toml` },
+    ],
+  };
+}
+
+/** A launch whose prep git was cut off at its deadline waits before its retry (src/lifecycle/launch-retry.ts). */
+export function launchRetryRefusal(deferrals: GitDeferrals & { last: NonNullable<GitDeferrals["last"]> }, retryAt: number, task: string): Refusal {
+  const { step, deadlineMs, at } = deferrals.last;
+  return {
+    rule: "capacity.launch_retry",
+    reason: `its launch's git ${step} did not finish within ${deadlineMs} ms (${deferrals.count} of ${GIT_DEADLINE_RETRIES}); it retries at ${clock(retryAt)}`,
+    facts: [
+      { name: "git step cut off", value: `git ${step} after ${deadlineMs} ms`, at },
+      { name: "deferrals in a row", value: `${deferrals.count} of ${GIT_DEADLINE_RETRIES}`, at },
+      { name: "retry at", value: iso(retryAt), at },
+    ],
+    unblock: [
+      { by: "flowryn", action: `launches it again at ${clock(retryAt)}; one more cut-off after ${GIT_DEADLINE_RETRIES} fails the run` },
+      { by: "captain", action: `flowryn cancel ${task}` },
     ],
   };
 }

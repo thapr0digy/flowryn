@@ -361,6 +361,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
       log,
       now: Date.now,
       git,
+      gitTimeoutMs: TOOL_TIMEOUT_MS,
       flowrynBin: async () => workerBinary(config.state_dir),
       socketPath: sock,
       home,

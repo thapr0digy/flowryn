@@ -39,6 +39,8 @@ import { contextBlock } from "./context-block.ts";
 import { markLost } from "./steers.ts";
 import { ensureRunTmp } from "./run-tmp.ts";
 import { ensureHarnessShim, ensurePaneShell, paneEvidence, TAIL_READ_LINES } from "./pane-shell.ts";
+import { releaseLeases } from "../sched/pools.ts";
+import { cutOffAtDeadline, GIT_DEADLINE_CAUSE, GIT_DEADLINE_RETRIES, GitDeadlineError, gitDeferrals, gitStep } from "./launch-retry.ts";
 import { claimOperation, confirmOperation, escalatedStart, getOperation, launchKind, openOperation, requestOperation, type OperationRow } from "./operations.ts";
 
 /**
@@ -68,6 +70,8 @@ export interface LauncherDeps {
   log(message: string): void;
   now(): number;
   git(args: string[], cwd?: string): Promise<GitResult>;
+  /** The deadline `git` runs each call under, named in a cut-off launch's deferral event. */
+  gitTimeoutMs: number;
   flowrynBin(): Promise<string>;
   socketPath: string;
   home: string;
@@ -102,6 +106,9 @@ export function typedLength(kind: string, args: string[]): number {
 
 /** Launch failures that should be retried on the next pass (Herdr down), rather than failing the run. */
 export class TransientLaunchError extends Error {}
+
+/** The run's lease release reason when a cut-off launch goes back to the scheduler. */
+const GIT_DEADLINE_RELEASE = "launch git cut off at its deadline";
 
 export function runDirFor(config: FlowrynConfig, runId: string): string {
   return join(config.state_dir, "runs", runId);
@@ -238,6 +245,7 @@ export class Launcher {
       return (await this.run(runId, mode, operation)) ? "launched" : "skipped";
     } catch (error) {
       const { db, log, now } = this.deps;
+      if (error instanceof GitDeadlineError && this.deferForGit(runId, mode, error)) return "deferred";
       if (error instanceof TransientLaunchError || (error instanceof TerminalError && (error.code === "unreachable" || error.code === "timeout"))) {
         log(`launch ${runId}: deferred: ${(error as Error).message}`);
         tx(db, () => {
@@ -268,6 +276,46 @@ export class Launcher {
       this.active.delete(runId);
       this.deps.onSettled?.(runId);
     }
+  }
+
+  /**
+   * A launch whose prep git was cut off at its deadline goes back to the scheduler: its launch is pending
+   * again, its slots are released and the stage waits, under the same requested operation, and the
+   * scheduler grants it after its retry wait (src/lifecycle/launch-retry.ts). Herdr is not involved, so no
+   * Herdr item opens. False, so the launch fails as it always has, once GIT_DEADLINE_RETRIES consecutive
+   * cut-offs were deferred, or when a cancel owns the run or it ended.
+   */
+  private deferForGit(runId: string, mode: LaunchMode, error: GitDeadlineError): boolean {
+    const { db, log, now } = this.deps;
+    const attempt = tx(db, () => {
+      const run = getRunWithPolicy(db, runId);
+      if (!run || isTerminal(run.state) || openOperation(db, run.id)?.kind === "cancel") return null;
+      const next = gitDeferrals(db, run.id).count + 1;
+      if (next > GIT_DEADLINE_RETRIES) return null;
+      const t = now();
+      db.query("UPDATE runs SET pending_launch = ?2, waiting_since = ?3, updated_at = ?3 WHERE id = ?1").run(run.id, mode, t);
+      const released = releaseLeases(db, run.id, run.task_id, { keepWorker: false }, GIT_DEADLINE_RELEASE, t);
+      if (released.length > 0 && run.stage_state === "active") db.query("UPDATE runs SET stage_state = 'waiting' WHERE id = ?1").run(run.id);
+      appendEvent(db, {
+        source: "daemon",
+        kind: "run.launch_deferred",
+        runId,
+        taskId: run.task_id,
+        payload: { mode, reason: error.message, cause: GIT_DEADLINE_CAUSE, step: error.step, deadline_ms: error.deadlineMs, attempt: next, of: GIT_DEADLINE_RETRIES },
+        ts: t,
+      });
+      return next;
+    });
+    if (attempt === null) return false;
+    log(`launch ${runId}: deferred (${attempt} of ${GIT_DEADLINE_RETRIES}): ${error.message}`);
+    return true;
+  }
+
+  /** The launch's git: a call cut off at its deadline throws, so no prep step reads a cut-off as git's answer. */
+  private async git(args: string[], cwd?: string): Promise<GitResult> {
+    const result = await this.deps.git(args, cwd);
+    if (cutOffAtDeadline(result.exitCode)) throw new GitDeadlineError(gitStep(args), this.deps.gitTimeoutMs, result.stderr || result.stdout);
+    return result;
   }
 
   private async run(runId: string, mode: LaunchMode, operation: string | undefined): Promise<boolean> {
@@ -303,9 +351,9 @@ export class Launcher {
     const worktree = await this.ensureWorktree(run, project);
     // A verifier's round records the HEAD and tracked changes it starts at: its finish is refused if either moved (src/claims/store.ts).
     if (isVerifier(stage)) {
-      const head = await this.deps.git(["rev-parse", "HEAD"], worktree);
+      const head = await this.git(["rev-parse", "HEAD"], worktree);
       if (head.exitCode === 0) {
-        const diff = await this.deps.git(TRACKED_DIFF_ARGS, worktree);
+        const diff = await this.git(TRACKED_DIFF_ARGS, worktree);
         const treeSha = diff.exitCode === 0 ? trackedDiffSha(diff.stdout) : null;
         tx(db, () => stampClaimHead(db, run.id, stage.id, head.stdout.trim(), treeSha, now()));
       }
@@ -336,7 +384,7 @@ export class Launcher {
     if (run.harness === "pi") await loadExtensionSource();
 
     const flowrynBin = await this.deps.flowrynBin();
-    const gitAccess = run.kind === "ship" ? await shipGitAccess((args) => this.deps.git(args), worktree) : { writable: [], readOnly: [] };
+    const gitAccess = run.kind === "ship" ? await shipGitAccess((args) => this.git(args), worktree) : { writable: [], readOnly: [] };
     // Read fresh from the worktree at every launch; a link git cannot follow would leave the worker unable to commit.
     if (run.kind === "ship" && gitAccess.writable.length === 0) throw new Error(`git cannot read ${worktree}'s git dir, so its worker could not commit; ${relinkHint(project, worktree)}`);
     const toolkit = configStaticLayers(config);
@@ -534,7 +582,7 @@ export class Launcher {
     const path = run.worktree_path;
     if (existsSync(path)) {
       await this.checkWorktreeRoot(project, path);
-      const branch = (await this.deps.git(["-C", path, "branch", "--show-current"])).stdout.trim();
+      const branch = (await this.git(["-C", path, "branch", "--show-current"])).stdout.trim();
       // A slot leased but not yet switched (the daemon stopped in between) finishes its checkout here.
       if (run.worktree_lease && branch === "") return this.checkoutSlot(run, project, path);
       if (branch !== run.branch) throw new Error(`${path} is on ${branch || "a detached HEAD"}, not ${run.branch}`);
@@ -553,15 +601,39 @@ export class Launcher {
     }
     const planned = run.worktree_path;
     mkdirSync(dirname(planned), { recursive: true, mode: 0o700 });
-    const exists = await this.deps.git(["-C", project.path, "rev-parse", "--verify", "--quiet", `refs/heads/${run.branch}`]);
+    const exists = await this.git(["-C", project.path, "rev-parse", "--verify", "--quiet", `refs/heads/${run.branch}`]);
     const args = exists.exitCode === 0 ? ["worktree", "add", planned, run.branch] : ["worktree", "add", "-b", run.branch, planned, run.base_sha];
-    const added = await withRepoLock(project.path, () => this.deps.git(["-C", project.path, ...args]));
+    const added = await withRepoLock(project.path, async () => {
+      try {
+        return await this.git(["-C", project.path, ...args]);
+      } catch (error) {
+        if (error instanceof GitDeadlineError) await this.removePartialWorktree(project, planned, error);
+        throw error;
+      }
+    });
     if (added.exitCode !== 0) throw new Error(`git worktree add failed: ${added.stderr.trim() || added.stdout.trim()}`);
     return realpathSync(planned);
   }
 
+  /**
+   * A `git worktree add` cut off at its deadline can leave a half checked-out directory that the retry would
+   * take as the run's worktree (its path exists, its .git points home, its branch matches): it is removed,
+   * and git's record of it pruned, before the launch waits. A removal that fails fails the launch, naming it.
+   * Only reached when the planned path did not exist before the add, so all it removes is what the add made.
+   * Call under the repository lock.
+   */
+  private async removePartialWorktree(project: ProjectRow, planned: string, cut: GitDeadlineError): Promise<void> {
+    const removed = await this.deps.git(["-C", project.path, "worktree", "remove", "--force", planned]);
+    if (existsSync(planned)) rmSync(planned, { recursive: true, force: true });
+    const pruned = await this.deps.git(["-C", project.path, "worktree", "prune"]);
+    if (pruned.exitCode !== 0 || existsSync(planned)) {
+      const why = pruned.exitCode !== 0 ? `git worktree prune: ${pruned.stderr.trim()}` : `${planned} is still there`;
+      throw new Error(`${cut.message}; its partial worktree ${planned} was not removed (${why}; worktree remove exited ${removed.exitCode})`);
+    }
+  }
+
   private async checkWorktreeRoot(project: ProjectRow, path: string): Promise<void> {
-    const top = await this.deps.git(["-C", path, "rev-parse", "--show-toplevel"]);
+    const top = await this.git(["-C", path, "rev-parse", "--show-toplevel"]);
     if (top.exitCode !== 0 || realpathSync(top.stdout.trim()) !== realpathSync(path)) {
       const broken = brokenGitLink(path);
       throw new Error(broken ? `${path}'s .git names ${broken}, which is gone; ${relinkHint(project, path)}` : `${path} exists but is not a git worktree root`);
@@ -600,7 +672,7 @@ export class Launcher {
     this.deps.log(`launch ${run.id}: ${slot.adopted ? "adopted" : "leased"} pool worktree ${slot.path}`);
     try {
       await this.checkWorktreeRoot(project, slot.path);
-      const branch = (await this.deps.git(["-C", slot.path, "branch", "--show-current"])).stdout.trim();
+      const branch = (await this.git(["-C", slot.path, "branch", "--show-current"])).stdout.trim();
       if (slot.adopted && branch === run.branch) return realpathSync(slot.path);
       return await this.checkoutSlot(run, project, slot.path);
     } catch (error) {
@@ -624,18 +696,18 @@ export class Launcher {
         const back = await returnSlot(bin, poolRoot(workers.worktree_root, project.id), path, lease, true);
         if (!back.ok) this.deps.log(`launch ${run.id}: the lease on ${path} was not returned, so it stays held in treehouse: ${back.detail}`);
       }
-      await this.deps.git(["-C", project.path, "worktree", "prune"]);
+      await this.git(["-C", project.path, "worktree", "prune"]);
     });
   }
 
   /** A clean, detached slot onto the run's branch: a new one at the base commit, or the existing one. */
   private async checkoutSlot(run: RunWithPolicy, project: ProjectRow, slot: string): Promise<string> {
-    const status = await this.deps.git(["-C", slot, "status", "--porcelain"]);
+    const status = await this.git(["-C", slot, "status", "--porcelain"]);
     if (status.exitCode !== 0) throw new Error(`git status failed in ${slot}: ${status.stderr.trim()}`);
     if (status.stdout.trim() !== "") throw new Error(`the pool worktree ${slot} is not clean: ${status.stdout.trim().split("\n").slice(0, 3).join("; ")}`);
-    const exists = await this.deps.git(["-C", project.path, "rev-parse", "--verify", "--quiet", `refs/heads/${run.branch}`]);
+    const exists = await this.git(["-C", project.path, "rev-parse", "--verify", "--quiet", `refs/heads/${run.branch}`]);
     const args = exists.exitCode === 0 ? ["switch", run.branch] : ["switch", "-c", run.branch, run.base_sha];
-    const switched = await withRepoLock(project.path, () => this.deps.git(["-C", slot, ...args]));
+    const switched = await withRepoLock(project.path, () => this.git(["-C", slot, ...args]));
     if (switched.exitCode !== 0) throw new Error(`git switch failed in ${slot}: ${switched.stderr.trim() || switched.stdout.trim()}`);
     return realpathSync(slot);
   }
