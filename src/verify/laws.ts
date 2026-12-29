@@ -391,7 +391,7 @@ async function runBatch(deps: LawsDeps, pkg: string, names: readonly string[], l
   return { code: out.code, read, stderr: out.stderr };
 }
 
-/** Judge one Go enforcer from its package's batch: each name it gives must have passed (or skipped, as a run with a skipped test always passed). */
+/** Judge one Go enforcer from its package's batch: each name it gives must have passed (or skipped, as a run with a skipped test always passed), and a run that did not exit 0 with every test passed fails all its laws. */
 async function fromBatch(deps: LawsDeps, plan: RunPlan & { go: NonNullable<RunPlan["go"]> }, batches: GoBatches, log: string[]): Promise<EnforcerOutcome> {
   const batch = batches.get(plan.go.pkg)!;
   batch.result ??= await runBatch(deps, plan.go.pkg, batch.names, log);
@@ -404,7 +404,8 @@ async function fromBatch(deps: LawsDeps, plan: RunPlan & { go: NonNullable<RunPl
     return { error: result.code === 124 ? `${plan.what} failed before the run timed out` : `${plan.what} exited ${result.code}`, rerun };
   }
   const unfinished = plan.go.names.filter((name) => result.read.tests.get(name)?.action === undefined);
-  if (unfinished.length === 0) return { done: `${plan.what} passed` };
+  const packageFailed = result.code !== 0 && batch.names.every((name) => ["pass", "skip"].includes(result.read.tests.get(name)?.action ?? ""));
+  if (unfinished.length === 0 && !packageFailed) return { done: `${plan.what} passed` };
   if (result.code === 0) return { error: `${plan.what} ran no tests: an emptied test proves nothing` };
   if (result.code === 124) return { error: `${plan.what} timed out`, rerun };
   const error = `${plan.what} exited ${result.code}`;

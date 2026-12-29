@@ -402,6 +402,22 @@ describe("Go law tests run once per package", () => {
     ]);
   });
 
+  test.each([
+    [1, "exited 1"],
+    [124, "timed out"],
+    [125, "exited 125"],
+  ])("a run that ends with %i although every test passed or skipped fails each of its laws", async (code, why) => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({ "internal/db/db_test.go": goFile(["TestA", "TestB"]), "AGENTS.md": table([`| A | \`internal/db\` \`TestA\` | fails at ${at} |`, `| B | \`internal/db\` \`TestB\` | fails at ${at} |`]) });
+    const out = await lawsOf(r.repo, async () => ({ code, stdout: goEvents({ TestA: "pass", TestB: "skip" }), stderr: "goleak: found unexpected goroutines" }), { PATH: `${fakeGo()}:${env.PATH}` });
+    expect(out.laws.map((l) => [l.state, l.detail, l.rerun?.command])).toEqual([
+      ["failed", `go test ./internal/db -run TestA ${why}`, "go test -count=1 -timeout=0 -run '^(TestA)$' ./internal/db"],
+      ["failed", `go test ./internal/db -run TestB ${why}`, "go test -count=1 -timeout=0 -run '^(TestB)$' ./internal/db"],
+    ]);
+    expect(out.log).toContain("goleak: found unexpected goroutines");
+  });
+
   test("a package that does not build fails each of its laws with no flake rerun (go 1.27's real -json output)", async () => {
     const r = repoWith({});
     const at = r.base.slice(0, 8);
