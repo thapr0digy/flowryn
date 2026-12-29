@@ -47,8 +47,9 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function addPrs(fullName: string, numbers: number[]): void {
-  for (const number of numbers) fake.addPr(fullName, { number, headRef: `b${number}`, headSha: "a".repeat(40) });
+/** PRs with an optional description, whose length sets the size of each pull answer. */
+function addPrs(fullName: string, numbers: number[], body?: string): void {
+  for (const number of numbers) fake.addPr(fullName, { number, headRef: `b${number}`, headSha: "a".repeat(40), ...(body === undefined ? {} : { body }) });
 }
 
 function range(count: number): number[] {
@@ -229,7 +230,7 @@ describe("GitHub forge client", () => {
     });
 
     test("large answers evict older entries by bytes: 40 answers of 900 KB keep the newest within 32 MB", async () => {
-      for (const number of range(40)) fake.addPr("acme/many", { number, headRef: `b${number}`, headSha: "a".repeat(40), body: "x".repeat(900 * 1024) });
+      addPrs("acme/many", range(40), "x".repeat(900 * 1024));
       for (let n = 1; n <= 40; n++) await pull(n);
       await pull(40);
       await pull(1);
@@ -237,7 +238,7 @@ describe("GitHub forge client", () => {
     });
 
     test("an answer over 1 MB is read but not cached: the next read is a full answer", async () => {
-      fake.addPr("acme/many", { number: 1, headRef: "b1", headSha: "a".repeat(40), body: "x".repeat(1024 * 1024) });
+      addPrs("acme/many", [1], "x".repeat(1024 * 1024));
       expect((await pull(1)).number).toBe(1);
       expect((await pull(1)).number).toBe(1);
       expect(forge.stats.notModified).toBe(0);
