@@ -36,7 +36,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "fw-upkeep-"));
   db = openDb(join(dir, "flowryn.db"));
   migrate(db);
-  tx(db, () => insertProject(db, projectAt(join(dir, "p"), "p")));
+  // Opted in, so the weekly maintainability scout files for it.
+  tx(db, () => insertProject(db, { ...projectAt(join(dir, "p"), "p"), maintainability_scout: 1 }));
 });
 
 afterEach(() => {

@@ -59,8 +59,10 @@ beforeEach(() => {
   writeFileSync(join(goRepo, "go.mod"), "module api\n");
   tx(db, () => {
     for (const [id, path, kind] of [["web", join(h.home, "web"), "code"], ["api", goRepo, "code"], ["notes", join(h.home, "notes"), "notes"], ["quiet", join(h.home, "quiet"), "code"]] as const) {
-      db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode, workflow, kind) VALUES (?1, ?2, ?3, 'main', 'local-only', 'fix', ?4)").run(id, `https://example.test/${id}.git`, path, kind);
+      db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode, workflow, kind, maintainability_scout) VALUES (?1, ?2, ?3, 'main', 'local-only', 'fix', ?4, 1)").run(id, `https://example.test/${id}.git`, path, kind);
     }
+    // Not opted in: the default for every project.
+    db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode, workflow) VALUES ('ops', 'https://example.test/ops.git', ?1, 'main', 'local-only', 'fix')").run(join(h.home, "ops"));
     // Last week's weekly pass: this week's starts there.
     appendEvent(db, { source: "daemon", kind: CORRECTIONS_PASS_KIND, payload: {}, ts: NOW - WEEK });
   });
@@ -201,6 +203,22 @@ describe("the weekly pass files a maintainability scout per code project", () =>
     expect(third.filed.map((f) => f.project)).toEqual(["web"]);
   });
 
+  test("only opted-in projects get a scout: one not opted in that landed a ship files nothing and is skipped with the reason and the command; a quiet one is not listed; opting in files the next week", () => {
+    landShip("ops-a-a1", "ops", NOW - DAY);
+    landShip("web-b-b2", "web", NOW - DAY);
+    const pass = weekly(NOW);
+    expect(pass.filed.map((f) => f.project)).toEqual(["web"]);
+    expect(pass.skipped).toEqual([{ project: "ops", why: "not opted in (flowryn project set ops --maintainability-scout on)" }]);
+    expect(db.query("SELECT COUNT(*) AS n FROM plans WHERE project_id = 'ops'").get()).toEqual({ n: 0 });
+    const event = db.query("SELECT payload FROM events WHERE kind = ?1").get(MAINTAINABILITY_PASS_KIND) as { payload: string };
+    expect(JSON.parse(event.payload).skipped).toEqual(pass.skipped);
+    const later = NOW + WEEK;
+    expect(weekly(later).skipped).toEqual([]); // ops landed nothing this week: not listed
+    tx(db, () => db.query("UPDATE projects SET maintainability_scout = 1 WHERE id = 'ops'").run());
+    landShip("ops-c-c3", "ops", later + DAY);
+    expect(weekly(later + WEEK).filed.map((f) => f.project)).toEqual(["ops"]);
+  });
+
   test("the first weekly pass ever files nothing: it has no week behind it; it records the clock's start", () => {
     // Before the seeded pass of NOW - WEEK, no weekly pass ran.
     const first = NOW - 2 * WEEK;
@@ -293,6 +311,23 @@ describe("the scout's fixes become ships", () => {
       { title: "Merge the two row parsers", why: `open task ${first.ships[0]} covers it` },
       { title: "Drop the size setting", why: 'its entry "Inline the size option" covers it' },
     ]);
+  });
+
+  test("a project opted out while its scout was open gets no fix ships: every entry stays in the report with the reason", () => {
+    const { task } = scout();
+    tx(db, () => db.query("UPDATE projects SET maintainability_scout = 0 WHERE id = 'web'").run());
+    const plans = db.query("SELECT COUNT(*) AS n FROM plans").get();
+    const report = REPORT([entry("Fold parseRow into parseRecord", "duplication", "src/rows.ts:40"), entry("A bad kind", "style", "src/a.ts:1")].join("\n\n"));
+    const filed = tx(db, () => fileFixes(db, { project: getProject(db, "web")!, scoutTask: task, runId: "r-scout", report, now: NOW + DAY }))!;
+    expect(filed).toEqual({
+      plan: null,
+      ships: [],
+      refused: [
+        { title: "Fold parseRow into parseRecord", why: "not opted in (flowryn project set web --maintainability-scout on)" },
+        { title: "A bad kind", why: "Kind: must be one of pattern, duplication, dead code, complexity, option" },
+      ],
+    });
+    expect(db.query("SELECT COUNT(*) AS n FROM plans").get()).toEqual(plans);
   });
 
   test("no fixes section files nothing and records nothing; Where: keeps each file:line once", () => {

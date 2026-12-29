@@ -96,6 +96,7 @@ describe("project verbs", () => {
       mode: "no-mistakes",
       yolo: "off",
       priority: 1,
+      maintainability_scout: "off",
     });
     expect((await cli(h, ["project", "add", repo], { env })).code).toBe(3);
     const set = await cliJson(h, ["project", "set", "web-app", "--mode", "direct-PR", "--yolo", "on"], { env });
@@ -104,10 +105,18 @@ describe("project verbs", () => {
     const list = await cliJson(h, ["project", "list"], { env });
     expect((list.reply.data as { projects: Record<string, unknown>[] }).projects).toEqual([expect.objectContaining({ id: "web-app", mode: "direct-PR", yolo: "on" })]);
     expect((await cli(h, ["project", "set", "nope", "--yolo", "on"], { env })).code).toBe(4);
+    // The weekly maintainability scout: off by default, on and off through set, shown by list.
+    const scout = async (value: string) => cliJson(h, ["project", "set", "web-app", "--maintainability-scout", value], { env });
+    expect((await scout("yes")).reply.error).toMatchObject({ code: "invalid_project", message: "--maintainability-scout must be on or off" });
+    expect(((await scout("on")).reply.data as { changed: string[] }).changed).toEqual(["maintainability_scout"]);
+    const listed = await cliJson(h, ["project", "list"], { env });
+    expect((listed.reply.data as { projects: Record<string, unknown>[] }).projects).toEqual([expect.objectContaining({ id: "web-app", maintainability_scout: "on" })]);
+    expect(((await scout("off")).reply.data as { project: Record<string, unknown> }).project).toMatchObject({ maintainability_scout: "off" });
     const db = h.db();
-    const kinds = (db.query("SELECT kind FROM events WHERE kind LIKE 'project.%' ORDER BY seq").all() as { kind: string }[]).map((r) => r.kind);
+    const events = (db.query("SELECT kind, payload FROM events WHERE kind LIKE 'project.%' ORDER BY seq").all() as { kind: string; payload: string }[]);
     db.close();
-    expect(kinds).toEqual(["project.added", "project.updated"]);
+    expect(events.map((e) => e.kind)).toEqual(["project.added", "project.updated", "project.updated", "project.updated"]);
+    expect(JSON.parse(events[2]!.payload)).toEqual({ id: "web-app", changes: { maintainability_scout: { from: 0, to: 1 } } });
   });
 
   test("a checkout without origin needs --mode local-only; a subdirectory is refused", async () => {

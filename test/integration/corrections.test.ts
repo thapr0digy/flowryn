@@ -84,7 +84,12 @@ describe("the weekly maintainability scout (docs/notes/2026-12-01-a-weekly-maint
   test("starts as a scout; the fixes its report ranks first become fix ships; a bad entry is refused", async () => {
     const env = await makeFleetEnv();
     envs.push(env);
-    expect((await env.json(["project", "set", "web", "--autonomy", "manual"])).code).toBe(0);
+    const listed = async () => ((await env.json(["project", "list"])).reply.data as { projects: { id: string; maintainability_scout: string }[] }).projects.find((p) => p.id === "web")!.maintainability_scout;
+    expect(await listed()).toBe("off");
+    const set = await env.json(["project", "set", "web", "--autonomy", "manual", "--maintainability-scout", "on"]);
+    expect(set.code).toBe(0);
+    expect((set.reply.data as { project: { maintainability_scout: string } }).project.maintainability_scout).toBe("on");
+    expect(await listed()).toBe("on");
     const report = [
       "# Maintainability in web",
       "## Short answer",

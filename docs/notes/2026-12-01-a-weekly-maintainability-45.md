@@ -1,9 +1,9 @@
 # The weekly maintainability scout
 
 - Status: done
-- Open: not run live; the first scouts are filed at the weekly pass after this lands (Flowryn's corrections passes have run since 2026-11-22, so it has a week behind it)
+- Open: the opt-in (2026-12-29) has not yet had a live weekly pass
 
-Nothing watched code drift: the same bug class repeated across pages, duplicated helpers, files that grow every week. Once a week, each code project that landed a ship gets a scout that measures its maintainability drift, reports it, and files its top fixes as ships, the way the weekly corrections scout files checks (docs/notes/2026-11-22-phase-corrections-become-7t.md).
+Nothing watched code drift: the same bug class repeated across pages, duplicated helpers, files that grow every week. Once a week, each opted-in code project that landed a ship gets a scout that measures its maintainability drift, reports it, and files its top fixes as ships, the way the weekly corrections scout files checks (docs/notes/2026-11-22-phase-corrections-become-7t.md).
 
 ## When it runs
 
@@ -13,9 +13,18 @@ A project gets a scout when:
 
 - it is a code project (`kind = code`; notes projects are prose) and not removed;
 - a ship of it landed in the week (a `run.landed` event): with nothing landed, nothing drifted;
+- it opted in (`maintainability_scout`, below). One that landed a ship but did not is in the pass's `skipped` as `not opted in (flowryn project set <id> --maintainability-scout on)`; a quiet one is not listed;
 - no maintainability scout of it is still open (not landed, failed, cancelled, cleaned or dropped). An open one is in the pass's `skipped`, with the reason.
 
-There is no new setting. Under autonomy `plan` the scout starts by itself; under `manual` it waits for `flowryn dispatch <project> --task <id>`, and later weeks skip that project until it reports, which is the opt-out. Each pass appends one `maintainability.pass` event (`since`, `until`, `filed`, `skipped`).
+### Which projects opt in
+
+The scout and the fix PRs it files run only where a project opted in: the `maintainability_scout` setting on its projects row, off by default (`project add` leaves it off). `flowryn project set <id> --maintainability-scout on|off` changes it (one `project.updated` event with from and to), and `flowryn project list` and the `project set` reply show it. `flowryn home adopt` carries it over.
+
+Turning it off stops new filing: no new scout, and a scout still open then files no fix ships at delivery. It does not remove work already filed: drop a queued scout or fix ship with `flowryn drop <task|plan> --body-file -`, and `flowryn cancel` a running one.
+
+The rule (the user, 2026-12-29): the scout runs on the security project, slidehq/signal (`appsec-signal`), and on every repository under github.com/thapr0digy (flowryn, gatekeeper, skills, portwarden and the rest); no other slidehq repository gets one. Migration 90 (`maintainability-opt-in`) set it from each project's origin remote by that rule, in the https, scp and ssh forms: on for slidehq/signal and any thapr0digy repository, off for the rest, including a project with no remote or on another owner. A project registered later starts off; turn it on with `project set` when the rule covers it.
+
+Under autonomy `plan` the scout starts by itself; under `manual` it waits for `flowryn dispatch <project> --task <id>`, and later weeks skip that project until it reports. Each pass appends one `maintainability.pass` event (`since`, `until`, `filed`, `skipped`).
 
 The scout is a one-phase approved plan filed by `daemon (weekly maintainability scout)`, workflow `scout` (built in, no gate). The pass and the filing are plain code; only spotting duplication and repeated patterns is the model's job.
 
@@ -59,6 +68,7 @@ Where: path/to/file.ts:120, path/to/other.ts:88
 At delivery (`deliver --report`), `fileFixes` reads the entries of a maintainability scout's report:
 
 - An entry is refused with its reason when it has no title, a Kind not in the list, no `file:line` on its Where: line, or no words beyond those lines.
+- Every other entry is refused as `not opted in (…)` when the project's `maintainability_scout` is off at delivery; the fixes stay in the report.
 - The valid ones are ranked by kind (pattern, duplication, dead code, complexity, option), then by the report's order. A repeated bug pattern ranks first: it is a bug waiting in each sibling.
 - An entry an open task of the project covers is skipped: the task was filed for the same kind and first file (each filed fix's body ends with a `Maintainability fix: <kind> in <file>` line), or its title shares the content words the corrections scout uses to match a class (`wordsOverlap`). A later entry for the same fix in one report is skipped too. A task that landed, stopped or was dropped covers nothing.
 - The first 3 (`MAINTAINABILITY_MAX_SHIPS`) become one approved plan, `Maintainability fixes from <scout>`, filed by `maintainability scout (<scout>)`: independent phases (`after: []`) on the `fix` workflow. The rest are refused with "kept in the report".
@@ -71,6 +81,8 @@ From `src/leader/corrections.ts`: `openScout` (now takes the filer), `TASK_ENDED
 
 ## Tests
 
-- `test/unit/maintainability.test.ts`: one scout per code project that landed a ship, with its brief (the landed ships, the git runs, golangci-lint only with `go.mod`, capped at 2560 MiB, under the lock, on the changed packages and never `./...`); notes, quiet and removed projects passed over; an open scout skipped with the reason, the next filed once it reports; the first pass ever files nothing. Filing: ranking by kind, the cap, each refusal reason, duplicates of open tasks (same words, or the same kind and file a week later) and within one report, an ended or dropped task covering nothing, no section files nothing.
-- `test/unit/upkeep.test.ts`: on the corrections pass's weekly timer, one scout per project that landed a ship, never twice in the week.
+- `test/unit/maintainability.test.ts`: one scout per opted-in code project that landed a ship, with its brief (the landed ships, the git runs, golangci-lint only with `go.mod`, capped at 2560 MiB, under the lock, on the changed packages and never `./...`); notes, quiet and removed projects passed over; a project not opted in that landed a ship skipped with the reason (a quiet one unlisted), filed once it opts in; an open scout skipped with the reason, the next filed once it reports; the first pass ever files nothing. Filing: ranking by kind, the cap, each refusal reason, duplicates of open tasks (same words, or the same kind and file a week later) and within one report, an ended or dropped task covering nothing, a project opted out while its scout was open filing none, no section files nothing.
+- `test/unit/db.test.ts`: migration 90 turns the setting on for slidehq/signal and thapr0digy remotes in each stored form, off for the rest (another slidehq repository, another host or owner, no remote) and for a project added after it.
+- `test/integration/cli.test.ts`: `project add` shows it off, `project set --maintainability-scout on|off` changes it with a `project.updated` event, `project list` shows it, a value other than on or off is refused.
+- `test/unit/upkeep.test.ts`: on the corrections pass's weekly timer, one scout per opted-in project that landed a ship, never twice in the week.
 - `test/integration/corrections.test.ts`: through a real daemon, the scout starts as workflow `scout`, its top fix becomes a `fix` ship, a bad entry is refused, and the report-ready item says so.

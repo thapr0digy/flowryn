@@ -86,7 +86,7 @@ describe("parallel phases in the database", () => {
   let dir: string;
   let db: Db;
   const now = 9_000_000;
-  const project: ProjectRow = { id: "p", repo_url: "https://github.com/acme/web", path: "/p", default_branch: "main", delivery_mode: "direct-PR", yolo: 0, priority: 2, harness: "claude", workflow: "fix", autonomy: "plan", kind: "code" };
+  const project: ProjectRow = { id: "p", repo_url: "https://github.com/acme/web", path: "/p", default_branch: "main", delivery_mode: "direct-PR", yolo: 0, priority: 2, harness: "claude", workflow: "fix", autonomy: "plan", kind: "code", maintainability_scout: 0 };
 
   function file(text: string, opts: { source?: string; blockedBy?: string[]; state?: "pending" | "approved"; gate?: string } = {}) {
     const parsed = parsePlan(text);
