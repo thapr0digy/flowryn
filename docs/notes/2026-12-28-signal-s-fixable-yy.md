@@ -1,7 +1,7 @@
 # Signal's fixable vulnerabilities become Flowryn fix PRs by themselves
 
 - Status: partial
-- Open: phase 2 is built (docs/notes/2026-12-29-signal-s-fixable-yy.md says how it works); phase 3 is not, and is the rest of the approved design below (gate g4131, 2026-12-28; plan p703); the Signal read (phase S1) and the optional Developer access empty-state fix are appsec-signal tasks the leader files; S1 waits for Signal's service accounts (service-accounts-api-ds) to land
+- Open: Flowryn's phases 2 and 3 are built (docs/notes/2026-12-29-signal-s-fixable-yy.md says how they work, and where the build left this design); the Signal read (phase S1) and the optional Developer access empty-state fix are appsec-signal tasks the leader files; S1 waits for Signal's service accounts (service-accounts-api-ds) to land
 
 The user, looking at Signal's Decide group "Upgrade vite to 8.3.7 or later in 12 repositories" (Critical,
 a fix ready in only 4 of 12 repositories, each a Dependabot PR quiet 12 days), asked for fixes to be sent
