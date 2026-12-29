@@ -1,4 +1,4 @@
-import { watch, type FSWatcher } from "node:fs";
+import { watch } from "node:fs";
 import { basename, dirname } from "node:path";
 import type { Db } from "../db/db.ts";
 import { tx } from "../db/db.ts";
@@ -37,6 +37,15 @@ export interface CheckResult {
   divergences?: string[];
 }
 
+/** Watches one directory and calls `onChange` with the changed entry's name (null when the OS gives none). */
+export type WatchDir = (dir: string, onChange: (filename: string | null) => void, onError: (error: Error) => void) => { close(): void };
+
+const watchDirWithNode: WatchDir = (dir, onChange, onError) => {
+  const watcher = watch(dir, (_event, filename) => onChange(filename));
+  watcher.on("error", onError);
+  return watcher;
+};
+
 export interface WatcherDeps {
   db: Db;
   journal: Journal;
@@ -46,6 +55,8 @@ export interface WatcherDeps {
   log?: (message: string) => void;
   eraseWindowMs?: number;
   intervalMs?: number;
+  /** Tests pass a fake: the OS delivers directory events with no deadline. */
+  watchDir?: WatchDir;
 }
 
 interface OpenRun {
@@ -62,7 +73,7 @@ interface OpenRun {
 export class BacklogWatcher {
   private readonly deps: WatcherDeps;
   private readonly now: () => number;
-  private readonly watchers: FSWatcher[] = [];
+  private readonly watchers: { close(): void }[] = [];
   private readonly debounce = new Map<JournalFile, ReturnType<typeof setTimeout>>();
   private interval: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
@@ -118,13 +129,18 @@ export class BacklogWatcher {
     for (const [dir, watched] of byDir) {
       try {
         // Watch the directory, not the file: tasks-axi replaces the file, which ends a watch on its inode.
-        const watcher = watch(dir, (_event, filename) => {
-          for (const file of watched) {
-            const name = basename(this.deps.files()[file]);
-            if (filename === null || filename === name) this.schedule(file);
-          }
-        });
-        watcher.on("error", (error) => this.deps.log?.(`watcher: ${dir}: ${error.message}`));
+        // Bun's Linux directory watch goes quiet after such a replace; there the periodic hash check catches edits.
+        const watchDir = this.deps.watchDir ?? watchDirWithNode;
+        const watcher = watchDir(
+          dir,
+          (filename) => {
+            for (const file of watched) {
+              const name = basename(this.deps.files()[file]);
+              if (filename === null || filename === name) this.schedule(file);
+            }
+          },
+          (error) => this.deps.log?.(`watcher: ${dir}: ${error.message}`),
+        );
         this.watchers.push(watcher);
       } catch (error) {
         // A missing directory is fine; the periodic hash check still covers the file.
