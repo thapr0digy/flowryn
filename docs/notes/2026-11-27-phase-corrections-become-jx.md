@@ -92,7 +92,7 @@ It records them once, as `learnings.swept` (project, plan, law, stale with why, 
 5. For each commit in Proven on, the checkout goes to that commit and HEAD's enforcer files are laid over it: the test file, or a Go package's `*_test.go` files. Then the same commands run. At least one must fail with tests run.
 6. The teardown: after the laws, whatever happened, it runs the project's `release` commands in the checkout (`runRelease`, appsec-signal's `make pg-test-down`). A failed one is logged.
 
-The commands are the laws step's own argument lists (`planPath`). They run through `runBounded` with the project's verify PATH and the project's step deadline (`verify_step_timeout_min`, else its whole verify timeout). No text from the table reaches a shell.
+The commands are `planPath`'s argument lists, one per enforcer; the laws step's shared run per package is not used here (docs/notes/2026-11-27-phase-the-laws-ib.md). They run through `runBounded` with the project's verify PATH and the project's step deadline (`verify_step_timeout_min`, else its whole verify timeout). No text from the table reaches a shell.
 
 Each law ends in one of three states:
 

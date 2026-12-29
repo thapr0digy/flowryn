@@ -22,7 +22,7 @@ import { confirmNamed, failedOnlyToLoad, LAWS_FILE, LAWS_HEADING, notRecorded, p
  * checkout under the state dir: the enforcer must still be there and pass at HEAD, and, run
  * against its "Proven on" commit (that commit's tree with the enforcer's files from HEAD laid
  * over it), must still fail. A law that no longer does is reported as an item for the leader.
- * Commands are the laws step's own argument lists (planPath), run through runBounded by the
+ * Commands are planPath's argument lists, one per enforcer, run through runBounded by the
  * project's verify step deadline; no text from the table reaches a shell.
  *
  * The laws run where verify's laws step runs them: after the project's verify steps, run first
