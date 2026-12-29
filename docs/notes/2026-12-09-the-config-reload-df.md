@@ -8,7 +8,7 @@ On 2026-12-09 verifies v2297 and v2298 (two auto-merges) both went red on one te
 
 The daemon answers on its socket (and `flowryn config` works) before its startup ends: the harness version check, Herdr watcher start and the reconciler's first pass still run after the listener opens. Its SIGHUP handler was installed only after all of that. A SIGHUP in that window met no handler, and Bun's default for SIGHUP ends the process (exit 129). The test sends SIGHUP right after the daemon first answers, so on a loaded host the daemon died and `flowryn config` reported it not running until the wait gave up. No timeout would have fixed it. The config-reload hook (docs/notes/2026-11-30-editing-the-daemon-e7.md) could kill a starting daemon the same way.
 
-Fix (`src/daemon/daemon.ts`): SIGHUP is handled from the start, with SIGTERM and SIGINT. One that comes during startup is remembered and applied once, as soon as the reload is in place; after that each SIGHUP reloads at once. What a reload accepts or rejects is unchanged, and a rejected reload still keeps the last valid configuration.
+Fix (`src/daemon/daemon.ts`): SIGHUP is handled from the start, with SIGTERM and SIGINT. One that comes before the reload is in place is remembered and applied once, as soon as it is (since 2026-12-29 that is before the socket serves a verb; see the next section); after that each SIGHUP reloads at once. What a reload accepts or rejects is unchanged, and a rejected reload still keeps the last valid configuration.
 
 ## A startup SIGHUP is applied at once, not at the end of startup (2026-12-29)
 
@@ -29,6 +29,6 @@ There is still at most one rerun at a head, and the weekly rule and the log pars
 
 ## Tests
 
-- `test/integration/cli.test.ts` "a SIGHUP while the daemon is still starting is applied once it is ready, and does not stop it": the home's stand-in `claude --version` holds the daemon's startup check open until the test releases it, so the SIGHUP always arrives in the window. At HEAD it passes. With the old daemon it fails exactly as v2297 did ("timed out after 10000 ms waiting for the daemon to record the SIGHUP").
+- The SIGHUP during startup: the `test/integration/cli.test.ts` test named in "A startup SIGHUP is applied at once" above. It replaced this fix's first test, which only required the reload once startup had ended; with the old daemon that one failed exactly as v2297 did ("timed out after 10000 ms waiting for the daemon to record the SIGHUP").
 - The 20-run check: `bun test test/integration/cli.test.ts -t "flowryn config"` 20 times in a row while `bun run test:unit` ran alongside (load average 38): 20 of 20 passed.
 - `test/unit/verify-route.test.ts` "An auto-merge verify's lone failing test is rerun alone before it is reported red" (rerun queued, no send-back; green records the flake and the row goes to `waiting_checks`) and "an auto-merge's red rerun is sent back from the rerun, with no second rerun at that head". Both fail without the `src/verify/auto-merge.ts` change and pass with it.
