@@ -4,7 +4,7 @@ import { githubConfig } from "../config/delivery.ts";
 import { signalFixesConfig } from "../config/signal-fixes.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
-import { checkRows, type FixRow } from "../leader/signal-fixes.ts";
+import { checkRows, pullsUnread, type FixRow } from "../leader/signal-fixes.ts";
 import type { ScopeLens } from "../leader/scope.ts";
 import { projectRepo } from "../lifecycle/delivery.ts";
 import { listProjects } from "../lifecycle/projects.ts";
@@ -14,12 +14,13 @@ import { KEY_LIFETIME_DAYS, KEY_WARN_DAYS, keyAgeDays, keyDaysLeft, readKey, SET
 /**
  * The daemon's read of Signal's fixable vulnerabilities (docs/notes/2026-12-29-signal-s-fixable-yy.md),
  * on the upkeep loop (src/upkeep/upkeep.ts): at most hourly (READ_INTERVAL_MS), and
- * at once after the key file changes. Read only: nothing is filed yet. Plain code: each pass reads the
+ * at once after the key file or `[signal_fixes] url` changes. Read only: nothing is filed yet. Plain code: each pass reads the
  * key file, decides from the last pass in `meta` whether a request is due, and settles the one
  * `signal_key` item to the key's state:
  *
  * - no key, or a key file Flowryn refuses (mode, owner, symlink, shape): no request; an item names the fix;
- * - 401 or 403: no request again until the key file's fingerprint changes; an item says why;
+ * - 401 or 403: no request again until the key file is rewritten (the same key counts: what Signal refused
+ *   may have been fixed there) or the url changes; an item says why;
  * - 6 failed reads in a row (network, 5xx, bad JSON, over size, a redirect): an item, closed by a good read;
  * - 429: the next read waits for Retry-After as well as the hour; no item;
  * - a key 80 days old: an item to issue the next one.
@@ -39,11 +40,6 @@ function nextReadAt(last: LastPass): number {
   return Math.max(last.at + READ_INTERVAL_MS, last.retry_at);
 }
 
-/** A read is due at nextReadAt, or at once for a key not yet used. */
-function due(last: LastPass | null, facts: KeyFacts, now: number): boolean {
-  return !last || last.fingerprint !== facts.fingerprint || now >= nextReadAt(last);
-}
-
 const META = {
   refused: "signal_key_refused",
   lastPass: "signal_last_pass",
@@ -51,21 +47,35 @@ const META = {
   problem: "signal_key_problem",
 } as const;
 
-export interface KeyRefusal {
+/** What a request was made with: a change in any of it is a reason to read again at once. */
+interface Access {
+  /** The key the request used. */
   fingerprint: string;
+  /** When its file was written: the same key saved again is a change. */
+  key_set_at: number;
+  url: string;
+}
+
+function accessOf(facts: KeyFacts, url: string): Access {
+  return { fingerprint: facts.fingerprint, key_set_at: facts.setAt, url };
+}
+
+function sameAccess(a: Access, b: Access): boolean {
+  return a.fingerprint === b.fingerprint && a.key_set_at === b.key_set_at && a.url === b.url;
+}
+
+export interface KeyRefusal extends Access {
   status: 401 | 403;
   at: number;
 }
 
-export interface LastPass {
+export interface LastPass extends Access {
   at: number;
   outcome: "read" | "refused" | "limited" | "failed";
   why: string | null;
   failures_in_row: number;
   /** A 429's Retry-After, as a time; 0 when none. */
   retry_at: number;
-  /** The key the request used. */
-  fingerprint: string;
 }
 
 export interface LastRead {
@@ -73,7 +83,6 @@ export interface LastRead {
   rows: FixRow[];
   bad_shape: Record<string, number>;
   total: number | null;
-  pulls_complete: boolean;
   pages: number;
   truncated: boolean;
 }
@@ -135,6 +144,24 @@ export function keyRefusal(db: Db): KeyRefusal | null {
   return readJson<KeyRefusal>(db, META.refused);
 }
 
+type ReadPlan =
+  | { state: "unreadable"; refused: string; fix: string }
+  | { state: "refused"; refusal: KeyRefusal }
+  /** `changed`: the key file or the url changed since Signal refused the key. */
+  | { state: "scheduled"; at: number; key: string; facts: KeyFacts; last: LastPass | null; changed: boolean };
+
+/** When Signal is next read, or why it is not: what a pass acts on and `flowryn signal fixes` shows. */
+function planRead(db: Db, stateDir: string, url: string, now: number): ReadPlan {
+  const key = readKey(stateDir);
+  if ("refused" in key) return { state: "unreadable", ...key };
+  const access = accessOf(key.facts, url);
+  const refusal = keyRefusal(db);
+  if (refusal && sameAccess(refusal, access)) return { state: "refused", refusal };
+  const last = lastPass(db);
+  const at = !refusal && last && sameAccess(last, access) ? nextReadAt(last) : now;
+  return { state: "scheduled", at, ...key, last, changed: refusal !== null };
+}
+
 function unreadableProblem(refused: string, fix: string): Problem {
   return { reason: "unreadable", identity: refused, line: `Signal fixes cannot read Signal: ${refused}; ${fix}` };
 }
@@ -142,8 +169,8 @@ function unreadableProblem(refused: string, fix: string): Problem {
 function refusedProblem(refusal: KeyRefusal): Problem {
   return {
     reason: "refused",
-    identity: refusal.fingerprint,
-    line: `Signal refused the key (${refusal.status}): expired, revoked, outside its address list or missing items:read. Flowryn sends no request until the key changes: ${SET_FIX}`,
+    identity: String(refusal.at),
+    line: `Signal refused the key (${refusal.status}): expired, revoked, outside its address list or missing items:read. Flowryn sends no request until the key is set again (the same key counts) or [signal_fixes] url changes: ${SET_FIX}`,
   };
 }
 
@@ -176,34 +203,31 @@ export class SignalWatch {
     const now = this.deps.now();
     const settings = signalFixesConfig(this.deps.config());
     if (!settings) return { outcome: "off", requested: false, item: this.settle(null, "[signal_fixes] url is unset") };
-    const key = readKey(this.deps.config().state_dir);
-    if ("refused" in key) return { outcome: "no_key", requested: false, item: this.settle(unreadableProblem(key.refused, key.fix)) };
-    const refusal = keyRefusal(db);
-    let replaced = false;
-    if (refusal) {
-      if (refusal.fingerprint === key.facts.fingerprint) return { outcome: "waiting_for_new_key", requested: false, item: this.settle(refusedProblem(refusal)) };
-      replaced = true;
+    const plan = planRead(db, this.deps.config().state_dir, settings.url, now);
+    if (plan.state === "unreadable") return { outcome: "no_key", requested: false, item: this.settle(unreadableProblem(plan.refused, plan.fix)) };
+    if (plan.state === "refused") return { outcome: "waiting_for_new_key", requested: false, item: this.settle(refusedProblem(plan.refusal)) };
+    const { facts, last } = plan;
+    if (plan.changed) {
       tx(db, () => {
         writeJson(db, META.refused, null);
         appendEvent(db, { source: "daemon", kind: SIGNAL_KEY_KIND, payload: { state: "replaced" }, ts: now });
       });
-      this.deps.log("signal: the key file changed since Signal refused the key; reading Signal again");
+      this.deps.log("signal: the key file or [signal_fixes] url changed since Signal refused the key; reading Signal again");
     }
-    const last = lastPass(db);
-    if (!replaced && !due(last, key.facts, now)) return { outcome: "not_due", requested: false, item: this.settle(standingProblem(last, key.facts, now)) };
-    const read = await readFixes(settings.url, key.key, stop, this.deps.fetch, this.deps.now);
+    if (now < plan.at) return { outcome: "not_due", requested: false, item: this.settle(standingProblem(last, facts, now)) };
+    const read = await readFixes(settings.url, plan.key, stop, this.deps.fetch, this.deps.now);
     if ("failed" in read && read.failed === "stopped") return { outcome: "not_due", requested: true, item: null };
-    const recorded = this.record(read, last, key.facts);
-    const problem = recorded.outcome === "refused" ? refusedProblem(keyRefusal(db)!) : standingProblem(recorded, key.facts, this.deps.now());
+    const recorded = this.record(read, last, accessOf(facts, settings.url));
+    const problem = recorded.outcome === "refused" ? refusedProblem(keyRefusal(db)!) : standingProblem(recorded, facts, this.deps.now());
     return { outcome: recorded.outcome, requested: true, item: this.settle(problem) };
   }
 
   /** Record one read: the pass in meta, a good read's rows, a refusal, and one signal_fix.pass event of counts. */
-  private record(read: FixesRead, previous: LastPass | null, facts: KeyFacts): LastPass {
+  private record(read: FixesRead, previous: LastPass | null, access: Access): LastPass {
     const { db } = this.deps;
     const now = this.deps.now();
     const failures = previous?.failures_in_row ?? 0;
-    const base = { at: now, fingerprint: facts.fingerprint, retry_at: 0 };
+    const base = { ...access, at: now, retry_at: 0 };
     let pass: LastPass;
     let counts: Record<string, unknown>;
     let checked: ReturnType<typeof checkRows> | null = null;
@@ -211,12 +235,13 @@ export class SignalWatch {
       checked = checkRows(read.rows);
       pass = { ...base, outcome: "read", why: null, failures_in_row: 0 };
       const bad = Object.values(checked.bad_shape).reduce((sum, n) => sum + n, 0);
-      counts = { rows: checked.rows.length, bad_shape: bad, total: read.total, pages: read.pages, pulls_complete: read.pullsComplete, truncated: read.truncated };
-      this.deps.log(`signal: read ${checked.rows.length} rows in ${read.pages} page${read.pages === 1 ? "" : "s"}${bad > 0 ? `; ${bad} refused by shape (${Object.keys(checked.bad_shape).join(", ")})` : ""}${read.pullsComplete ? "" : "; Signal's pull-request listing was partial"}${read.truncated ? "; more pages than Flowryn reads" : ""}`);
+      const unread = pullsUnread(checked.rows);
+      counts = { rows: checked.rows.length, bad_shape: bad, total: read.total, pages: read.pages, pulls_unread: unread, truncated: read.truncated };
+      this.deps.log(`signal: read ${checked.rows.length} rows in ${read.pages} page${read.pages === 1 ? "" : "s"}${bad > 0 ? `; ${bad} refused by shape (${Object.keys(checked.bad_shape).join(", ")})` : ""}${unread > 0 ? `; Signal did not read every open pull request of ${unread} repositor${unread === 1 ? "y" : "ies"}` : ""}${read.truncated ? "; more pages than Flowryn reads" : ""}`);
     } else if ("refused" in read) {
       pass = { ...base, outcome: "refused", why: `Signal answered ${read.refused}`, failures_in_row: 0 };
       counts = { status: read.refused };
-      this.deps.log(`signal: Signal refused the key (${read.refused}); no request until the key file changes`);
+      this.deps.log(`signal: Signal refused the key (${read.refused}); no request until the key file or [signal_fixes] url changes`);
     } else if ("limited" in read) {
       pass = { ...base, outcome: "limited", why: "Signal answered 429", failures_in_row: failures, retry_at: read.limited === null ? 0 : now + read.limited };
       counts = { retry_after_ms: read.limited };
@@ -228,9 +253,9 @@ export class SignalWatch {
     }
     tx(db, () => {
       writeJson(db, META.lastPass, pass);
-      if (checked && "rows" in read) writeJson(db, META.lastRead, { at: now, rows: checked.rows, bad_shape: checked.bad_shape, total: read.total, pulls_complete: read.pullsComplete, pages: read.pages, truncated: read.truncated } satisfies LastRead);
+      if (checked && "rows" in read) writeJson(db, META.lastRead, { at: now, rows: checked.rows, bad_shape: checked.bad_shape, total: read.total, pages: read.pages, truncated: read.truncated } satisfies LastRead);
       if ("refused" in read) {
-        writeJson(db, META.refused, { fingerprint: facts.fingerprint, status: read.refused, at: now } satisfies KeyRefusal);
+        writeJson(db, META.refused, { ...access, status: read.refused, at: now } satisfies KeyRefusal);
         appendEvent(db, { source: "daemon", kind: SIGNAL_KEY_KIND, payload: { state: "refused", status: read.refused }, ts: now });
       }
       appendEvent(db, { source: "daemon", kind: SIGNAL_PASS_KIND, payload: { outcome: pass.outcome, ...counts }, ts: now });
@@ -288,8 +313,8 @@ function shownFix(row: FixRow): ShownFix {
     to: row.min_safe,
     distance: row.distance,
     severity: row.severity,
-    advisories: `${row.advisories.join(" ")}${row.advisories_more > 0 ? ` +${row.advisories_more}` : ""}`,
-    fix_pr: row.fix_pr ? `#${row.fix_pr.number}` : "-",
+    advisories: [...row.advisories, ...(row.advisories_more > 0 ? [`+${row.advisories_more}`] : [])].join(" ") || "-",
+    fix_pr: row.fix_pr ? `#${row.fix_pr.number}` : row.pulls_read ? "-" : "pulls_unread",
     first_seen: row.first_seen,
   };
 }
@@ -307,12 +332,16 @@ function visibleRows(db: Db, config: FlowrynConfig, lens: ScopeLens, rows: FixRo
 }
 
 /** The key's state in words a leader may see: never its letters. */
-function keyState(db: Db, config: FlowrynConfig): string {
-  const key = readKey(config.state_dir);
-  if ("refused" in key) return `${key.refused}; ${key.fix}`;
-  const refusal = keyRefusal(db);
-  if (refusal && refusal.fingerprint === key.facts.fingerprint) return `refused by Signal (${refusal.status}) on ${new Date(refusal.at).toISOString()}; ${SET_FIX}`;
+function keyState(plan: ReadPlan): string {
+  if (plan.state === "unreadable") return `${plan.refused}; ${plan.fix}`;
+  if (plan.state === "refused") return `refused by Signal (${plan.refusal.status}) on ${new Date(plan.refusal.at).toISOString()}; ${SET_FIX}`;
   return "set";
+}
+
+function nextRead(plan: ReadPlan, now: number): string {
+  if (plan.state === "unreadable") return "none until Flowryn can read the key";
+  if (plan.state === "refused") return "none until the key is set again or [signal_fixes] url changes";
+  return new Date(Math.max(plan.at, now)).toISOString();
 }
 
 /** `flowryn signal fixes`: the last read and the key's state. Pure reads (the key file's stat and the database). */
@@ -322,15 +351,15 @@ export function signalFixesReport(db: Db, config: FlowrynConfig, now: number, le
   const pass = lastPass(db);
   const read = lastRead(db);
   const rows = read ? visibleRows(db, config, lens, read.rows) : [];
-  const nextAt = pass ? nextReadAt(pass) : now;
+  const plan = planRead(db, config.state_dir, settings.url, now);
   return {
     state: "on (read only: nothing is filed yet)",
     url: settings.url,
-    key: keyState(db, config),
+    key: keyState(plan),
     last_pass: pass ? { at: new Date(pass.at).toISOString(), outcome: pass.outcome, why: pass.why ?? "-", failures_in_row: pass.failures_in_row } : "none yet",
-    next_read: new Date(Math.max(nextAt, now)).toISOString(),
+    next_read: nextRead(plan, now),
     last_read: read
-      ? { at: new Date(read.at).toISOString(), rows: read.rows.length, shown: rows.length, bad_shape: read.bad_shape, total: read.total ?? "-", pulls_complete: read.pulls_complete, pages: read.pages, truncated: read.truncated }
+      ? { at: new Date(read.at).toISOString(), rows: read.rows.length, shown: rows.length, bad_shape: read.bad_shape, total: read.total ?? "-", pulls_unread: pullsUnread(read.rows), pages: read.pages, truncated: read.truncated }
       : "none yet",
     rows: rows.map(shownFix),
   };
@@ -340,8 +369,9 @@ export function signalFixesReport(db: Db, config: FlowrynConfig, now: number, le
 export function signalKeyReport(db: Db, config: FlowrynConfig, now: number): Record<string, unknown> {
   const key = readKey(config.state_dir);
   if ("refused" in key) return { key: key.refused, fix: key.fix };
+  const url = signalFixesConfig(config)?.url;
   const refusal = keyRefusal(db);
-  const refused = refusal && refusal.fingerprint === key.facts.fingerprint ? `yes: Signal answered ${refusal.status} on ${new Date(refusal.at).toISOString()}` : "no";
+  const refused = refusal && url && sameAccess(refusal, accessOf(key.facts, url)) ? `yes: Signal answered ${refusal.status} on ${new Date(refusal.at).toISOString()}` : "no";
   return {
     key: `sigsvc_…${key.facts.last4}`,
     set_on: new Date(key.facts.setAt).toISOString().slice(0, 10),

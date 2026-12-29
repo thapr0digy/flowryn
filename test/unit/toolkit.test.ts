@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { folderReader } from "../../src/policy/scope-paths.ts";
 import { lineCloses, shellCommands } from "../../src/policy/shell.ts";
 import { opensLavishPageIn, postedFiles, toolkitVerdict, writesConfig, type ToolCall, type ToolkitPaths } from "../../src/policy/toolkit.ts";
 import { skillMarkdown, STAGE_SKILLS } from "../../src/skills/stages.ts";
@@ -879,12 +883,19 @@ describe("rule: signal-key (the daemon's secrets folder; docs/notes/2026-12-29-s
     `cd && cat .flowryn/state/secrets/signal-key`,
     `python3 -c "print(open('${SECRETS}/signal-key').read())"`,
     `rg sigsvc ${SECRETS}`,
+    "rg sigsvc_ ~/.flowryn/state",
+    "grep -r sigsvc_ ~/.flowryn",
+    "find ~/.flowryn -name 'signal*'",
+    "cd ~/.flowryn/state && rg sigsvc_",
+    "cat ~/.flowryn/state/*/signal-key",
+    "cd ~/.flowryn/state && cat */signal-key",
+    "cat ~/.flowryn/state/{secrets,runs}/signal-key",
   ])("denies %s", (command) => {
     expect(shell(command)).toBe("signal-key");
     expect(shell(command, { role: "leader" })).toBe("signal-key");
   });
 
-  test.each(["cat ~/.flowryn/state/flowryn.log", "rg secrets/signal-key src", "flowryn signal fixes", "ls ~/.flowryn/state", "cat secrets/signal-key"])("allows %s", (command) => {
+  test.each(["cat ~/.flowryn/state/flowryn.log", "rg secrets/signal-key src", "flowryn signal fixes", "ls ~/.flowryn/state", "cat secrets/signal-key", "rg sigsvc_ ~/.flowryn/state/runs", "rg sigsvc_", "cat src/*/index.ts", "cat ~/.flowryn/state/runs/*/report.md"])("allows %s", (command) => {
     expect(shell(command)).toBeNull();
   });
 
@@ -897,5 +908,52 @@ describe("rule: signal-key (the daemon's secrets folder; docs/notes/2026-12-29-s
     const denied = toolkitVerdict(call("Read", { file_path: `${SECRETS}/signal-key` }), withSecrets);
     expect(denied?.tool).toBe("flowryn signal fixes");
     expect(denied?.reason).toContain("only flowrynd reads");
+  });
+
+  test("Grep, Glob and find from a folder above it are denied, by path, by cwd or by the Glob pattern; Read and ls there are not", () => {
+    const state = "/Users/u/.flowryn/state";
+    const rule = (name: string, input: Record<string, unknown>, over: Partial<ToolCall> = {}) => toolkitVerdict(call(name, input, over), withSecrets)?.rule ?? null;
+    for (const role of ["worker", "leader"] as const) {
+      expect(rule("Grep", { pattern: "sigsvc_", path: "~/.flowryn/state" }, { role })).toBe("signal-key");
+      expect(rule("Glob", { pattern: "**/*", path: "~/.flowryn/state" }, { role })).toBe("signal-key");
+      expect(rule("find", { pattern: "*", path: state }, { role, harness: "pi" })).toBe("signal-key");
+      expect(rule("Grep", { pattern: "sigsvc_" }, { role, cwd: state })).toBe("signal-key");
+      expect(rule("Glob", { pattern: `${state}/*/signal-key` }, { role })).toBe("signal-key");
+      expect(rule("Glob", { pattern: "src/**/*.ts" }, { role })).toBeNull();
+      expect(rule("Grep", { pattern: "x", path: `${state}/runs` }, { role })).toBeNull();
+      expect(rule("LS", { path: state }, { role })).toBeNull();
+      expect(rule("Read", { file_path: `${state}/flowryn.log` }, { role })).toBeNull();
+    }
+  });
+
+  test("a link into the folder, or above it, is followed; so is a state_dir behind a link", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "fw-signal-rule-")));
+    try {
+      const state = join(root, "state");
+      const repo = join(root, "repo");
+      for (const dir of [join(state, "secrets"), join(repo, "src"), join(repo, "links")]) mkdirSync(dir, { recursive: true });
+      writeFileSync(join(state, "secrets", "signal-key"), "x\n");
+      symlinkSync(join(state, "secrets"), join(repo, "links", "s"));
+      symlinkSync(state, join(repo, "above"));
+      symlinkSync(state, join(root, "state-link"));
+      const rule = (secrets: string, name: string, input: Record<string, unknown>) => toolkitVerdict(call(name, input, { cwd: repo }), { ...PATHS, secrets, folderReader })?.rule ?? null;
+      for (const secrets of [join(state, "secrets"), join(root, "state-link", "secrets")]) {
+        for (const command of ["cat links/s/signal-key", "cat links/*/signal-key", "cat above/secrets/signal-key", "rg x above", "cd above && cat secrets/signal-key", `cat ${state}/secrets/signal-key`]) {
+          expect([command, rule(secrets, "Bash", { command })]).toEqual([command, "signal-key"]);
+        }
+        expect(rule(secrets, "Read", { file_path: "links/s/signal-key" })).toBe("signal-key");
+        expect(rule(secrets, "Grep", { pattern: "x", path: "above" })).toBe("signal-key");
+        expect(rule(secrets, "Glob", { pattern: "links/*/signal-key" })).toBe("signal-key");
+        expect(rule(secrets, "Bash", { command: "rg x src && cat src/*" })).toBeNull();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a glob too big to walk is not refused in a repository that has nothing to do with the folder", () => {
+    const entries = Array.from({ length: 5000 }, (_v, i) => `f${i}`);
+    const huge: ToolkitPaths = { ...withSecrets, folderReader: { names: () => entries, realPath: (path) => path } };
+    expect(toolkitVerdict(call("Bash", { command: "cat src/*/index.ts" }), huge)).toBeNull();
   });
 });

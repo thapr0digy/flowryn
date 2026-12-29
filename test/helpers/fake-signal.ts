@@ -1,7 +1,7 @@
 /**
  * A fake Signal for tests: `GET /api/v1/decide/fixes` (docs/notes/2026-12-29-signal-s-fixable-yy.md)
- * answered from memory on 127.0.0.1, in Signal's keyset page shape (`items`, `next_cursor`, `total`,
- * `pulls_complete`). It counts every request and keeps each one's Authorization header, so a test
+ * answered from memory on 127.0.0.1, in Signal's keyset page shape (`items`, `next_cursor`, `total`).
+ * It counts every request and keeps each one's Authorization header, so a test
  * can say a pass sent nothing, or that a redirect's target never saw the key. Knobs answer a status
  * (401, 403, 429 with Retry-After, 500), a redirect, or a body over Flowryn's page bound. Nothing
  * here reaches the network.
@@ -41,6 +41,7 @@ export function fixRow(n: number, over: Record<string, unknown> = {}): Record<st
     due: null,
     first_seen: "2026-12-01T10:00:00Z",
     fix_pr: null,
+    pulls_read: true,
     security_updates: "off",
     ...over,
   };
@@ -51,7 +52,6 @@ export type SignalAnswer = { status: number; headers?: Record<string, string>; b
 export class FakeSignal {
   rows: Record<string, unknown>[] = [];
   pageSize = 200;
-  pullsComplete = true;
   /** Answer every request this way instead (null: the rows). */
   answer: SignalAnswer = null;
   readonly requests: SignalRequest[] = [];
@@ -85,6 +85,6 @@ export class FakeSignal {
     const start = Number(url.searchParams.get("cursor")?.slice(2) ?? "0");
     const items = this.rows.slice(start, start + this.pageSize);
     const next = start + this.pageSize < this.rows.length ? `1.${start + this.pageSize}` : undefined;
-    return Response.json({ items, ...(next ? { next_cursor: next } : {}), total: this.rows.length, pulls_complete: this.pullsComplete });
+    return Response.json({ items, ...(next ? { next_cursor: next } : {}), total: this.rows.length });
   }
 }

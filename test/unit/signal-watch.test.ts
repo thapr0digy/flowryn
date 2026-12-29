@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { migrate, openDb, type Db } from "../../src/db/db.ts";
 import { readFixes, MAX_PAGES, MAX_PAGE_BYTES, retryAfterMs } from "../../src/signal/client.ts";
-import { signalKeyPath, writeKey } from "../../src/signal/key.ts";
+import { clearKey, signalKeyPath, writeKey } from "../../src/signal/key.ts";
 import { FAILURES_BEFORE_ITEM, lastRead, SignalWatch, signalFixesReport, signalKeyReport } from "../../src/signal/watch.ts";
 import { SEES_ALL } from "../../src/leader/scope.ts";
 import { FakeSignal, fixRow, testSignalKey } from "../helpers/fake-signal.ts";
@@ -53,6 +53,13 @@ function events(kind: string): Record<string, unknown>[] {
   return (db.query("SELECT payload FROM events WHERE kind = ?1 ORDER BY seq").all(kind) as { payload: string }[]).map((r) => JSON.parse(r.payload) as Record<string, unknown>);
 }
 
+/** The key file as if written `ms` after now, so the change does not depend on the test's speed. */
+function saveKeyAfter(key: string, ms: number): void {
+  writeKey(dir, key);
+  const at = (Date.now() + ms) / 1000;
+  utimesSync(signalKeyPath(dir), at, at);
+}
+
 /** Every text cell of every table, for the key search. */
 function wholeDatabase(): string {
   const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name);
@@ -68,7 +75,7 @@ describe("a pass reads every page", () => {
     expect(signal.reads.map((r) => [r.limit, r.cursor])).toEqual([["200", null], ["200", "1.200"], ["200", "1.400"]]);
     expect(signal.reads.every((r) => r.authorization === `Bearer ${KEY}`)).toBe(true);
     expect(lastRead(db)!.rows).toHaveLength(450);
-    expect(events("signal_fix.pass")).toEqual([{ outcome: "read", rows: 450, bad_shape: 0, total: 450, pages: 3, pulls_complete: true, truncated: false }]);
+    expect(events("signal_fix.pass")).toEqual([{ outcome: "read", rows: 450, bad_shape: 0, total: 450, pages: 3, pulls_unread: 0, truncated: false }]);
 
     clock += HOUR - 1;
     expect(await watch.pass()).toMatchObject({ outcome: "not_due", requested: false });
@@ -78,19 +85,20 @@ describe("a pass reads every page", () => {
     expect(signal.reads).toHaveLength(6);
   });
 
-  test("rows of the wrong shape are dropped and counted; the report shows the good rows and the refusals", async () => {
+  test("rows of the wrong shape are dropped and counted; the report shows the good rows, the refusals and the repositories whose pulls were not read", async () => {
     writeKey(dir, KEY);
-    signal.rows = [fixRow(1), fixRow(2, { package: "a`b" }), fixRow(3, { fix_pr: { number: 7, opened: "2026-12-02T00:00:00Z" } })];
-    signal.pullsComplete = false;
+    signal.rows = [fixRow(1), fixRow(2, { package: "a`b" }), fixRow(3, { fix_pr: { number: 7, opened: "2026-12-02T00:00:00Z" } }), fixRow(4, { repo: "acme/api", pulls_read: false }), fixRow(5, { repo: "Acme/API", pulls_read: false, advisories: ["odd"] })];
     await watch.pass();
     const report = signalFixesReport(db, config, clock, SEES_ALL);
     expect(report).toMatchObject({ state: "on (read only: nothing is filed yet)", key: "set", last_pass: { outcome: "read", failures_in_row: 0 } });
-    expect(report.last_read).toMatchObject({ rows: 2, shown: 2, bad_shape: { package: 1 }, total: 3, pulls_complete: false, pages: 1 });
+    expect(report.last_read).toMatchObject({ rows: 4, shown: 4, bad_shape: { package: 1 }, total: 5, pulls_unread: 1, pages: 1 });
     expect(report.rows).toEqual([
       { repo: "acme/web", package: "pkg-1", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "GHSA-2345-6789-cfgh", fix_pr: "-", first_seen: "2026-12-01T10:00:00Z" },
       { repo: "acme/web", package: "pkg-3", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "GHSA-2345-6789-cfgh", fix_pr: "#7", first_seen: "2026-12-01T10:00:00Z" },
+      { repo: "acme/api", package: "pkg-4", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "GHSA-2345-6789-cfgh", fix_pr: "pulls_unread", first_seen: "2026-12-01T10:00:00Z" },
+      { repo: "Acme/API", package: "pkg-5", ecosystem: "npm", from: "1.2.3", to: "1.2.4", distance: "patch", severity: "high", advisories: "+1", fix_pr: "pulls_unread", first_seen: "2026-12-01T10:00:00Z" },
     ]);
-    expect(logs.join("\n")).toContain("1 refused by shape (package)");
+    expect(logs.join("\n")).toContain("1 refused by shape (package); Signal did not read every open pull request of 1 repository");
   });
 
   test("a scoped leader sees only the rows of its projects' repositories, matched in any case", async () => {
@@ -157,6 +165,65 @@ describe("the key", () => {
     expect(openItems()).toHaveLength(0);
     // The key's states, and the item's: one problem opened, then cleared.
     expect(events("signal_fix.key")).toEqual([{ state: "refused", status: 401 }, { problem: "refused" }, { state: "replaced" }, { problem: null, was: "refused" }]);
+  });
+
+  test("after a refusal the same key saved again, or cleared and set, resumes; refused again it opens a new item", async () => {
+    writeKey(dir, KEY);
+    signal.answer = { status: 403 };
+    await watch.pass();
+    const [first] = openItems();
+    db.query("UPDATE items SET state = 'dismissed' WHERE id = ?1").run(first!.id);
+    clock += 60_000;
+    saveKeyAfter(KEY, 5_000);
+    expect(signalKeyReport(db, config, clock).refused_by_signal).toBe("no");
+    expect(await watch.pass()).toMatchObject({ outcome: "refused", requested: true });
+    expect(openItems()).toHaveLength(1);
+    expect(await watch.pass()).toMatchObject({ outcome: "waiting_for_new_key", requested: false });
+    expect(signal.reads).toHaveLength(2);
+
+    signal.answer = null;
+    clearKey(dir);
+    expect(await watch.pass()).toMatchObject({ outcome: "no_key", requested: false });
+    saveKeyAfter(KEY, 10_000);
+    expect(await watch.pass()).toMatchObject({ outcome: "read", requested: true, item: null });
+    expect(signal.reads).toHaveLength(3);
+  });
+
+  test("after a refusal, or inside the hour, a changed url is read at once", async () => {
+    const other = FakeSignal.start();
+    try {
+      writeKey(dir, KEY);
+      signal.answer = { status: 401 };
+      await watch.pass();
+      const first = config;
+      config = parseConfig(`state_dir = ${JSON.stringify(dir)}\n[signal_fixes]\nurl = ${JSON.stringify(other.url)}\n`, dir);
+      expect(await watch.pass()).toMatchObject({ outcome: "read", requested: true, item: null });
+      expect(other.reads).toHaveLength(1);
+      expect(await watch.pass()).toMatchObject({ outcome: "not_due", requested: false });
+      signal.answer = null;
+      config = first;
+      expect(await watch.pass()).toMatchObject({ outcome: "read", requested: true });
+      expect(signal.reads).toHaveLength(2);
+    } finally {
+      other.stop();
+    }
+  });
+
+  test("next_read is what the next pass does: none while the key is unreadable or refused, now for a changed key, else the hour", async () => {
+    const next = () => signalFixesReport(db, config, clock, SEES_ALL).next_read;
+    expect(next()).toBe("none until Flowryn can read the key");
+    writeKey(dir, KEY);
+    expect(next()).toBe(new Date(clock).toISOString());
+    await watch.pass();
+    const hourLater = new Date(clock + HOUR).toISOString();
+    clock += 60_000;
+    expect(next()).toBe(hourLater);
+    writeKey(dir, NEW_KEY);
+    expect(next()).toBe(new Date(clock).toISOString());
+    signal.answer = { status: 401 };
+    await watch.pass();
+    clock += 2 * HOUR;
+    expect(next()).toBe("none until the key is set again or [signal_fixes] url changes");
   });
 
   test("a 403 is a refusal too", async () => {
@@ -227,8 +294,7 @@ describe("failures", () => {
     ["a redirect", { status: 302, headers: { Location: "https://elsewhere.example/steal" } }, "Signal answered with a redirect (302); Flowryn never follows one with the key"],
     ["bad JSON", { status: 200, body: "<html>" }, "Signal's answer is not JSON"],
     ["no items", { status: 200, body: "{}" }, "Signal's answer has no items list"],
-    ["no pulls_complete", { status: 200, body: '{"items":[]}' }, "Signal's answer has no pulls_complete"],
-    ["over 2 MiB", { status: 200, body: `{"items":[],"pulls_complete":true,"pad":"${"x".repeat(MAX_PAGE_BYTES)}"}` }, "a page of Signal's answer is over 2 MiB"],
+    ["over 2 MiB", { status: 200, body: `{"items":[],"pad":"${"x".repeat(MAX_PAGE_BYTES)}"}` }, "a page of Signal's answer is over 2 MiB"],
   ])("%s is a failed read", async (_name, answer, why) => {
     writeKey(dir, KEY);
     signal.answer = answer;

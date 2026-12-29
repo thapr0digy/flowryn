@@ -23,8 +23,6 @@ export type FixesRead =
       rows: unknown[];
       /** Signal's own count of rows; null when it sent none. */
       total: number | null;
-      /** False when Signal's last pull-request listing was partial: "no fix PR" cannot be read from it. */
-      pullsComplete: boolean;
       pages: number;
       /** More pages followed past MAX_PAGES; the rows read are kept. */
       truncated: boolean;
@@ -44,7 +42,7 @@ export function retryAfterMs(header: string | null, now: number): number | null 
   return Number.isFinite(at) ? Math.max(0, at - now) : null;
 }
 
-type Page = { items: unknown[]; next: string | null; total: number | null; pullsComplete: boolean };
+type Page = { items: unknown[]; next: string | null; total: number | null };
 
 function parsePage(text: string): Page | string {
   let body: unknown;
@@ -56,9 +54,8 @@ function parsePage(text: string): Page | string {
   if (!isRecord(body) || !Array.isArray(body.items)) return "Signal's answer has no items list";
   const next = body.next_cursor ?? null;
   if (next !== null && next !== "" && !(typeof next === "string" && CURSOR.test(next))) return "Signal's next_cursor is not a cursor";
-  if (typeof body.pulls_complete !== "boolean") return "Signal's answer has no pulls_complete";
   const total = typeof body.total === "number" && Number.isInteger(body.total) && body.total >= 0 ? body.total : null;
-  return { items: body.items, next: next === "" ? null : (next as string | null), total, pullsComplete: body.pulls_complete };
+  return { items: body.items, next: next === "" ? null : (next as string | null), total };
 }
 
 function pageUrl(base: string, cursor: string | null): string {
@@ -76,15 +73,11 @@ function networkWhy(error: unknown): string {
   return `cannot reach Signal (${e?.code ?? e?.name ?? "network error"})`;
 }
 
-/**
- * Read every page (at most MAX_PAGES). `stop` ends it early (the daemon stopping).
- * `pullsComplete` is false when any page said so: "cannot tell" is never "no fix PR".
- */
+/** Read every page (at most MAX_PAGES). `stop` ends it early (the daemon stopping). */
 export async function readFixes(base: string, key: string, stop?: AbortSignal, fetchFn: FetchFn = fetch, now: () => number = Date.now): Promise<FixesRead> {
   const rows: unknown[] = [];
   let cursor: string | null = null;
   let total: number | null = null;
-  let pullsComplete = true;
   for (let page = 1; page <= MAX_PAGES; page++) {
     const timeout = AbortSignal.timeout(PAGE_TIMEOUT_MS);
     let response: Response;
@@ -122,9 +115,8 @@ export async function readFixes(base: string, key: string, stop?: AbortSignal, f
     if (typeof parsed === "string") return { failed: parsed };
     rows.push(...parsed.items);
     total = parsed.total ?? total;
-    pullsComplete &&= parsed.pullsComplete;
-    if (parsed.next === null) return { rows, total, pullsComplete, pages: page, truncated: false };
+    if (parsed.next === null) return { rows, total, pages: page, truncated: false };
     cursor = parsed.next;
   }
-  return { rows, total, pullsComplete, pages: MAX_PAGES, truncated: true };
+  return { rows, total, pages: MAX_PAGES, truncated: true };
 }

@@ -78,7 +78,7 @@ test(
       "signal fixes to show the read",
     );
     expect((shown.rows as { package: string }[]).map((r) => r.package)).toEqual(["pkg-1", "pkg-2", "pkg-4", "pkg-5"]);
-    expect(shown.last_read).toMatchObject({ rows: 4, bad_shape: { package: 1 }, total: 5, pages: 3, pulls_complete: true });
+    expect(shown.last_read).toMatchObject({ rows: 4, bad_shape: { package: 1 }, total: 5, pages: 3, pulls_unread: 0 });
     expect(shown.key).toBe("set");
 
     // Signal refuses the next key: one item, then no request while the key file stays the same.
