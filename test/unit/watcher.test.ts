@@ -44,6 +44,27 @@ function deleteLines(...ids: string[]) {
   writeFileSync(env.files.todos, kept.join("\n"));
 }
 
+/**
+ * Starts the watcher on a fake directory watch and edits todos.md by hand. The OS delivers directory
+ * events with no deadline (FSEvents under load took over 8 s), so the test fires the change itself.
+ */
+async function handEditUnderFakeWatch(): Promise<(filename: string) => void> {
+  const listeners = new Map<string, (filename: string | null) => void>();
+  env = makeJournalEnv({
+    eraseWindowMs: 0,
+    watchDir: (dir, onChange) => {
+      listeners.set(dir, onChange);
+      return { close: () => listeners.delete(dir) };
+    },
+  });
+  await env.watcher.start();
+  expect([...listeners.keys()]).toEqual([env.dir]);
+  addTodo("a-a1", "task");
+  await env.journal.drain();
+  writeFileSync(env.files.todos, readFileSync(env.files.todos, "utf8").replace("task", "renamed"));
+  return (filename) => listeners.get(env.dir)!(filename);
+}
+
 describe("backlog watcher (fake hand edits)", () => {
   test("the first read is a baseline; an unchanged hash is a no-op", async () => {
     env = makeJournalEnv();
@@ -327,25 +348,6 @@ describe("backlog watcher (fake hand edits)", () => {
     expect(result.divergences).toEqual(["d1"]);
     expect(intents(env.db).length).toBe(2);
   });
-
-  // The OS delivers directory events with no deadline (FSEvents under load took over 8 s), so these
-  // tests fire the directory watch's change event themselves and check what the watcher does with it.
-  async function handEditUnderFakeWatch(): Promise<(filename: string) => void> {
-    const listeners = new Map<string, (filename: string | null) => void>();
-    env = makeJournalEnv({
-      eraseWindowMs: 0,
-      watchDir: (dir, onChange) => {
-        listeners.set(dir, onChange);
-        return { close: () => listeners.delete(dir) };
-      },
-    });
-    await env.watcher.start();
-    expect([...listeners.keys()]).toEqual([env.dir]);
-    addTodo("a-a1", "task");
-    await env.journal.drain();
-    writeFileSync(env.files.todos, readFileSync(env.files.todos, "utf8").replace("task", "renamed"));
-    return (filename) => listeners.get(env.dir)!(filename);
-  }
 
   test("the file watch notices an edit without waiting for the periodic check", async () => {
     const fireChange = await handEditUnderFakeWatch();
