@@ -111,7 +111,7 @@ const TODAYS_REASON = "launch failed: git worktree add failed: git worktree did 
 /**
  * A new scout run on the git worktree provider, granted by the scheduler (its stage active, its slot held, its
  * launch a requested operation), whose launch git answers through `cut`: a result to report instead of git's, or
- * null to run git. `grant()` is the scheduler's grant again.
+ * null to run git. `grant()` is the scheduler's grant again; `herdr` makes the host unreachable or its workspace time out.
  */
 function freshLaunch(cut: (args: string[]) => GitResult | null) {
   const h = makeHome();
@@ -130,9 +130,10 @@ function freshLaunch(cut: (args: string[]) => GitResult | null) {
      VALUES ('r1', 't1', 'pi', '1', 'launching', 'starting', 'scout', 'investigate', 'waiting', 'fresh', 'sess', ?1, 'fl/t1', ?2, 'h', 1, 1)`,
   ).run(planned, base);
   const { config } = loadConfig(h.home);
+  const herdr = { reachable: true, opens: true };
   const runtime = {
     endpoint: "/tmp/herdr.sock",
-    openWorkspace: () => Promise.resolve({ workspaceId: "w", rootPaneId: "w:1" }),
+    openWorkspace: () => (herdr.opens ? Promise.resolve({ workspaceId: "w", rootPaneId: "w:1" }) : Promise.reject(new TerminalError("timeout", "herdr did not answer"))),
     tagPane: () => Promise.resolve(),
     closeWorkspace: () => Promise.resolve(),
     startAgent: () => Promise.resolve(),
@@ -143,7 +144,7 @@ function freshLaunch(cut: (args: string[]) => GitResult | null) {
   const launcher = new Launcher({
     db,
     config: () => config,
-    runtime: () => runtime,
+    runtime: () => (herdr.reachable ? runtime : null),
     log: () => {},
     now,
     git: async (args, cwd) => {
@@ -170,7 +171,7 @@ function freshLaunch(cut: (args: string[]) => GitResult | null) {
   const herdrTrail = () => (db.query("SELECT (SELECT COUNT(*) FROM events WHERE kind LIKE 'herdr.%') + (SELECT COUNT(*) FROM items WHERE kind LIKE 'herdr%') AS n").get() as { n: number }).n;
   const worktrees = () => Bun.spawnSync(["git", "worktree", "list", "--porcelain"], { cwd: repo }).stdout.toString();
   grant();
-  return { db, repo, planned, launcher, grant, run, liveLeases, events, herdrTrail, worktrees, gitCalls };
+  return { db, repo, planned, launcher, grant, run, liveLeases, events, herdrTrail, worktrees, gitCalls, herdr };
 }
 
 const isAdd = (args: string[]) => args.includes("worktree") && args.includes("add");
@@ -316,6 +317,42 @@ describe("a launch whose prep git is cut off at its deadline", () => {
     expect(await env.launcher.launch("r1", "fresh")).toBe("launched");
     expect(gitIn(env.planned, "branch", "--show-current")).toBe("fl/t1");
     expect(readFileSync(join(env.planned, "README.md"), "utf8")).toBe("scratch project\n");
+  });
+
+  test("a half switched pool slot is still recognised after a Herdr deferral in between", async () => {
+    let cuts = 1;
+    const env = freshLaunch((args) => {
+      if (!args.includes("switch") || cuts-- <= 0) return null;
+      gitIn(env.planned, "switch", "-q", "--detach");
+      writeFileSync(join(env.planned, "README.md"), "half written");
+      return { exitCode: TIMED_OUT, stdout: "", stderr: "git switch did not finish within 10000 ms\n" };
+    });
+    gitIn(env.repo, "worktree", "add", "-q", "--detach", env.planned);
+    env.db.query("UPDATE runs SET worktree_lease = 'lease-1' WHERE id = 'r1'").run();
+    expect(await env.launcher.launch("r1", "fresh")).toBe("deferred");
+    env.grant();
+    env.herdr.reachable = false;
+    expect(await env.launcher.launch("r1", "fresh")).toBe("deferred");
+    env.herdr.reachable = true;
+    expect(await env.launcher.launch("r1", "fresh")).toBe("launched");
+    expect(readFileSync(join(env.planned, "README.md"), "utf8")).toBe("scratch project\n");
+  });
+
+  test("a launch that got past its git and was deferred by Herdr starts the count over", async () => {
+    let cutting = true;
+    const env = freshLaunch((args) => (cutting && (isAdd(args) || args.includes("--show-current")) ? CUT_OFF : null));
+    for (let attempt = 1; attempt <= GIT_DEADLINE_RETRIES; attempt++) {
+      if (attempt > 1) env.grant();
+      expect(await env.launcher.launch("r1", "fresh")).toBe("deferred");
+    }
+    env.grant();
+    cutting = false;
+    env.herdr.opens = false;
+    expect(await env.launcher.launch("r1", "fresh")).toBe("deferred");
+    cutting = true;
+    expect(await env.launcher.launch("r1", "fresh")).toBe("deferred");
+    expect(env.events("run.launch_deferred").map((e) => e.attempt ?? null)).toEqual([1, 2, 3, null, 1]);
+    expect(env.events("run.failed")).toEqual([]);
   });
 
   test("a pool slot with changes no cut-off switch made still fails the run, its changes kept", async () => {

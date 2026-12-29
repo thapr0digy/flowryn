@@ -46,7 +46,7 @@ export class GitDeadlineError extends Error {
 }
 
 export interface GitDeferrals {
-  /** Git-deadline deferrals since the run last got past every prep git call (`run.launching`), failed or was cancelled. */
+  /** Git-deadline deferrals since the run's last deferral for another reason, `run.launching`, failure or cancel. */
   count: number;
   /** The latest of them, or null. */
   last: { at: number; step: string; deadlineMs: number } | null;
@@ -54,31 +54,34 @@ export interface GitDeferrals {
 
 interface DeferralRow {
   ts: number;
+  cause: string | null;
   step: string | null;
   deadline_ms: number | null;
 }
 
-function deferralsInARow(db: Db, runId: string): DeferralRow[] {
+/** The run's launch deferrals of every cause since it last reached `run.launching`, failed or was cancelled. */
+function deferralsThisLaunch(db: Db, runId: string): DeferralRow[] {
   return db
     .query(
-      `SELECT ts, json_extract(payload, '$.step') AS step, json_extract(payload, '$.deadline_ms') AS deadline_ms FROM events
-       WHERE run_id = ?1 AND kind = 'run.launch_deferred' AND json_extract(payload, '$.cause') = ?2
+      `SELECT ts, json_extract(payload, '$.cause') AS cause, json_extract(payload, '$.step') AS step, json_extract(payload, '$.deadline_ms') AS deadline_ms FROM events
+       WHERE run_id = ?1 AND kind = 'run.launch_deferred'
          AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?1 AND kind IN ('run.launching', 'run.failed', 'run.cancelled')), 0)
        ORDER BY seq`,
     )
-    .all(runId, GIT_DEADLINE_CAUSE) as DeferralRow[];
+    .all(runId) as DeferralRow[];
 }
 
-/** The run's consecutive git-deadline deferrals: they reset once a launch reaches `run.launching`, or the run fails or is cancelled. */
+/** The run's consecutive git-deadline deferrals: they reset once a launch reaches `run.launching` or is deferred for another reason (Herdr), or the run fails or is cancelled. */
 export function gitDeferrals(db: Db, runId: string): GitDeferrals {
-  const rows = deferralsInARow(db, runId);
+  const deferrals = deferralsThisLaunch(db, runId);
+  const rows = deferrals.slice(deferrals.findLastIndex((row) => row.cause !== GIT_DEADLINE_CAUSE) + 1);
   const last = rows.at(-1);
   return { count: rows.length, last: last ? { at: last.ts, step: last.step ?? "git", deadlineMs: last.deadline_ms ?? 0 } : null };
 }
 
-/** Whether one of those deferrals cut off a `git switch`, which can leave a half-switched tree and an index.lock in the run's pool slot. */
+/** Whether this launch had a `git switch` cut off, which can leave a half-switched tree and an index.lock in the run's pool slot; a Herdr deferral since does not clean them. */
 export function switchCutOff(db: Db, runId: string): boolean {
-  return deferralsInARow(db, runId).some((row) => row.step === "switch");
+  return deferralsThisLaunch(db, runId).some((row) => row.step === "switch");
 }
 
 /** When a run deferred by git may be granted again: the scheduler's pass, doubled for each consecutive deferral; null when none holds it. */
