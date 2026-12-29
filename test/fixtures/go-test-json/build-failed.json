@@ -1,0 +1,6 @@
+{"ImportPath":"ex/p.test","Action":"build-output","Output":"# ex/p\n"}
+{"ImportPath":"ex/p.test","Action":"build-output","Output":"p/bad_test.go:2:9: expected ')', found '{'\n"}
+{"ImportPath":"ex/p.test","Action":"build-fail"}
+{"Time":"2026-12-28T23:00:11.976619-05:00","Action":"start","Package":"ex/p"}
+{"Time":"2026-12-28T23:00:11.976665-05:00","Action":"output","Package":"ex/p","Output":"FAIL\tex/p [setup failed]\n","OutputType":"frame"}
+{"Time":"2026-12-28T23:00:11.977115-05:00","Action":"fail","Package":"ex/p","Elapsed":0.001,"FailedBuild":"ex/p.test"}

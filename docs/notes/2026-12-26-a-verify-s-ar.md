@@ -7,7 +7,7 @@ Verify v3747 (Signal PR #834) sent an auto-merge back because its fails-before s
 
 ## The change
 
-- `planPath` (`src/verify/laws.ts`), the one builder of Flowryn's own go test argument lists, adds `GO_TEST_NO_OWN_TIMEOUT` (`-timeout=0`): `go test -count=1 -timeout=0 [-run ^(A|B)$] ./<pkg>`. The fails-before step, the laws step and the weekly laws re-prove all run it. `0` turns go's alarm off, so the only deadline is the step's, enforced by `runBounded`; a run that reaches it is reported as "timed out", never as a failing test: `runOne` reads it as void for fails-before and the re-prove, and the laws step fails the row with that reason. The displayed command (`go test ./<pkg>`) is unchanged, so stored results read the same.
+- `planPath` (`src/verify/laws.ts`), which builds the go test argument list of one enforcer or test file, adds `GO_TEST_NO_OWN_TIMEOUT` (`-timeout=0`): `go test -count=1 -timeout=0 [-run ^(A|B)$] ./<pkg>`. The fails-before step and the weekly laws re-prove run it. The laws step's shared run per package (`goBatchArgv`, docs/notes/2026-11-27-phase-the-laws-ib.md) carries the same constant. `0` turns go's alarm off, so the only deadline is the step's, enforced by `runBounded`; a run that reaches it is reported as "timed out", never as a failing test: `runOne` reads it as void for fails-before and the re-prove, and the laws step fails the row with that reason. The displayed command (`go test ./<pkg>`) is unchanged, so stored results read the same.
 - The changed-packages step `suggestVerify` (`src/verify/recommended.ts`) suggests for a Go project now ends `go test -timeout=0 $pkgs`, from the same constant.
 
 ## Choices

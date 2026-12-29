@@ -16,6 +16,8 @@ import { normalizeStep } from "./policy.ts";
  * whose table has a row with no enforcer, an enforcer that is not there, a test enforcer that
  * fails, or a row added without its commit. Commands are built here from checked paths and
  * names, as argument lists. Only a failed test's flake rerun (LawResult.rerun) reaches a shell, as quoted words.
+ * Go enforcers that name their tests share one `go test -json` per package (goBatches), run when the first law
+ * in table order needs it; each law is still judged on its own tests.
  *
  * Global laws (docs/notes/2026-11-27-phase-global-laws-iq.md) hold for every project: Flowryn's
  * built-in rows (src/policy/global-laws.ts) and the user's own in `<home>/laws.md`. Each names a
@@ -263,13 +265,25 @@ function goTests(dir: string): string[] {
   }
 }
 
+/** A Go test func's name. Names from many laws share one `-run` pattern, so a `|` or `)` must never widen it. */
+export const GO_TEST_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** A command a path enforcer runs. `go`: the package and test names of a Go enforcer that names its tests, which the laws step runs in its package's one go test. */
+export interface RunPlan {
+  argv: string[];
+  what: string;
+  go?: { pkg: string; names: string[] };
+}
+
 /** How one path enforcer is checked: a command to run, or confirmed by reading; why not, when it fails before running. */
-export function planPath(worktree: string, e: Extract<Enforcer, { kind: "path" }>): { argv: string[]; what: string } | { confirmed: string } | { error: string } {
+export function planPath(worktree: string, e: Extract<Enforcer, { kind: "path" }>): RunPlan | { confirmed: string } | { error: string } {
   const at = resolveIn(worktree, e.path);
   if ("error" in at) return at;
   const isDir = statSync(at.full).isDirectory();
   const goDir = isDir ? at.full : e.path.endsWith("_test.go") ? join(at.full, "..") : null;
   const goFiles = goDir ? goTests(goDir) : [];
+  const odd = goFiles.length > 0 ? e.names.find((name) => !GO_TEST_NAME.test(name)) : undefined;
+  if (odd !== undefined) return { error: `${e.path}: ${odd} is not a Go test name` };
   const texts = isDir ? goFiles.map((f) => readFileSync(join(at.full, f), "utf8")) : [readFileSync(at.full, "utf8")];
   for (const name of e.names) {
     const found = goFiles.length > 0 ? texts.some((t) => t.includes(`func ${name}(`)) : texts.some((t) => t.includes(name));
@@ -278,7 +292,8 @@ export function planPath(worktree: string, e: Extract<Enforcer, { kind: "path" }
   if (goFiles.length > 0 && goDir) {
     const pkg = `./${normalize(isDir ? e.path : join(e.path, ".."))}`;
     const run = e.names.length > 0 ? ["-run", `^(${e.names.join("|")})$`] : [];
-    return { argv: ["go", "test", "-count=1", GO_TEST_NO_OWN_TIMEOUT, ...run, pkg], what: `go test ${pkg}${e.names.length > 0 ? ` -run ${e.names.join(",")}` : ""}` };
+    const what = `go test ${pkg}${e.names.length > 0 ? ` -run ${e.names.join(",")}` : ""}`;
+    return { argv: ["go", "test", "-count=1", GO_TEST_NO_OWN_TIMEOUT, ...run, pkg], what, ...(e.names.length > 0 ? { go: { pkg, names: e.names } } : {}) };
   }
   if (!isDir && BUN_TEST.test(e.path)) return { argv: ["bun", "test", `./${normalize(e.path)}`], what: `bun test ${e.path}` };
   return { confirmed: `${e.path} is there${e.names.length > 0 ? ` and names ${e.names.join(", ")}` : ""}` };
@@ -299,12 +314,109 @@ interface EnforcerFailure {
   rerun?: LawRerun;
 }
 
-/** Check one enforcer of a row: what was run or confirmed, or why it failed. */
-async function checkEnforcer(deps: LawsDeps, e: Enforcer, log: string[]): Promise<{ done: string } | EnforcerFailure> {
-  if (e.kind !== "path") return confirmNamed(e, deps.steps);
-  const plan = planPath(deps.worktree, e);
-  if ("error" in plan) return plan;
-  if ("confirmed" in plan) return { done: plan.confirmed };
+type EnforcerOutcome = { done: string } | EnforcerFailure;
+
+/** One top-level test's result in a go test -json run: its last pass, fail or skip (none when it never finished), and its output and its subtests'. */
+export interface GoTestResult {
+  action?: "pass" | "fail" | "skip";
+  output: string[];
+}
+
+/** One go test -json run read back: each top-level test's result, and the text that belongs to no test (build errors, the package's FAIL line, non-JSON lines). */
+export interface GoTestJson {
+  tests: Map<string, GoTestResult>;
+  packageText: string;
+}
+
+const GO_TEST_END = new Set(["pass", "fail", "skip"]);
+
+/** Read `go test -json` output (test2json events, one a line). A line that is not an event is the package's text, never an error. */
+export function parseGoTestJson(stdout: string): GoTestJson {
+  const tests = new Map<string, GoTestResult>();
+  const packageText: string[] = [];
+  for (const line of stdout.split("\n")) {
+    if (line.trim() === "") continue;
+    let event: { Action?: unknown; Test?: unknown; Output?: unknown };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      packageText.push(`${line}\n`);
+      continue;
+    }
+    if (typeof event !== "object" || event === null) {
+      packageText.push(`${line}\n`);
+      continue;
+    }
+    const output = typeof event.Output === "string" ? event.Output : null;
+    if (typeof event.Test !== "string" || event.Test === "") {
+      if (output !== null) packageText.push(output);
+      continue;
+    }
+    const top = event.Test.split("/")[0]!;
+    const result = tests.get(top) ?? { output: [] };
+    tests.set(top, result);
+    if (output !== null) result.output.push(output);
+    if (event.Test === top && typeof event.Action === "string" && GO_TEST_END.has(event.Action)) result.action = event.Action as GoTestResult["action"];
+  }
+  return { tests, packageText: packageText.join("") };
+}
+
+/** The one go test -json that runs every named law test of a package. */
+export function goBatchArgv(pkg: string, names: readonly string[]): string[] {
+  return ["go", "test", "-count=1", GO_TEST_NO_OWN_TIMEOUT, "-json", "-run", `^(${names.join("|")})$`, pkg];
+}
+
+/** A package's batch run: why it never ran (every enforcer asking fails with `notRun(what)`), or its exit code and parsed output. */
+type GoBatchResult = { notRun: (what: string) => string } | { code: number; read: GoTestJson; stderr: string };
+
+/** Every package's batch: its test names, each once, in the order laws name them, and its result once run. */
+type GoBatches = Map<string, { names: string[]; result?: GoBatchResult }>;
+
+/** Run a package's batch, by the time left: one go test for every test its laws name. */
+async function runBatch(deps: LawsDeps, pkg: string, names: readonly string[], log: string[]): Promise<GoBatchResult> {
+  const left = deps.deadline - deps.now();
+  if (left <= 0) return { notRun: (what) => `no time left to run ${what}` };
+  const bin = Bun.which("go", { PATH: deps.env.PATH ?? "" });
+  if (!bin) return { notRun: (what) => `go is not on the verify PATH, so ${what} cannot run` };
+  const argv = goBatchArgv(pkg, names);
+  const started = deps.now();
+  const out = await deps.run([bin, ...argv.slice(1)], { cwd: deps.worktree, env: deps.env, timeoutMs: left, signal: deps.signal, label: `laws go test ${pkg} (${names.length} tests)` });
+  const read = parseGoTestJson(out.stdout);
+  const seconds = ((deps.now() - started) / 1000).toFixed(1);
+  log.push(`--- go test ${pkg}: ${names.length} test${names.length === 1 ? "" : "s"} in one run, exit ${out.code}, ${seconds} s`);
+  if (out.code !== 0) {
+    const text = `${read.packageText}\n${out.stderr}`.trim();
+    if (text !== "") log.push(tail(text));
+  }
+  return { code: out.code, read, stderr: out.stderr };
+}
+
+/** Judge one Go enforcer from its package's batch: each name it gives must have passed (or skipped, as a run with a skipped test always passed), and a run that did not exit 0 with every test passed fails all its laws. */
+async function fromBatch(deps: LawsDeps, plan: RunPlan & { go: NonNullable<RunPlan["go"]> }, batches: GoBatches, log: string[]): Promise<EnforcerOutcome> {
+  const batch = batches.get(plan.go.pkg)!;
+  batch.result ??= await runBatch(deps, plan.go.pkg, batch.names, log);
+  const result = batch.result;
+  if ("notRun" in result) return { error: result.notRun(plan.what) };
+  const rerun = { command: commandLine(plan.argv), test: plan.what };
+  for (const name of plan.go.names) {
+    const test = result.read.tests.get(name);
+    if (!test || test.action === "pass" || test.action === "skip") continue;
+    log.push(`--- ${plan.what}: ${name} ${test.action === "fail" ? "failed" : "did not finish"} in go test ${plan.go.pkg}`, tail(test.output.join("")));
+  }
+  if (plan.go.names.some((name) => result.read.tests.get(name)?.action === "fail")) {
+    return { error: result.code === 124 ? `${plan.what} failed before the run timed out` : `${plan.what} exited ${result.code}`, rerun };
+  }
+  const unfinished = plan.go.names.filter((name) => result.read.tests.get(name)?.action === undefined);
+  const packageFailed = result.code !== 0 && batch.names.every((name) => ["pass", "skip"].includes(result.read.tests.get(name)?.action ?? ""));
+  if (unfinished.length === 0 && !packageFailed) return { done: `${plan.what} passed` };
+  if (result.code === 0) return { error: `${plan.what} ran no tests: an emptied test proves nothing` };
+  if (result.code === 124) return { error: `${plan.what} timed out`, rerun };
+  const error = `${plan.what} exited ${result.code}`;
+  return failedOnlyToLoad(`${result.read.packageText}\n${result.stderr}`) ? { error } : { error, rerun };
+}
+
+/** Run one enforcer's own command, by the time left. */
+async function runAlone(deps: LawsDeps, plan: RunPlan, log: string[]): Promise<EnforcerOutcome> {
   const left = deps.deadline - deps.now();
   if (left <= 0) return { error: `no time left to run ${plan.what}` };
   const bin = Bun.which(plan.argv[0]!, { PATH: deps.env.PATH ?? "" });
@@ -320,9 +432,15 @@ async function checkEnforcer(deps: LawsDeps, e: Enforcer, log: string[]): Promis
   return { done: `${plan.what} passed` };
 }
 
-/** Check one row: its commit, then every enforcer, so one failing test never hides a later broken enforcer. */
-async function checkLaw(deps: LawsDeps, law: Law, known: Set<string> | null, log: string[]): Promise<LawResult> {
-  const fail = (detail: string): LawResult => ({ rule: law.rule, enforced_by: law.enforced_by, state: "failed", detail });
+/** What one enforcer of a planned row does: confirmed or failed already, or a command to run. */
+type EnforcerPlan = EnforcerOutcome | { run: RunPlan };
+
+/** A row checked up to its commands: its failed result, or a plan per enforcer. */
+type LawPlan = { failed: LawResult } | { enforcers: EnforcerPlan[] };
+
+/** Check one row before anything runs: its enforcers parse, its commit resolves, its files and names are there. */
+async function planLaw(deps: LawsDeps, law: Law, known: Set<string> | null): Promise<LawPlan> {
+  const fail = (detail: string): LawPlan => ({ failed: { rule: law.rule, enforced_by: law.enforced_by, state: "failed", detail } });
   const parsed = parseEnforcers(law.enforced_by);
   if ("error" in parsed) return fail(`Enforced by: ${parsed.error}`);
   if (parsed.enforcers.length === 0) return fail("Enforced by names nothing verify can run or confirm: a test file, a file holding the rule (`path` `name`), or `verify: <step>`");
@@ -337,16 +455,45 @@ async function checkLaw(deps: LawsDeps, law: Law, known: Set<string> | null, log
       if (found.code !== 0) return fail(`Proven on names ${commit}, which is not a commit of this repository`);
     }
   }
+  return {
+    enforcers: parsed.enforcers.map((e): EnforcerPlan => {
+      if (e.kind !== "path") return confirmNamed(e, deps.steps);
+      const plan = planPath(deps.worktree, e);
+      if ("error" in plan) return plan;
+      if ("confirmed" in plan) return { done: plan.confirmed };
+      return { run: plan };
+    }),
+  };
+}
+
+/** Every package's batch: the test names the planned rows' Go enforcers give it, each once, in table order. */
+function goBatches(plans: readonly LawPlan[]): GoBatches {
+  const batches: GoBatches = new Map();
+  for (const plan of plans) {
+    if ("failed" in plan) continue;
+    for (const e of plan.enforcers) {
+      if (!("run" in e) || !e.run.go) continue;
+      const batch = batches.get(e.run.go.pkg) ?? { names: [] };
+      batches.set(e.run.go.pkg, batch);
+      for (const name of e.run.go.names) if (!batch.names.includes(name)) batch.names.push(name);
+    }
+  }
+  return batches;
+}
+
+/** Run a planned row's enforcers in order, every one even after one failed, so one failing test never hides a later broken enforcer. */
+async function runLaw(deps: LawsDeps, law: Law, plan: LawPlan, batches: GoBatches, log: string[]): Promise<LawResult> {
+  if ("failed" in plan) return plan.failed;
   const done: string[] = [];
   const failures: EnforcerFailure[] = [];
-  for (const e of parsed.enforcers) {
+  for (const e of plan.enforcers) {
     if (deps.signal?.aborted) break;
-    const checked = await checkEnforcer(deps, e, log);
+    const checked = !("run" in e) ? e : e.run.go ? await fromBatch(deps, { ...e.run, go: e.run.go }, batches, log) : await runAlone(deps, e.run, log);
     if ("error" in checked) failures.push(checked);
     else done.push(checked.done);
   }
   if (failures.length === 0) return { rule: law.rule, enforced_by: law.enforced_by, state: "passed", detail: done.join("; ") };
-  const failed = fail(failures.map((f) => f.error).join("; "));
+  const failed: LawResult = { rule: law.rule, enforced_by: law.enforced_by, state: "failed", detail: failures.map((f) => f.error).join("; ") };
   const rerun = loneRerun(failures);
   return rerun ? { ...failed, rerun } : failed;
 }
@@ -431,9 +578,12 @@ export async function checkLaws(deps: LawsDeps): Promise<LawsOutcome> {
   if ("error" in table) return { note: null, laws, error: table.error, log: `${[...log, `FAIL ${table.error}`].join("\n")}\n`, aborted: false };
   const base = table.laws.some(notRecorded) ? await baseRules(deps) : new Set<string>();
   const globals = laws.length;
-  for (const law of table.laws) {
+  const plans: LawPlan[] = [];
+  for (const law of table.laws) plans.push(await planLaw(deps, law, base));
+  const batches = goBatches(plans);
+  for (const [i, law] of table.laws.entries()) {
     if (deps.signal?.aborted) break;
-    const result = await checkLaw(deps, law, base, log);
+    const result = await runLaw(deps, law, plans[i]!, batches, log);
     laws.push(result);
     log.push(`${result.state === "passed" ? "ok  " : "FAIL"} ${LAWS_FILE}:${law.line} ${law.rule}`, `     ${result.detail}`);
   }
