@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { brokenGitLink, relinkHint } from "./relink.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { hashToken, mintToken } from "../api/auth.ts";
 import { resolveTool, type FlowrynConfig } from "../config/config.ts";
 import { currentWorkflow, isVerifier, styleBlock } from "../config/workflows.ts";
@@ -40,7 +40,7 @@ import { markLost } from "./steers.ts";
 import { ensureRunTmp } from "./run-tmp.ts";
 import { ensureHarnessShim, ensurePaneShell, paneEvidence, TAIL_READ_LINES } from "./pane-shell.ts";
 import { releaseLeases } from "../sched/pools.ts";
-import { cutOffAtDeadline, GIT_DEADLINE_CAUSE, GIT_DEADLINE_RETRIES, GitDeadlineError, gitDeferrals, gitStep } from "./launch-retry.ts";
+import { cutOffAtDeadline, GIT_DEADLINE_CAUSE, GIT_DEADLINE_RETRIES, GitDeadlineError, gitDeferrals, gitStep, switchCutOff } from "./launch-retry.ts";
 import { claimOperation, confirmOperation, escalatedStart, getOperation, launchKind, openOperation, requestOperation, type OperationRow } from "./operations.ts";
 
 /**
@@ -604,10 +604,12 @@ export class Launcher {
     const exists = await this.git(["-C", project.path, "rev-parse", "--verify", "--quiet", `refs/heads/${run.branch}`]);
     const args = exists.exitCode === 0 ? ["worktree", "add", planned, run.branch] : ["worktree", "add", "-b", run.branch, planned, run.base_sha];
     const added = await withRepoLock(project.path, async () => {
+      const absent = !existsSync(planned);
+      if (absent) await this.clearWorktree(project, planned);
       try {
         return await this.git(["-C", project.path, ...args]);
       } catch (error) {
-        if (error instanceof GitDeadlineError) await this.removePartialWorktree(project, planned, error);
+        if (absent && error instanceof GitDeadlineError) await this.clearCutOffAdd(project, planned, error);
         throw error;
       }
     });
@@ -617,19 +619,37 @@ export class Launcher {
 
   /**
    * A `git worktree add` cut off at its deadline can leave a half checked-out directory that the retry would
-   * take as the run's worktree (its path exists, its .git points home, its branch matches): it is removed,
-   * and git's record of it pruned, before the launch waits. A removal that fails fails the launch, naming it.
-   * Only reached when the planned path did not exist before the add, so all it removes is what the add made.
-   * Call under the repository lock.
+   * take as the run's worktree (its path exists, its .git points home, its branch matches): it is cleared
+   * before the launch waits. A clearing that is itself cut off still defers the launch: the directory is gone
+   * by then, and the retry clears git's record before its own add. Any other failure fails the launch, naming
+   * the path. Call under the repository lock, and only when the add found no planned path.
    */
-  private async removePartialWorktree(project: ProjectRow, planned: string, cut: GitDeadlineError): Promise<void> {
-    const removed = await this.deps.git(["-C", project.path, "worktree", "remove", "--force", planned]);
-    if (existsSync(planned)) rmSync(planned, { recursive: true, force: true });
-    const pruned = await this.deps.git(["-C", project.path, "worktree", "prune"]);
-    if (pruned.exitCode !== 0 || existsSync(planned)) {
-      const why = pruned.exitCode !== 0 ? `git worktree prune: ${pruned.stderr.trim()}` : `${planned} is still there`;
-      throw new Error(`${cut.message}; its partial worktree ${planned} was not removed (${why}; worktree remove exited ${removed.exitCode})`);
+  private async clearCutOffAdd(project: ProjectRow, planned: string, cut: GitDeadlineError): Promise<void> {
+    try {
+      await this.clearWorktree(project, planned);
+    } catch (error) {
+      if (error instanceof GitDeadlineError) return;
+      throw new Error(`${cut.message}; its partial worktree ${planned} was not removed: ${(error as Error).message}`, { cause: error });
     }
+  }
+
+  /**
+   * Remove the planned path and git's record of it, which would refuse the next add there. An add killed
+   * midway leaves its record locked ("initializing"): `worktree prune` skips it, and only a doubled
+   * `--force` removes it. Call under the repository lock.
+   */
+  private async clearWorktree(project: ProjectRow, planned: string): Promise<void> {
+    const path = join(realpathSync(dirname(planned)), basename(planned));
+    rmSync(path, { recursive: true, force: true });
+    if (!(await this.worktreeRecorded(project, path))) return;
+    const removed = await this.git(["-C", project.path, "worktree", "remove", "--force", "--force", path]);
+    if (await this.worktreeRecorded(project, path)) throw new Error(`git still records a worktree at ${path} (worktree remove exited ${removed.exitCode}: ${removed.stderr.trim()})`);
+  }
+
+  private async worktreeRecorded(project: ProjectRow, path: string): Promise<boolean> {
+    const list = await this.git(["-C", project.path, "worktree", "list", "--porcelain"]);
+    if (list.exitCode !== 0) throw new Error(`git worktree list failed, so ${path} could not be checked: ${list.stderr.trim()}`);
+    return list.stdout.split("\n").includes(`worktree ${path}`);
   }
 
   private async checkWorktreeRoot(project: ProjectRow, path: string): Promise<void> {
@@ -700,16 +720,28 @@ export class Launcher {
     });
   }
 
-  /** A clean, detached slot onto the run's branch: a new one at the base commit, or the existing one. */
+  /**
+   * A clean, detached slot onto the run's branch: a new one at the base commit, or the existing one. After a
+   * switch that was cut off, the slot (clean when that switch began) holds only its leavings: they are discarded.
+   */
   private async checkoutSlot(run: RunWithPolicy, project: ProjectRow, slot: string): Promise<string> {
+    const cutOff = switchCutOff(this.deps.db, run.id);
+    if (cutOff) await this.removeIndexLock(slot);
     const status = await this.git(["-C", slot, "status", "--porcelain"]);
     if (status.exitCode !== 0) throw new Error(`git status failed in ${slot}: ${status.stderr.trim()}`);
-    if (status.stdout.trim() !== "") throw new Error(`the pool worktree ${slot} is not clean: ${status.stdout.trim().split("\n").slice(0, 3).join("; ")}`);
+    if (!cutOff && status.stdout.trim() !== "") throw new Error(`the pool worktree ${slot} is not clean: ${status.stdout.trim().split("\n").slice(0, 3).join("; ")}`);
     const exists = await this.git(["-C", project.path, "rev-parse", "--verify", "--quiet", `refs/heads/${run.branch}`]);
-    const args = exists.exitCode === 0 ? ["switch", run.branch] : ["switch", "-c", run.branch, run.base_sha];
+    const target = exists.exitCode === 0 ? [run.branch] : ["-c", run.branch, run.base_sha];
+    const args = ["switch", ...(cutOff ? ["--discard-changes"] : []), ...target];
     const switched = await withRepoLock(project.path, () => this.git(["-C", slot, ...args]));
     if (switched.exitCode !== 0) throw new Error(`git switch failed in ${slot}: ${switched.stderr.trim() || switched.stdout.trim()}`);
     return realpathSync(slot);
+  }
+
+  private async removeIndexLock(slot: string): Promise<void> {
+    const gitDir = await this.git(["-C", slot, "rev-parse", "--absolute-git-dir"]);
+    if (gitDir.exitCode !== 0) throw new Error(`git rev-parse failed in ${slot}: ${gitDir.stderr.trim()}`);
+    rmSync(join(gitDir.stdout.trim(), "index.lock"), { force: true });
   }
 
   private fallBack(run: RunWithPolicy, why: string): null {

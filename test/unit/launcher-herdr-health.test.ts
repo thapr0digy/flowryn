@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../../src/config/config.ts";
 import { tx, type Db } from "../../src/db/db.ts";
 import { GIT_DEADLINE_RETRIES, gitDeferrals, gitRetryAt, gitStep } from "../../src/lifecycle/launch-retry.ts";
 import { Launcher, type GitResult } from "../../src/lifecycle/launcher.ts";
 import { ensureLaunchOperation, openOperation } from "../../src/lifecycle/operations.ts";
-import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { cancelRun, failRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { activateStage } from "../../src/lifecycle/stages.ts";
 import { INCOMPLETE, TIMED_OUT } from "../../src/runtime/bounded.ts";
 import { herdrEpisode, noteHerdrDown } from "../../src/reconcile/herdr-health.ts";
@@ -105,7 +105,7 @@ describe("a launch during a terminal host outage", () => {
 });
 
 /** runBounded's answer for a call it cut off at its deadline (src/runtime/bounded.ts). */
-const CUT_OFF: GitResult = { exitCode: INCOMPLETE, stdout: "", stderr: "git worktree did not finish within 10000 ms\n" };
+const CUT_OFF: GitResult = { exitCode: TIMED_OUT, stdout: "", stderr: "git worktree did not finish within 10000 ms\n" };
 const TODAYS_REASON = "launch failed: git worktree add failed: git worktree did not finish within 10000 ms";
 
 /**
@@ -174,6 +174,18 @@ function freshLaunch(cut: (args: string[]) => GitResult | null) {
 }
 
 const isAdd = (args: string[]) => args.includes("worktree") && args.includes("add");
+const isList = (args: string[]) => args.includes("worktree") && args.includes("list");
+
+function gitIn(cwd: string, ...args: string[]): string {
+  const proc = Bun.spawnSync(["git", ...args], { cwd });
+  if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr.toString()}`);
+  return proc.stdout.toString().trim();
+}
+
+/** The lock `git worktree add` holds until it finishes, which a SIGKILL leaves behind. */
+function lockAsInitializing(worktree: string): void {
+  writeFileSync(join(gitIn(worktree, "rev-parse", "--absolute-git-dir"), "locked"), "initializing\n");
+}
 
 describe("a launch whose prep git is cut off at its deadline", () => {
   test("a cut-off worktree add defers through the scheduler: launch pending, slot released, its partial worktree removed, one event, no Herdr item", async () => {
@@ -231,6 +243,100 @@ describe("a launch whose prep git is cut off at its deadline", () => {
     expect(await env.launcher.launch("r1", "fresh")).toBe("deferred");
     expect(env.gitCalls.filter(isAdd)).toEqual([]);
     expect(env.events("run.launch_deferred").map((e) => e.step)).toEqual(["rev-parse"]);
+  });
+
+  test("a killed add's worktree that git still holds locked is cleared, and the retry launches", async () => {
+    let cuts = 1;
+    const env = freshLaunch((args) => {
+      if (!isAdd(args) || cuts-- <= 0) return null;
+      lockAsInitializing(env.planned);
+      return CUT_OFF;
+    });
+    expect(await env.launcher.launch("r1", "fresh")).toBe("deferred");
+    expect(existsSync(env.planned)).toBe(false);
+    expect(env.worktrees()).not.toContain(env.planned);
+    env.grant();
+    expect(await env.launcher.launch("r1", "fresh")).toBe("launched");
+  });
+
+  test("a clearing that is cut off too still defers, for the add's own step, and the retry clears the locked record before its add", async () => {
+    let added = false;
+    let listCuts = 1;
+    const env = freshLaunch((args) => {
+      if (isAdd(args) && !added) {
+        added = true;
+        lockAsInitializing(env.planned);
+        return CUT_OFF;
+      }
+      return added && isList(args) && listCuts-- > 0 ? CUT_OFF : null;
+    });
+    expect(await env.launcher.launch("r1", "fresh")).toBe("deferred");
+    expect(env.events("run.launch_deferred").map((e) => e.step)).toEqual(["worktree add"]);
+    expect(existsSync(env.planned)).toBe(false);
+    expect(env.worktrees()).toContain(env.planned);
+    env.grant();
+    expect(await env.launcher.launch("r1", "fresh")).toBe("launched");
+    expect(env.worktrees()).toContain(realpathSync(env.planned));
+  });
+
+  test("a clearing that fails without being cut off fails the run, naming the path", async () => {
+    let added = false;
+    const env = freshLaunch((args) => {
+      if (isAdd(args)) {
+        added = true;
+        return CUT_OFF;
+      }
+      return added && isList(args) ? { exitCode: 128, stdout: "", stderr: "fatal: broken\n" } : null;
+    });
+    expect(await env.launcher.launch("r1", "fresh")).toBe("failed");
+    expect(env.events("run.launch_deferred")).toEqual([]);
+    expect(env.events("run.failed")[0]!.reason).toContain(`its partial worktree ${env.planned} was not removed`);
+  });
+
+  test("output over the cap (125) is no deadline: the launch is not deferred", async () => {
+    const env = freshLaunch((args) => (isAdd(args) ? { exitCode: INCOMPLETE, stdout: "", stderr: "git worktree printed too much\n" } : null));
+    expect(await env.launcher.launch("r1", "fresh")).toBe("failed");
+    expect(env.events("run.launch_deferred")).toEqual([]);
+    expect(env.events("run.failed").map((e) => e.reason)).toEqual(["launch failed: git worktree add failed: git worktree printed too much"]);
+  });
+
+  test("a pool slot left half switched by a cut-off switch launches on the retry", async () => {
+    let cuts = 1;
+    const env = freshLaunch((args) => {
+      if (!args.includes("switch") || cuts-- <= 0) return null;
+      gitIn(env.planned, "switch", "-q", "--detach");
+      writeFileSync(join(env.planned, "README.md"), "half written");
+      writeFileSync(join(gitIn(env.planned, "rev-parse", "--absolute-git-dir"), "index.lock"), "");
+      return { exitCode: TIMED_OUT, stdout: "", stderr: "git switch did not finish within 10000 ms\n" };
+    });
+    gitIn(env.repo, "worktree", "add", "-q", "--detach", env.planned);
+    env.db.query("UPDATE runs SET worktree_lease = 'lease-1' WHERE id = 'r1'").run();
+    expect(await env.launcher.launch("r1", "fresh")).toBe("deferred");
+    env.grant();
+    expect(await env.launcher.launch("r1", "fresh")).toBe("launched");
+    expect(gitIn(env.planned, "branch", "--show-current")).toBe("fl/t1");
+    expect(readFileSync(join(env.planned, "README.md"), "utf8")).toBe("scratch project\n");
+  });
+
+  test("a pool slot with changes no cut-off switch made still fails the run, its changes kept", async () => {
+    const env = freshLaunch(() => null);
+    gitIn(env.repo, "worktree", "add", "-q", "--detach", env.planned);
+    writeFileSync(join(env.planned, "README.md"), "someone's work");
+    env.db.query("UPDATE runs SET worktree_lease = 'lease-1' WHERE id = 'r1'").run();
+    expect(await env.launcher.launch("r1", "fresh")).toBe("failed");
+    expect(env.events("run.failed")[0]!.reason).toContain("is not clean");
+    expect(readFileSync(join(env.planned, "README.md"), "utf8")).toBe("someone's work");
+  });
+
+  test.each([
+    ["failed", failRun],
+    ["cancelled", cancelRun],
+  ] as const)("a run that %s starts the count over", async (_, end) => {
+    const env = freshLaunch((args) => (isAdd(args) ? CUT_OFF : null));
+    expect(await env.launcher.launch("r1", "fresh")).toBe("deferred");
+    expect(gitDeferrals(env.db, "r1").count).toBe(1);
+    tx(env.db, () => end(env.db, getRunWithPolicy(env.db, "r1")!, "stopped", "daemon", 20_000));
+    expect(gitDeferrals(env.db, "r1")).toEqual({ count: 0, last: null });
   });
 });
 

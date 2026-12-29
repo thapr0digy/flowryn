@@ -1,11 +1,11 @@
 /**
- * A launch whose prep git was cut off at its deadline (runBounded code 124 or
- * 125) waits and retries through the scheduler instead of failing
+ * A launch whose prep git was cut off at its deadline (runBounded code
+ * 124) waits and retries through the scheduler instead of failing
  * (docs/notes/2026-12-29-a-run-whose-3c.md). Its own module so the scheduler
  * reads the retry wait without importing the launcher.
  */
 import type { Db } from "../db/db.ts";
-import { INCOMPLETE, TIMED_OUT } from "../runtime/bounded.ts";
+import { TIMED_OUT } from "../runtime/bounded.ts";
 
 /**
  * Consecutive cut-off launches deferred before the next one fails the run. The
@@ -18,9 +18,9 @@ export const GIT_DEADLINE_RETRIES = 3;
 /** The `cause` a git-deadline `run.launch_deferred` event carries. */
 export const GIT_DEADLINE_CAUSE = "git_deadline";
 
-/** Whether a git exit code is runBounded's cut-off at the deadline, not git's own answer. */
+/** Whether a git exit code is runBounded's cut-off at the deadline. Its other code, INCOMPLETE, is too much output, which a retry would meet again. */
 export function cutOffAtDeadline(exitCode: number): boolean {
-  return exitCode === TIMED_OUT || exitCode === INCOMPLETE;
+  return exitCode === TIMED_OUT;
 }
 
 /** The git step a call runs, for its error and event: the subcommand, with its verb for `worktree` ("worktree add"). */
@@ -46,24 +46,39 @@ export class GitDeadlineError extends Error {
 }
 
 export interface GitDeferrals {
-  /** Git-deadline deferrals since the run's last launch got past every prep git call (its last `run.launching`). */
+  /** Git-deadline deferrals since the run last got past every prep git call (`run.launching`), failed or was cancelled. */
   count: number;
   /** The latest of them, or null. */
   last: { at: number; step: string; deadlineMs: number } | null;
 }
 
-/** The run's consecutive git-deadline deferrals: they reset once a launch reaches `run.launching`. */
-export function gitDeferrals(db: Db, runId: string): GitDeferrals {
-  const rows = db
+interface DeferralRow {
+  ts: number;
+  step: string | null;
+  deadline_ms: number | null;
+}
+
+function deferralsInARow(db: Db, runId: string): DeferralRow[] {
+  return db
     .query(
       `SELECT ts, json_extract(payload, '$.step') AS step, json_extract(payload, '$.deadline_ms') AS deadline_ms FROM events
        WHERE run_id = ?1 AND kind = 'run.launch_deferred' AND json_extract(payload, '$.cause') = ?2
-         AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?1 AND kind = 'run.launching'), 0)
+         AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?1 AND kind IN ('run.launching', 'run.failed', 'run.cancelled')), 0)
        ORDER BY seq`,
     )
-    .all(runId, GIT_DEADLINE_CAUSE) as { ts: number; step: string | null; deadline_ms: number | null }[];
+    .all(runId, GIT_DEADLINE_CAUSE) as DeferralRow[];
+}
+
+/** The run's consecutive git-deadline deferrals: they reset once a launch reaches `run.launching`, or the run fails or is cancelled. */
+export function gitDeferrals(db: Db, runId: string): GitDeferrals {
+  const rows = deferralsInARow(db, runId);
   const last = rows.at(-1);
   return { count: rows.length, last: last ? { at: last.ts, step: last.step ?? "git", deadlineMs: last.deadline_ms ?? 0 } : null };
+}
+
+/** Whether one of those deferrals cut off a `git switch`, which can leave a half-switched tree and an index.lock in the run's pool slot. */
+export function switchCutOff(db: Db, runId: string): boolean {
+  return deferralsInARow(db, runId).some((row) => row.step === "switch");
 }
 
 /** When a run deferred by git may be granted again: the scheduler's pass, doubled for each consecutive deferral; null when none holds it. */
