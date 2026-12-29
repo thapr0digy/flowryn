@@ -136,6 +136,18 @@ describe("home adopt assumptions", () => {
     expect(db.query("SELECT * FROM task_policy").all()).toEqual(old.policies);
   });
 
+  test("an adopted project keeps its maintainability scout opt-in; one from a home before the setting starts off", () => {
+    const { db, config } = mainDb();
+    const old = oldHome([]);
+    const { maintainability_scout: _, ...older } = project;
+    old.projects = [{ ...project, maintainability_scout: 1 }, { ...older, id: "web", path: join(WORK, "web") } as ProjectRow];
+    tx(db, () => adoptHome(db, config, old, undefined, 1));
+    expect(db.query("SELECT id, maintainability_scout FROM projects ORDER BY id").all()).toEqual([
+      { id: "api", maintainability_scout: 1 },
+      { id: "web", maintainability_scout: 0 },
+    ]);
+  });
+
   test("a project removed in the old home stays removed here, with its reason, and live work skips it", () => {
     const { db, config } = mainDb();
     const old = oldHome([]);
