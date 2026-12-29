@@ -317,8 +317,8 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
     });
     // Installed before any startup work, so a stop during a slow startup is still a clean exit 0.
     const onSignal = (signal: NodeJS.Signals) => stopRequested?.(signal);
-    // SIGHUP too: unhandled, it kills the process (exit 129). One during startup (the socket answers before
-    // startup ends, so the config-reload hook can send it) is applied once the reload below is in place.
+    // SIGHUP too: unhandled, it kills the process (exit 129). A raw one sent before the reload below is in place
+    // (it is, before the socket serves a verb) is remembered and applied when it is installed.
     let reload: (() => void) | null = null;
     let hupDuringStartup = false;
     const onHup = () => {
