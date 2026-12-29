@@ -212,6 +212,7 @@ describe("the key", () => {
   test("next_read is what the next pass does: none while the key is unreadable or refused, now for a changed key, else the hour", async () => {
     const next = () => signalFixesReport(db, config, clock, SEES_ALL).next_read;
     expect(next()).toBe("none until Flowryn can read the key");
+    expect(signalFixesReport(db, config, clock, SEES_ALL).key).toBe("unreadable: no key is set; flowryn signal key set (in your own terminal)");
     writeKey(dir, KEY);
     expect(next()).toBe(new Date(clock).toISOString());
     await watch.pass();
@@ -224,6 +225,7 @@ describe("the key", () => {
     await watch.pass();
     clock += 2 * HOUR;
     expect(next()).toBe("none until the key is set again or [signal_fixes] url changes");
+    expect(signalFixesReport(db, config, clock, SEES_ALL).key).toStartWith("refused by Signal: 401 on ");
   });
 
   test("a 403 is a refusal too", async () => {
@@ -240,12 +242,14 @@ describe("the key", () => {
     signal.rows = [fixRow(1)];
     await watch.pass();
     expect(openItems().map((i) => i.line)).toEqual(["The Signal key was set 80 days ago (Signal keys last 90): issue the next key in Signal, then flowryn signal key set (in your own terminal)"]);
+    expect(signalFixesReport(db, config, clock, SEES_ALL).key).toBe("set 80 days ago (Signal keys last 90): issue the next key in Signal, then flowryn signal key set (in your own terminal)");
     clock += 2 * HOUR;
     await watch.pass();
     expect(openItems()).toHaveLength(1);
     writeKey(dir, NEW_KEY);
     await watch.pass();
     expect(openItems()).toHaveLength(0);
+    expect(signalFixesReport(db, config, clock, SEES_ALL).key).toBe("set");
   });
 
   test("an item you dismissed stays dismissed while the state is the same", async () => {

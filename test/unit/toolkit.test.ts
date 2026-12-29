@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -949,6 +949,63 @@ describe("rule: signal-key (the daemon's secrets folder; docs/notes/2026-12-29-s
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  describe("above the folder, what a glob matches and what a search reads decide", () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "fw-signal-home-")));
+    afterAll(() => rmSync(home, { recursive: true, force: true }));
+    const state = join(home, ".flowryn", "state");
+    for (const dir of [join(state, "secrets"), join(state, "runs"), join(home, "Downloads")]) mkdirSync(dir, { recursive: true });
+    for (const file of [join(state, "secrets", "signal-key"), join(state, "flowryn.log"), join(home, ".flowryn", "config.toml"), join(home, "notes.md")]) writeFileSync(file, "x\n");
+    const verdict = (toolName: string, toolInput: Record<string, unknown>, cwd = home) =>
+      toolkitVerdict(call(toolName, toolInput, { cwd }), { ...PATHS, home, secrets: join(state, "secrets"), folderReader });
+
+    test.each([
+      "cat ~/.flowryn/*.toml",
+      "ls -d ~/.flowryn/state/*.log",
+      "ls ~/Downloads*",
+      "cat ~/.flowryn/*/flowryn.log",
+      "flowryn status | rg foo",
+      "echo foo | rg foo",
+      "flowryn status | ag foo",
+      "rg foo notes.md",
+      "rg -t md foo *.md",
+      "rg foo ~/.flowryn/*.toml",
+    ])("allows %s", (command) => {
+      expect(verdict("Bash", { command })).toBeNull();
+    });
+
+    test.each([
+      "rg sigsvc_",
+      "rg -t md sigsvc_",
+      "rg sigsvc_ .flowryn",
+      "rg sigsvc_ ~/.flowryn/state",
+      "cd ~/.flowryn/state && rg sigsvc_",
+      "cd ~/.flowryn/state && ls | xargs rg sigsvc_",
+      "cd ~/.flowryn/state && echo sigsvc_ | rg -f -",
+      "flowryn status | grep -r sigsvc_",
+      "flowryn status | rg sigsvc_ ~/.flowryn",
+      "cat ~/.flowryn/state/*/signal-key",
+      "cat ~/.flowryn/*/secrets/signal-key",
+      "cat ~/.flowryn/state/s*/*",
+      "rg sigsvc_ ~/.flowryn/*",
+      "rg sigsvc_ ~/.flowryn/**",
+    ])("denies %s", (command) => {
+      expect(verdict("Bash", { command })?.rule).toBe("signal-key");
+    });
+
+    test("the refusal names the path that reached the folder", () => {
+      expect(verdict("Bash", { command: "cat ~/.flowryn/state/*/signal-key" })?.reason).toContain(`through ${state}/secrets:`);
+      expect(verdict("Bash", { command: "rg sigsvc_ ~/.flowryn/*" })?.reason).toContain(`through ${state}:`);
+      expect(verdict("Bash", { command: "rg sigsvc_" })?.reason).toContain(`through ${home}:`);
+      expect(verdict("Grep", { pattern: "sigsvc_", path: "~/.flowryn/state" })?.reason).toContain(`through ${state}:`);
+      expect(verdict("Glob", { pattern: "../.flowryn/state/*/signal-key", path: "~/Downloads" })?.reason).toContain("/.flowryn/state/secrets:");
+    });
+
+    test("Grep and Glob with a path above it stay denied", () => {
+      expect(verdict("Grep", { pattern: "x", path: "~/.flowryn/state" })?.rule).toBe("signal-key");
+      expect(verdict("Glob", { pattern: "*.log", path: "~/.flowryn/state" })?.rule).toBe("signal-key");
+    });
   });
 
   test("a glob too big to walk is not refused in a repository that has nothing to do with the folder", () => {

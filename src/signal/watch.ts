@@ -178,10 +178,15 @@ function failingProblem(failures: number, why: string | null): Problem {
   return { reason: "failing", identity: "failing", line: `Signal fixes: ${failures} reads of Signal failed in a row (last: ${why ?? "unknown"}); flowryn signal fixes shows the last read` };
 }
 
-function expiringProblem(facts: KeyFacts, now: number): Problem | null {
+/** What to do about a key old enough to replace, or null for a younger one. */
+function expiringWords(facts: KeyFacts, now: number): string | null {
   const age = keyAgeDays(facts.setAt, now);
-  if (age < KEY_WARN_DAYS) return null;
-  return { reason: "expiring", identity: facts.fingerprint, line: `The Signal key was set ${age} days ago (Signal keys last ${KEY_LIFETIME_DAYS}): issue the next key in Signal, then ${SET_FIX}` };
+  return age < KEY_WARN_DAYS ? null : `set ${age} days ago (Signal keys last ${KEY_LIFETIME_DAYS}): issue the next key in Signal, then ${SET_FIX}`;
+}
+
+function expiringProblem(facts: KeyFacts, now: number): Problem | null {
+  const words = expiringWords(facts, now);
+  return words === null ? null : { reason: "expiring", identity: facts.fingerprint, line: `The Signal key was ${words}` };
 }
 
 /** The key's state when no request settles it: failing reads first, else an old key. */
@@ -332,10 +337,10 @@ function visibleRows(db: Db, config: FlowrynConfig, lens: ScopeLens, rows: FixRo
 }
 
 /** The key's state in words a leader may see: never its letters. */
-function keyState(plan: ReadPlan): string {
-  if (plan.state === "unreadable") return `${plan.refused}; ${plan.fix}`;
-  if (plan.state === "refused") return `refused by Signal (${plan.refusal.status}) on ${new Date(plan.refusal.at).toISOString()}; ${SET_FIX}`;
-  return "set";
+function keyState(plan: ReadPlan, now: number): string {
+  if (plan.state === "unreadable") return `unreadable: ${plan.refused}; ${plan.fix}`;
+  if (plan.state === "refused") return `refused by Signal: ${plan.refusal.status} on ${new Date(plan.refusal.at).toISOString()}; ${SET_FIX}`;
+  return expiringWords(plan.facts, now) ?? "set";
 }
 
 function nextRead(plan: ReadPlan, now: number): string {
@@ -355,7 +360,7 @@ export function signalFixesReport(db: Db, config: FlowrynConfig, now: number, le
   return {
     state: "on (read only: nothing is filed yet)",
     url: settings.url,
-    key: keyState(plan),
+    key: keyState(plan, now),
     last_pass: pass ? { at: new Date(pass.at).toISOString(), outcome: pass.outcome, why: pass.why ?? "-", failures_in_row: pass.failures_in_row } : "none yet",
     next_read: nextRead(plan, now),
     last_read: read

@@ -71,10 +71,10 @@ function print(io: CliIo, reply: Reply): number {
   return exitCodeOf(reply);
 }
 
-function humanOnly(io: CliIo, verb: string, needsTerminal: boolean): Reply | null {
+function humanOnly(io: CliIo, verb: string): Reply | null {
   const reason = notHumanReason({ env: io.env, stdinIsTty: io.stdinIsTty, stdoutIsTty: io.stdoutIsTty });
   if (reason) return errorReply({ code: "human_only", message: `${verb} runs only in your own terminal: ${reason}` });
-  if (needsTerminal && (!io.stdinIsTty || !io.stdoutIsTty)) return errorReply({ code: "human_only", message: `${verb} runs only in your own terminal: stdin and stdout must both be a terminal` });
+  if (!io.stdinIsTty || !io.stdoutIsTty) return errorReply({ code: "human_only", message: `${verb} runs only in your own terminal: stdin and stdout must both be a terminal` });
   return null;
 }
 
@@ -90,7 +90,7 @@ const signalKeySet: VerbSpec = {
   kind: "local",
   roles: ["human"],
   async local(_args, io) {
-    const refused = humanOnly(io, "signal key set", true);
+    const refused = humanOnly(io, "signal key set");
     if (refused) return print(io, refused);
     const dir = stateDir(io);
     io.stdout("Paste the Signal service-account key (sigsvc_...); it is not shown, then press Enter: ");
@@ -116,7 +116,7 @@ const signalKeyClear: VerbSpec = {
   kind: "local",
   roles: ["human"],
   async local(_args, io) {
-    const refused = humanOnly(io, "signal key clear", false);
+    const refused = humanOnly(io, "signal key clear");
     if (refused) return print(io, refused);
     const dir = stateDir(io);
     const cleared = clearKey(dir);

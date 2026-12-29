@@ -300,16 +300,19 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
 
 /**
  * signal-key, leaders and workers: `<state_dir>/secrets` holds the Signal service-account key, read by
- * the daemon alone. Refused with the scope-paths rule's own checks (reaches, globRoot): a file tool or a
- * shell word on a path in it, by name or through a link; a recursive search or a glob from a folder above
- * it; and a line that spells the folder anywhere. After scope-paths, whose refusal of a wider search names
+ * the daemon alone. Refused with the scope-paths rule's own checks (reaches, globLinkRoot): a file tool or
+ * a shell word on a path in it, by name or through a link; a recursive search from a folder above it; a
+ * glob that matches it; and a line that spells the folder anywhere. After scope-paths, whose refusal of a wider search names
  * what a scoped leader may search instead. Claude's per-run sandbox denies the read as well
  * (src/policy/static.ts), for what the shell spells some other way.
  */
 const SIGNAL_KEY_GUIDANCE =
   "the daemon's secrets folder holds the Signal key, which only flowrynd reads. `flowryn signal fixes` shows what Signal answered and the key's state; only the user sets or shows the key, in their own terminal.";
 
-const SECRETS_ABOVE_HINT = "This search starts above that folder: name a folder or file that does not hold it.";
+/** Says what carried a search or a glob into the folder, when the call does not name it. */
+function secretsHint(through: string): string {
+  return `It reaches that folder through ${through}: name a folder or file that does not hold it.`;
+}
 
 /** The secrets folder as spelled and by its real path (a state_dir behind a link); empty when the caller names none. */
 function secretsFolders(paths: ToolkitPaths): string[] {
@@ -320,14 +323,21 @@ function secretsFolders(paths: ToolkitPaths): string[] {
 }
 
 /**
- * Does a glob reach the secrets folder? One too big to walk was still checked by the folder it starts
- * in, and passes: the rule holds for every worker, whose globs over a large repository are ordinary.
+ * The path through which a glob reaches the secrets folder, or null: one it matches in the folder, or, for
+ * a `recursive` command, one that holds it. The folder the glob starts in decides instead (wildcardRoot) for
+ * a `**`, without a reader, and for a glob too big to walk, which is not refused for its size: the rule
+ * holds for every worker, whose globs over a large repository are ordinary.
  */
-function globReachesSecrets(pattern: string, base: string, secrets: readonly string[], paths: ToolkitPaths): boolean {
+function globIntoSecrets(pattern: string, base: string, secrets: readonly string[], recursive: boolean, paths: ToolkitPaths): string | null {
+  const reader = paths.folderReader;
+  const start = () => wildcardRoot(pattern, base, secrets, paths);
+  if (!reader) return start();
+  const above = pattern.includes("**") ? start() : null;
+  if (above !== null) return above;
   try {
-    return globRoot(pattern, base, secrets, paths) !== null;
+    return globLinkRoot(pattern, base, (match, last) => reaches(match, secrets, last && recursive, reader), paths)?.match ?? null;
   } catch (error) {
-    if (error instanceof GlobTooBig) return false;
+    if (error instanceof GlobTooBig) return start();
     throw error;
   }
 }
@@ -337,10 +347,11 @@ function signalKeyFileVerdict(target: string, call: ToolCall, paths: ToolkitPath
   const tool = call.toolName.toLowerCase();
   const spelled = spellPath(target, call.cwd, paths.home);
   if (reaches(spelled, secrets, false, paths.folderReader)) return deny("signal-key", call, what);
-  if (RECURSIVE_TOOLS.has(tool) && reaches(spelled, secrets, true, paths.folderReader)) return deny("signal-key", call, what, SECRETS_ABOVE_HINT);
+  if (RECURSIVE_TOOLS.has(tool) && reaches(spelled, secrets, true, paths.folderReader)) return deny("signal-key", call, what, secretsHint(resolvePath(target, call.cwd, paths.home)));
   const pattern = call.toolInput.pattern;
-  if (tool !== "glob" || typeof pattern !== "string" || !globReachesSecrets(pattern, spelled, secrets, paths)) return null;
-  return deny("signal-key", call, `${call.toolName} on ${pattern}`, SECRETS_ABOVE_HINT);
+  if (tool !== "glob" || typeof pattern !== "string") return null;
+  const through = globIntoSecrets(pattern, spelled, secrets, false, paths);
+  return through === null ? null : deny("signal-key", call, `${call.toolName} on ${pattern}`, secretsHint(through));
 }
 
 function signalKeyShellVerdict(line: string, commands: Command[], call: ToolCall, paths: ToolkitPaths): ToolkitVerdict | null {
@@ -354,10 +365,14 @@ function signalKeyShellVerdict(line: string, commands: Command[], call: ToolCall
       if (!path) continue;
       const what = `\`${c.argv[0]}\` on ${path}`;
       if (reaches(spellPath(path, cwd, paths.home), secrets, false, paths.folderReader)) return deny("signal-key", call, what);
-      if (c.globs.includes(word) && globReachesSecrets(path, cwd ?? ".", secrets, paths)) return deny("signal-key", call, what, SECRETS_ABOVE_HINT);
+      const through = c.globs.includes(word) ? globIntoSecrets(path, cwd ?? ".", secrets, recursiveCommand(c), paths) : null;
+      if (through !== null) return deny("signal-key", call, what, secretsHint(through));
     }
-    const root = recursiveRoots(c, patterns).find((r) => reaches(spellPath(r, cwd, paths.home), secrets, true, paths.folderReader));
-    if (root !== undefined) return deny("signal-key", call, `\`${c.argv[0]}\` under ${resolvePath(root, cwd, paths.home)}`, SECRETS_ABOVE_HINT);
+    const root = recursiveRoots(c, patterns, searchesCwd).find((r) => reaches(spellPath(r, cwd, paths.home), secrets, true, paths.folderReader));
+    if (root !== undefined) {
+      const folder = resolvePath(root, cwd, paths.home);
+      return deny("signal-key", call, `\`${c.argv[0]}\` under ${folder}`, secretsHint(folder));
+    }
     const dest = cdDestination(c);
     if (dest !== null) cwd = spellPath(dest, cwd, paths.home);
   }
@@ -726,17 +741,17 @@ const GLOB_WALK_LEVELS = 16;
 class GlobTooBig extends Error {}
 
 /**
- * The folder through which a glob's matches could pass a link into a listed path, or null when none can;
- * throws GlobTooBig past the walk's bound (scope-paths then fails closed). Each alternative's parts after its folder
+ * The first match of a glob, whole or part way, that `hits` (told whether the glob ends there), with the
+ * folder it was matched in; null when none does. The scope-paths rule asks it for matches that could pass a
+ * link into a denied path. Throws GlobTooBig past the walk's bound (scope-paths then fails closed). Each alternative's parts after its folder
  * before the first wildcard (wildcardFolders) are expanded through the folder reader one level at a time:
  * a literal part names its path, a wildcard part the entries it matches, and `**` the folder and every
  * entry below it (a `**` the shell reads as `*` matches links too), descending into folders that are neither
  * links, dot folders, `node_modules` nor `.git` (GLOB_WALK_SKIPPED), and continuing later parts in neither of
- * the last two. A match that is, holds or sits under a listed path by its spelled or real path (`own/*` + `/notes/report.md` with `own/x`
- * linking to a task folder) names the folder it was matched in. Without a reader, null: the spelling
- * alone was checked (wildcardRoot).
+ * the last two: `own/*` + `/notes/report.md` with `own/x` linking to a task folder hits at `own/x`.
+ * Without a reader, null: the spelling alone was checked (wildcardRoot).
  */
-function globLinkRoot(pattern: string, base: string, listed: readonly string[], paths: ToolkitPaths): string | null {
+function globLinkRoot(pattern: string, base: string, hits: (match: string, last: boolean) => boolean, paths: ToolkitPaths): { folder: string; match: string } | null {
   const reader = paths.folderReader;
   if (!reader) return null;
   const walk = { reader, entries: 0 };
@@ -744,11 +759,11 @@ function globLinkRoot(pattern: string, base: string, listed: readonly string[], 
     const parts = rest.split("/").filter((part) => part !== "");
     if (parts.length > GLOB_WALK_LEVELS) throw new GlobTooBig();
     let folders = [spelled];
-    for (const part of parts) {
+    for (const [i, part] of parts.entries()) {
       const next: string[] = [];
       for (const folder of folders) {
         for (const match of globPartMatches(folder, part, walk)) {
-          if (reaches(match, listed, true, reader)) return folder;
+          if (hits(match, i === parts.length - 1)) return { folder, match };
           if (part !== "**" || match === folder || !GLOB_WALK_SKIPPED.has(pathBase(match))) next.push(match);
         }
       }
@@ -825,19 +840,16 @@ function globTooBigDeny(call: ToolCall, what: string): ToolkitVerdict {
 }
 
 /**
- * The folder through which a wildcard pattern reaches a listed path, or null: the folder before an
- * alternative's first wildcard (wildcardRoot), or one whose matches could pass a link into it (globLinkRoot,
- * which throws GlobTooBig).
+ * A wildcard pattern refused for a denied path, or null: when the folder before an alternative's first
+ * wildcard reaches one (wildcardRoot), or when its matches could pass a link into one (globLinkRoot).
  */
-function globRoot(pattern: string, base: string, listed: readonly string[], paths: ToolkitPaths): string | null {
-  return wildcardRoot(pattern, base, listed, paths) ?? globLinkRoot(pattern, base, listed, paths);
-}
-
-/** A wildcard pattern refused for a denied path (globRoot), or null. */
 function globDenyVerdict(pattern: string, base: string, call: ToolCall, paths: ScopedPaths, what: string): ToolkitVerdict | null {
+  const denied = paths.scopeDenied;
+  const root = wildcardRoot(pattern, base, denied, paths);
+  if (root !== null) return searchDeny(call, what, root, paths);
   try {
-    const root = globRoot(pattern, base, paths.scopeDenied, paths);
-    return root === null ? null : searchDeny(call, what, root, paths);
+    const link = globLinkRoot(pattern, base, (match) => reaches(match, denied, true, paths.folderReader), paths);
+    return link === null ? null : searchDeny(call, what, link.folder, paths);
   } catch (error) {
     if (error instanceof GlobTooBig) return globTooBigDeny(call, what);
     throw error;
@@ -862,6 +874,13 @@ function recursiveCommand(c: Command): boolean {
   return false;
 }
 
+/** A grep or rg command's arguments split by its spec, or null for another command or arguments the spec cannot read for sure. */
+function searchArgs(c: Command): FilterArgs | null {
+  const spec = SEARCH_FILTERS[c.name];
+  const parsed = spec ? parseFilterArgs(spec, c.argv.slice(1)) : null;
+  return parsed?.unsure ? null : parsed;
+}
+
 /**
  * The argv indexes of a grep or rg pattern, read by the same parser as its known-safe check
  * (SEARCH_FILTERS): each `-e`/`--regexp` value, or else the first operand. With a flag that reads
@@ -870,9 +889,8 @@ function recursiveCommand(c: Command): boolean {
  * A shell wildcard word is never a pattern: the shell expands it into names first.
  */
 function searchPatterns(c: Command): Set<number> {
-  const spec = SEARCH_FILTERS[c.name];
-  const parsed = spec ? parseFilterArgs(spec, c.argv.slice(1)) : null;
-  if (!parsed || parsed.unsure) return new Set();
+  const parsed = searchArgs(c);
+  if (!parsed) return new Set();
   const at = [...parsed.patternValueAt, ...parsed.operandAt.slice(0, parsed.patternCount)].map((i) => i + 1);
   return new Set(at.filter((i) => !c.globs.includes(c.argv[i]!)));
 }
@@ -887,11 +905,33 @@ function commandWords(c: Command, patterns: ReadonlySet<number>): string[] {
   return [...c.argv.filter((w, i) => (i > 0 || w.includes("/")) && !patterns.has(i)), ...c.redirects.map((r) => r.target), ...Object.values(c.assignments)];
 }
 
-/** The folders a recursive command reads everything under, the cwd too unless an operand plainly names a path; none for any other command. */
-function recursiveRoots(c: Command, patterns: ReadonlySet<number>): string[] {
+/** Searches that read a pipe instead of the cwd when they name no path (GNU and BSD `grep -r` read the cwd all the same). */
+const PIPE_SEARCHES = new Set(["rg", "ag", "ack"]);
+
+type ReadsCwd = (c: Command, operands: readonly string[]) => boolean;
+
+/** The scope-paths rule's reading: a recursive command may read the cwd unless an operand plainly names a path. */
+const mayReadCwd: ReadsCwd = (_c, operands) => !operands.some(looksLikePath);
+
+/**
+ * The signal-key rule's closer reading, since it holds for every agent in any folder: a grep or rg reads
+ * the cwd when no operand follows its pattern; any other command, or one whose arguments are not read for
+ * sure, when no operand plainly names a path. Never one that reads its pipe; ag and ack count as reading it
+ * only without flags, since some of theirs take a list of files from it.
+ */
+const searchesCwd: ReadsCwd = (c, operands) => {
+  const parsed = searchArgs(c);
+  const namesPath = parsed ? parsed.operandAt.length > parsed.patternCount : !mayReadCwd(c, operands);
+  if (namesPath) return false;
+  const piped = (c.pipedOpaque || c.stdin !== "") && !c.viaXargs;
+  return !(piped && PIPE_SEARCHES.has(c.name) && (parsed !== null || operands.length === c.argv.length - 1));
+};
+
+/** The folders a recursive command reads everything under: its operands, and the cwd when `readsCwd` says so; none for any other command. */
+function recursiveRoots(c: Command, patterns: ReadonlySet<number>, readsCwd: ReadsCwd): string[] {
   if (!recursiveCommand(c)) return [];
   const operands = c.argv.filter((a, i) => i > 0 && !a.startsWith("-") && !patterns.has(i));
-  return operands.some(looksLikePath) ? operands : [...operands, "."];
+  return readsCwd(c, operands) ? [...operands, "."] : operands;
 }
 
 /**
@@ -924,7 +964,7 @@ function scopeShellVerdict(line: string, commands: Command[], call: ToolCall, pa
       if (!onReadOnly) continue;
       readOnlyHit ??= at(path);
     }
-    const roots = recursiveRoots(c, patterns);
+    const roots = recursiveRoots(c, patterns, mayReadCwd);
     const root = roots.find((r) => reaches(spell(r), denied, true, reader));
     if (root !== undefined) return searchDeny(call, `\`${c.argv[0]}\` under ${at(root)}`, at(root), paths);
     const readable = roots.find((r) => reaches(spell(r), readOnly, true, reader));

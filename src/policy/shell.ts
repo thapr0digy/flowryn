@@ -47,6 +47,8 @@ export interface Command {
   redirects: Redirect[];
   stdin: string;
   pipedOpaque: boolean;
+  /** Run by xargs: the line's pipe holds its arguments, not its stdin. */
+  viaXargs?: boolean;
   /** This and the fields below: as in RawCommand. */
   pipedOut: boolean;
   globs: string[];
@@ -536,7 +538,8 @@ function peelWords(words: string[], assignments: Record<string, string>, raw: Ra
     const inner = skipFlags(rest, 1, wrapper.valued);
     const start = inner + (wrapper.positional ?? 0);
     if (start >= rest.length) return [command];
-    return peelWords(rest.slice(start), env, raw, depth, unsets);
+    const inside = peelWords(rest.slice(start), env, raw, depth, unsets);
+    return name === "xargs" ? inside.map((c) => ({ ...c, viaXargs: true })) : inside;
   }
   if (SHELLS.has(name)) {
     const script = shellScript(rest);

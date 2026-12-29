@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HiddenLine } from "../../src/cli/commands/signal.ts";
+import { HiddenLine, SIGNAL_CLI_VERBS } from "../../src/cli/commands/signal.ts";
 import { clearKey, fingerprintOf, keyDaysLeft, readKey, signalKeyPath, writeKey } from "../../src/signal/key.ts";
 import { testSignalKey } from "../helpers/fake-signal.ts";
 
@@ -104,4 +104,16 @@ describe("key set reads with echo off: the typed line", () => {
     expect(new HiddenLine().feed("\u0004")).toBeNull();
     expect(new HiddenLine().feed(`\u001b[200~${KEY}\u001b[201~\r`)).toBe(KEY);
   });
+});
+
+test.each(["signal key set", "signal key clear"])("%s is refused unless stdin and stdout are both a terminal", async (name) => {
+  const verb = SIGNAL_CLI_VERBS.find((v) => v.name === name)!;
+  writeFileSync(join(stateDir, "config.toml"), `state_dir = ${JSON.stringify(stateDir)}\n`);
+  writeKey(stateDir, KEY);
+  for (const [stdinIsTty, stdoutIsTty] of [[true, false], [false, true], [false, false]] as const) {
+    let out = "";
+    await verb.local!({}, { stdout: (text) => (out += text), stderr: () => {}, json: true, env: { FLOWRYN_HOME: stateDir }, stdinIsTty, stdoutIsTty });
+    expect(JSON.parse(out)).toMatchObject({ ok: false, error: { code: "human_only" } });
+    expect(readFileSync(signalKeyPath(stateDir), "utf8")).toBe(`${KEY}\n`);
+  }
 });
