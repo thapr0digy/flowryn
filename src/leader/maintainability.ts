@@ -135,6 +135,11 @@ export function previousWeeklyPass(db: Db, now: number): number | null {
   return row.ts;
 }
 
+/** Why a project gets no scout and no fix ships, or null when it opted in. */
+function notOptedIn(project: ProjectRow): string | null {
+  return project.maintainability_scout ? null : `not opted in (flowryn project set ${project.id} --maintainability-scout on)`;
+}
+
 /**
  * File the week's maintainability scouts: one approved one-phase scout plan per code project, not
  * removed and opted in (`maintainability_scout`), that landed a ship since the previous weekly pass,
@@ -156,8 +161,9 @@ export function maintainabilityPass(db: Db, projects: readonly ProjectRow[], now
       if (project.removed_at != null || project.kind === "notes") continue;
       const ships = landed.get(project.id) ?? [];
       if (ships.length === 0) continue;
-      if (!project.maintainability_scout) {
-        pass.skipped.push({ project: project.id, why: `not opted in (flowryn project set ${project.id} --maintainability-scout on)` });
+      const optedOut = notOptedIn(project);
+      if (optedOut) {
+        pass.skipped.push({ project: project.id, why: optedOut });
         continue;
       }
       const open = openScout(db, project.id, MAINTAINABILITY_FILER);
@@ -253,7 +259,8 @@ function shipBody(entry: FixEntry, scoutTask: string): string {
  * File a maintainability scout's fixes as `fix` ships of its project: the valid entries ranked by
  * FIX_KINDS (then the report's order), each one an open task already covers skipped, the first
  * MAINTAINABILITY_MAX_SHIPS filed as one approved plan of independent phases; the rest stay in the
- * report. Records MAINTAINABILITY_FIXES_KIND whenever the report had entries. Call inside the
+ * report. A project opted out since its scout was filed gets none: each valid entry is refused with that
+ * reason. Records MAINTAINABILITY_FIXES_KIND whenever the report had entries. Call inside the
  * delivery's transaction.
  */
 export function fileFixes(db: Db, input: { project: ProjectRow; scoutTask: string; runId: string; report: string; now: number }): FiledChecks | null {
@@ -261,8 +268,9 @@ export function fileFixes(db: Db, input: { project: ProjectRow; scoutTask: strin
   if (entries.length === 0) return null;
   const refused: FiledChecks["refused"] = [];
   const valid: FixEntry[] = [];
+  const optedOut = notOptedIn(input.project);
   for (const entry of entries) {
-    const why = refusal(entry);
+    const why = refusal(entry) ?? optedOut;
     if (why) refused.push({ title: entry.title || "(untitled)", why });
     else valid.push(entry);
   }

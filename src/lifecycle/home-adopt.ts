@@ -303,7 +303,7 @@ function insertAdoptedProject(db: Db, p: ProjectRow & { import_source?: string |
   db.query(
     `INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode, yolo, priority, harness, workflow, autonomy, import_source, kind, removed_at, removed_reason, maintainability_scout)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)`,
-  ).run(p.id, p.repo_url, p.path, p.default_branch, p.delivery_mode, p.yolo, p.priority, p.harness, p.workflow, p.autonomy, p.import_source ?? null, p.kind ?? "code", p.removed_at ?? null, p.removed_reason ?? null, p.maintainability_scout ?? 0);
+  ).run(p.id, p.repo_url, p.path, p.default_branch, p.delivery_mode, p.yolo, p.priority, p.harness, p.workflow, p.autonomy, p.import_source ?? null, p.kind ?? "code", p.removed_at ?? null, p.removed_reason ?? null, p.maintainability_scout);
 }
 
 function insertPolicy(db: Db, row: Row): void {

@@ -313,6 +313,23 @@ describe("the scout's fixes become ships", () => {
     ]);
   });
 
+  test("a project opted out while its scout was open gets no fix ships: every entry stays in the report with the reason", () => {
+    const { task } = scout();
+    tx(db, () => db.query("UPDATE projects SET maintainability_scout = 0 WHERE id = 'web'").run());
+    const plans = db.query("SELECT COUNT(*) AS n FROM plans").get();
+    const report = REPORT([entry("Fold parseRow into parseRecord", "duplication", "src/rows.ts:40"), entry("A bad kind", "style", "src/a.ts:1")].join("\n\n"));
+    const filed = tx(db, () => fileFixes(db, { project: getProject(db, "web")!, scoutTask: task, runId: "r-scout", report, now: NOW + DAY }))!;
+    expect(filed).toEqual({
+      plan: null,
+      ships: [],
+      refused: [
+        { title: "Fold parseRow into parseRecord", why: "not opted in (flowryn project set web --maintainability-scout on)" },
+        { title: "A bad kind", why: "Kind: must be one of pattern, duplication, dead code, complexity, option" },
+      ],
+    });
+    expect(db.query("SELECT COUNT(*) AS n FROM plans").get()).toEqual(plans);
+  });
+
   test("no fixes section files nothing and records nothing; Where: keeps each file:line once", () => {
     const { project, task } = scout();
     expect(tx(db, () => fileFixes(db, { project, scoutTask: task, runId: "r-scout", report: "# Report\n\n## Short answer\nClean week.\n", now: NOW + DAY }))).toBeNull();
