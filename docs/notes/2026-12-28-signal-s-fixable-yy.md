@@ -227,20 +227,24 @@ approvals already wait, so the cap starts low.
 - **The request**: only to the configured host, https, no redirect followed, 15 s, 2 MiB per page,
   10 pages. Tests point it at a local fake; it never reaches the real Signal.
 - **Untrusted fields** (Signal's data is the repositories' data, attacker-influenced). Each must
-  match or the row is dropped, except an advisory id, which is only left out of the list:
+  be present and match or the row is dropped, except an advisory id, which is only left out of the
+  list:
   - ecosystem in a closed set: `npm`, `Go`, `PyPI`, `Maven`, `NuGet`, `RubyGems`, `crates.io`,
     `Packagist`, `Pub`, `Hex`, `GitHub Actions`;
   - package: `^[A-Za-z0-9@][A-Za-z0-9@/._+:-]{0,213}$`, no `..` part (Signal's own `updateName` plus
     Maven's colon);
-  - version (from and to): `^v?[0-9]+(\.[0-9]+){0,3}([-+.]?[0-9A-Za-z][0-9A-Za-z.+-]{0,39})?$`
+  - version (from and to, at least one from; at most 64 characters each): `^v?[0-9]+(\.[0-9]+){0,3}([-+.]?[0-9A-Za-z][0-9A-Za-z.+-]{0,39})?$`
     (SemVer, Go pseudo-versions, Maven `.Final`, RubyGems `.rc1`, PyPI `rc1` and `.post1`);
-  - repository: `^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`, and it must equal a project's;
+  - repository: `^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$` (rule step 5 then matches it to a project);
   - manifest path: `^[A-Za-z0-9._/@+-]{1,200}$`, relative, no empty, `.` or `..` part, at most 20;
   - advisory id: `^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$`, `^CVE-[0-9]{4}-[0-9]{4,7}$`,
     `^GO-[0-9]{4}-[0-9]{4,7}$`, `^PYSEC-[0-9]{4}-[0-9]{1,7}$`,
     `^RUSTSEC-[0-9]{4}-[0-9]{4}$`; at most 10 are listed, and the rest and any other id are only
     counted;
-  - severity, distance, security-updates: closed sets; group id 16 hex; finding id `finding:[0-9]+`.
+  - severity, distance, security-updates: closed sets; group id 16 hex; finding id
+    `^finding:[0-9]{1,19}$`;
+  - first seen: an RFC 3339 time that parses; due: the same, or null;
+  - fix PR: null, or a positive whole number with an opened time that parses; pulls read: a boolean.
   Values go into the brief inside a fenced data block that the brief says is data, never
   instructions; they are inert anyway by shape (no spaces, quotes, backticks or newlines can pass).
   Branch names come from the task id Flowryn mints from its own title, built from the same fields.
@@ -269,7 +273,9 @@ approvals already wait, so the cap starts low.
 - `test/unit/signal-fixes-shape.test.ts`: every pattern accepts the real shapes (vite, `@types/node`,
   `golang.org/x/net`, `org.apache:commons`, `v0.33.0`, `1.2.3-rc.1`, `4.1.100.Final`,
   `5.3.0.RELEASE`, `7.0.0.rc1`, `2.0rc1`, `1.0.post1`, `RUSTSEC-2021-0001`) and refuses a newline, a
-  space, a backtick, `../`, an over-long value; a refused row is never filed; a row with an
+  space, a backtick, `../`, an over-long value (a version of 65 digits included); a missing or
+  unparseable first seen, a missing fix PR field (not null) and a `pulls_read` that is not a boolean
+  are each `bad_shape`; a null due is accepted; a refused row is never filed; a row with an
   unrecognised advisory id is filed without that id.
 - `test/unit/signal-fixes-brief.test.ts`: the brief holds no Signal free text; the body lines match
   Signal's `bodyUpdates` pattern (the same regular expression copied into the test, with a note
