@@ -110,12 +110,20 @@ The only model is the worker that makes the upgrade, as for every ship.
    (and `pulls_read` true) raises one item (`signal_fix_stuck`), never a second ship for that version.
    A different lowest safe version is a new upgrade: the rule files it and no item opens.
 9. **Items open once per fact.** A pass never opens again an item that was closed (dismissed, or an
-   info item kept its day) while the same fact holds. It decides from the items and events already
-   stored, in any state:
-   - `signal_outside`: rewritten while open; opened only when its text (repositories sorted) differs
-     from the newest `signal_outside` item's; closed when the list is empty.
-   - `signal_fix_stuck`: one per merged ship (kind and task id), naming its stuck packages; closed when a
-     good read no longer shows any of them stuck. A row with `pulls_read` false closes nothing.
+   info item kept its day) while the same fact holds, and never hides a new fact in an item already
+   shown. It decides from the items and events already stored, in any state:
+   - `signal_outside` (one list) and `signal_fix_stuck` (one list per merged ship, by task id) share one
+     rule. The text is the count, then the repositories or packages, sorted. After a good read it is
+     compared with the newest item of that kind and task, which counts as cleared once a
+     `signal_fix.cleared` event (kind and task id) is newer than the item's own event:
+     - the list is empty: if the newest item is not cleared yet, whatever its state, one
+       `signal_fix.cleared` event is appended, and the item is resolved if still open or presented;
+     - the newest item has the same text and is not cleared: nothing;
+     - the newest item is `open`, not yet presented: its line is rewritten (`setItemLine`);
+     - else a presented one is resolved as `replaced`, and a new item opens. So a change after an item
+       was shown, and a list that comes back after it cleared, are both shown.
+
+     A ship whose rows have `pulls_read` false keeps its stuck item as it is.
    - `signal_key`: one per cause (`unreadable`, `refused`, `failed`, `expiring`), each opened with a
      `signal_fix.key` event that holds the cause and the key's fingerprint (null when unreadable).
      `expiring` opens once per fingerprint and closes when the key is replaced. The others open once per
@@ -179,8 +187,8 @@ The only model is the worker that makes the upgrade, as for every ship.
 - `src/harness/contract-text.ts` `deliveryLines`: the required lines for a Signal-fix run. No
   contract task is a Signal fix, so `CONTRACT_REVISIONS` is unchanged.
 - `src/attention/items.ts` `LANE_TABLE`: kinds `signal_key` (action lane: refused, unreadable,
-  failed, expiring), `signal_outside` (info lane, line rewritten in place by `setItemLine`), `signal_fix_stuck`
-  (action lane). By scope: `signal_fix_stuck` carries the merged ship's task id, so only that task's
+  failed, expiring), `signal_outside` (info lane), `signal_fix_stuck`
+  (action lane); when each opens, changes and closes is rule 9 above. By scope: `signal_fix_stuck` carries the merged ship's task id, so only that task's
   scope sees it; `signal_outside` has no task and names repositories of any scope, so a scoped leader
   gets the existing `neutralLine`; `signal_key` names no repository or task and joins
   `PLAIN_GLOBAL_KINDS` (`src/leader/scope.ts`), shown whole to every leader.
@@ -192,7 +200,8 @@ The only model is the worker that makes the upgrade, as for every ship.
   `Read` deny on the folder; `src/harness/claude/adapter.ts` adds it to the worker sandbox's read deny
   list (assumption A3).
 - Event kinds: `signal_fix.filed`, `signal_fix.pass` (counts only, at most hourly), `signal_fix.key`
-  (refused, unreadable, failed, expiring, recovered, replaced).
+  (refused, unreadable, failed, expiring, recovered, replaced), `signal_fix.cleared` (an outside or
+  stuck list became empty).
 - Docs: this file.
 
 ## Data and schema
@@ -247,7 +256,7 @@ approvals already wait, so the cap starts low.
 | Key 80 days after it was set | One `signal_key` item: issue the next key in Signal, then `flowryn signal key set`; once per key, closed when it is replaced | item |
 | `recordPlan` throws | The transaction rolls back; no ledger row; the log line names the project; the next pass tries again | log |
 | A worker's PR lacks the body lines | `deliver` refuses with the exact edit | the worker |
-| Merged but Signal still lists it at the same target version after 48 h | One `signal_fix_stuck` item per ship, not opened again once dismissed; no second ship | item |
+| Merged but Signal still lists it at the same target version after 48 h | One `signal_fix_stuck` item per ship, not opened again once dismissed unless its list changes or clears first; no second ship | item |
 | CI fails on the PR | The worker's normal send-back and the fix workflow's review; nothing new | as any ship |
 
 ## Security
@@ -335,12 +344,14 @@ approvals already wait, so the cap starts low.
   `requireNotificationsOff`): a pass files one approved plan with its ledger row and event; a second
   pass files nothing; 401 opens one item and stops hourly polling; a replaced key resumes at the next
   pass; the same key, accepted again 24 hours after a 403, closes the item and resumes; a redirect is a
-  failure and the fake's second host never sees the header; the outside item is one item rewritten; at
+  failure and the fake's second host never sees the header; an outside item not yet presented is one item rewritten; at
   a cap of 0 `flowryn signal fixes` lists the held ship, and after a daemon restart the next upkeep pass
   reads again and it lists the ship again.
 - The same file, items once: with unchanged rows, a pass after the outside item was closed by its
-  retention opens none, and a changed list opens one; a dismissed stuck item stays closed on the next
-  pass, and an open one closes when Signal stops listing the row; a dismissed refused-key item stays
+  retention opens none, and a changed list opens one; a repository added after the item was presented
+  replaces it with a new one that the leader's next digest names; a list that empties closes the item, and
+  the same list coming back opens one, also when retention had closed the item before the list emptied; a dismissed stuck item stays closed on the next pass, an open one
+  closes when Signal stops listing the row, and one that cleared, dismissed before or not, opens again if the row returns; a dismissed refused-key item stays
   closed on the next daily refusal, and opens again on a refusal after a good read; a good read leaves
   the expiring item open, and a dismissed one stays closed for that key.
 - `test/integration/leader-scope.test.ts` gains a two-scope Signal case: with a held ship, an outside
