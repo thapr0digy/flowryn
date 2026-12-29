@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Caller, ReadCtx } from "../../src/api/verbs.ts";
@@ -9,7 +9,7 @@ import { gitRunner } from "../../src/policy/git.ts";
 import { grantJobLease } from "../../src/sched/pools.ts";
 import { LAWS_STEP, lightVerifyConfig, REVIEW_STEP, verifyConfig } from "../../src/verify/config.ts";
 import { BUILT_IN_LAWS } from "../../src/policy/global-laws.ts";
-import { BUILT_IN, checkLaws, confirmNamed, lawsSummary, parseEnforcers, parseLaws, provenCommits, readGlobalLaws, type CommandRunner } from "../../src/verify/laws.ts";
+import { BUILT_IN, checkLaws, confirmNamed, failedOnlyToLoad, lawsSummary, parseEnforcers, parseGoTestJson, parseLaws, provenCommits, readGlobalLaws, type CommandRunner } from "../../src/verify/laws.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { initialSteps, lawsStepResult, pruneDirs, runVerification } from "../../src/verify/runner.ts";
 import { getVerification, insertVerification, type Verification } from "../../src/verify/store.ts";
@@ -266,16 +266,219 @@ describe("checking the laws", () => {
     const r = repoWith({});
     const at = r.base.slice(0, 8);
     r.commit({ "internal/db/db_test.go": "package db\n\nfunc TestGrant(t *testing.T) {}\n", "AGENTS.md": table([`| Grants | test: \`internal/db\` \`TestGrant\` | fails at ${at} |`, `| Typo | \`internal/db\` \`TestGrnat\` | fails at ${at} |`]) });
-    const bin = scratch("fl-laws-bin-");
-    writeFileSync(join(bin, "go"), "#!/bin/sh\nexit 0\n");
-    chmodSync(join(bin, "go"), 0o755);
+    const bin = fakeGo();
     const calls: string[][] = [];
-    const out = await lawsOf(r.repo, async (argv) => (calls.push(argv), { code: 0, stdout: "", stderr: "" }), { PATH: `${bin}:${env.PATH}` });
-    expect(calls).toEqual([[join(bin, "go"), "test", "-count=1", "-timeout=0", "-run", "^(TestGrant)$", "./internal/db"]]);
+    const out = await lawsOf(r.repo, async (argv) => (calls.push(argv), { code: 0, stdout: goEvents({ TestGrant: "pass" }), stderr: "" }), { PATH: `${bin}:${env.PATH}` });
+    expect(calls).toEqual([[join(bin, "go"), "test", "-count=1", "-timeout=0", "-json", "-run", "^(TestGrant)$", "./internal/db"]]);
     expect(out.laws.map((l) => [l.state, l.detail])).toEqual([
       ["passed", "go test ./internal/db -run TestGrant passed"],
       ["failed", "internal/db has no test func TestGrnat"],
     ]);
+  });
+});
+
+/** A `go` on a scratch PATH: the laws step looks its binary up before the (fake) runner gets the command. */
+function fakeGo(): string {
+  const bin = scratch("fl-laws-bin-");
+  writeFileSync(join(bin, "go"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(bin, "go"), 0o755);
+  return bin;
+}
+
+/** go test -json output for top-level tests: each name's last action, or null for a test that never finished. */
+function goEvents(tests: Record<string, "pass" | "fail" | "skip" | null>): string {
+  const lines: object[] = [{ Action: "start", Package: "ex" }];
+  for (const [name, action] of Object.entries(tests)) {
+    lines.push({ Action: "run", Package: "ex", Test: name }, { Action: "output", Package: "ex", Test: name, Output: `=== RUN   ${name}\n` });
+    if (action === "fail") lines.push({ Action: "output", Package: "ex", Test: name, Output: `    x_test.go:9: ${name} broke\n` });
+    if (action !== null) lines.push({ Action: action, Package: "ex", Test: name });
+  }
+  return `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
+}
+
+const fixture = (name: string) => readFileSync(join(import.meta.dir, "../fixtures/go-test-json", name), "utf8");
+
+const goFile = (names: string[]) => `package db\n\n${names.map((n) => `func ${n}(t *testing.T) {}\n`).join("")}`;
+
+describe("Go law tests run once per package", () => {
+
+  test("three laws whose tests share a package run one go test and report three results", async () => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({
+      "internal/db/db_test.go": goFile(["TestA", "TestB", "TestC"]),
+      "AGENTS.md": table([`| A | \`internal/db\` \`TestA\` | fails at ${at} |`, `| B | \`internal/db\` \`TestB\` | fails at ${at} |`, `| C | \`internal/db\` \`TestC\` | fails at ${at} |`]),
+    });
+    const bin = fakeGo();
+    const calls: string[][] = [];
+    const out = await lawsOf(r.repo, async (argv) => (calls.push(argv), { code: 1, stdout: goEvents({ TestA: "pass", TestB: "pass", TestC: "fail" }), stderr: "" }), { PATH: `${bin}:${env.PATH}` });
+    expect(calls).toEqual([[join(bin, "go"), "test", "-count=1", "-timeout=0", "-json", "-run", "^(TestA|TestB|TestC)$", "./internal/db"]]);
+    expect(out.laws.map((l) => [l.rule, l.state, l.detail, l.rerun])).toEqual([
+      ["A", "passed", "go test ./internal/db -run TestA passed", undefined],
+      ["B", "passed", "go test ./internal/db -run TestB passed", undefined],
+      ["C", "failed", "go test ./internal/db -run TestC exited 1", { command: "go test -count=1 -timeout=0 -run '^(TestC)$' ./internal/db", test: "go test ./internal/db -run TestC" }],
+    ]);
+    expect(out.log).toContain("--- go test ./internal/db: 3 tests in one run, exit 1");
+    expect(out.log).toContain("--- go test ./internal/db -run TestC: TestC failed in go test ./internal/db\n=== RUN   TestC\n    x_test.go:9: TestC broke");
+  });
+
+  test("a named test with no result fails only its law: a renamed or build-tagged test ran nothing", async () => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({ "internal/db/db_test.go": goFile(["TestA", "TestB", "TestC"]), "AGENTS.md": table([`| A | \`internal/db\` \`TestA\` | fails at ${at} |`, `| B | \`internal/db\` \`TestB\` | fails at ${at} |`, `| C | \`internal/db\` \`TestC\` | fails at ${at} |`]) });
+    const out = await lawsOf(r.repo, async () => ({ code: 0, stdout: goEvents({ TestA: "pass", TestC: "skip" }), stderr: "" }), { PATH: `${fakeGo()}:${env.PATH}` });
+    expect(out.laws.map((l) => [l.rule, l.state, l.detail])).toEqual([
+      ["A", "passed", "go test ./internal/db -run TestA passed"],
+      ["B", "failed", "go test ./internal/db -run TestB ran no tests: an emptied test proves nothing"],
+      ["C", "passed", "go test ./internal/db -run TestC passed"],
+    ]);
+  });
+
+  test("two packages run two commands in the order laws first need them, each name once; a law naming both holds only when both do", async () => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({
+      "internal/db/db_test.go": goFile(["TestA", "TestB"]),
+      "cmd/app/app_test.go": goFile(["TestX"]).replace("package db", "package main"),
+      "AGENTS.md": table([
+        `| Both | \`cmd/app\` \`TestX\`; \`internal/db\` \`TestA\` \`TestB\` | fails at ${at} |`,
+        `| Db again | \`internal/db\` \`TestA\` | fails at ${at} |`,
+        `| App only | \`cmd/app\` \`TestX\` | fails at ${at} |`,
+      ]),
+    });
+    const calls: string[][] = [];
+    const out = await lawsOf(
+      r.repo,
+      async (argv) => {
+        calls.push(argv);
+        return argv.at(-1) === "./cmd/app" ? { code: 0, stdout: goEvents({ TestX: "pass" }), stderr: "" } : { code: 1, stdout: goEvents({ TestA: "pass", TestB: "fail" }), stderr: "" };
+      },
+      { PATH: `${fakeGo()}:${env.PATH}` },
+    );
+    expect(calls.map((c) => c.slice(-3))).toEqual([
+      ["-run", "^(TestX)$", "./cmd/app"],
+      ["-run", "^(TestA|TestB)$", "./internal/db"],
+    ]);
+    expect(out.laws.map((l) => [l.rule, l.state, l.detail])).toEqual([
+      ["Both", "failed", "go test ./internal/db -run TestA,TestB exited 1"],
+      ["Db again", "passed", "go test ./internal/db -run TestA passed"],
+      ["App only", "passed", "go test ./cmd/app -run TestX passed"],
+    ]);
+    expect(out.laws[0]!.rerun?.command).toBe("go test -count=1 -timeout=0 -run '^(TestA|TestB)$' ./internal/db");
+  });
+
+  test("a package whose run never started for lack of time fails every law waiting on it, naming each", async () => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({
+      "internal/db/db_test.go": goFile(["TestA", "TestB"]),
+      "internal/api/api_test.go": goFile(["TestY"]).replace("package db", "package api"),
+      "AGENTS.md": table([`| A | \`internal/db\` \`TestA\` | fails at ${at} |`, `| Y | \`internal/api\` \`TestY\` | fails at ${at} |`, `| B | \`internal/db\` \`TestB\` | fails at ${at} |`]),
+    });
+    let clock = 0;
+    const calls: string[][] = [];
+    const run: CommandRunner = async (argv) => {
+      calls.push(argv);
+      clock = 2_000;
+      return { code: 0, stdout: goEvents({ TestA: "pass", TestB: "pass" }), stderr: "" };
+    };
+    const out = await checkLaws({ git: gitRunner("git", 30_000), run, worktree: r.repo, base: "main", steps: [], env: { ...env, PATH: `${fakeGo()}:${env.PATH}` }, deadline: 1_000, now: () => clock });
+    expect(calls).toHaveLength(1);
+    expect(out.laws.map((l) => [l.rule, l.state, l.detail])).toEqual([
+      ["A", "passed", "go test ./internal/db -run TestA passed"],
+      ["Y", "failed", "no time left to run go test ./internal/api -run TestY"],
+      ["B", "passed", "go test ./internal/db -run TestB passed"],
+    ]);
+  });
+
+  test("a run cut off at the deadline keeps the results of tests that finished", async () => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({ "internal/db/db_test.go": goFile(["TestA", "TestB"]), "AGENTS.md": table([`| A | \`internal/db\` \`TestA\` | fails at ${at} |`, `| B | \`internal/db\` \`TestB\` | fails at ${at} |`]) });
+    const out = await lawsOf(r.repo, async () => ({ code: 124, stdout: goEvents({ TestA: "pass", TestB: null }), stderr: "" }), { PATH: `${fakeGo()}:${env.PATH}` });
+    expect(out.laws.map((l) => [l.rule, l.state, l.detail, l.rerun?.test])).toEqual([
+      ["A", "passed", "go test ./internal/db -run TestA passed", undefined],
+      ["B", "failed", "go test ./internal/db -run TestB timed out", "go test ./internal/db -run TestB"],
+    ]);
+  });
+
+  test.each([
+    [1, "exited 1"],
+    [124, "timed out"],
+  ])("a run that ends with %i inside a test logs that test's output, so it reads apart from one that never started", async (code, why) => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({
+      "internal/db/db_test.go": goFile(["TestA", "TestB", "TestC", "TestD"]),
+      "AGENTS.md": table([`| A | \`internal/db\` \`TestA\` | fails at ${at} |`, `| B | \`internal/db\` \`TestB\` \`TestC\` | fails at ${at} |`, `| D | \`internal/db\` \`TestD\` | fails at ${at} |`]),
+    });
+    const fatal = JSON.stringify({ Action: "output", Package: "ex", Test: "TestC", Output: "2026/12/28 23:13:43 cannot connect to db\n" });
+    const out = await lawsOf(r.repo, async () => ({ code, stdout: `${goEvents({ TestA: "pass", TestB: "fail", TestC: null })}${fatal}\n`, stderr: "" }), { PATH: `${fakeGo()}:${env.PATH}` });
+    expect(out.laws.map((l) => [l.rule, l.state])).toEqual([["A", "passed"], ["B", "failed"], ["D", "failed"]]);
+    expect(out.laws[2]!.detail).toBe(`go test ./internal/db -run TestD ${why}`);
+    expect(out.log).toContain("--- go test ./internal/db -run TestB,TestC: TestB failed in go test ./internal/db\n=== RUN   TestB\n    x_test.go:9: TestB broke");
+    expect(out.log).toContain("--- go test ./internal/db -run TestB,TestC: TestC did not finish in go test ./internal/db\n=== RUN   TestC\n2026/12/28 23:13:43 cannot connect to db");
+    expect(out.log).not.toContain("TestD did not finish");
+  });
+
+  test.each([
+    [1, "exited 1"],
+    [124, "timed out"],
+    [125, "exited 125"],
+  ])("a run that ends with %i although every test passed or skipped fails each of its laws", async (code, why) => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({ "internal/db/db_test.go": goFile(["TestA", "TestB"]), "AGENTS.md": table([`| A | \`internal/db\` \`TestA\` | fails at ${at} |`, `| B | \`internal/db\` \`TestB\` | fails at ${at} |`]) });
+    const out = await lawsOf(r.repo, async () => ({ code, stdout: goEvents({ TestA: "pass", TestB: "skip" }), stderr: "goleak: found unexpected goroutines" }), { PATH: `${fakeGo()}:${env.PATH}` });
+    expect(out.laws.map((l) => [l.state, l.detail, l.rerun?.command])).toEqual([
+      ["failed", `go test ./internal/db -run TestA ${why}`, "go test -count=1 -timeout=0 -run '^(TestA)$' ./internal/db"],
+      ["failed", `go test ./internal/db -run TestB ${why}`, "go test -count=1 -timeout=0 -run '^(TestB)$' ./internal/db"],
+    ]);
+    expect(out.log).toContain("goleak: found unexpected goroutines");
+  });
+
+  test("a package that does not build fails each of its laws with no flake rerun (go 1.27's real -json output)", async () => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({ "internal/db/db_test.go": goFile(["TestA", "TestB"]), "AGENTS.md": table([`| A | \`internal/db\` \`TestA\` | fails at ${at} |`, `| B | \`internal/db\` \`TestB\` | fails at ${at} |`]) });
+    const out = await lawsOf(r.repo, async () => ({ code: 1, stdout: fixture("build-failed.json"), stderr: "" }), { PATH: `${fakeGo()}:${env.PATH}` });
+    expect(out.laws.map((l) => [l.state, l.detail, l.rerun])).toEqual([
+      ["failed", "go test ./internal/db -run TestA exited 1", undefined],
+      ["failed", "go test ./internal/db -run TestB exited 1", undefined],
+    ]);
+    expect(out.log).toContain("p/bad_test.go:2:9: expected ')', found '{'");
+  });
+
+  test("a name that is not a Go identifier is refused before anything runs, so it cannot widen a shared -run", async () => {
+    const r = repoWith({});
+    const at = r.base.slice(0, 8);
+    r.commit({ "internal/db/db_test.go": `${goFile(["TestA"])}// func TestA|TestB(\n`, "AGENTS.md": table([`| Wide | \`internal/db\` \`TestA|TestB\` | fails at ${at} |`]) });
+    const calls: string[][] = [];
+    const out = await lawsOf(r.repo, async (argv) => (calls.push(argv), { code: 0, stdout: "", stderr: "" }), { PATH: `${fakeGo()}:${env.PATH}` });
+    expect(calls).toEqual([]);
+    expect(out.laws.map((l) => [l.state, l.detail])).toEqual([["failed", "internal/db: TestA|TestB is not a Go test name"]]);
+  });
+});
+
+describe("go test -json as go 1.27 writes it", () => {
+  test("each top-level test's last action and its subtests' output; a test after a panic has no result", () => {
+    const read = parseGoTestJson(fixture("pass-fail-skip-panic.json"));
+    expect(Object.fromEntries([...read.tests].map(([name, t]) => [name, t.action]))).toEqual({ TestA: "pass", TestB: "fail", TestC: "skip", TestD: "fail" });
+    expect(read.tests.has("TestE")).toBe(false);
+    expect(read.tests.get("TestB")!.output.join("")).toContain("p_test.go:4: bad");
+    expect(read.tests.get("TestD")!.output.join("")).toContain("panic: boom");
+    expect(read.packageText).toContain("FAIL\tex/p");
+  });
+
+  test("a package that did not build: the error is package text, no test has a result, and it reads as failing only to load", () => {
+    const read = parseGoTestJson(fixture("build-failed.json"));
+    expect(read.tests.size).toBe(0);
+    expect(read.packageText).toContain("expected ')', found '{'");
+    expect(failedOnlyToLoad(read.packageText)).toBe(true);
+  });
+
+  test("a line that is not a test2json event is package text, never an error", () => {
+    expect(parseGoTestJson('not json\n42\n{"Action":"output","Output":"ok\\n"}\n')).toEqual({ tests: new Map(), packageText: "not json\n42\nok\n" });
   });
 });
 
