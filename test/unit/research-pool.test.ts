@@ -411,9 +411,10 @@ describe("moving from research to building", () => {
     expect(liveSlots("r2")).toEqual(["research"]);
   });
 
-  test("a scout refused earlier in the pass starts without waiting for the next steady pass", async () => {
+  // A ship's design stage, not a scout: a scout ranks after every ship stage (docs/notes/2026-12-26-a-ship-that-p7.md), so it never comes before r2.
+  test("a research stage refused earlier in the pass starts without waiting for the next steady pass", async () => {
     holding("r1", "worker", { kind: "ship" });
-    waiting("r3", { at: 1 });
+    waiting("r3", { kind: "ship", workflow: "auto", stage: "design", at: 1 });
     buildWaitingOnResearch("r2", 2);
     const launches: string[] = [];
     const s = schedulerFor(launches, OK, parseConfig(CONFIG("research = 1\n"), HOME));
