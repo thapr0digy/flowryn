@@ -13,7 +13,8 @@ GitHub does not charge a conditional request answered 304, so the ETag cache in 
 ## Change
 
 - A 304 hit re-inserts its entry (`remember`), so eviction is least recently used.
-- `MAX_CACHE` is 2,000: twice the ~1,000 URLs of ~100 PRs, so a new head's URLs fit while the old head's age out. Every answer is one GitHub page of at most 100 items, so the entry count bounds memory. No config key: the bound follows from what the watcher reads.
+- `MAX_CACHE` is 2,000: twice the ~1,000 URLs of ~100 PRs, so a new head's URLs fit while the old head's age out. No config key: the bound follows from what the watcher reads.
+- The count alone does not bound memory: a page of PR files keeps its patches and a `fileText` read caches the whole contents answer (up to a 1 MB file in base64) before it refuses a file over 256 KB. So the cache also counts the bytes of the answers it holds (the-github-etag-tt): `MAX_CACHE_BYTES` is 32 MB, about twice ~1,000 watched answers of a typical 5 to 20 KB, and least recently used entries are evicted until both bounds hold. An answer over `MAX_CACHED_ANSWER_BYTES` (1 MB) is not cached at all: the read succeeds and the next one is a full answer. Bytes are the answer's size as sent; the parsed object in memory is somewhat larger.
 - A mutation still drops every cached read of its repository (`forget`), so a stale 304 never hides a merge or a close.
 - Cached bodies stay in memory only; nothing is logged or written.
 
@@ -28,4 +29,4 @@ The task asked to read PRs that wait only on a human approval every 10 minutes r
 
 ## Tests
 
-`test/unit/forge.test.ts` "the ETag cache holds the watched set": a URL read every pass stays cached while 2,499 others are read once (fails at the old code: 2,495 of 2,499 hits); 1,000 URLs read in turn are all 304s the second time round (old code: 0); a mutation drops only its own repository's cached reads.
+`test/unit/forge.test.ts` "the ETag cache holds the watched set": a URL read every pass stays cached while 2,499 others are read once (fails at the old code: 2,495 of 2,499 hits); 1,000 URLs read in turn are all 304s the second time round (old code: 0); a mutation drops only its own repository's cached reads; 40 answers of 900 KB keep only the newest within 32 MB, so the first read is a full answer and the last a 304 (count-only code: both 304s); an answer over 1 MB is read twice with no 304 (count-only code: one).
