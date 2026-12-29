@@ -33,8 +33,8 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function status() {
-  return buildStatus({ db, config, now: NOW, build: "b1", log: (line) => logged.push(line) });
+function status(over: Db = db) {
+  return buildStatus({ db: over, config, now: NOW, build: "b1", log: (line) => logged.push(line) });
 }
 
 describe("buildStatus", () => {
@@ -201,6 +201,6 @@ function readsOfStatus(): { statements: number; rows: number } {
       return value.bind(target);
     },
   });
-  buildStatus({ db: countingDb, config, now: NOW, build: "b1", log: (line) => logged.push(line) });
+  status(countingDb);
   return reads;
 }
