@@ -56,7 +56,7 @@ The only model is the worker that makes the upgrade, as for every ship.
 2. **Flowryn: a pass at most hourly** inside the upkeep loop (`src/upkeep/upkeep.ts`, beside the
    at-most-hourly cost pass). Fixed period 60 min (Signal's dependency round is hourly; a faster poll
    reads the same rows). It reads every page (at most 10 pages, 2,000 rows), validates each row,
-   applies the rule, files ships, refreshes two items, and records the pass. The due time is held in
+   applies the rule, files ships, updates the outside and stuck items (rule 9), and records the pass. The due time is held in
    memory, as the cost pass's is, so the first pass after a daemon start is always due (a refused key
    still waits its 24 hours, below). The daemon also keeps the last good read's rows and time in
    memory; `flowryn signal fixes` runs the rule over them without filing.
@@ -113,15 +113,18 @@ The only model is the worker that makes the upgrade, as for every ship.
    info item kept its day) while the same fact holds, and never hides a new fact in an item already
    shown. It decides from the items and events already stored, in any state:
    - `signal_outside` (one list) and `signal_fix_stuck` (one list per merged ship, by task id) share one
-     rule. The text is the count, then the repositories or packages, sorted. After a good read it is
-     compared with the newest item of that kind and task, which counts as cleared once a
+     rule. The line is the count, then the repositories (each with its reason) or packages, sorted. An
+     item's line is never rewritten, since a leader's running turn may already hold it. Each item opens
+     with its own `signal_fix.listed` event, which holds the kind, the task id and the SHA-256 of the
+     whole list (the stored line is cut, so it is never compared). After a good read the list's hash is
+     compared with that of the newest item of that kind and task, which counts as cleared once a
      `signal_fix.cleared` event (kind and task id) is newer than the item's own event:
      - the list is empty: if the newest item is not cleared yet, whatever its state, one
        `signal_fix.cleared` event is appended, and the item is resolved if still open or presented;
-     - the newest item has the same text and is not cleared: nothing;
-     - the newest item is `open`, not yet presented: its line is rewritten (`setItemLine`);
-     - else a presented one is resolved as `replaced`, and a new item opens. So a change after an item
-       was shown, and a list that comes back after it cleared, are both shown.
+     - the newest item has the same hash and is not cleared: nothing;
+     - else a new item opens, and an open or presented one is resolved as `replaced`. So a change after
+       an item was carried or shown, and a list that comes back after it cleared, are both shown, and at
+       most one item per list is open.
 
      A ship whose rows have `pulls_read` false keeps its stuck item as it is.
    - `signal_key`: one per cause (`unreadable`, `refused`, `failed`, `expiring`), each opened with a
@@ -200,7 +203,8 @@ The only model is the worker that makes the upgrade, as for every ship.
   `Read` deny on the folder; `src/harness/claude/adapter.ts` adds it to the worker sandbox's read deny
   list (assumption A3).
 - Event kinds: `signal_fix.filed`, `signal_fix.pass` (counts only, at most hourly), `signal_fix.key`
-  (refused, unreadable, failed, expiring, recovered, replaced), `signal_fix.cleared` (an outside or
+  (refused, unreadable, failed, expiring, recovered, replaced), `signal_fix.listed` (an outside or stuck
+  item opened: kind, task id, the list's hash), `signal_fix.cleared` (an outside or
   stuck list became empty).
 - Docs: this file.
 
@@ -344,12 +348,13 @@ approvals already wait, so the cap starts low.
   `requireNotificationsOff`): a pass files one approved plan with its ledger row and event; a second
   pass files nothing; 401 opens one item and stops hourly polling; a replaced key resumes at the next
   pass; the same key, accepted again 24 hours after a 403, closes the item and resumes; a redirect is a
-  failure and the fake's second host never sees the header; an outside item not yet presented is one item rewritten; at
+  failure and the fake's second host never sees the header; a changed outside list leaves one open item, the new one; at
   a cap of 0 `flowryn signal fixes` lists the held ship, and after a daemon restart the next upkeep pass
   reads again and it lists the ship again.
 - The same file, items once: with unchanged rows, a pass after the outside item was closed by its
   retention opens none, and a changed list opens one; a repository added after the item was presented
-  replaces it with a new one that the leader's next digest names; a list that empties closes the item, and
+  replaces it with a new one that the leader's next digest names, and so does one added after a digest
+  carried the item but before that turn ended; an unchanged list longer than a stored line opens nothing; a list that empties closes the item, and
   the same list coming back opens one, also when retention had closed the item before the list emptied; a dismissed stuck item stays closed on the next pass, an open one
   closes when Signal stops listing the row, and one that cleared, dismissed before or not, opens again if the row returns; a dismissed refused-key item stays
   closed on the next daily refusal, and opens again on a refusal after a good read; a good read leaves
