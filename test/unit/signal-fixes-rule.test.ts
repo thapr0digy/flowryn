@@ -134,9 +134,12 @@ describe("ships", () => {
   });
 });
 
-describe("a merged ship Signal still lists", () => {
-  const merged = (landedAgo: number): LedgerEntry[] => [{ project_id: "web", fix_key: fixKey(row(1)), to_version: "1.2.4", task_id: "t1", filed_at: NOW - 100 * HOUR, landed_at: NOW - landedAgo }];
+/** pkg-1's ship to 1.2.4, merged `landedAgo` before now. */
+function merged(landedAgo: number): LedgerEntry[] {
+  return [{ project_id: "web", fix_key: fixKey(row(1)), to_version: "1.2.4", task_id: "t1", filed_at: NOW - 100 * HOUR, landed_at: NOW - landedAgo }];
+}
 
+describe("a merged ship Signal still lists", () => {
   test("48 hours after the merge, the same target version is stuck and files nothing", () => {
     const picked = pickShips([row(1)], input({ ledger: merged(STUCK_AFTER_MS) }));
     expect(picked.ships).toEqual([]);
