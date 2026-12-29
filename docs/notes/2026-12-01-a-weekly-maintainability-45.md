@@ -1,7 +1,7 @@
 # The weekly maintainability scout
 
 - Status: done
-- Open: not run live; the first scouts are filed at the weekly pass after this lands (Flowryn's corrections passes have run since 2026-11-22, so it has a week behind it)
+- Open: the opt-in (2026-12-29) has not yet had a live weekly pass
 
 Nothing watched code drift: the same bug class repeated across pages, duplicated helpers, files that grow every week. Once a week, each opted-in code project that landed a ship gets a scout that measures its maintainability drift, reports it, and files its top fixes as ships, the way the weekly corrections scout files checks (docs/notes/2026-11-22-phase-corrections-become-7t.md).
 
@@ -18,7 +18,7 @@ A project gets a scout when:
 
 ### Which projects opt in
 
-The scout and the fix PRs it files run only where a project opted in: the `maintainability_scout` setting on its projects row, off by default (`project add` leaves it off). `flowryn project set <id> --maintainability-scout on|off` changes it (one `project.updated` event with from and to), and `flowryn project list` and the `project set` reply show it.
+The scout and the fix PRs it files run only where a project opted in: the `maintainability_scout` setting on its projects row, off by default (`project add` leaves it off). `flowryn project set <id> --maintainability-scout on|off` changes it (one `project.updated` event with from and to), and `flowryn project list` and the `project set` reply show it. `flowryn home adopt` carries it over.
 
 Turning it off stops new filing: no new scout, and a scout still open then files no fix ships at delivery. It does not remove work already filed: drop a queued scout or fix ship with `flowryn drop <task|plan> --body-file -`, and `flowryn cancel` a running one.
 
@@ -81,8 +81,8 @@ From `src/leader/corrections.ts`: `openScout` (now takes the filer), `TASK_ENDED
 
 ## Tests
 
-- `test/unit/maintainability.test.ts`: one scout per code project that landed a ship, with its brief (the landed ships, the git runs, golangci-lint only with `go.mod`, capped at 2560 MiB, under the lock, on the changed packages and never `./...`); notes, quiet and removed projects passed over; a project not opted in that landed a ship skipped with the reason (a quiet one unlisted), filed once it opts in; an open scout skipped with the reason, the next filed once it reports; the first pass ever files nothing. Filing: ranking by kind, the cap, each refusal reason, duplicates of open tasks (same words, or the same kind and file a week later) and within one report, an ended or dropped task covering nothing, a project opted out while its scout was open filing none, no section files nothing.
+- `test/unit/maintainability.test.ts`: one scout per opted-in code project that landed a ship, with its brief (the landed ships, the git runs, golangci-lint only with `go.mod`, capped at 2560 MiB, under the lock, on the changed packages and never `./...`); notes, quiet and removed projects passed over; a project not opted in that landed a ship skipped with the reason (a quiet one unlisted), filed once it opts in; an open scout skipped with the reason, the next filed once it reports; the first pass ever files nothing. Filing: ranking by kind, the cap, each refusal reason, duplicates of open tasks (same words, or the same kind and file a week later) and within one report, an ended or dropped task covering nothing, a project opted out while its scout was open filing none, no section files nothing.
 - `test/unit/db.test.ts`: migration 90 turns the setting on for slidehq/signal and thapr0digy remotes in each stored form, off for the rest (another slidehq repository, another host or owner, no remote) and for a project added after it.
 - `test/integration/cli.test.ts`: `project add` shows it off, `project set --maintainability-scout on|off` changes it with a `project.updated` event, `project list` shows it, a value other than on or off is refused.
-- `test/unit/upkeep.test.ts`: on the corrections pass's weekly timer, one scout per project that landed a ship, never twice in the week.
+- `test/unit/upkeep.test.ts`: on the corrections pass's weekly timer, one scout per opted-in project that landed a ship, never twice in the week.
 - `test/integration/corrections.test.ts`: through a real daemon, the scout starts as workflow `scout`, its top fix becomes a `fix` ship, a bad entry is refused, and the report-ready item says so.
