@@ -47,6 +47,18 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+function addPrs(fullName: string, numbers: number[]): void {
+  for (const number of numbers) fake.addPr(fullName, { number, headRef: `b${number}`, headSha: "a".repeat(40) });
+}
+
+function range(count: number): number[] {
+  return Array.from({ length: count }, (_, i) => i + 1);
+}
+
+function pull(number: number, repo = "many") {
+  return forge.pull({ owner: "acme", repo, number });
+}
+
 async function openPr(title = "work"): Promise<number> {
   const response = await fetch(`${fake.apiUrl}/repos/acme/web/pulls`, { method: "POST", body: JSON.stringify({ title, head: "flowryn/t1", base: "main" }) });
   expect(response.status).toBe(201);
@@ -182,12 +194,6 @@ describe("GitHub forge client", () => {
 
   describe("the ETag cache holds the watched set (docs/notes/2026-12-28-the-github-etag-w8.md)", () => {
     // Repositories without a bare clone, so the fake answers without running git.
-    const addPrs = (fullName: string, numbers: number[]) => {
-      for (const number of numbers) fake.addPr(fullName, { number, headRef: `b${number}`, headSha: "a".repeat(40) });
-    };
-    const range = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
-    const pull = (number: number, repo = "many") => forge.pull({ owner: "acme", repo, number });
-
     beforeEach(() => {
       fake.addRepo("acme", "many");
     });
