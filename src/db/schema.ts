@@ -1641,6 +1641,15 @@ CREATE INDEX signal_fixes_filed ON signal_fixes(filed_at);
 CREATE INDEX signal_fixes_task ON signal_fixes(task_id);
 `;
 
+/**
+ * Migration 89 (docs/notes/2026-12-29-the-daemon-reads-2a.md): the manual verify router (src/verify/route.ts,
+ * every auto-merge pass) reads verifications finished since its mark, ordered by finished_at. Without this
+ * index that read scanned the whole table, pausing the daemon 0.5 to 4 s per pass on a 61 MB table.
+ */
+const VERIFICATIONS_FINISHED_INDEX_SQL = /* sql */ `
+CREATE INDEX verifications_finished ON verifications(finished_at);
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1730,6 +1739,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 86, name: "verify-queue-follows", sql: VERIFY_QUEUE_FOLLOWS_SQL },
   { version: 87, name: "panel-lens-skipped", sql: PANEL_LENS_SKIPPED_SQL },
   { version: 88, name: "signal-fixes", sql: SIGNAL_FIXES_SQL },
+  { version: 89, name: "verifications-finished-index", sql: VERIFICATIONS_FINISHED_INDEX_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

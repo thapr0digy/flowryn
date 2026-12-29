@@ -380,6 +380,26 @@ describe("a leader's own flowryn verify", () => {
     expect(f.run().state).toBe("ready");
     expect(events(f.db, "verify.route_skipped")[0]).toMatchObject({ verification: v.id });
   });
+
+  // Every auto-merge pass runs this read. Without an index on finished_at it scanned the whole table
+  // (61 MB live, 0.5 to 4 s per pass; docs/notes/2026-12-29-the-daemon-reads-2a.md). A plan, not a timing.
+  test("its read of verifications finished since the mark seeks verifications_finished, never scans the table", () => {
+    const f = fixture(MANUAL);
+    const statements: string[] = [];
+    const query = f.db.query.bind(f.db);
+    f.db.query = ((sql: string) => {
+      statements.push(sql);
+      return query(sql);
+    }) as typeof f.db.query;
+    routeManualVerifies({ db: f.db, config: () => f.cfg, now: () => NOW + 500_000, log: () => {}, kickScheduler: () => {} });
+    f.db.query = query;
+
+    const sinceMark = statements.filter((sql) => /FROM verifications WHERE .*finished_at >= \?1/s.test(sql));
+    expect(sinceMark).toHaveLength(1);
+    const plan = (f.db.query(`EXPLAIN QUERY PLAN ${sinceMark[0]}`).all(0) as { detail: string }[]).map((r) => r.detail).join("\n");
+    expect(plan).toContain("SEARCH verifications USING INDEX verifications_finished (finished_at>?)");
+    expect(plan).not.toContain("SCAN verifications");
+  });
 });
 
 describe("a task verify's flake rerun (docs/notes/2026-11-28-a-task-verify-5s.md)", () => {
