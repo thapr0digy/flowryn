@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SIGNAL_FIXES } from "../../src/config/signal-fixes.ts";
-import { compareVersions, fixKey, pickShips, STUCK_AFTER_MS, validRow, type FixProject, type FixRow, type LedgerEntry, type RuleInput } from "../../src/leader/signal-fixes.ts";
+import { compareFixVersions, fixKey, pickShips, STUCK_AFTER_MS, validRow, type FixProject, type FixRow, type LedgerEntry, type RuleInput } from "../../src/leader/signal-fixes.ts";
 import { fixRow } from "../helpers/fake-signal.ts";
 
 /**
@@ -124,7 +124,7 @@ describe("ships", () => {
     expect(picked.ships.map((s) => s.project)).toEqual(["d", "b"]);
     expect(picked.held.map((s) => s.project)).toEqual(["a", "c"]);
     expect(picked.skipped.map((s) => `${s.row.repo}:${s.reason}`)).toEqual(["acme/a:over_cap", "acme/c:over_cap"]);
-    expect(picked.cap_left).toBe(0);
+    expect(picked.cap_left).toBe(2);
   });
 
   test("a cap of 0 files nothing and returns every ship as over_cap", () => {
@@ -164,12 +164,12 @@ describe("a merged ship Signal still lists", () => {
   });
 });
 
-describe("compareVersions", () => {
+describe("compareFixVersions", () => {
   test("numbers first, a pre-release below its release", () => {
-    expect(compareVersions("1.10.0", "1.9.9")).toBeGreaterThan(0);
-    expect(compareVersions("v0.33.0", "0.33.0")).toBe(0);
-    expect(compareVersions("1.2.3-rc.1", "1.2.3")).toBeLessThan(0);
-    expect(compareVersions("4.1.100.Final", "4.1.99.Final")).toBeGreaterThan(0);
-    expect(compareVersions("2.0rc1", "2.0")).toBeLessThan(0);
+    expect(compareFixVersions("1.10.0", "1.9.9")).toBeGreaterThan(0);
+    expect(compareFixVersions("v0.33.0", "0.33.0")).toBe(0);
+    expect(compareFixVersions("1.2.3-rc.1", "1.2.3")).toBeLessThan(0);
+    expect(compareFixVersions("4.1.100.Final", "4.1.99.Final")).toBeGreaterThan(0);
+    expect(compareFixVersions("2.0rc1", "2.0")).toBeLessThan(0);
   });
 });

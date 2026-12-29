@@ -269,6 +269,7 @@ export interface Picked {
   stuck: StuckShip[];
   /** Tasks whose stuck list cannot be judged this pass (a row of theirs has `pulls_read` false): their item stays as it is. */
   stuck_unknown: string[];
+  /** Ships the rolling daily cap allows before this pass files any (`ships` holds at most this many). */
   cap_left: number;
 }
 
@@ -293,7 +294,7 @@ function parseVersion(version: string): { numbers: number[]; rest: string } {
 }
 
 /** Order two checked versions: their numbers first, then a pre-release below a release, then the rest as text. */
-export function compareVersions(a: string, b: string): number {
+export function compareFixVersions(a: string, b: string): number {
   const x = parseVersion(a);
   const y = parseVersion(b);
   for (let i = 0; i < 4; i++) if (x.numbers[i] !== y.numbers[i]) return x.numbers[i]! - y.numbers[i]!;
@@ -320,8 +321,8 @@ function unique<T>(items: T[], max: number): T[] {
 
 /** Rows of one package merged into one upgrade: the highest target wins, and its distance says whether it is major. */
 function packageOf(rows: FixRow[]): FixPackage {
-  const top = rows.reduce((best, row) => (compareVersions(row.min_safe, best.min_safe) > 0 ? row : best));
-  const atTop = rows.filter((row) => compareVersions(row.min_safe, top.min_safe) === 0);
+  const top = rows.reduce((best, row) => (compareFixVersions(row.min_safe, best.min_safe) > 0 ? row : best));
+  const atTop = rows.filter((row) => compareFixVersions(row.min_safe, top.min_safe) === 0);
   return {
     key: fixKey(top),
     repo: top.repo,
@@ -356,7 +357,7 @@ function stuckShips(rows: readonly FixRow[], input: RuleInput): Pick<Picked, "st
   const unknown = new Set<string>();
   for (const entry of input.ledger) {
     if (entry.landed_at === null || input.now - entry.landed_at < STUCK_AFTER_MS) continue;
-    const listed = rows.filter((row) => fixKey(row) === entry.fix_key && compareVersions(row.min_safe, entry.to_version) === 0);
+    const listed = rows.filter((row) => fixKey(row) === entry.fix_key && compareFixVersions(row.min_safe, entry.to_version) === 0);
     if (listed.some((row) => !row.pulls_read)) {
       unknown.add(entry.task_id);
       continue;
@@ -426,7 +427,7 @@ export function pickShips(rows: readonly FixRow[], input: RuleInput): Picked {
     skipped: skipped.toSorted((a, b) => order.get(a.row)! - order.get(b.row)!),
     outside: [...outside.values()].toSorted((a, b) => a.repo.localeCompare(b.repo) || a.reason.localeCompare(b.reason)),
     ...stuckShips(rows, input),
-    cap_left: capLeft - ships.length,
+    cap_left: capLeft,
   };
 }
 

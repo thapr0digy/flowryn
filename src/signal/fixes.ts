@@ -1,14 +1,14 @@
-import { createHash } from "node:crypto";
 import { openItem, resolveItem, type ItemKind } from "../attention/items.ts";
 import type { FlowrynConfig } from "../config/config.ts";
 import { githubConfig } from "../config/delivery.ts";
 import type { SignalFixesConfig } from "../config/signal-fixes.ts";
 import { tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
-import { fixBrief, fixTitle, pickShips, type FixRow, type FixShip, type LedgerEntry, type OutsideReason, type Picked, type RuleInput } from "../leader/signal-fixes.ts";
+import { fixBrief, fixTitle, pickShips, type FixProject, type FixRow, type FixShip, type LedgerEntry, type OutsideReason, type Picked, type RuleInput } from "../leader/signal-fixes.ts";
 import { projectRepo } from "../lifecycle/delivery.ts";
 import { recordPlan } from "../lifecycle/plans.ts";
 import { getProject, listProjects } from "../lifecycle/projects.ts";
+import { sha256Hex } from "../util/hash.ts";
 import { fixWorkflow, taskOpen } from "../verify/flake.ts";
 
 /**
@@ -25,13 +25,18 @@ export const SIGNAL_LISTED_KIND = "signal_fix.listed";
 export const SIGNAL_CLEARED_KIND = "signal_fix.cleared";
 export const SIGNAL_FILED_BY = "daemon (signal fixes)";
 
-/** What the rule reads from the database: the projects, the ledger with each task's landing, and the projects with a Signal fix still open. */
-export function ruleInput(db: Db, config: FlowrynConfig, settings: SignalFixesConfig, now: number): RuleInput {
+/** Every project with the key Signal's rows are matched on: its lower-case owner/name, or null with no GitHub repository. Filing and scoping both use it. */
+export function fixProjects(db: Db, config: FlowrynConfig): FixProject[] {
   const webUrl = githubConfig(config).web_url;
-  const projects = listProjects(db).map((project) => {
+  return listProjects(db).map((project) => {
     const ref = projectRepo(project, webUrl);
     return { id: project.id, repo: ref ? `${ref.owner}/${ref.repo}`.toLowerCase() : null, mode: project.delivery_mode };
   });
+}
+
+/** What the rule reads from the database: the projects, the ledger with each task's landing, and the projects with a Signal fix still open. */
+export function ruleInput(db: Db, config: FlowrynConfig, settings: SignalFixesConfig, now: number): RuleInput {
+  const projects = fixProjects(db, config);
   const ledger = db
     .query(
       `SELECT project_id, fix_key, to_version, task_id, filed_at,
@@ -106,10 +111,6 @@ const OUTSIDE_WORDS: Record<OutsideReason, string> = {
   pulls_unread: "pull requests not all read",
 };
 
-function hashOf(entries: readonly string[]): string {
-  return createHash("sha256").update(entries.join("\n")).digest("hex");
-}
-
 interface NewestItem {
   id: string;
   state: string;
@@ -142,7 +143,7 @@ function settleList(db: Db, kind: ItemKind, taskId: string | null, entries: read
     resolveItem(db, newest.id, "Signal no longer lists it", now);
     return;
   }
-  const hash = hashOf(entries);
+  const hash = sha256Hex(entries.join("\n"));
   if (live && newest.hash === hash) return;
   const event = appendEvent(db, { source: "daemon", kind: SIGNAL_LISTED_KIND, taskId, payload: { kind, hash, count: entries.length }, ts: now });
   if (newest) resolveItem(db, newest.id, "replaced", now);

@@ -1,15 +1,12 @@
 import { findOpenItem, openItem, resolveItem } from "../attention/items.ts";
 import type { FlowrynConfig } from "../config/config.ts";
-import { githubConfig } from "../config/delivery.ts";
 import { signalFixesConfig, type SignalFixesConfig } from "../config/signal-fixes.ts";
 import { getMeta, setMeta, tx, type Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { checkRows, pickShips, pullsUnread, type FixRow, type FixShip } from "../leader/signal-fixes.ts";
 import type { ScopeLens } from "../leader/scope.ts";
-import { projectRepo } from "../lifecycle/delivery.ts";
-import { listProjects } from "../lifecycle/projects.ts";
 import { readFixes, type FetchFn, type FixesRead } from "./client.ts";
-import { fileSignalFixes, ruleInput } from "./fixes.ts";
+import { fileSignalFixes, fixProjects, ruleInput } from "./fixes.ts";
 import { KEY_LIFETIME_DAYS, KEY_WARN_DAYS, keyAgeDays, keyDaysLeft, readKey, SET_FIX, type KeyFacts } from "./key.ts";
 
 /**
@@ -367,12 +364,7 @@ function shownFix(row: FixRow, next: string): ShownFix {
 /** Whether the caller may see a repository's rows: a restricted caller only those its scope's projects hold (owner/name, any case). */
 function repoLens(db: Db, config: FlowrynConfig, lens: ScopeLens): (repo: string) => boolean {
   if (!lens.restricted) return () => true;
-  const webUrl = githubConfig(config).web_url;
-  const seen = new Set<string>();
-  for (const project of listProjects(db)) {
-    const ref = lens.project(project.id) ? projectRepo(project, webUrl) : null;
-    if (ref) seen.add(`${ref.owner}/${ref.repo}`.toLowerCase());
-  }
+  const seen = new Set(fixProjects(db, config).flatMap((project) => (project.repo && lens.project(project.id) ? [project.repo] : [])));
   return (repo) => seen.has(repo.toLowerCase());
 }
 
@@ -391,7 +383,7 @@ function previewOf(db: Db, config: FlowrynConfig, settings: SignalFixesConfig, r
     next,
     view: {
       daily_cap: settings.daily_cap,
-      cap_left: picked.cap_left + picked.ships.length,
+      cap_left: picked.cap_left,
       would_file: picked.ships.filter((s) => visible(s.repo)).map(shownShip),
       over_cap: picked.held.filter((s) => visible(s.repo)).map(shownShip),
       skipped,
