@@ -57,15 +57,22 @@ export interface GitHubOptions {
 interface Cached {
   etag: string;
   body: unknown;
+  /** The answer's size as sent, counted against MAX_CACHE_BYTES. */
+  bytes: number;
 }
 
 /**
  * ETag cache entries, least recently used evicted first. The delivery watcher reads up to about
  * 10 URLs per watched PR (the pull, check runs and status, three feedback lists, its files and the
  * CODEOWNERS paths), so ~100 PRs touch ~1,000; twice that leaves room for a new head's URLs while
- * the old ones age out. A GitHub answer here is one page of at most 100 items, so this bounds memory.
+ * the old ones age out. This bounds the count only: a page of files with patches or a file's text
+ * can be far larger than a pull, so MAX_CACHE_BYTES bounds the bytes.
  */
 const MAX_CACHE = 2_000;
+/** The cache's byte budget: ~1,000 watched answers of a typical 5 to 20 KB fit twice over. */
+const MAX_CACHE_BYTES = 32 * 1024 * 1024;
+/** An answer larger than this is not cached: it is read in full each time instead of pinning the budget. */
+const MAX_CACHED_ANSWER_BYTES = 1024 * 1024;
 const MAX_PAGES = 5;
 const PER_PAGE = 100;
 /** The most items list() reads. */
@@ -185,6 +192,7 @@ function statusState(state: unknown): Check["state"] {
 export class GitHubForge implements Forge {
   private readonly opts: GitHubOptions;
   private readonly cache = new Map<string, Cached>();
+  private cacheBytes = 0;
   private readonly fetcher: typeof fetch;
   private readonly spend: SpendLog;
 
@@ -247,24 +255,37 @@ export class GitHubForge implements Forge {
     }
     if (response.ok && method === "GET") {
       const etag = response.headers.get("etag");
-      if (etag) this.remember(url, { etag, body: parsed });
+      if (etag) this.remember(url, { etag, body: parsed, bytes: Buffer.byteLength(text) });
     }
     if (method !== "GET") this.forget(path);
     if (!response.ok) throw this.errorFor(method, path, response, parsed);
     return { status: response.status, body: parsed, headers: response.headers };
   }
 
+  /** Stores (or refreshes) an entry as the most recently used, then evicts the least recently used until under both bounds. */
   private remember(url: string, entry: Cached): void {
-    this.cache.delete(url);
+    this.drop(url);
+    if (entry.bytes > MAX_CACHED_ANSWER_BYTES) return;
     this.cache.set(url, entry);
-    if (this.cache.size > MAX_CACHE) this.cache.delete(this.cache.keys().next().value!);
+    this.cacheBytes += entry.bytes;
+    for (const oldest of this.cache.keys()) {
+      if (this.cache.size <= MAX_CACHE && this.cacheBytes <= MAX_CACHE_BYTES) break;
+      this.drop(oldest);
+    }
+  }
+
+  private drop(url: string): void {
+    const entry = this.cache.get(url);
+    if (!entry) return;
+    this.cache.delete(url);
+    this.cacheBytes -= entry.bytes;
   }
 
   /** A mutation invalidates every cached read of the same repository, so the next read sees it. */
   private forget(path: string): void {
     const repo = /^\/repos\/[^/]+\/[^/]+/.exec(path)?.[0];
     if (!repo) return;
-    for (const url of this.cache.keys()) if (url.startsWith(`${this.opts.apiUrl}${repo}/`)) this.cache.delete(url);
+    for (const url of this.cache.keys()) if (url.startsWith(`${this.opts.apiUrl}${repo}/`)) this.drop(url);
   }
 
   private errorFor(method: string, path: string, response: Response, body: unknown): ForgeError {
