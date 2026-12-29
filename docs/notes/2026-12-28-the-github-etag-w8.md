@@ -14,7 +14,7 @@ GitHub does not charge a conditional request answered 304, so the ETag cache in 
 
 - A 304 hit re-inserts its entry (`remember`), so eviction is least recently used.
 - `MAX_CACHE` is 2,000: twice the ~1,000 URLs of ~100 PRs, so a new head's URLs fit while the old head's age out. No config key: the bound follows from what the watcher reads.
-- The count alone does not bound memory: a page of PR files keeps its patches and `fileText` caches a whole file (up to 256 KB, more in base64). So the cache also counts the bytes of the answers it holds (the-github-etag-tt): `MAX_CACHE_BYTES` is 32 MB, about twice ~1,000 watched answers of a typical 5 to 20 KB, and least recently used entries are evicted until both bounds hold. An answer over `MAX_CACHED_ANSWER_BYTES` (1 MB) is not cached at all: the read succeeds and the next one is a full answer. Bytes are the answer's size as sent; the parsed object in memory is somewhat larger.
+- The count alone does not bound memory: a page of PR files keeps its patches and a `fileText` read caches the whole contents answer (up to a 1 MB file in base64) before it refuses a file over 256 KB. So the cache also counts the bytes of the answers it holds (the-github-etag-tt): `MAX_CACHE_BYTES` is 32 MB, about twice ~1,000 watched answers of a typical 5 to 20 KB, and least recently used entries are evicted until both bounds hold. An answer over `MAX_CACHED_ANSWER_BYTES` (1 MB) is not cached at all: the read succeeds and the next one is a full answer. Bytes are the answer's size as sent; the parsed object in memory is somewhat larger.
 - A mutation still drops every cached read of its repository (`forget`), so a stale 304 never hides a merge or a close.
 - Cached bodies stay in memory only; nothing is logged or written.
 
