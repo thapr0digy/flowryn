@@ -224,7 +224,7 @@ export interface FixPackage {
   repo: string;
   ecosystem: Ecosystem;
   package: string;
-  /** The versions in use, from every row. */
+  /** The versions in use, from every row, lowest first. */
   from: string[];
   to: string;
   major: boolean;
@@ -305,6 +305,10 @@ export function compareFixVersions(a: string, b: string): number {
   return x.rest < y.rest ? -1 : 1;
 }
 
+function majorNumber(version: string): number {
+  return parseVersion(version).numbers[0]!;
+}
+
 /** The project a repository's rows would file in, or why there is none. */
 function projectFor(repo: string, input: RuleInput): FixProject | OutsideReason {
   const matched = input.projects.filter((p) => p.repo === repo.toLowerCase());
@@ -319,18 +323,18 @@ function unique<T>(items: T[], max: number): T[] {
   return [...new Set(items)].slice(0, max);
 }
 
-/** Rows of one package merged into one upgrade: the highest target wins, and its distance says whether it is major. */
+/** Rows of one package merged into one upgrade: the highest target wins, and it is major when any row's own upgrade is, or when the lowest version in use has another major number. */
 function packageOf(rows: FixRow[]): FixPackage {
   const top = rows.reduce((best, row) => (compareFixVersions(row.min_safe, best.min_safe) > 0 ? row : best));
-  const atTop = rows.filter((row) => compareFixVersions(row.min_safe, top.min_safe) === 0);
+  const from = unique(rows.flatMap((r) => r.versions).toSorted(compareFixVersions), MAX_VERSIONS);
   return {
     key: fixKey(top),
     repo: top.repo,
     ecosystem: top.ecosystem,
     package: top.package,
-    from: unique(rows.flatMap((r) => r.versions), MAX_VERSIONS),
+    from,
     to: top.min_safe,
-    major: atTop.some((r) => r.distance === "major" || r.distance === "unknown"),
+    major: rows.some((r) => r.distance === "major" || r.distance === "unknown") || majorNumber(from[0]!) !== majorNumber(top.min_safe),
     severity: rows.reduce((s, r) => (severityRank(r.severity) < severityRank(s) ? r.severity : s), top.severity),
     advisories: unique(rows.flatMap((r) => r.advisories), MAX_ADVISORIES),
     manifest_paths: unique(rows.flatMap((r) => r.manifest_paths), MAX_MANIFEST_PATHS),

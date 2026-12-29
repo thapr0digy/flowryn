@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SIGNAL_FIXES } from "../../src/config/signal-fixes.ts";
-import { compareFixVersions, fixKey, pickShips, STUCK_AFTER_MS, validRow, type FixProject, type FixRow, type LedgerEntry, type RuleInput } from "../../src/leader/signal-fixes.ts";
+import { compareFixVersions, fixKey, pickShips, requiredBodyLines, STUCK_AFTER_MS, validRow, type FixProject, type FixRow, type LedgerEntry, type RuleInput } from "../../src/leader/signal-fixes.ts";
 import { fixRow } from "../helpers/fake-signal.ts";
 
 /**
@@ -110,7 +110,28 @@ describe("ships", () => {
     const picked = pickShips([row(1, { package: "vite", min_safe: "8.3.5", advisories: ["CVE-2026-1111"] }), row(2, { package: "vite", min_safe: "8.3.7", versions: ["8.3.4", "8.2.0"], advisories: ["CVE-2026-2222"] })], input());
     const pkg = picked.ships[0]!.packages;
     expect(pkg).toHaveLength(1);
-    expect(pkg[0]).toMatchObject({ package: "vite", to: "8.3.7", from: ["1.2.3", "8.3.4", "8.2.0"], advisories: ["CVE-2026-1111", "CVE-2026-2222"] });
+    expect(pkg[0]).toMatchObject({ package: "vite", to: "8.3.7", from: ["1.2.3", "8.2.0", "8.3.4"], advisories: ["CVE-2026-1111", "CVE-2026-2222"] });
+  });
+
+  test.each([
+    ["a row that is major to a lower target", { versions: ["8.3.4"], min_safe: "8.3.7" }, { versions: ["7.0.0"], min_safe: "8.3.5", distance: "major" }, "Major upgrade: vite 7.0.0 to 8.3.7"],
+    ["a row of unknown distance to a lower target", { versions: ["8.3.4"], min_safe: "8.3.7" }, { versions: ["8.1.0"], min_safe: "8.3.5", distance: "unknown" }, "Major upgrade: vite 8.1.0 to 8.3.7"],
+    ["two release lines, each a patch on its own", { versions: ["3.1.0"], min_safe: "3.1.2" }, { versions: ["1.2.3"], min_safe: "1.2.5" }, "Major upgrade: vite 1.2.3 to 3.1.2"],
+  ])("a merge is major, alone and named from its lowest version: %s", (_name, top, lower, line) => {
+    const merged = [row(1, { package: "vite", ...top }), row(2, { package: "vite", ...lower })];
+    for (const rows of [merged, merged.toReversed()]) {
+      const alone = pickShips(rows, input()).ships[0]!;
+      expect(alone.major).toBe(true);
+      expect(requiredBodyLines(alone)[0]).toBe(line);
+      const beside = pickShips([...rows, row(3)], input());
+      expect(beside.ships[0]!.packages.map((p) => p.package)).toEqual(["pkg-3"]);
+      expect(beside.skipped.map((s) => `${s.row.package}:${s.reason}`)).toEqual(["vite:behind_ship", "vite:behind_ship"]);
+    }
+  });
+
+  test("rows of one release line merge into a minor upgrade that still batches", () => {
+    const picked = pickShips([row(1, { package: "vite", versions: ["8.3.4"], min_safe: "8.3.7" }), row(2, { package: "vite", versions: ["8.1.0"], min_safe: "8.3.5", distance: "minor" }), row(3)], input());
+    expect(picked.ships[0]).toMatchObject({ major: false, packages: [{ package: "vite", to: "8.3.7" }, { package: "pkg-3" }] });
   });
 
   test("the rolling daily cap takes ships in Signal's order and holds back the rest as over_cap", () => {

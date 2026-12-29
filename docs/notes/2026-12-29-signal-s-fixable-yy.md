@@ -38,7 +38,7 @@ After each good read (at most hourly), `pickShips` (`src/leader/signal-fixes.ts`
 7. `behind_ship`: the project's ship this pass is full or is a major;
 8. `over_cap`: the ship would pass `daily_cap` ships filed in the last 24 hours (rolling).
 
-Rows of one package in one repository (one per finding) merge into one upgrade to the highest of their lowest safe versions. A project's patch and minor upgrades make one ship (at most 5 packages); with none left, its first major (or unknown-distance) upgrade goes alone. A major is never batched.
+Rows of one package in one repository (one per finding) merge into one upgrade to the highest of their lowest safe versions, from the lowest version in use. The merged upgrade is major when any of its rows is major or of unknown distance, or when that lowest version's major number differs from the target's (two release lines in one lockfile). A project's patch and minor upgrades make one ship (at most 5 packages); with none left, its first major (or unknown-distance) upgrade goes alone. A major is never batched.
 
 ## Filing
 
