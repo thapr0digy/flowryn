@@ -1641,6 +1641,23 @@ CREATE INDEX signal_fixes_filed ON signal_fixes(filed_at);
 CREATE INDEX signal_fixes_task ON signal_fixes(task_id);
 `;
 
+/**
+ * Migration 89, the maintainability scout's opt-in (docs/notes/2026-12-01-a-weekly-maintainability-45.md):
+ * off by default; on, by origin remote, for slidehq/signal and every repository under github.com/thapr0digy
+ * (the user's rule of 2026-12-29), in the https, scp and ssh forms `project add` stores.
+ */
+const MAINTAINABILITY_OPT_IN_SQL = /* sql */ `
+ALTER TABLE projects ADD COLUMN maintainability_scout INTEGER NOT NULL DEFAULT 0 CHECK (maintainability_scout IN (0, 1));
+UPDATE projects SET maintainability_scout = 1
+ WHERE lower(rtrim(repo_url, '/')) IN (
+         'https://github.com/slidehq/signal', 'https://github.com/slidehq/signal.git',
+         'git@github.com:slidehq/signal', 'git@github.com:slidehq/signal.git',
+         'ssh://git@github.com/slidehq/signal', 'ssh://git@github.com/slidehq/signal.git')
+    OR lower(repo_url) LIKE 'https://github.com/thapr0digy/_%'
+    OR lower(repo_url) LIKE 'git@github.com:thapr0digy/_%'
+    OR lower(repo_url) LIKE 'ssh://git@github.com/thapr0digy/_%';
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: INIT_SQL },
   { version: 2, name: "runtime", sql: RUNTIME_SQL },
@@ -1730,6 +1747,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 86, name: "verify-queue-follows", sql: VERIFY_QUEUE_FOLLOWS_SQL },
   { version: 87, name: "panel-lens-skipped", sql: PANEL_LENS_SKIPPED_SQL },
   { version: 88, name: "signal-fixes", sql: SIGNAL_FIXES_SQL },
+  { version: 89, name: "maintainability-opt-in", sql: MAINTAINABILITY_OPT_IN_SQL },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

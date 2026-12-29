@@ -13,7 +13,7 @@ import { TASK_ENDED } from "../lifecycle/runs.ts";
 /**
  * The weekly maintainability scout (docs/notes/2026-12-01-a-weekly-maintainability-45.md). It rides
  * the weekly corrections pass's timer (src/upkeep/upkeep.ts runs it whenever that pass ran): each
- * code project that landed a ship since the previous weekly pass, with no maintainability scout still open, gets one
+ * opted-in code project that landed a ship since the previous weekly pass, with no maintainability scout still open, gets one
  * scout whose brief names the exact tool runs for its languages (git growth, golangci-lint, oxlint)
  * and asks for duplication, the largest and most complex code and its growth, dead code, repeated
  * bug patterns and needless options. Judging which code repeats a pattern is the model's part;
@@ -137,8 +137,9 @@ export function previousWeeklyPass(db: Db, now: number): number | null {
 
 /**
  * File the week's maintainability scouts: one approved one-phase scout plan per code project, not
- * removed, that landed a ship since the previous weekly pass, with no maintainability scout still
- * open. Call it when the weekly corrections pass ran, so it shares that pass's timer. The first
+ * removed and opted in (`maintainability_scout`), that landed a ship since the previous weekly pass,
+ * with no maintainability scout still open. One that landed a ship but is not opted in is skipped
+ * with that reason. Call it when the weekly corrections pass ran, so it shares that pass's timer. The first
  * weekly pass ever files nothing: it has no week behind it, and a fresh daemon whose first pass a
  * landing kicked would otherwise scout that one landing. One transaction and one event.
  */
@@ -155,6 +156,10 @@ export function maintainabilityPass(db: Db, projects: readonly ProjectRow[], now
       if (project.removed_at != null || project.kind === "notes") continue;
       const ships = landed.get(project.id) ?? [];
       if (ships.length === 0) continue;
+      if (!project.maintainability_scout) {
+        pass.skipped.push({ project: project.id, why: `not opted in (flowryn project set ${project.id} --maintainability-scout on)` });
+        continue;
+      }
       const open = openScout(db, project.id, MAINTAINABILITY_FILER);
       if (open) {
         pass.skipped.push({ project: project.id, why: `${open}, the last maintainability scout, has not reported` });

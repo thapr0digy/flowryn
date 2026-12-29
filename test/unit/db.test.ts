@@ -171,6 +171,35 @@ describe("migrations", () => {
     db.close();
   });
 
+  test("migration 89 opts the maintainability scout in by origin remote: slidehq/signal and every thapr0digy repository, in each stored form; the rest off", () => {
+    const db = openDb(join(tempDir(), "flowryn.db"));
+    const index = MIGRATIONS.findIndex((m) => m.name === "maintainability-opt-in");
+    migrate(db, MIGRATIONS.slice(0, index));
+    // The forms this Mac's projects table holds on 2026-12-29, and the ones `project add` can store.
+    const remotes: Record<string, string> = {
+      "appsec-signal": "git@github.com:slidehq/signal.git",
+      "signal-https": "https://github.com/SlideHQ/signal/",
+      "signal-ssh": "ssh://git@github.com/slidehq/signal",
+      flowryn: "https://github.com/thapr0digy/flowryn",
+      gatekeeper: "git@github.com:thapr0digy/gatekeeper.git",
+      skills: "ssh://git@github.com/thapr0digy/skills.git",
+      devops: "https://github.com/slidehq/devops.git",
+      common: "git@github.com:slidehq/common.git",
+      "signal-fork": "git@github.com:slidehq/signal-ui.git",
+      "other-host": "https://example.test/thapr0digy/x.git",
+      wingthing: "https://github.com/ehrlich-b/wingthing.git",
+      offsec: "",
+    };
+    const insert = db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES (?1, ?2, ?3, 'main', 'local-only')");
+    for (const [id, url] of Object.entries(remotes)) insert.run(id, url, `/${id}`);
+    expect(migrate(db, MIGRATIONS.slice(0, index + 1))).toEqual([MIGRATIONS[index]!.version]);
+    const on = (db.query("SELECT id FROM projects WHERE maintainability_scout = 1 ORDER BY id").all() as { id: string }[]).map((r) => r.id);
+    expect(on).toEqual(["appsec-signal", "flowryn", "gatekeeper", "signal-https", "signal-ssh", "skills"]);
+    db.exec("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES ('later', 'git@github.com:thapr0digy/later.git', '/later', 'main', 'local-only')");
+    expect(db.query("SELECT maintainability_scout FROM projects WHERE id = 'later'").get()).toEqual({ maintainability_scout: 0 });
+    db.close();
+  });
+
   test("a database from before the name ledger gets its earlier migrations named from this binary, with no time", () => {
     const db = openDb(join(tempDir(), "flowryn.db"));
     migrate(db, MIGRATIONS.slice(0, 30));
