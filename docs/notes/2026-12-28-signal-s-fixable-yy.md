@@ -12,7 +12,7 @@ a fact of each row instead of the whole answer; the row checks cover every field
 ecosystem's ordinary values; the stuck item compares the target version; going live starts with
 `daily_cap = 0`, and phase 2's preview shows only the rows read; the last read is kept in memory for the
 preview, and the first pass after a daemon start is always due; Signal must read a Maven package name in
-a PR body.
+a PR body; a scoped leader sees only its own scope's rows, and the rest as a count.
 
 ## Phases
 
@@ -151,8 +151,13 @@ The only model is the worker that makes the upgrade, as for every ship.
   file: filed, skipped by reason, the ships the cap holds back, outside repositories, the cap left;
   `--json`). The daemon answers from the last good read, with its time and the last pass's failure if
   it failed; before the first good read since the daemon started it says so, never "nothing to file".
-  Scopes (`src/leader/scope.ts`): `key *`
-  user-only (no leader scope, so a leader or reader is refused); `fixes` leader read.
+  Scopes (`src/leader/scope.ts`): `key *` user-only (no leader scope, so a leader or reader is
+  refused); `fixes` leader read, scope kind `list`. Its answer, `--json` included, goes through
+  `lensFor`: a scoped leader sees the ships, filed ships, skips by reason and outside entries whose
+  repository is a registered project in its scope. Every other row (another scope's, a repository with
+  no project, a `bad_shape` row) is in one count, "N rows not shown", with no repository, package or
+  reason. Rows read, the cap left, the time and the last failure name no repository and are shown to
+  all. The user's own terminal, and a leader in a home with one scope, see everything.
 - `src/leader/signal-fixes.ts` (new): `validRow`, `pickShips(rows, projects, ledger, openTasks, now,
   settings) → {ships, skipped, outside, stuck}`, `fixBrief(ship, settings)`, `requiredBodyLines(ship)`,
   `signalFixesPass(deps)` (the I/O shell the upkeep loop calls).
@@ -162,7 +167,10 @@ The only model is the worker that makes the upgrade, as for every ship.
   contract task is a Signal fix, so `CONTRACT_REVISIONS` is unchanged.
 - `src/attention/items.ts` `LANE_TABLE`: kinds `signal_key` (action lane: refused, unreadable,
   expiring), `signal_outside` (info lane, line rewritten in place by `setItemLine`), `signal_fix_stuck`
-  (action lane).
+  (action lane). By scope: `signal_fix_stuck` carries the merged ship's task id, so only that task's
+  scope sees it; `signal_outside` has no task and names repositories of any scope, so a scoped leader
+  gets the existing `neutralLine`; `signal_key` names no repository or task and joins
+  `PLAIN_GLOBAL_KINDS` (`src/leader/scope.ts`), shown whole to every leader.
 - `src/policy/toolkit.ts` rule `signal-key`: a worker's command or file read naming
   `<state_dir>/secrets/` is refused; `src/policy/static.ts` in step; `src/harness/claude/adapter.ts`
   adds the secrets folder to the sandbox's read deny list (assumption A3).
@@ -311,6 +319,11 @@ approvals already wait, so the cap starts low.
   failure and the fake's second host never sees the header; the outside item is one item rewritten; at
   a cap of 0 `flowryn signal fixes` lists the held ship, and after a daemon restart the next upkeep pass
   reads again and it lists the ship again.
+- `test/integration/leader-scope.test.ts` gains a two-scope Signal case: with a held ship, an outside
+  project and a stuck ship in the work scope, and an unregistered repository, the personal leader's
+  `flowryn signal fixes` (text and `--json`), briefing and digest never show their repository or package
+  names, only the count and the neutral line; the work leader sees its own three but not the unregistered
+  repository; the user's terminal sees all four; both leaders see the `signal_key` line whole.
 - `test/integration/delivery.test.ts`: a Signal-fix PR without the body lines is refused with the
   edit; accepted once fixed.
 - `test/integration/toolkit.test.ts`: one worker `cat <state_dir>/secrets/signal-key` denied through
