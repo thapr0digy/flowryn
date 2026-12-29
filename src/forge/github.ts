@@ -59,7 +59,13 @@ interface Cached {
   body: unknown;
 }
 
-const MAX_CACHE = 500;
+/**
+ * ETag cache entries, least recently used evicted first. The delivery watcher reads up to about
+ * 10 URLs per watched PR (the pull, check runs and status, three feedback lists, its files and the
+ * CODEOWNERS paths), so ~100 PRs touch ~1,000; twice that leaves room for a new head's URLs while
+ * the old ones age out. A GitHub answer here is one page of at most 100 items, so this bounds memory.
+ */
+const MAX_CACHE = 2_000;
 const MAX_PAGES = 5;
 const PER_PAGE = 100;
 /** The most items list() reads. */
@@ -227,6 +233,8 @@ export class GitHubForge implements Forge {
     if (response.status === 304 && cached) {
       this.stats.notModified++;
       tally.notModified++;
+      // A hit counts as a use: the URLs read every pass are the last to be evicted.
+      this.remember(url, cached);
       return { status: 200, body: cached.body, headers: response.headers };
     }
     let parsed: unknown = null;
