@@ -513,6 +513,25 @@ describe("migrations", () => {
     db.close();
   });
 
+  // routeManualVerifies (src/verify/route.ts) runs this every auto-merge pass. Without an index on
+  // finished_at it read the whole table each time (61 MB live, 0.5 to 4 s per pass). A plan, not a timing.
+  test("verifications finished since a mark: the manual verify router seeks verifications_finished, never scans", () => {
+    const db = openDb(join(tempDir(), "flowryn.db"));
+    migrate(db);
+    db.exec("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES ('web', 'u', '/w', 'main', 'direct-PR')");
+    const add = db.query("INSERT INTO verifications (id, project_id, pr_url, head_sha, state, steps, dir, worktree_path, project_path, started_at, finished_at) VALUES (?1, 'web', 'p', 'h', ?2, '[]', '/d', '/d/wt', '/w', ?3, ?3)");
+    tx(db, () => {
+      for (let i = 1; i <= 200; i++) add.run(`v${i}`, ["passed", "failed", "error"][i % 3]!, i);
+    });
+    const routeSql = `SELECT * FROM verifications WHERE (state IN ('failed', 'error') OR (state = 'passed' AND steps LIKE '%"rerun":%')) AND finished_at >= ?1
+           AND NOT EXISTS (SELECT 1 FROM auto_merges a WHERE a.verification_id = verifications.id)
+         ORDER BY finished_at, CAST(substr(id, 2) AS INTEGER)`;
+    const plan = (db.query(`EXPLAIN QUERY PLAN ${routeSql}`).all(150) as { detail: string }[]).map((r) => r.detail).join("\n");
+    expect(plan).toContain("SEARCH verifications USING INDEX verifications_finished (finished_at>?)");
+    expect(plan).not.toContain("SCAN verifications");
+    db.close();
+  });
+
   test("operations: its migration adds an empty operations table to a database in use; a run left mid-launch keeps its row for recovery; one open operation per run", () => {
     const at = MIGRATIONS.findIndex((m) => m.name === "operations");
     const db = openDb(join(tempDir(), "flowryn.db"));
