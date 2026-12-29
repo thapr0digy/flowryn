@@ -57,7 +57,8 @@ import { createRound, isReading, latestRound, roundLenses } from "../panel/store
  * The rest drain before they fill: stages closer to shipping first (fewest
  * stages left), then project priority, then age. A scout's research stage
  * comes after them all, however long it has waited, so a queue of scouts never
- * starves a ship's design stage of research slots. A run that cannot be granted
+ * starves a ship's design stage of research slots; among scouts, those past the
+ * deadline go first, oldest first, and the rest drain before they fill. A run that cannot be granted
  * is skipped, so a run that needs a free pool is never held up by one that
  * waits for a full pool. The host check runs before any grant that takes a
  * new slot; while it fails, nothing new is granted and running work carries on.
@@ -150,17 +151,23 @@ export function grantCandidate(db: Db, run: RunWithPolicy & { priority: number }
 /**
  * Grant order (see the class doc): a run whose task fixes main first, then a run waiting
  * past the wait registry's capacity deadline, each oldest first; the rest drain before
- * they fill. A scout's research stage ranks after every other, overdue or not. The scheduler grants in this
- * order and `flowryn capacity` lists in it.
+ * they fill. Scouts' research stages come after every other, in the same two groups:
+ * overdue, then the rest. The scheduler grants in this order and `flowryn capacity` lists in it.
  */
 export function grantOrder(config: FlowrynConfig, now: number): (a: GrantRank, b: GrantRank) => number {
   const overdueSince = now - waitDeadlines(config).capacity;
-  const tier = (r: GrantRank) => (r.fixesMain ? 0 : r.researchScout ? 3 : r.since <= overdueSince ? 1 : 2);
+  const tier = (r: GrantRank) => {
+    if (r.fixesMain) return 0;
+    const overdue = r.since <= overdueSince;
+    if (r.researchScout) return overdue ? 3 : 4;
+    return overdue ? 1 : 2;
+  };
   return (a, b) => {
     const aTier = tier(a);
+    const drains = aTier === 2 || aTier === 4;
     return (
       aTier - tier(b) ||
-      (aTier < 2 ? 0 : a.remaining - b.remaining || a.priority - b.priority) ||
+      (drains ? a.remaining - b.remaining || a.priority - b.priority : 0) ||
       a.since - b.since ||
       a.startedAt - b.startedAt
     );

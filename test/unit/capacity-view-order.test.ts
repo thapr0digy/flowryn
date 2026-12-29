@@ -31,9 +31,9 @@ afterEach(() => {
 });
 
 /** A run of `workflow` (a `fix` ship by default) waiting for a grant at `stage`, waiting since `waitedMin` minutes ago. */
-function waiting(task: string, stage: string, waitedMin: number, { kind = "ship", workflow = "fix" }: { kind?: "ship" | "scout"; workflow?: string } = {}): void {
+function waiting(task: string, stage: string, waitedMin: number, { kind = "ship", workflow = "fix", project = "web" }: { kind?: "ship" | "scout"; workflow?: string; project?: string } = {}): void {
   tx(db, () => {
-    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, 'web', ?2, 'local-only', 1, ?3, 0)").run(task, kind, workflow);
+    db.query("INSERT INTO task_policy (task_id, project_id, kind, delivery_mode, yolo, workflow, created_at) VALUES (?1, ?4, ?2, 'local-only', 1, ?3, 0)").run(task, kind, workflow, project);
     db.query(
       `INSERT INTO runs (id, task_id, harness, harness_version, model, state, liveness, workflow, stage, stage_state, pending_launch, waiting_since, worktree_path, branch, base_sha,
          token_hash, started_at, updated_at)
@@ -41,7 +41,9 @@ function waiting(task: string, stage: string, waitedMin: number, { kind = "ship"
     ).run(`r-${task}`, task, workflow, stage, NOW - waitedMin * MIN, join(dir, task));
   });
 }
-const scout = (task: string, waitedMin: number) => waiting(task, "investigate", waitedMin, { kind: "scout", workflow: "scout" });
+const scout = (task: string, waitedMin: number, project = "web") => waiting(task, "investigate", waitedMin, { kind: "scout", workflow: "scout", project });
+const addProject = (id: string, priority: number) =>
+  db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode, priority) VALUES (?1, '', ?2, 'main', 'local-only', ?3)").run(id, join(dir, id), priority);
 
 const order = () => (capacityView({ db, config: parseConfig("", "/tmp/fw-cap-order"), now: NOW }, ALL).data.waiting as { task: string }[]).map((w) => w.task);
 
@@ -73,6 +75,15 @@ describe("a ship's research stage before a scout's (docs/notes/2026-12-26-a-ship
     scout("t-scout", 2);
     waiting("t-design", "design", 1, { workflow: "auto" });
     expect(order()).toEqual(["t-design", "t-scout-oldest", "t-scout-overdue", "t-scout"]);
+  });
+
+  test("an overdue scout of a low-priority project is listed before a new scout of a high-priority one, after a design stage", () => {
+    addProject("low", 3);
+    addProject("high", 1);
+    scout("t-scout-new-high", 1, "high");
+    scout("t-scout-overdue-low", 180, "low");
+    waiting("t-design", "design", 1, { workflow: "auto", project: "low" });
+    expect(order()).toEqual(["t-design", "t-scout-overdue-low", "t-scout-new-high"]);
   });
 
   test("worker-pool stages keep their order beside overdue scouts: an overdue build, then the stage closest to shipping", () => {
