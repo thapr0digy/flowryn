@@ -16,6 +16,7 @@ import { checkStart, createRun, signInOf, storedBase, type StartDeps } from "../
 import { reviveReview, revivalBlocked, revivalsDue } from "../lifecycle/review-revival.ts";
 import { activeAutoAttempt, autoChecksOn, gateHarness, unverifiedVersion, type HarnessCheck } from "../lifecycle/harness-gate.ts";
 import type { LaunchMode } from "../lifecycle/launcher.ts";
+import { gitDeferrals, gitRetryAt } from "../lifecycle/launch-retry.ts";
 import { shownPhase, type PhaseRow } from "../lifecycle/plans.ts";
 import { phaseReadiness } from "../lifecycle/stacks.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
@@ -37,7 +38,7 @@ import { loginCommand } from "../harness/sign-in.ts";
 import { closeExplanations, explain, sweepExplanations } from "../attention/explanations.ts";
 import { MAIN_FIX_EVENT } from "../leader/corrections.ts";
 import { ensureLaunchOperation, getOperation, heldByEscalation, openOperation } from "../lifecycle/operations.ts";
-import { dockerDiskRefusal, harnessRefusalOf, hostRefusal,operationModeRefusal, panelRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, workerTurnRefusal, type Refusal } from "./wait-reasons.ts";
+import { dockerDiskRefusal, harnessRefusalOf, hostRefusal, launchRetryRefusal, operationModeRefusal, panelRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, workerTurnRefusal, type Refusal } from "./wait-reasons.ts";
 import { createRound, isReading, latestRound, roundLenses } from "../panel/store.ts";
 
 /**
@@ -656,6 +657,8 @@ export class Scheduler {
     const capacity = capacityConfig(config);
     const panel = this.panelHold(c);
     if (panel) return this.refuse(c, panel);
+    const retry = this.launchRetryHold(c, config);
+    if (retry) return this.refuse(c, retry);
     const firstLaunch = c.run.pending_launch === "fresh";
     const limit = projectLimit(config, c.run.project_id);
     // Refusals name the configured caps (a ship on the reserve reads "worker 2/1"); the checks use the grant's own.
@@ -810,6 +813,15 @@ export class Scheduler {
       }
     }
     return this.refuse(c, why);
+  }
+
+  /** A launch whose prep git was cut off waits the pass, doubled for each cut-off in a row, so its retry does not meet the same load spike. */
+  private launchRetryHold(c: Candidate, config: FlowrynConfig): Refusal | null {
+    if (!c.run.pending_launch) return null;
+    const deferrals = gitDeferrals(this.deps.db, c.run.id);
+    const retryAt = gitRetryAt(deferrals, schedTiming(config).pass_ms);
+    if (retryAt === null || !deferrals.last || this.deps.now() >= retryAt) return null;
+    return launchRetryRefusal({ ...deferrals, last: deferrals.last }, retryAt, c.run.task_id);
   }
 
   private refuse(c: Candidate, why: Refusal): false {

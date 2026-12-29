@@ -10,7 +10,9 @@ import { DEFAULT_TIMING } from "../../src/config/workers.ts";
 import { workflowFor } from "../../src/config/workflows.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { contractRevision } from "../../src/contracts/revision.ts";
+import { appendEvent } from "../../src/db/events.ts";
 import type { HarnessCheck } from "../../src/lifecycle/harness-gate.ts";
+import { GIT_DEADLINE_CAUSE, gitDeferrals } from "../../src/lifecycle/launch-retry.ts";
 import { LEADER_RUN_VERBS } from "../../src/lifecycle/leader-verbs.ts";
 import { openBlockedPrompt } from "../../src/lifecycle/prompt-wedge.ts";
 import { cancelRun, getRun } from "../../src/lifecycle/runs.ts";
@@ -681,6 +683,51 @@ describe("capacity: the quota floor and the harness gate, across passes", () => 
       ["claude", "checking claude failed (ETIMEDOUT)"],
       ["check error", "spawn claude: pid 4001 timed out after 1001 ms"],
     ]);
+  });
+});
+
+/** One git-deadline deferral of r2's launch at `at`, as the launcher records it. */
+function deferredByGit(at: number, attempt: number): void {
+  tx(db, () =>
+    appendEvent(db, { source: "daemon", kind: "run.launch_deferred", runId: "r2", taskId: "t2", payload: { mode: "fresh", cause: GIT_DEADLINE_CAUSE, step: "worktree add", deadline_ms: 10_000, attempt, of: 3 }, ts: at }),
+  );
+}
+
+describe("capacity: a launch whose git was cut off at its deadline", () => {
+  test("the retry waits the pass, doubled for each cut-off in a row, explained with the step and deadline; then it is granted", async () => {
+    let clock = 9_000_000;
+    freshLaunch(clock);
+    db.query("INSERT INTO harness_contracts (harness, version, revision, passed_at) VALUES ('claude', '1', ?1, 0)").run(contractRevision("claude"));
+    deferredByGit(clock - 40_000, 1);
+    deferredByGit(clock, 2);
+    const launches: string[] = [];
+    // The default pass is 30 s: a second deferral in a row waits 60 s.
+    clock += 59_000;
+    const s = scheduler({ now: () => clock, launches });
+    await s.passNow();
+    expect(launches).toEqual([]);
+    const [open] = openExplanations(db, "r2");
+    expect(open).toMatchObject({ rule: "capacity.launch_retry" });
+    expect(open!.reason).toMatch(/^its launch's git worktree add did not finish within 10000 ms \(2 of 3\); it retries at \d\d:\d\d$/);
+    clock += 1_000;
+    await s.passNow();
+    s.stop();
+    expect(launches).toEqual(["r2:fresh"]);
+    expect(rows("r2").map((r) => [r.rule, r.closed_by])).toEqual([["capacity.launch_retry", "granted"]]);
+  });
+
+  test("deferrals before the run's last launch got past its git no longer hold it", async () => {
+    const clock = 9_500_000;
+    freshLaunch(clock);
+    db.query("INSERT INTO harness_contracts (harness, version, revision, passed_at) VALUES ('claude', '1', ?1, 0)").run(contractRevision("claude"));
+    deferredByGit(clock - 1_000, 1);
+    tx(db, () => appendEvent(db, { source: "daemon", kind: "run.launching", runId: "r2", taskId: "t2", payload: { mode: "fresh" }, ts: clock - 500 }));
+    expect(gitDeferrals(db, "r2")).toEqual({ count: 0, last: null });
+    const launches: string[] = [];
+    const s = scheduler({ now: () => clock, launches });
+    await s.passNow();
+    s.stop();
+    expect(launches).toEqual(["r2:fresh"]);
   });
 });
 

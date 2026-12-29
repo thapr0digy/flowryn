@@ -6,7 +6,9 @@
  * journal, watcher and tasks-axi are real; the worker is the fake harness.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { listTasks, processRunner, type BacklogTask } from "../../src/journal/tasks-axi.ts";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { realTasksAxi, waitUntil } from "../helpers/harness.ts";
@@ -238,5 +240,40 @@ describe("a divergence between evidence sources", () => {
       expect(env.run(run).state).toBe("running");
     },
     { timeout: 45_000 },
+  );
+});
+
+describe("a launch whose git is cut off under load (the flake behind keep-run on a task deleted by hand)", () => {
+  test(
+    "a worktree add stalled past the 10 s deadline defers the launch, which starts once git answers; no failure, no Herdr item",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "fl-git-stall-"));
+      try {
+        // The first `git worktree add` stalls 11 s, past the daemon's 10 s deadline; every later call is git's own.
+        const wrapper = join(dir, "git");
+        writeFileSync(
+          wrapper,
+          `#!/bin/sh\ncase " $* " in *" worktree add "*) if [ ! -e ${JSON.stringify(join(dir, "stalled"))} ]; then : > ${JSON.stringify(join(dir, "stalled"))}; sleep 11; fi;; esac\nexec ${JSON.stringify(Bun.which("git"))} "$@"\n`,
+        );
+        chmodSync(wrapper, 0o755);
+        const env = await fleet({ tools: [`git = ${JSON.stringify(wrapper)}`], extraConfig: "[sched]\npass_ms = 500" });
+        const { run } = await env.dispatch("Scout the cache layer\nFAKE: sleep 30000");
+        await env.waitRun(run, (r) => r.liveness === "busy", "busy after the deferred launch", 40_000);
+        const events = env.events(run);
+        expect(events.filter((kind) => kind === "run.launch_deferred")).toHaveLength(1);
+        expect(events).not.toContain("run.failed");
+        const db = env.h.db();
+        try {
+          const deferred = db.query("SELECT payload FROM events WHERE run_id = ?1 AND kind = 'run.launch_deferred'").get(run) as { payload: string };
+          expect(JSON.parse(deferred.payload)).toMatchObject({ cause: "git_deadline", step: "worktree add", deadline_ms: 10_000, attempt: 1 });
+          expect(db.query("SELECT COUNT(*) AS n FROM items WHERE kind LIKE 'herdr%'").get()).toEqual({ n: 0 });
+        } finally {
+          db.close();
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    { timeout: 60_000 },
   );
 });
