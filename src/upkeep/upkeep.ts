@@ -33,7 +33,7 @@ import { recordSync, syncPrimary } from "./sync.ts";
  * Each project's result is recorded as it finishes, so a build's restart loses at most the
  * project under way, and the next start re-proves only the projects not yet done this week.
  * After the hourly cost pass, the read of Signal's fixable vulnerabilities (src/signal/watch.ts) runs
- * every pass; it reads Signal itself at most hourly, or at once after its key file changes.
+ * every pass; it reads Signal itself at most hourly, or at once after the key file or url changes.
  * The fourth hook, the conflict nudge, rides the delivery watcher's PR reads
  * (src/reconcile/delivery.ts).
  *

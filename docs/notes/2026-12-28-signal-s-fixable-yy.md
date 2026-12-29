@@ -186,7 +186,8 @@ The only model is the worker that makes the upgrade, as for every ship.
 - `src/leader/signal-fixes.ts` (new): `validRow`, `pickShips(rows, projects, ledger, openTasks, now,
   settings) → {ships, skipped, outside, stuck}`, `fixBrief(ship, settings)`, `requiredBodyLines(ship)`,
   `signalFixesPass(deps)` (the I/O shell the upkeep loop calls).
-- `src/upkeep/upkeep.ts`: `signalFixes()` in `UpkeepDeps`, run at most every 60 min, after the cost pass.
+- `src/upkeep/upkeep.ts`: `signalFixes()` in `UpkeepDeps`, run every upkeep pass after the cost pass; it decides itself
+  when a read is due (at most every 60 min, or at once after the key file or `url` changes).
 - `src/lifecycle/delivery.ts`: the body-lines refusal (`delivery_refused`) next to the ticket title check.
 - `src/harness/contract-text.ts` `deliveryLines`: the required lines for a Signal-fix run. No
   contract task is a Signal fix, so `CONTRACT_REVISIONS` is unchanged.
@@ -201,8 +202,8 @@ The only model is the worker that makes the upgrade, as for every ship.
   rule's `reaches`, so a link to the folder or a recursive search from a folder above it is refused as
   well. Deny rules run before `leaderAllow`, so the leader-prompt rule cannot approve such a read.
   `configStaticLayers` (`src/policy/static.ts`), which worker and leader settings both use, gains a
-  `Read` deny on the folder; `src/harness/claude/adapter.ts` adds it to the worker sandbox's read deny
-  list (assumption A3).
+  `Read` deny on the folder, which Claude also applies to its Bash sandbox (assumption A3), so
+  `src/harness/claude/adapter.ts` needs no read deny list of its own.
 - Event kinds: `signal_fix.filed`, `signal_fix.pass` (counts only, at most hourly), `signal_fix.key`
   (a refusal, a changed key file or url after one, an item's cause opened or gone), `signal_fix.listed` (an outside or stuck
   item opened: kind, task id, the list's hash), `signal_fix.cleared` (an outside or
