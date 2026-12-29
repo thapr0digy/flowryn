@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { signalKeyPath, writeKey } from "../../src/signal/key.ts";
 import { cli, cliJson, daemonCall, makeHome, REPO_ROOT, seedLeader, startDaemon, waitUntil, type DaemonProc, type TestHome } from "../helpers/harness.ts";
@@ -114,6 +114,63 @@ test(
         expect(replies).not.toContain(secret);
       }
     }
+  },
+  { timeout: 60_000 },
+);
+
+test(
+  "a read files one approved plan per eligible repository; the next read files nothing",
+  async () => {
+    signal = FakeSignal.start();
+    const fake = signal;
+    fake.rows = [
+      fixRow(1, { package: "vite", versions: ["8.3.4"], min_safe: "8.3.7", severity: "critical" }),
+      fixRow(2, { package: "react", distance: "minor", min_safe: "19.1.0", versions: ["19.0.0"] }),
+      fixRow(3, { repo: "acme/api", ecosystem: "Go", package: "golang.org/x/net", versions: ["v0.30.0"], min_safe: "v0.33.0" }),
+      fixRow(4, { repo: "acme/nowhere" }),
+    ];
+    const home = (h = makeHome({ extraConfig: `[signal_fixes]\nurl = ${JSON.stringify(fake.url)}\n[upkeep]\ninterval_ms = 150\nsync_primary = false\nbuild_after_merge = false\n` }));
+    daemon = await startDaemon(home);
+    const db = home.db();
+    try {
+      db.query("INSERT INTO projects (id, repo_url, path, default_branch, delivery_mode) VALUES ('web', 'https://github.com/acme/web.git', '/tmp/web', 'main', 'direct-PR'), ('api', 'git@github.com:acme/api.git', '/tmp/api', 'main', 'no-mistakes')").run();
+    } finally {
+      db.close();
+    }
+    // No key until the projects exist: the key file's arrival starts the first read at once.
+    writeKey(home.stateDir, testSignalKey(2));
+    const filed = () => {
+      const read = home.db();
+      try {
+        return read.query("SELECT p.project_id, ph.title, ph.task_id FROM plans p JOIN plan_phases ph ON ph.plan_id = p.id WHERE p.filed_by = 'daemon (signal fixes)' AND p.state = 'approved' ORDER BY p.id").all() as { project_id: string; title: string; task_id: string }[];
+      } finally {
+        read.close();
+      }
+    };
+    await waitUntil(() => filed().length === 2, 15_000, "two filed plans");
+    expect(filed().map((p) => [p.project_id, p.title])).toEqual([
+      ["web", "Upgrade 2 vulnerable packages in acme/web"],
+      ["api", "Upgrade golang.org/x/net to v0.33.0 in acme/api"],
+    ]);
+
+    // The same key saved again reads at once: nothing new is filed.
+    const reads = fake.reads.length;
+    writeKey(home.stateDir, testSignalKey(2));
+    const later = (Date.now() + 5_000) / 1000;
+    utimesSync(signalKeyPath(home.stateDir), later, later);
+    await waitUntil(() => fake.reads.length > reads, 15_000, "the second read");
+    const leader = seedLeader(home);
+    let shown: Record<string, unknown> = {};
+    await waitUntil(
+      async () => {
+        shown = ((await cliJson(home, ["signal", "fixes"], { env: { FLOWRYN_TOKEN: leader } })).reply as { data?: Record<string, unknown> }).data ?? {};
+        return (shown.last_read as { at?: string } | undefined)?.at !== undefined && (shown.next_pass as { skipped?: Record<string, number> }).skipped?.filed === 3;
+      },
+      15_000,
+      "signal fixes to show the filed rows",
+    );
+    expect(filed()).toHaveLength(2);
+    expect(shown.next_pass).toMatchObject({ would_file: [], skipped: { filed: 3, no_project: 1 }, outside: ["acme/nowhere (no_project)"] });
   },
   { timeout: 60_000 },
 );

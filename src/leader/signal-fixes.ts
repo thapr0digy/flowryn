@@ -281,18 +281,21 @@ function severityRank(severity: Severity): number {
   return SEVERITIES.indexOf(severity);
 }
 
-const PRE_RELEASE = /^[-.]?(alpha|beta|a|b|rc|pre|preview|dev|snapshot|m)\b|^-/i;
+/** What follows a version's numbers when it is a pre-release: SemVer's `-…`, PyPI's `rc1`, Maven's `.M1` and `-SNAPSHOT`. */
+const PRE_RELEASE = /^[-.]?(alpha|beta|a|b|rc|pre|preview|dev|snapshot|m)(?![a-z])|^-/i;
+
+/** A checked version's four numbers (missing ones 0) and what follows them. */
+function parseVersion(version: string): { numbers: number[]; rest: string } {
+  const match = /^v?([0-9]+(?:\.[0-9]+){0,3})(.*)$/.exec(version)!;
+  const numbers = match[1]!.split(".").map(Number);
+  while (numbers.length < 4) numbers.push(0);
+  return { numbers, rest: match[2]! };
+}
 
 /** Order two checked versions: their numbers first, then a pre-release below a release, then the rest as text. */
 export function compareVersions(a: string, b: string): number {
-  const parse = (v: string) => {
-    const match = /^v?([0-9]+(?:\.[0-9]+){0,3})(.*)$/.exec(v)!;
-    const numbers = match[1]!.split(".").map(Number);
-    while (numbers.length < 4) numbers.push(0);
-    return { numbers, rest: match[2]! };
-  };
-  const x = parse(a);
-  const y = parse(b);
+  const x = parseVersion(a);
+  const y = parseVersion(b);
   for (let i = 0; i < 4; i++) if (x.numbers[i] !== y.numbers[i]) return x.numbers[i]! - y.numbers[i]!;
   if (x.rest === y.rest) return 0;
   const xPre = x.rest !== "" && PRE_RELEASE.test(x.rest);
@@ -310,11 +313,15 @@ function projectFor(repo: string, input: RuleInput): FixProject | OutsideReason 
   return open.find((p) => !input.settings.skip_projects.includes(p.id)) ?? "skipped";
 }
 
+/** The first `max` distinct items, in order. */
+function unique<T>(items: T[], max: number): T[] {
+  return [...new Set(items)].slice(0, max);
+}
+
 /** Rows of one package merged into one upgrade: the highest target wins, and its distance says whether it is major. */
 function packageOf(rows: FixRow[]): FixPackage {
   const top = rows.reduce((best, row) => (compareVersions(row.min_safe, best.min_safe) > 0 ? row : best));
   const atTop = rows.filter((row) => compareVersions(row.min_safe, top.min_safe) === 0);
-  const unique = <T>(items: T[], max: number) => [...new Set(items)].slice(0, max);
   return {
     key: fixKey(top),
     repo: top.repo,
@@ -360,8 +367,8 @@ function stuckShips(rows: readonly FixRow[], input: RuleInput): Pick<Picked, "st
     if (!ship.packages.includes(name)) ship.packages.push(name);
     stuck.set(entry.task_id, ship);
   }
-  for (const ship of stuck.values()) ship.packages.sort();
-  return { stuck: [...stuck.values()].filter((s) => !unknown.has(s.task)), stuck_unknown: [...unknown].sort() };
+  const ships = [...stuck.values()].filter((s) => !unknown.has(s.task)).map((s) => ({ ...s, packages: s.packages.toSorted() }));
+  return { stuck: ships, stuck_unknown: [...unknown].toSorted() };
 }
 
 /**
@@ -413,8 +420,14 @@ export function pickShips(rows: readonly FixRow[], input: RuleInput): Picked {
   const held = candidates.slice(capLeft);
   for (const ship of held) for (const pkg of ship.packages) for (const row of pkg.rows) skipped.push({ row, reason: "over_cap" });
   const order = new Map(rows.map((row, i) => [row, i]));
-  skipped.sort((a, b) => order.get(a.row)! - order.get(b.row)!);
-  return { ships, held, skipped, outside: [...outside.values()].sort((a, b) => a.repo.localeCompare(b.repo) || a.reason.localeCompare(b.reason)), ...stuckShips(rows, input), cap_left: capLeft - ships.length };
+  return {
+    ships,
+    held,
+    skipped: skipped.toSorted((a, b) => order.get(a.row)! - order.get(b.row)!),
+    outside: [...outside.values()].toSorted((a, b) => a.repo.localeCompare(b.repo) || a.reason.localeCompare(b.reason)),
+    ...stuckShips(rows, input),
+    cap_left: capLeft - ships.length,
+  };
 }
 
 // --- the brief and the PR body lines ------------------------------------------------------------

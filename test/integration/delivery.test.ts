@@ -165,6 +165,40 @@ describe("the named-head gate at deliver", () => {
   );
 
   test(
+    "a Signal fix's PR body must hold its Updates lines: refused with the edit, accepted once fixed",
+    async () => {
+      env = await makeShipEnv({ mode: "direct-PR" });
+      const e = env;
+      const { task, run } = await e.fleet.dispatch(`Upgrade vite\n${PR_STEPS(e.github.apiUrl)}FAKE: wait-file ledger\nFAKE: deliver-pr\nFAKE: wait-file go\nFAKE: deliver-pr\nFAKE: sleep 120000`, { kind: "ship" });
+      await waitUntil(() => existsSync(join(e.fleet.h.dataDir, task, "pr-url")), 20_000, "the PR");
+      const db = e.fleet.h.db();
+      try {
+        // The ledger row the daemon writes when it files a Signal fix (src/signal/fixes.ts).
+        db.query(
+          `INSERT INTO signal_fixes (project_id, fix_key, package, to_version, from_version, advisories, severity, major, signal_group, task_id, filed_at)
+           VALUES ('web', 'acme/web|npm|vite', 'vite', '8.3.7', '8.3.4', '[]', 'critical', 0, 'abc0000000000001', ?1, ?2)`,
+        ).run(task, Date.now());
+      } finally {
+        db.close();
+      }
+      writeFileSync(join(e.fleet.h.dataDir, task, "ledger"), "");
+      const [refused] = await e.replies(task, 1);
+      expect(errorCode(refused!.reply)).toBe("delivery_refused");
+      const error = refused!.reply.error as { message: string; help?: string };
+      expect(error.message).toContain('lacks a line Signal reads to show Fix ready: "Updates `vite` from 8.3.4 to 8.3.7"');
+      expect(error.help).toContain("gh-axi pr edit 1 --body-file <file>");
+      expect(openItems(e, "divergence")).toHaveLength(0);
+
+      e.github.pr("acme/web", 1).body = "Upgrade for Signal.\n\nUpdates `vite` from 8.3.4 to 8.3.7\n";
+      writeFileSync(join(e.fleet.h.dataDir, task, "go"), "");
+      const [, accepted] = await e.replies(task, 2);
+      expect(accepted!.code).toBe(0);
+      await delivered(e, run);
+    },
+    { timeout: 60_000 },
+  );
+
+  test(
     "a draft PR is refused and recorded as a divergence; a head that is not on the remote too",
     async () => {
       env = await makeShipEnv({ mode: "direct-PR" });
