@@ -1,5 +1,6 @@
 import { FlowrynError } from "../api/errors.ts";
 import { usage, type VerbSpec } from "../api/verbs.ts";
+import { redactSecrets } from "../util/redact.ts";
 
 export interface ParsedCommand {
   spec: VerbSpec;
@@ -33,7 +34,7 @@ function matchVerb(words: string[], verbs: readonly VerbSpec[]): { spec: VerbSpe
 /**
  * Parse argv against the registry: `flowryn <verb words> [positionals] [--flag value]`.
  * `--flag=value` works too, `--` ends flag parsing, and --json and --help are
- * accepted anywhere.
+ * accepted anywhere. An error never repeats a stray value: it may be a key typed after the verb.
  */
 export function parseArgv(argv: string[], verbs: readonly VerbSpec[]): ParsedArgv {
   let json = false;
@@ -82,7 +83,7 @@ export function parseArgv(argv: string[], verbs: readonly VerbSpec[]): ParsedArg
     const eq = token.indexOf("=");
     const name = token.slice(2, eq === -1 ? undefined : eq);
     const flag = spec.flags[name];
-    if (!flag) throw new FlowrynError("bad_args", `unknown flag --${name} for ${spec.name}`, `usage: ${usage(spec)}`);
+    if (!flag) throw new FlowrynError("bad_args", `unknown flag ${redactSecrets(`--${name}`)} for ${spec.name}`, `usage: ${usage(spec)}`);
     if (flag.once && name in args) throw new FlowrynError("bad_args", `--${name} may be given only once`, `usage: ${usage(spec)}`);
     let value: string | undefined = eq === -1 ? undefined : token.slice(eq + 1);
     if (flag.type === "boolean") {
@@ -103,7 +104,7 @@ export function parseArgv(argv: string[], verbs: readonly VerbSpec[]): ParsedArg
   const fromStdin = Object.keys(files).filter((name) => files[name] === "-");
   if (fromStdin.length > 1) throw new FlowrynError("bad_args", `only one flag can read stdin (-); got ${fromStdin.length}`, `usage: ${usage(spec)}`);
   if (positionals.length > spec.positionals.length) {
-    throw new FlowrynError("bad_args", `too many arguments for ${spec.name}: ${positionals.slice(spec.positionals.length).join(" ")}`, `usage: ${usage(spec)}`);
+    throw new FlowrynError("bad_args", `too many arguments for ${spec.name}`, `usage: ${usage(spec)}`);
   }
   spec.positionals.forEach((p, index) => {
     if (positionals[index] !== undefined) args[p.name] = positionals[index];

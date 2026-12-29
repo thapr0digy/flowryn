@@ -19,6 +19,7 @@ describe("redactSecrets", () => {
     ["Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig", "Authorization: Bearer [redacted]"],
     ["key sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX", "key [redacted]"],
     ["AWS AKIAIOSFODNN7EXAMPLE here", "AWS [redacted] here"],
+    [`unknown command: signal key sigsvc_${"abcdefghijklmnopqrstuvwxyz234567".repeat(2).slice(0, 52)}`, "unknown command: signal key [redacted]"],
     ["password: hunter2", "password: [redacted]"],
     ["github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz", "[redacted]"],
   ])("%s", (input, expected) => {

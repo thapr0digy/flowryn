@@ -26,7 +26,7 @@ No `url` turns the feature off (the other keys are still checked). Unknown keys 
 
 ## Verbs
 
-- `flowryn signal key set` / `flowryn signal key clear`: your own terminal only (stdin and stdout a terminal, no token). They run in the CLI process; the key never crosses the daemon's socket.
+- `flowryn signal key set` / `flowryn signal key clear`: your own terminal only (stdin and stdout a terminal, no token). They run in the CLI process; the key never crosses the daemon's socket. A key typed after the verb by mistake is refused, and the error does not repeat it.
 - `flowryn signal key show`: your own terminal only (role `human`, no leader scope). The key as `sigsvc_…` plus its last four letters, the day it was set (the file's mtime), days left of the assumed 90, and whether Signal refused it.
 - `flowryn signal fixes [--json]`: leader, reader and you. The state, the URL, the key's state in words (`set`, `refused by Signal: …`, `unreadable: …`, `set 82 days ago (Signal keys last 90): …` from day 80), the last pass (outcome, failures in a row, why), the next read (a time, or `none until …` while the key is unreadable or refused), and the last read: rows, `bad_shape` counts by field, Signal's `total`, pages, `pulls_unread` (how many repositories have a row with `pulls_read` false), truncation. In a row whose repository's pull requests were not all read, `fix_pr` says `pulls_unread`, never `-`: that repository counts as outside, and phase 3 files nothing for it. Rows show repo, package, ecosystem, from, to, distance, severity, advisories, fix PR, first seen. A scoped leader sees only rows whose repo belongs to a project in its scope (`scope: list`).
 
@@ -64,5 +64,5 @@ Events: `signal_fix.pass` (counts only: outcome, rows, bad_shape, total, pages, 
 - `test/unit/signal-key.test.ts`: the file's checks, round trip, echo-off line editing.
 - `test/unit/signal-fixes-shape.test.ts`: every field pattern, accepted and refused shapes, the config.
 - `test/unit/signal-watch.test.ts`: paging, the 10-page bound, the 2 MiB bound, redirects, 401/403 and what resumes after one, the next read shown, 429, 6 failures, 80 days, dismissal, the key search.
-- `test/integration/signal-fixes.test.ts`: the real daemon against `test/helpers/fake-signal.ts`; `signal key set` in a pty.
+- `test/integration/signal-fixes.test.ts`: the real daemon against `test/helpers/fake-signal.ts`; `signal key set` in a pty; a key given on the command line.
 - `test/unit/toolkit.test.ts` `rule: signal-key`, and one deny through the real hook in `test/integration/toolkit.test.ts`.

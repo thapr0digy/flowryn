@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { signalKeyPath, writeKey } from "../../src/signal/key.ts";
-import { cliJson, daemonCall, makeHome, REPO_ROOT, seedLeader, startDaemon, waitUntil, type DaemonProc, type TestHome } from "../helpers/harness.ts";
+import { cli, cliJson, daemonCall, makeHome, REPO_ROOT, seedLeader, startDaemon, waitUntil, type DaemonProc, type TestHome } from "../helpers/harness.ts";
 import { FakeSignal, fixRow, testSignalKey } from "../helpers/fake-signal.ts";
 import { useIntegrationTimeout } from "../helpers/integration-timeout.ts";
 import { Pty } from "../helpers/pty.ts";
@@ -167,6 +167,33 @@ test(
     expect(pty.text()).toContain(`sigsvc_…${key.slice(-4)}`);
     expect(readFileSync(signalKeyPath(home.stateDir), "utf8")).toBe(`${key}\n`);
     expect(statSync(signalKeyPath(home.stateDir)).mode & 0o777).toBe(0o600);
+  },
+  { timeout: 60_000 },
+);
+
+test(
+  "a key given on the command line is refused, not saved, and never printed back",
+  async () => {
+    const home = (h = makeHome());
+    const key = testSignalKey(6);
+    const secret = key.slice("sigsvc_".length);
+    const mistakes: [args: string[], code: string][] = [
+      [["signal", "key", "set", key], "bad_args"],
+      [["signal", "key", "clear", key], "bad_args"],
+      [["signal", "key", "set", secret], "bad_args"],
+      [["signal", "key", "set", `--${key}`], "bad_args"],
+      [["signal", "key", key], "unknown_verb"],
+    ];
+    for (const [args, code] of mistakes) {
+      const text = await cli(home, args);
+      expect(text.code).not.toBe(0);
+      expect(text.stdout).toContain(`code: ${code}`);
+      expect(text.stdout + text.stderr).not.toContain(secret);
+      const json = await cliJson(home, args);
+      expect(json.reply.error).toMatchObject({ code });
+      expect(JSON.stringify(json.reply) + json.stderr).not.toContain(secret);
+    }
+    expect(existsSync(signalKeyPath(home.stateDir))).toBe(false);
   },
   { timeout: 60_000 },
 );
