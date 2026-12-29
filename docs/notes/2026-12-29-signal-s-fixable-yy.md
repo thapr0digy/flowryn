@@ -40,7 +40,7 @@ Wire contract assumed (Signal's S1 route, not landed): a page is `{"items": [...
 
 ## State, items, events
 
-No migration: the read lives in `meta` (`signal_last_read`: the checked rows; `signal_last_pass`: outcome, failures in a row, retry time, and what the request used: the key's fingerprint, its file's mtime and the url; `signal_key_refused`: the same three for the refused request, and the status; `signal_key_problem`: the open item's reason). A fingerprint is the first 8 hex of the key's SHA-256; Flowryn stores and logs nothing else of the key.
+No migration: the read lives in `meta` (`signal_last_read`: the checked rows; `signal_last_pass`: outcome, failures in a row, retry time, and what the request used: the key's fingerprint, its file's mtime and the url; `signal_key_refused`: the same three for the refused request, and the status; `signal_key_problem`: the current problem, and the refusal and the old key an item last opened for). A fingerprint is the first 8 hex of the key's SHA-256; Flowryn stores and logs nothing else of the key.
 
 One `signal_key` item (P1, actionable; a plain global kind, so every leader sees it) at a time, for the first of:
 
@@ -49,7 +49,7 @@ One `signal_key` item (P1, actionable; a plain global kind, so every leader sees
 - `failing`: 6 failed reads in a row (network, 5xx, redirect, bad JSON, over 2 MiB). A 429 is not a failure.
 - `expiring`: the key file was written 80 or more days ago.
 
-The same problem never opens a second item, and one you dismissed stays dismissed while it lasts. When the problem goes, the item resolves.
+The same problem never opens a second item, and one you dismissed stays dismissed while it lasts. A dismissed `refused` (the same refusal) or `expiring` (the same key) item also stays dismissed when another problem came and went in between; one that was only superseded opens again. When the problem goes, the item resolves with what ended it (`the key file is readable again`, `Signal read again`, ...).
 
 Events: `signal_fix.pass` (counts only: outcome, rows, bad_shape, total, pages, pulls_unread, truncated, or the failure's why) once per request; `signal_fix.key` (`{state: refused, status}`, `{state: replaced}` (the key file or url changed after a refusal), `{problem: <reason>}` when an item opens, `{problem: null, was}` when it resolves).
 

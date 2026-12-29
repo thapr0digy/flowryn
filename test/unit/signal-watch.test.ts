@@ -49,6 +49,11 @@ function openItems(): { id: string; line: string }[] {
   return db.query("SELECT id, line FROM items WHERE kind = 'signal_key' AND state IN ('open','presented') ORDER BY opened_at").all() as { id: string; line: string }[];
 }
 
+/** What each closed signal_key item was closed by, in the order they opened. */
+function resolutions(): string[] {
+  return (db.query("SELECT resolved_by FROM items WHERE kind = 'signal_key' AND state = 'resolved' ORDER BY rowid").all() as { resolved_by: string }[]).map((r) => r.resolved_by);
+}
+
 function events(kind: string): Record<string, unknown>[] {
   return (db.query("SELECT payload FROM events WHERE kind = ?1 ORDER BY seq").all(kind) as { payload: string }[]).map((r) => JSON.parse(r.payload) as Record<string, unknown>);
 }
@@ -250,6 +255,86 @@ describe("the key", () => {
     await watch.pass();
     expect(openItems()).toHaveLength(0);
     expect(signalFixesReport(db, config, clock, SEES_ALL).key).toBe("set");
+  });
+
+  describe("an item after another problem came and went", () => {
+    const dismiss = () => db.query("UPDATE items SET state = 'dismissed' WHERE id = ?1").run(openItems()[0]!.id);
+    const itemCount = () => (db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'signal_key'").get() as { n: number }).n;
+    const ageKey = () => {
+      const setAt = (clock - 80 * 86_400_000) / 1000;
+      utimesSync(signalKeyPath(dir), setAt, setAt);
+    };
+    const failSixTimes = async () => {
+      signal.answer = { status: 500 };
+      for (let i = 0; i < FAILURES_BEFORE_ITEM; i++) {
+        clock += HOUR;
+        await watch.pass();
+      }
+      signal.answer = null;
+      clock += HOUR;
+    };
+
+    test("a dismissed old-key item stays closed after an outage; the next key's own opens", async () => {
+      writeKey(dir, KEY);
+      ageKey();
+      await watch.pass();
+      dismiss();
+      await failSixTimes();
+      expect(openItems()[0]!.line).toStartWith("Signal fixes: 6 reads");
+      expect(await watch.pass()).toMatchObject({ outcome: "read", item: null });
+      expect(itemCount()).toBe(2);
+      expect(resolutions()).toEqual(["Signal read again"]);
+      clock += HOUR;
+      expect(await watch.pass()).toMatchObject({ outcome: "read", item: null });
+
+      writeKey(dir, NEW_KEY);
+      ageKey();
+      await watch.pass();
+      expect(openItems().map((i) => i.line)).toEqual([expect.stringContaining("The Signal key was set 80 days ago")]);
+      expect(itemCount()).toBe(3);
+    });
+
+    test("an old-key item you did not dismiss opens again after an outage", async () => {
+      writeKey(dir, KEY);
+      ageKey();
+      await watch.pass();
+      await failSixTimes();
+      await watch.pass();
+      expect(openItems().map((i) => i.line)).toEqual([expect.stringContaining("The Signal key was set 80 days ago")]);
+    });
+
+    test("a dismissed refusal stays closed after the key file was unreadable for a while", async () => {
+      writeKey(dir, KEY);
+      signal.answer = { status: 401 };
+      await watch.pass();
+      dismiss();
+      chmodSync(signalKeyPath(dir), 0o644);
+      await watch.pass();
+      expect(openItems()).toHaveLength(1);
+      chmodSync(signalKeyPath(dir), 0o600);
+      expect(await watch.pass()).toEqual({ outcome: "waiting_for_new_key", requested: false, item: null });
+      expect(itemCount()).toBe(2);
+      expect(resolutions()).toEqual(["the key file is readable again"]);
+      expect(signal.reads).toHaveLength(1);
+    });
+  });
+
+  test("an item closes with what ended it, not with a read that did not happen", async () => {
+    writeKey(dir, KEY);
+    await watch.pass();
+    chmodSync(signalKeyPath(dir), 0o644);
+    await watch.pass();
+    chmodSync(signalKeyPath(dir), 0o600);
+    expect(await watch.pass()).toMatchObject({ outcome: "not_due", requested: false, item: null });
+    expect(resolutions()).toEqual(["the key file is readable again"]);
+
+    signal.answer = { status: 401 };
+    clock += HOUR;
+    await watch.pass();
+    signal.answer = { status: 500 };
+    writeKey(dir, NEW_KEY);
+    expect(await watch.pass()).toMatchObject({ outcome: "failed", item: null });
+    expect(resolutions()).toEqual(["the key file is readable again", "the key file or [signal_fixes] url changed"]);
   });
 
   test("an item you dismissed stays dismissed while the state is the same", async () => {

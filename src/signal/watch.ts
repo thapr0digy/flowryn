@@ -25,7 +25,8 @@ import { KEY_LIFETIME_DAYS, KEY_WARN_DAYS, keyAgeDays, keyDaysLeft, readKey, SET
  * - 429: the next read waits for Retry-After as well as the hour; no item;
  * - a key 80 days old: an item to issue the next one.
  *
- * An item never reopens for the same state: one dismissed stays dismissed until the state changes.
+ * An item never reopens for the same state: one dismissed stays dismissed until the state changes, and one
+ * dismissed for a refusal or an old key stays so when another problem came and went (OUTLASTS_OTHERS).
  * The key is in no log line, event, item or meta value: only its fingerprint (8 hex of its SHA-256).
  */
 
@@ -101,6 +102,23 @@ interface RecordedProblem {
   identity: string;
   item: string;
 }
+
+interface ProblemLog {
+  current: RecordedProblem | null;
+  /** The last problem of each OUTLASTS_OTHERS reason an item opened for. */
+  opened: Partial<Record<ProblemReason, RecordedProblem>>;
+}
+
+/** Reasons whose identity (this refusal, this key) is one fact however often another problem interrupts it; the others are new each time. */
+const OUTLASTS_OTHERS: ReadonlySet<ProblemReason> = new Set(["refused", "expiring"]);
+
+/** What ended each problem, as its item's resolution. */
+const CLEARED_BY: Record<ProblemReason, string> = {
+  unreadable: "the key file is readable again",
+  refused: "the key file or [signal_fixes] url changed",
+  failing: "Signal read again",
+  expiring: "the key file was written again",
+};
 
 export interface SignalPassReport {
   outcome: "off" | "no_key" | "waiting_for_new_key" | "not_due" | LastPass["outcome"];
@@ -195,6 +213,13 @@ function standingProblem(last: LastPass | null, facts: KeyFacts, now: number): P
   return expiringProblem(facts, now);
 }
 
+/** `before` when it is this same problem and you dismissed its item; one only superseded opens again. */
+function dismissedBefore(db: Db, before: RecordedProblem | undefined, problem: Problem): RecordedProblem | null {
+  if (!before || before.identity !== problem.identity) return null;
+  const item = db.query("SELECT state FROM items WHERE id = ?1").get(before.item) as { state: string } | null;
+  return item?.state === "dismissed" ? before : null;
+}
+
 export class SignalWatch {
   private readonly deps: SignalWatchDeps;
 
@@ -270,25 +295,31 @@ export class SignalWatch {
 
   /**
    * Bring the one signal_key item to `problem`: nothing when it is the state already recorded (an
-   * item you dismissed stays dismissed), else the old item resolved and, for a problem, a new one.
-   * Returns the open item, or null.
+   * item you dismissed stays dismissed), else the old item resolved and, for a problem you have not
+   * dismissed before (dismissedBefore), a new one. `clearedBy` replaces the old problem's own ending
+   * (CLEARED_BY). Returns the open item, or null.
    */
-  private settle(problem: Problem | null, clearedBy = "Signal read again"): string | null {
+  private settle(problem: Problem | null, clearedBy?: string): string | null {
     const { db } = this.deps;
     const now = this.deps.now();
-    const recorded = readJson<RecordedProblem>(db, META.problem);
+    const { current: recorded, opened } = readJson<ProblemLog>(db, META.problem) ?? { current: null, opened: {} };
     if (!problem && !recorded) return null;
-    if (problem && recorded && recorded.reason === problem.reason && recorded.identity === problem.identity) return findOpenItem(this.deps.db, "signal_key", null)?.id ?? null;
+    if (problem && recorded && recorded.reason === problem.reason && recorded.identity === problem.identity) return findOpenItem(db, "signal_key", null)?.id ?? null;
     return tx(db, () => {
-      if (recorded) resolveItem(db, recorded.item, problem ? `superseded: ${problem.reason}` : clearedBy, now);
-      if (!problem) {
-        writeJson(db, META.problem, null);
-        appendEvent(db, { source: "daemon", kind: SIGNAL_KEY_KIND, payload: { problem: null, was: recorded!.reason }, ts: now });
+      const dismissed = problem ? dismissedBefore(db, opened[problem.reason], problem) : null;
+      if (!problem || dismissed) {
+        writeJson(db, META.problem, { current: dismissed, opened } satisfies ProblemLog);
+        if (recorded) {
+          resolveItem(db, recorded.item, clearedBy ?? CLEARED_BY[recorded.reason], now);
+          appendEvent(db, { source: "daemon", kind: SIGNAL_KEY_KIND, payload: { problem: null, was: recorded.reason }, ts: now });
+        }
         return null;
       }
+      if (recorded) resolveItem(db, recorded.item, `superseded: ${problem.reason}`, now);
       const event = appendEvent(db, { source: "daemon", kind: SIGNAL_KEY_KIND, payload: { problem: problem.reason }, ts: now });
       const item = openItem(db, { kind: "signal_key", eventSeq: event.seq, line: problem.line, now });
-      writeJson(db, META.problem, { reason: problem.reason, identity: problem.identity, item } satisfies RecordedProblem);
+      const current: RecordedProblem = { reason: problem.reason, identity: problem.identity, item };
+      writeJson(db, META.problem, { current, opened: OUTLASTS_OTHERS.has(problem.reason) ? { ...opened, [problem.reason]: current } : opened } satisfies ProblemLog);
       this.deps.log(`signal: ${problem.line} (${item})`);
       return item;
     });

@@ -128,7 +128,9 @@ The only model is the worker that makes the upgrade, as for every ship.
      A ship whose rows have `pulls_read` false keeps its stuck item as it is.
    - `signal_key`: one per cause (`unreadable`, `refused`, `failing`, `expiring`), each opened with a
      `signal_fix.key` event that holds the cause. `expiring` opens once per fingerprint and closes when the
-     key is replaced; `refused` opens once per refusal; the others open once until the cause is gone. The
+     key is replaced; `refused` opens once per refusal; the others open once until the cause is gone. Another
+     cause supersedes an open item, which opens again if its own cause still holds afterwards, never once
+     dismissed for that key or refusal. The
      item then closes with one `signal_fix.key` event (`{problem: null, was}`), and the same cause is a new
      fact.
 
