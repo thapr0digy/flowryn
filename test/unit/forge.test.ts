@@ -180,6 +180,49 @@ describe("GitHub forge client", () => {
     expect(fake.requests.filter((r) => r.status === 304)).toHaveLength(1);
   });
 
+  describe("the ETag cache holds the watched set (docs/notes/2026-12-28-the-github-etag-w8.md)", () => {
+    // Repositories without a bare clone, so the fake answers without running git.
+    const addPrs = (fullName: string, numbers: number[]) => {
+      for (const number of numbers) fake.addPr(fullName, { number, headRef: `b${number}`, headSha: "a".repeat(40) });
+    };
+    const range = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+    const pull = (number: number, repo = "many") => forge.pull({ owner: "acme", repo, number });
+
+    beforeEach(() => {
+      fake.addRepo("acme", "many");
+    });
+
+    test("a 304 keeps its entry: a URL read every pass stays cached however many others are read once", async () => {
+      addPrs("acme/many", range(2_500));
+      await pull(1);
+      for (let n = 2; n <= 2_500; n++) {
+        await pull(1);
+        await pull(n);
+      }
+      expect(forge.stats.notModified).toBe(2_499);
+    });
+
+    test("1,000 URLs read in turn, the watcher's reads of about 100 PRs, are all 304s the second time round", async () => {
+      addPrs("acme/many", range(1_000));
+      for (let n = 1; n <= 1_000; n++) await pull(n);
+      for (let n = 1; n <= 1_000; n++) await pull(n);
+      expect(forge.stats.notModified).toBe(1_000);
+    });
+
+    test("a mutation drops the cached reads of its own repository only: the next read there is a full answer, never a stale 304", async () => {
+      fake.addRepo("acme", "lib");
+      addPrs("acme/many", [1]);
+      addPrs("acme/lib", [2]);
+      await pull(1);
+      await pull(2, "lib");
+      await forge.setBase({ owner: "acme", repo: "many", number: 1 }, "main");
+      await pull(1);
+      await pull(2, "lib");
+      expect(forge.stats.notModified).toBe(1);
+      expect(fake.requests.filter((r) => r.status === 304).map((r) => r.path)).toEqual(["/repos/acme/lib/pulls/2"]);
+    });
+  });
+
   test("a fresh read skips the ETag: a full answer, never a 304 (docs/notes/2026-11-07-fix-a-held-ss.md)", async () => {
     const number = await openPr();
     await forge.pull({ owner: "acme", repo: "web", number });
