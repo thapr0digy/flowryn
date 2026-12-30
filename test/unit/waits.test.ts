@@ -141,6 +141,33 @@ describe("a host-held launch", () => {
     expect(events(db, "wait.expired")).toHaveLength(1);
   });
 
+  test("a host hold or full pool alerts nobody while other work runs, and does once nothing runs", () => {
+    for (const rule of ["capacity.host_check", "capacity.pools_full", "capacity.project_full"]) {
+      const db = database();
+      const cfg = config(FLOOR_8);
+      hostHeld(db, 1_000);
+      tx(db, () => db.query("UPDATE explanations SET rule = ?1").run(rule));
+      seedRun(db, { id: "r2", task: "t2", stageState: "active" });
+      tx(db, () => db.query("UPDATE runs SET liveness = 'busy' WHERE id = 'r2'").run());
+      for (const min of [10, 11, 60]) expect(pass(db, cfg, 1_000 + min * MIN)).toMatchObject({ kicks: [], result: { recovered: [], itemized: [] } });
+      tx(db, () => db.query("UPDATE runs SET liveness = 'idle' WHERE id = 'r2'").run());
+      expect(pass(db, cfg, 1_000 + 61 * MIN).kicks).toEqual(["scheduler"]);
+      expect(pass(db, cfg, 1_000 + 62 * MIN).result.itemized).toEqual(["run:r1"]);
+      // Work started again: the wait is moving, so its alert goes.
+      tx(db, () => db.query("UPDATE runs SET liveness = 'busy' WHERE id = 'r2'").run());
+      pass(db, cfg, 1_000 + 63 * MIN);
+      expect(openWaitItems(db)).toEqual([]);
+    }
+  });
+
+  test("a wait no refusal explains alerts while other work runs: a slot may be free and never granted", () => {
+    const db = database();
+    seedRun(db, { id: "r1", task: "t1", waitingSince: 1_000 });
+    seedRun(db, { id: "r2", task: "t2", stageState: "active" });
+    tx(db, () => db.query("UPDATE runs SET liveness = 'busy' WHERE id = 'r2'").run());
+    expect(pass(db, config(), 1_000 + 10 * MIN).result.recovered).toEqual(["run:r1"]);
+  });
+
   test("a wait that ends resolves its item with a wait.cleared event; a new episode starts over", () => {
     const db = database();
     const cfg = config(FLOOR_8);

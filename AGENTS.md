@@ -101,6 +101,7 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | A worker cannot end its turn while its own background Bash job runs (bounded: its end, the 60 min cap, refusals per turn end) | test/unit/background-hold.test.ts | fails at a01bd23, passes at HEAD |
 | A no-mistakes run is judged against the validation cap once, at its first sighting (no P1 for one still in its ci step after a send-back) | test/unit/validation-outside-cap.test.ts | fails at 6aa5659, passes at HEAD |
 | Global laws are hook refusals: rebase, force-push, tag moves and non-vX.Y.Z tags, `.remember/` in a push, a worker on port 8081, writing the laws file | test/unit/global-laws.test.ts | fails at 9b2f521, passes at HEAD |
+| A change to the hook's rules is replayed over the commands workers really ran; its note names the rules that changed (`Replay: <rule>`) | scripts/replay-hooks.ts, a verify step on `src/policy/**`; test/unit/replay-hooks.test.ts | new at HEAD: d93f4129 has no such script |
 | A task verify's (manual or auto-merge) lone failing test is rerun alone before it is reported red | test/unit/verify-route.test.ts | fails at a28b7d2, passes at HEAD |
 | A config.toml edit reaches the daemon | test/integration/toolkit.test.ts; hook: config-reload | fails at 37dedb3, passes at HEAD |
 | Cancelling a plan phase whose work is on main is refused | test/unit/cancel-landed-phase.test.ts | fails at 37dedb3, passes at HEAD |

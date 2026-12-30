@@ -47,15 +47,27 @@ export interface PushFacts {
 
 const GIT_VALUED_GLOBALS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path"]);
 
-/** A git command's subcommand, the words after it, and the folder `-C` points it at. */
-export function gitCall(c: Command): { sub: string; rest: string[]; dir: string | null } | null {
+interface GitCall {
+  sub: string;
+  /** The words after the subcommand. */
+  rest: string[];
+  /** The folder `-C` points it at. */
+  dir: string | null;
+  /** Its `-c <name>=<value>` settings, as written. */
+  configs: string[];
+}
+
+/** A git command's subcommand, its words and what its global options set. */
+export function gitCall(c: Command): GitCall | null {
   if (c.name !== "git") return null;
   const args = c.argv.slice(1);
   let dir: string | null = null;
+  const configs: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const w = args[i]!;
-    if (!w.startsWith("-")) return { sub: w, rest: args.slice(i + 1), dir };
+    if (!w.startsWith("-")) return { sub: w, rest: args.slice(i + 1), dir, configs };
     if (w === "-C") dir = args[i + 1] ?? null;
+    if (w === "-c") configs.push(args[i + 1] ?? "");
     if (GIT_VALUED_GLOBALS.has(w)) i++;
   }
   return null;
@@ -119,18 +131,26 @@ function readTagArgs(rest: readonly string[]): { flags: Set<string>; name: strin
   return { flags, name };
 }
 
-function rebaseHit(git: { sub: string; rest: string[] }): string | null {
+/** `git pull`'s rebase flag: `-r` in a cluster (`-qr`, but not the value in `-srecursive`), or any prefix git reads as `--rebase`. */
+const PULL_REBASE = /^(?:-[^-sSXjo]*r|--reb(?:a(?:se?)?)?(?:=(?!false$)|$))/;
+/** The settings that make a plain `git pull` rebase; git reads names in any case, and a name alone as true. */
+const REBASE_CONFIG = /^(?:pull|branch\..+)\.rebase(?:=(?!(?:false|no|off|0)?$)|$)/i;
+
+function rebaseHit(git: Pick<GitCall, "sub" | "rest" | "configs">): string | null {
   if (git.sub === "rebase") return git.rest.some((a) => a === "--abort" || a === "--quit" || a === "--show-current-patch") ? null : `\`git rebase${git.rest[0] ? ` ${git.rest[0]}` : ""}\``;
   if (git.sub === "pull") {
     const off = git.rest.some((a) => a === "--no-rebase" || a === "--rebase=false");
-    if (!off && (git.rest.includes("-r") || git.rest.some((a) => a === "--rebase" || a.startsWith("--rebase=")))) return "`git pull --rebase`";
+    if (!off && (git.rest.some((a) => PULL_REBASE.test(a)) || git.configs.some((s) => REBASE_CONFIG.test(s)))) return "`git pull --rebase`";
   }
   return null;
 }
 
+/** A forced push's long flags, with every prefix git reads as one (`--force-with`, `--mirr`). */
+const FORCED_PUSH = /^--(?:force|mi)/;
+
 function forcePushHit(git: { sub: string; rest: string[] }): string | null {
   if (git.sub !== "push") return null;
-  if (hasFlag(git.rest, "f", "--force", "--force-with-lease", "--force-if-includes", "--mirror")) return "`git push --force`";
+  if (hasFlag(git.rest, "f") || git.rest.some((a) => FORCED_PUSH.test(a))) return "`git push --force`";
   const plus = operands(git.rest).slice(1).find((r) => r.startsWith("+"));
   return plus ? `\`git push\` of the forced refspec ${plus}` : null;
 }

@@ -25,7 +25,7 @@ Phase of "Flowryn keeps what we learned" (plan p170): ten general leader rules t
 |---|---|---|
 | 1 | Check the cost of a worker's recommended wait, timeout, threshold, default or cap before relaying it; say the cost, disagree when warranted | A relayed recommendation once blocked work for hours (a memory threshold that flipped at exactly its value) |
 | 2 | Name work by feature name; an ID only in parentheses | Bare plan/task IDs mean nothing to the user |
-| 3 | Away under autonomy: never park a worker on a chat question the grant covers; decide it after a second look, record why, list it in the return brief; questions outside the grant, visual changes and hands-on items wait | A worker parked on a chat question sits idle until the user returns |
+| 3 | Away under autonomy: never park a worker on a chat question the grant covers; decide it after a second look, record why, list it in the return brief; questions outside the grant and hands-on items wait | A worker parked on a chat question sits idle until the user returns |
 | 4 | Answer a q<N> before dismissing its item | Already a hook refusal (`test/unit/dismiss-open-question.test.ts`); the rule says why it is refused |
 | 5 | Review and design pages: Lavish at the keyboard, private claude.ai artifacts while away | A Lavish page on this machine is unreachable from a phone |
 | 6 | Visual UI changes: show the design, wait for the user's go, even under autonomy | The user approves every visual change; `design_gate = "user"` does the same in code |
@@ -33,6 +33,8 @@ Phase of "Flowryn keeps what we learned" (plan p170): ten general leader rules t
 | 8 | Gap-check every design before presenting it (design-gap-check, when installed) | Gaps found by the user cost a full review round |
 | 9 | A project with a push remote: see main pushed after landings (`push_after_landing`); each CI result on its main wakes you as a `main_ci` item (docs/notes/2026-12-02-the-leader-wakes-xn.md), file a fix for a red one | Otherwise landings wait on local main for a manual push, and a red CI run on main goes unseen; nothing pushes unless a project names a remote |
 | 10 | Small edits go through Edit or Write; a bulk edit is a script, proved on one file first | A codemod is faster and easier to review than many hand edits (docs/notes/2026-12-29-less-rigid-rules.md) |
+| 12 | Independent changes ship as parallel PRs off main; chain only work that builds on other work | 281 of 546 later plan phases since 2026-11-29 waited on an earlier one, on a Mac that already runs few workers. Adapted from pstack's autopilot playbooks |
+| 13 | Settle a choice by running a prototype, not by asking | 127 of 133 answers matched the recommendation; a run settles what an opinion cannot. Adapted from pstack's poteto-mode |
 
 ## Tests
 

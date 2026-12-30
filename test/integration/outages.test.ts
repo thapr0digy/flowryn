@@ -7,7 +7,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tx } from "../../src/db/db.ts";
+import { setMeta, tx } from "../../src/db/db.ts";
+import { FORGE_ALERT_AFTER_MS, forgeDownSince } from "../../src/reconcile/forge-health.ts";
 import { alertHerdrIfDue, herdrEpisode, noteHerdrNeeded } from "../../src/reconcile/herdr-health.ts";
 import { DEFAULT_HANDSHAKE_MS } from "../../src/runtime/herdr/client.ts";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
@@ -50,6 +51,17 @@ function eventCount(env: FleetEnv, kind: string): number {
   const db = env.h.db();
   try {
     return (db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(kind) as { n: number }).n;
+  } finally {
+    db.close();
+  }
+}
+
+/** The outage the daemon has just seen, made old enough to be told. */
+async function ageForgeOutage(env: FleetEnv): Promise<void> {
+  const db = env.h.db();
+  try {
+    await waitUntil(() => forgeDownSince(db) !== null, 15_000, "GitHub read as down");
+    tx(db, () => setMeta(db, "forge_down_since", String(forgeDownSince(db)! - FORGE_ALERT_AFTER_MS)));
   } finally {
     db.close();
   }
@@ -193,6 +205,7 @@ describe("GitHub unavailable or rate-limited: a P1 only if a merge is waiting", 
       const { task, run } = await e.fleet.dispatch(`Fix the login loop\n${PR_STEPS(e.github.apiUrl)}FAKE: sleep 120000`, { kind: "ship" });
       await e.fleet.waitRun(run, (r) => r.state === "ready", "the PR delivered");
       e.github.unreachable = true;
+      await ageForgeOutage(e.fleet);
       await waitUntil(() => itemsOf(e.fleet, "forge_unavailable").length === 1, 15_000, "the GitHub P1");
       const [item] = itemsOf(e.fleet, "forge_unavailable");
       expect(item).toMatchObject({ lane: "P1", state: "open" });

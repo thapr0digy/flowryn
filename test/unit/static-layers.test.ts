@@ -67,6 +67,10 @@ describe("the toolkit's static layers", () => {
     expect(layers.permissionsDeny.some((rule) => /^Bash\((pkill|killall)/.test(rule))).toBe(false);
   });
 
+  test("no settings layer refuses an in-place edit: scripts are allowed (docs/notes/2026-12-29-less-rigid-rules.md)", () => {
+    expect([...workerBashDenies(), ...layers.permissionsDeny].some((rule) => /^Bash\((g?sed|perl|ruby)/.test(rule))).toBe(false);
+  });
+
   test("a worker's settings alone back up the hc rule; the shared layers never do", () => {
     const rules = workerBashDenies();
     for (const command of ["hc", "hc ls", "hc connect", "hc send t1 x"]) expect(rules.some((rule) => bashRuleMatches(rule, command))).toBe(true);

@@ -13,7 +13,7 @@ import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { SEES_ALL } from "../../src/leader/scope.ts";
 import { CI_WAIT_ORIGIN, CI_WAIT_OPTIONS } from "../../src/lifecycle/ci-wait.ts";
-import type { DecisionRow } from "../../src/lifecycle/decisions.ts";
+import { reasonForChoice, type DecisionRow } from "../../src/lifecycle/decisions.ts";
 import { GATE_QUESTION_RESERVED } from "../../src/lifecycle/gate-questions.ts";
 import type { ProjectRow } from "../../src/lifecycle/projects.ts";
 import type { RunWithPolicy } from "../../src/lifecycle/runs.ts";
@@ -310,6 +310,16 @@ const ci = (rec: string) => decision({ origin: CI_WAIT_ORIGIN, options: JSON.str
 const nm = (rec: string) => decision({ options: JSON.stringify(["fix", "approve", "skip"]), recommendation: rec, reserved_reason: "nomistakes: no rule matched", reserved_class: "nomistakes-floor", question: "The ci step: CI never started on the PR." });
 
 describe("which questions autonomy decides, parks or leaves", () => {
+  test("the reason is the worker's note, else what it said its pick brings, else the context; with none the leader decides", () => {
+    const costs = JSON.stringify({ flat: "fewer files", nested: "deeper paths" });
+    expect(reasonForChoice(decision({ consequences: costs }), "flat")).toBe("fewer files to scan");
+    expect(reasonForChoice(decision({ note: null, consequences: costs }), "flat")).toBe("fewer files");
+    expect(reasonForChoice(decision({ note: null, kind: "multi", consequences: costs }), "flat, nested")).toBe("fewer files; deeper paths");
+    expect(reasonForChoice(decision({ note: null, context: "CI has not run" }), "flat")).toBe("CI has not run");
+    const bare = decision({ note: " ", consequences: "{}" });
+    expect(autonomyVerdict(bare, live, cfg, { noCi: null })).toEqual({ action: "skip", why: "no reason recorded for its recommendation: the leader decides" });
+  });
+
   test("an ordinary question with a recommendation is decided as recommended", () => {
     expect(autonomyVerdict(decision(), live, cfg, { noCi: null })).toEqual({ action: "decide", choice: "flat" });
   });

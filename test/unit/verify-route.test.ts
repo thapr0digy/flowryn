@@ -12,7 +12,7 @@ import { appendEvent } from "../../src/db/events.ts";
 import { getRunWithPolicy, type RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { gitRunner } from "../../src/policy/git.ts";
 import { inertDelivery } from "../../src/policy/services.ts";
-import { AutoMerger, getAutoMerge, startAutoMerge, type AutoMergeRow } from "../../src/verify/auto-merge.ts";
+import { AutoMerger, BASE_MERGE_BUSY_WAIT_MS, getAutoMerge, startAutoMerge, type AutoMergeRow } from "../../src/verify/auto-merge.ts";
 import { verifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
 import { getRequest, insertRequest, markStarted } from "../../src/verify/queue.ts";
@@ -131,7 +131,7 @@ function pass(f: Fixture, v: Verification): void {
 function merger(f: Fixture): { auto: AutoMerger; kicks: number[]; notified: string[] } {
   const kicks: number[] = [];
   const notified: string[] = [];
-  const auto = new AutoMerger({ db: f.db, config: () => f.cfg, delivery: inertDelivery(), netGit: gitRunner("git"), now: () => NOW + 500_000, log: () => {}, kickScheduler: () => kicks.push(1), notify: (r) => notified.push(r) });
+  const auto = new AutoMerger({ db: f.db, config: () => f.cfg, delivery: inertDelivery(), netGit: gitRunner("git"), now: () => NOW + BASE_MERGE_BUSY_WAIT_MS + 100_000, log: () => {}, kickScheduler: () => kicks.push(1), notify: (r) => notified.push(r) });
   return { auto, kicks, notified };
 }
 
@@ -417,10 +417,10 @@ describe("a task verify's flake rerun (docs/notes/2026-11-28-a-task-verify-5s.md
     tx(f.db, () => finishVerification(f.db, v, { state, steps, tests: null, detail: null, binary: null }, NOW + ++started));
   };
 
-  /** A leader's verify red at `bun test` with RED_LOG, routed once: the request of the rerun it queued ("" when none). */
-  function redVerify(f: Fixture): { red: Verification; request: string } {
+  /** A leader's verify red at `bun test` with `log`, routed once: the request of the rerun it queued ("" when none). */
+  function redVerify(f: Fixture, log = RED_LOG): { red: Verification; request: string } {
     const red = verification(f, HEAD, "cli");
-    fail(f, red, 0, { exit: 1 }, RED_LOG);
+    fail(f, red, 0, { exit: 1 }, log);
     expect(route(f)).toEqual([red.id]);
     const [rerun] = events(f.db, "verify.flake_rerun");
     return { red, request: (rerun?.request as string | undefined) ?? "" };
@@ -459,6 +459,22 @@ describe("a task verify's flake rerun (docs/notes/2026-11-28-a-task-verify-5s.md
     // Judged once.
     expect(route(f, NOW + 700_000)).toEqual([]);
     expect(events(f.db, "verify.flake")).toHaveLength(1);
+  });
+
+  test("files that broke together outside any test are one fault of the machine: no row and no fix task; one alone, or a named test beside them, is filed", () => {
+    const unnamed = (file: string) => [`${file}:`, "(fail) (unnamed) [3.00ms]", ""];
+    const filed = (log: string[]) => {
+      const f = fixture(FLAKY);
+      const { request } = redVerify(f, [...log, " 1 pass", " 2 fail"].join("\n"));
+      finish(f, admit(f, request), "passed");
+      route(f, NOW + 600_000);
+      const [flake] = events(f.db, "verify.flake");
+      return { rows: f.db.query("SELECT target FROM flaky_tests ORDER BY target").all(), task: flake!.task !== null, environment: (flake!.environment as string[] | undefined)?.length ?? 0 };
+    };
+    const [a, b] = ["test/unit/a.test.ts", "test/unit/b.test.ts"];
+    expect(filed([...unnamed(a!), ...unnamed(b!)])).toEqual({ rows: [], task: false, environment: 2 });
+    expect(filed(unnamed(a!))).toEqual({ rows: [{ target: a }], task: true, environment: 0 });
+    expect(filed([...unnamed(a!), ...unnamed(b!), "test/unit/c.test.ts:", "(fail) c > races [1.00ms]", ""])).toEqual({ rows: [{ target: "test/unit/c.test.ts" }], task: true, environment: 2 });
   });
 
   test("red: the verify stays red and is sent back from the rerun, with no second rerun at that head", () => {
@@ -623,7 +639,7 @@ describe("a verify that failed only because main moved (docs/notes/2026-12-24-a-
   const BEHIND = "make secrets-changed: HEAD lacks 6 commits of origin/main: git merge origin/main (never rebase), then rerun\n";
   const heads = Array.from({ length: 8 }, (_, i) => String(i + 3).repeat(40));
 
-  /** The worker is still in its delivering turn, so the auto-merger's own merge of main is skipped. */
+  /** The worker is busy past the wait for its turn to end, so the auto-merger's own merge of main is skipped. */
   function busy(f: Fixture): void {
     tx(f.db, () => f.db.query("UPDATE runs SET liveness = 'busy', worktree_path = ?1 WHERE id = 'r1'").run(f.root));
   }

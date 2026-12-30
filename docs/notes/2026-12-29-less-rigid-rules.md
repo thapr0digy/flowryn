@@ -11,6 +11,12 @@ The `script-edit` hook rule and its static denies (`sed -i`, `perl -i`, inline s
 
 A script edit of a backlog, an unguarded `rm` and the other toolkit rules are refused as before.
 
+The review fixes of the same day (docs/notes/2026-12-29-flowryn-review-fixes.md) had first let the rule pass literal temp paths. This removes the rule, so its temp-path exemption goes too.
+
+Replayed over the 3,602 commands workers ran on one Mac in the last 14 days: `script-edit` allows 42 more, all edits of project files or scratch, and no rule refuses anything new.
+
+Replay: script-edit
+
 ## Who decides
 
 The leader decides, with a recorded reason, and the briefing's "Decided for you" lists it. What changed:

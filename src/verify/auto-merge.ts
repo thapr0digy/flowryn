@@ -101,6 +101,12 @@ export const MAX_VERIFY_REQUEUES = 3;
  * try costs a verify slot, a fallback a worker relaunch (docs/notes/2026-12-10-an-auto-merge-3i.md).
  */
 export const MAX_BASE_MERGES = 3;
+/**
+ * How long a verify refused behind its base waits for the worker's turn to end before it goes back to the worker.
+ * The gate refuses within seconds of the delivery, while the worker is still ending the turn that delivered: 133 of
+ * the 143 such send-backs from 2026-12-15 to 12-29 were for that alone.
+ */
+export const BASE_MERGE_BUSY_WAIT_MS = 10 * 60_000;
 /** Why mergeBaseIfBehind did not merge; `behindBase`: the base the worker is to merge, absent when git found the head already holds it. */
 type BaseMergeSkip = { why: string; behindBase?: string };
 export const BASE_MERGED_KIND = "auto_merge.base_merged";
@@ -887,7 +893,8 @@ export class AutoMerger {
    * A PR's verify failed only because its gate refused a head behind the base (behindBaseOnly): merge the base into
    * the run's worktree and push it (catchUpWithBase), carry the delivery to the merge and verify it on a new row, with
    * no send-back. Null: not such a failure, today's route as it stands. `skipped`: such a failure the daemon did not
-   * merge (and why), with the reason on its event; the worker is told to merge it unless the head already holds it. `row`: what the row became.
+   * merge (and why), with the reason on its event; the worker is told to merge it unless the head already holds it. `row`: what the row became,
+   * or the row as it stands while the worker ends its turn (BASE_MERGE_BUSY_WAIT_MS).
    * A landing-queue project is left out: the queue merges the base at each entry's turn.
    */
   private async mergeBaseIfBehind(row: AutoMergeRow): Promise<{ row: AutoMergeRow } | { skipped: BaseMergeSkip } | null> {
@@ -907,6 +914,7 @@ export class AutoMerger {
     }
     const done = baseMergeCount(db, row.task_id);
     if (done >= MAX_BASE_MERGES) return { skipped: { why: `after ${done} merges of origin/${base} for this task`, behindBase: base } };
+    if (run.liveness === "busy" && this.deps.now() - (v.finished_at ?? 0) < BASE_MERGE_BUSY_WAIT_MS) return { row };
     const headRef = prEvidence(db, run.id)?.head_ref || run.branch;
     const caught = await catchUpWithBase(
       { git: this.deps.delivery.git, netGit: this.deps.netGit, log: (message) => this.deps.log(`auto-merge ${row.id}: ${message}`) },
