@@ -24,7 +24,7 @@ Every other caller of the router passes no base and routes exactly as before: a 
 - 3, as `MAX_BASE_MERGES` and the merge check's retries: with about a 14% chance main moves during one re-verify on appsec-signal (3i's measure), three misses in a row are about 0.3%.
 - A payload mark on `verify.sent_back`, not a new event kind: every reader of send-backs (judged-elsewhere, timings, `run.sent_back`) keeps working.
 - No config key, no migration, no PROTO change.
-- Rejected: waiting for an idle worker so the daemon can merge (a new waiting state and timer; the brief put new daemon merging out of scope).
+- Waiting for an idle worker so the daemon can merge was out of this brief's scope. Since 2026-12-29 it does, for 10 minutes (docs/notes/2026-12-10-an-auto-merge-3i.md, "A worker still in its turn"), so these steers are for a worker busy past that and for the other skips.
 
 ## Tests
 

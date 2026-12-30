@@ -25,11 +25,11 @@ describe("the built-in global laws", () => {
 });
 
 describe("rebase: history is never rewritten", () => {
-  test.each(["git rebase main", "git rebase -i HEAD~3", "git -C ../x rebase origin/main", "git rebase --continue", "git pull --rebase", "git pull -r origin main", "git pull --rebase=merges", "cd x && git rebase main"])("denied: %s", (command) => {
+  test.each(["git rebase main", "git rebase -i HEAD~3", "git -C ../x rebase origin/main", "git rebase --continue", "git pull --rebase", "git pull -r origin main", "git pull --rebase=merges", "cd x && git rebase main", "git pull -qr", "git pull --reb", "git -c pull.rebase=true pull", "git -c Pull.Rebase=merges pull origin main", "git -c pull.rebase pull", "git -c branch.main.rebase=1 pull"])("denied: %s", (command) => {
     expect(ruleOf(command)).toBe("rebase");
     expect(ruleOf(command, { role: "leader" })).toBe("rebase");
   });
-  test.each(["git rebase --abort", "git rebase --quit", "git pull", "git pull --no-rebase", "git merge origin/main", "git log --grep rebase"])("allowed: %s", (command) => {
+  test.each(["git rebase --abort", "git rebase --quit", "git pull", "git pull --no-rebase", "git merge origin/main", "git log --grep rebase", "git pull --rebase=false", "git pull --recurse-submodules", "git pull -srecursive", "git -c pull.rebase=false pull", "git -c pull.rebase=true pull --no-rebase", "git -c pull.rebase=true fetch"])("allowed: %s", (command) => {
     expect(ruleOf(command)).toBeNull();
   });
   test("the reason says how to take the base in", () => {
@@ -40,10 +40,10 @@ describe("rebase: history is never rewritten", () => {
 });
 
 describe("force-push", () => {
-  test.each(["git push --force", "git push -f origin x", "git push origin x -fu", "git push --force-with-lease", "git push --force-with-lease=main:abc", "git push --force-if-includes", "git push origin +main", "git push origin +HEAD:refs/heads/x", "git push --mirror"])("denied: %s", (command) => {
+  test.each(["git push --force", "git push -f origin x", "git push origin x -fu", "git push --force-with-lease", "git push --force-with-lease=main:abc", "git push --force-if-includes", "git push origin +main", "git push origin +HEAD:refs/heads/x", "git push --mirror", "git push --force-with", "git push --force-if", "git push --mirr"])("denied: %s", (command) => {
     expect(ruleOf(command)).toBe("force-push");
   });
-  test.each(["git push", "git push origin HEAD", "git push origin x:y", "git push --follow-tags"])("allowed: %s", (command) => {
+  test.each(["git push", "git push origin HEAD", "git push origin x:y", "git push --follow-tags", "git push --no-force-with-lease"])("allowed: %s", (command) => {
     expect(ruleOf(command)).toBeNull();
   });
 });

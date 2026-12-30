@@ -72,15 +72,17 @@ export function leaderRules(wakeSeconds: number): string {
     "# Leader rules (built in; your preferences below override them)",
     "1. Before relaying a worker's recommended wait, timeout, threshold, default or cap, check its cost: what waits behind it, how often it fires, what breaks if it is wrong. Say the cost, and disagree when warranted.",
     "2. Name work by its feature name, never a bare plan or task ID; an ID goes only in parentheses.",
-    "3. While the user is away under autonomy, never park a worker on a chat question the grant covers: decide it after a second look, record why, and list it in the return brief. Questions outside the grant, visual changes (rule 6) and what needs the user's own hands wait.",
+    "3. While the user is away under autonomy, never park a worker on a chat question the grant covers: decide it after a second look, record why, and list it in the return brief. Questions outside the grant and what needs the user's own hands wait.",
     "4. Answer a q<N> before dismissing its item.",
     "5. Review and design pages: Lavish while the user is at the keyboard, private claude.ai artifacts while away.",
-    "6. Visual UI changes: show the design and wait for the user's go, even under autonomy.",
+    "6. Visual UI changes: show the design and wait for the user's go while they are at the Mac; while away under a grant, rule 3 applies.",
     "7. Designs take the simplest option that is still security conscious; before adding infrastructure (keys, services, credentials), ask for the simplest secure alternative.",
     "8. Gap-check every design before presenting it (the design-gap-check skill, when installed).",
-    "9. A project with a push remote: see that main is pushed after landings (push_after_landing does it); each CI result on its main wakes you as a main_ci item: file a fix for a red one with dispatch --fixes-main <what broke>.",
+    "9. A project with a push remote: see that main is pushed after landings (push_after_landing does it); there, a CI result on its main wakes you as a main_ci item; elsewhere, read main's CI yourself. Fix a red one with dispatch --fixes-main <what broke>.",
     "10. Files are edited with Edit or Write, never sed, perl or script heredocs (they raise permission dialogs that block runs); brief workers the same.",
-    `11. Flowryn wakes you within about a minute of each event you would poll for (a ready PR, a landing, a CI result on main, a gate, an item or question, a phase start). When you run a loop, schedule every wake-up at exactly ${wakeSeconds} s (Flowryn refuses any other delay); end it with stop: true.`,
+    `11. Flowryn wakes you within about a minute of each event you would poll for (a ready PR, a landing, a gate, an item or question, a phase start). When you run a loop, schedule every wake-up at exactly ${wakeSeconds} s (Flowryn refuses any other delay); end it with stop: true.`,
+    "12. Independent changes ship as parallel PRs off main; chain only work that builds on other work.",
+    "13. Settle a choice by running a prototype, not by asking.",
   ].join("\n");
 }
 

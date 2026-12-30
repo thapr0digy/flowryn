@@ -23,6 +23,7 @@ verify = [
   [
     { run = "./dist/flowryn doctor --contracts --verify-only --harness claude", when_changed = ["src/**", "spikes/pi/lib/**", "scripts/build.sh", "package.json", "bun.lock", "bunfig.toml", "tsconfig.json"] },
     { run = "./dist/flowryn doctor --contracts --verify-only --harness pi", when_changed = ["src/**", "spikes/pi/lib/**", "scripts/build.sh", "package.json", "bun.lock", "bunfig.toml", "tsconfig.json"] },
+    { run = "bun scripts/replay-hooks.ts", when_changed = ["src/policy/**"] },
   ],
   "FLOWRYN_TEST_JOBS=8 bun run test:unit",
   "FLOWRYN_TEST_JOBS=8 bun run test:integration",
@@ -44,7 +45,7 @@ Each step, and why:
 
 1. **`bun install --frozen-lockfile`** first: every later step needs the dependencies, and a frozen install refuses a lockfile that drifted from package.json.
 2. **Type check, lint and build in one parallel group**: they are independent and take about 2 s together here. A type or lint error fails the verify in seconds. The build is in this group because the contract checks need `dist/flowryn`.
-3. **Both contract checks in one parallel group, only when a worker-path file changed** (`when_changed`). They are independent (each has its own scratch home and Herdr workspace), so the group takes the longer one's time: 1.9 min (Claude) instead of 2.5 min one after the other (v216's 1.9 + 0.6). They run before the tests and not beside them, so the tests' load never meets the contract suite's own steer windows.
+3. **Both contract checks in one parallel group, only when a worker-path file changed** (`when_changed`). They are independent (each has its own scratch home and Herdr workspace), so the group takes the longer one's time: 1.9 min (Claude) instead of 2.5 min one after the other (v216's 1.9 + 0.6). The hook replay (about 40 s, docs/notes/2026-12-29-flowryn-review-fixes.md) joins them when `src/policy/` changed. They run before the tests and not beside them, so the tests' load never meets the contract suite's own steer windows.
 4. **`bun run test:unit`, then `bun run test:integration`**: unit fails fast (about 1.2 min), integration is the long part (about 6 min). `FLOWRYN_TEST_JOBS=8` is in the command, not left to the runner's default (the same 8 on this 12-core Mac), so the pairing with the cap shows in config. Steps run through `/bin/sh` (`src/verify/runner.ts`), so the prefix works.
 5. **`verify_timeout_min = 30`**, down from 75: twice the target, so a hung step is caught in half an hour, and a loaded run is not cut.
 

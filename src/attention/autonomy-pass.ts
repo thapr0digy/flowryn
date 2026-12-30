@@ -6,7 +6,7 @@ import { recordIntent } from "../journal/journal.ts";
 import { docProblems } from "../lifecycle/brief.ts";
 import { CI_WAIT_ORIGIN, declaresNoCi } from "../lifecycle/ci-wait.ts";
 import { answerDecision } from "../lifecycle/decision-verbs.ts";
-import type { DecisionRow } from "../lifecycle/decisions.ts";
+import { reasonForChoice, type DecisionRow } from "../lifecycle/decisions.ts";
 import { deliveredOf, prEvidence } from "../lifecycle/delivery.ts";
 import { requireDesignPinned } from "../lifecycle/design-spec.ts";
 import { requireDraftPageShown } from "../lifecycle/draft.ts";
@@ -118,6 +118,7 @@ export function autonomyVerdict(d: DecisionRow, run: Pick<RunWithPolicy, "state"
     exemption = { rule: ex.rule, classes: ex.classes };
   }
   if (choice === null) return { action: "skip", why: "no recommendation among its options: the leader decides" };
+  if (reasonForChoice(d, choice) === null) return { action: "skip", why: "no reason recorded for its recommendation: the leader decides" };
   const ciRelated = d.origin === CI_WAIT_ORIGIN ? SKIPS_CI.includes(choice) : NOMISTAKES_KINDS.includes(d.reserved_class ?? "") && ["approve", "skip"].includes(choice) && CI_TEXT.test(d.question);
   if (ciRelated && facts.noCi !== true) return { action: "park", why: `${choice} skips CI, and the default branch's .no-mistakes.yaml does not say no_ci`, klass: null };
   return exemption ? { action: "decide", choice, ...exemption } : { action: "decide", choice };
@@ -263,7 +264,7 @@ function passQuestions(db: Db, row: AutonomyRow, cfg: DecisionsConfig, noCi: Map
       out.parked.push(d.id);
       continue;
     }
-    const why = d.note?.trim() ? sanitizeLine(d.note, 300) : "no reason given";
+    const why = sanitizeLine(reasonForChoice(d, verdict.choice)!, 300);
     const done = answerDecision({ db, now: () => now }, d, { choice: verdict.choice, words: `Decided under unattended mode (${row.id}) as the worker recommended: ${why}`, by: "worker", via: AUTONOMOUS_CHANNEL });
     db.query("UPDATE decisions SET autonomy_state = 'decided', autonomy_id = ?2 WHERE id = ?1").run(d.id, row.id);
     appendEvent(db, { source: "daemon", kind: "autonomy.decided", runId: run.id, taskId: run.task_id, payload: { autonomy: row.id, decision: d.id, choice: verdict.choice, class: d.reserved_class, ...(d.gate_id ? { gate: d.gate_id } : {}), ...(verdict.rule ? { rule: verdict.rule, classes: verdict.classes } : {}) }, ts: now });

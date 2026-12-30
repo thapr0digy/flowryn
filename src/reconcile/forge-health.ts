@@ -8,7 +8,8 @@ import { sanitizeLine } from "../util/sanitize.ts";
 /**
  * GitHub unavailable or rate-limited (design section 16): the watchers back
  * off (ETags keep polling cheap) and merges refuse, since landing cannot be
- * proven; you hear one P1, and only if a merge is waiting: a delivered PR at
+ * proven; you hear one P1, and only if a merge is waiting and the outage has
+ * lasted FORGE_ALERT_AFTER_MS (most end sooner by themselves): a delivered PR at
  * the merge gate (`ready`) or a merge waiting for its proof (`merging`). The
  * outage lives in meta from the first failed read until GitHub answers again;
  * its P1 resolves then, or as soon as no merge waits any more.
@@ -17,6 +18,8 @@ import { sanitizeLine } from "../util/sanitize.ts";
 const DOWN_SINCE = "forge_down_since";
 /** The outage (its start) whose P1 has opened. */
 const ALERTED = "forge_alerted_episode";
+/** How long GitHub is down, or says it will be, before you hear of it: 246 of 326 outages lasted 2 minutes or less. A refused token never mends itself, so it is told at once. */
+export const FORGE_ALERT_AFTER_MS = 5 * 60_000;
 
 /** The ships whose merge waits on GitHub: a delivered PR at the merge gate, or a merge waiting for its proof. */
 export function waitingMerges(db: Db): string[] {
@@ -48,7 +51,7 @@ function describe(error: ForgeError): string {
 
 /**
  * GitHub failed a read. Starts the outage, and opens its one P1 when a merge
- * waits. Call inside a transaction. Returns the item it opened.
+ * waits and the outage has lasted. Call inside a transaction. Returns the item it opened.
  */
 export function noteForgeDown(db: Db, error: ForgeError, source: EventSource, now: number): string | null {
   let since = Number(getMeta(db, DOWN_SINCE) ?? "");
@@ -57,6 +60,9 @@ export function noteForgeDown(db: Db, error: ForgeError, source: EventSource, no
     setMeta(db, DOWN_SINCE, String(now));
     appendEvent(db, { source, kind: "forge.unavailable", payload: { kind: error.kind, status: error.status, retry_at: error.retryAt, message: sanitizeLine(error.message, 200) }, ts: now });
   }
+  // A rate limit says when it ends, and nothing reads GitHub before then: a long one is told now.
+  const until = Math.max(now, error.retryAt ?? now);
+  if (error.kind !== "auth" && until - since < FORGE_ALERT_AFTER_MS) return null;
   const waiting = waitingMerges(db);
   if (waiting.length === 0 || getMeta(db, ALERTED) === String(since) || findOpenItem(db, "forge_unavailable", null)) return null;
   setMeta(db, ALERTED, String(since));

@@ -5,7 +5,7 @@ import { parseConfig } from "../../src/config/config.ts";
 import { capacityConfig } from "../../src/config/workflows.ts";
 import { anyMatches } from "../../src/verify/changed.ts";
 import { verifyConfig } from "../../src/verify/config.ts";
-import { recommendedVerifyToml, VERIFY_TEST_JOBS, VERIFY_TIMEOUT_MIN, VERIFY_VALIDATION_CAP, WORKER_PATH_GLOBS } from "../../src/verify/recommended.ts";
+import { HOOK_POLICY_GLOB, recommendedVerifyToml, VERIFY_TEST_JOBS, VERIFY_TIMEOUT_MIN, VERIFY_VALIDATION_CAP, WORKER_PATH_GLOBS } from "../../src/verify/recommended.ts";
 
 /** The recommended verify block (docs/notes/2026-11-08-adopt-the-parallel-vi.md) and the globs that gate its contract checks. */
 
@@ -73,11 +73,11 @@ describe("the recommended verify block", () => {
     expect(verify.steps).toEqual([
       "bun install --frozen-lockfile",
       ["bun run typecheck", "npx oxlint", "bun run build"],
-      ["./dist/flowryn doctor --contracts --verify-only --harness claude", "./dist/flowryn doctor --contracts --verify-only --harness pi"],
+      ["./dist/flowryn doctor --contracts --verify-only --harness claude", "./dist/flowryn doctor --contracts --verify-only --harness pi", "bun scripts/replay-hooks.ts"],
       `FLOWRYN_TEST_JOBS=${VERIFY_TEST_JOBS} bun run test:unit`,
       `FLOWRYN_TEST_JOBS=${VERIFY_TEST_JOBS} bun run test:integration`,
     ]);
-    expect(verify.when_changed).toEqual([null, null, null, null, [...WORKER_PATH_GLOBS], [...WORKER_PATH_GLOBS], null, null]);
+    expect(verify.when_changed).toEqual([null, null, null, null, [...WORKER_PATH_GLOBS], [...WORKER_PATH_GLOBS], [HOOK_POLICY_GLOB], null, null]);
     expect(verify.binary).toBe("dist/flowryn");
     expect(verify.timeout_ms).toBe(VERIFY_TIMEOUT_MIN * 60_000);
   });

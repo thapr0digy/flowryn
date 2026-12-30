@@ -1,6 +1,6 @@
 import type { Db } from "../db/db.ts";
 import type { ScopeLens } from "../leader/scope.ts";
-import { LEADER_AWAY_VIA } from "../lifecycle/decisions.ts";
+import { LEADER_AWAY_VIA, reasonForChoice, type DecisionRow } from "../lifecycle/decisions.ts";
 import { taskTitle } from "../lifecycle/runs.ts";
 import { autonomyLine, autonomyRenewRef, grantSpan, latestAutonomy, projectsOf, RENEW_NOTICE_MS, spanLabel, stampOf, type AutonomyRow } from "../policy/autonomy.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
@@ -98,10 +98,10 @@ export function autonomyLines(db: Db, input: { since: number; until: number; now
     .filter(mine)
     .map((e) => {
       const p = payload(e);
-      const d = db.query("SELECT id, question, answer, note, state, answered_by FROM decisions WHERE id = ?1").get(String(p.decision ?? "")) as { id: string; question: string; answer: string | null; note: string | null; state: string; answered_by: string | null } | null;
+      const d = db.query("SELECT * FROM decisions WHERE id = ?1").get(String(p.decision ?? "")) as DecisionRow | null;
       if (!d) return `- [${sanitizeLine(String(p.decision ?? "?"), 12)}] ${named(db, e.task_id)} → ${sanitizeLine(String(p.choice ?? "?"), 60)}`;
       const changed = d.answered_by === "captain" ? `; the user changed it to ${sanitizeLine(d.answer ?? "?", 60)}` : `; undo: flowryn decide ${d.id} <choice> --by captain`;
-      const why = d.note?.trim() || "no reason given";
+      const why = reasonForChoice(d, String(p.choice ?? "")) ?? "not recorded";
       const rule = typeof p.rule === "string" ? `; was ${Array.isArray(p.classes) ? sanitizeLine(p.classes.map(String).join(", "), 60) : "protected"}, decided by the ${sanitizeLine(p.rule, 30)} rule` : "";
       return `- [${d.id}] ${named(db, e.task_id)}: "${sanitizeLine(d.question, 100)}" → ${sanitizeLine(String(p.choice ?? "?"), 60)}; why: ${sanitizeLine(why, 120)}${rule}${changed}`;
     });

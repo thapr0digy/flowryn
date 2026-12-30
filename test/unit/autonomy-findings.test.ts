@@ -29,12 +29,14 @@ function record(step: string, findings: NmRecordFinding[]): string {
 
 let n = 1;
 function decision(over: Partial<DecisionRow> = {}): DecisionRow {
+  const options = over.options ?? JSON.stringify(["approve", "fix", "skip"]);
   return {
     id: `q${n++}`,
     task_id: "t",
     run_id: "r1",
     question: "Which cache layout?",
-    options: JSON.stringify(["approve", "fix", "skip"]),
+    options,
+    consequences: JSON.stringify(Object.fromEntries((JSON.parse(options) as string[]).map((o) => [o, `what ${o} brings`]))),
     blocking: 0,
     state: "open",
     answer: null,

@@ -364,15 +364,29 @@ interface FlakeRecord {
   now: number;
 }
 
+/** bun's name for a failure outside any test: the file itself broke (a setup hook, an import, a fault of the machine). */
+const UNNAMED = " (unnamed)";
+
+/**
+ * The failures of a passed rerun that are one fault of the machine, not flaky tests: two or more
+ * files that each broke outside any test in the same run. One alone may be that file's own.
+ */
+function environmentFault(tests: readonly string[]): string[] {
+  const unnamed = tests.filter((t) => t.endsWith(UNNAMED));
+  return unnamed.length > 1 ? unnamed : [];
+}
+
 /**
  * A flake rerun passed: one flaky_tests row per test (inserted or counted again), one fix
  * task for the tests with neither an open task nor one filed within the window, and the
- * `verify.flake` event naming them. Returns the task filed, or null. Call inside a transaction.
+ * `verify.flake` event naming them. An environmentFault is only named on the event. Returns the task filed, or null. Call inside a transaction.
  */
 export function recordFlake(db: Db, input: FlakeRecord): string | null {
   const { project, flake, rerun, now } = input;
+  const environment = environmentFault(flake.tests);
+  const flaky = flake.tests.filter((t) => !environment.includes(t));
   const unticketed: string[] = [];
-  for (const test of flake.tests) {
+  for (const test of flaky) {
     const row = flakyRow(db, project.id, test);
     const target = flake.targets.find((t) => test === t || test.startsWith(`${t} `)) ?? flake.targets[0]!;
     if (!row) {
@@ -389,7 +403,7 @@ export function recordFlake(db: Db, input: FlakeRecord): string | null {
     source: "daemon",
     kind: FLAKE_KIND,
     taskId: task,
-    payload: { ...siteFields(input.site), project: project.id, head: flake.head, of: flake.of, rerun: rerun.id, step: flake.step, command: flake.command, passes: FLAKE_PASSES, tests: flake.tests, rerun_passed: rerun.state === "passed", task, ticketed: flake.tests.filter((t) => !unticketed.includes(t)) },
+    payload: { ...siteFields(input.site), project: project.id, head: flake.head, of: flake.of, rerun: rerun.id, step: flake.step, command: flake.command, passes: FLAKE_PASSES, tests: flake.tests, rerun_passed: rerun.state === "passed", task, ticketed: flaky.filter((t) => !unticketed.includes(t)), ...(environment.length > 0 ? { environment } : {}) },
     ts: now,
   });
   return task;

@@ -132,6 +132,13 @@ export function optionCostsOf(d: Pick<DecisionRow, "consequences" | "downside">)
   return { consequences: Object.fromEntries(lines), downside: downside || null };
 }
 
+/** Why a choice was recommended, in the asker's words: its note, else what it said the choice brings, else the question's context. Null: nothing recorded. */
+export function reasonForChoice(d: Pick<DecisionRow, "kind" | "note" | "context" | "consequences" | "downside">, choice: string): string | null {
+  const { consequences } = optionCostsOf(d);
+  const effects = (d.kind === "multi" ? choice.split(", ") : [choice]).flatMap((c) => consequences[c] ?? []);
+  return d.note?.trim() || effects.join("; ") || d.context?.trim() || null;
+}
+
 /** answered_via of a deadline default (src/attention/deadline-defaults.ts): a policy answer the user may undo. */
 export const DEADLINE_VIA = "deadline";
 /** answered_via of a review-gate question the validator took as the worker recommended (src/attention/gate-validator.ts): a policy answer the user may undo. */

@@ -58,6 +58,8 @@ export interface Wait {
   cause: string;
   /** The command that ends it. */
   fix: string;
+  /** It ends by itself as running work does: a full pool, a panel still reading, a host too loaded for more. */
+  clears_with_work?: boolean;
 }
 
 /** What the recovery of an expired wait kicks. */
@@ -254,6 +256,14 @@ export function hostCause(db: Db, config: FlowrynConfig, weight: GrantWeight): {
   return { cause, fix };
 }
 
+/** Refusals that end when work now running ends; the scheduler grants the run then, on its own. */
+const CLEARS_WITH_WORK: ReadonlySet<string | undefined> = new Set(["capacity.host_check", "capacity.pools_full", "capacity.project_full", "capacity.review_panel"]);
+
+/** Whether any run or verify is working now, so a wait that clears with work is still moving. */
+function crewWorking(db: Db): boolean {
+  return runningVerifications(db).length > 0 || db.query(`SELECT 1 FROM runs WHERE state NOT IN ${ENDED} AND liveness = 'busy' LIMIT 1`).get() !== null;
+}
+
 function kindOfRule(rule: string | undefined): WaitKind {
   if (rule === "capacity.host_check") return "host";
   if (rule === "capacity.harness_unverified") return "harness_check";
@@ -275,11 +285,12 @@ function runWaits(db: Db, config: FlowrynConfig, deadlines: Record<WaitKind, num
       .get(run.id) as CapacityExplanation | null;
     const kind = kindOfRule(why?.rule);
     const phase = phaseLabel(db, run.task_id);
+    const clears_with_work = CLEARS_WITH_WORK.has(why?.rule);
     const what = `${phase ? `${phase} (${run.task_id})` : run.task_id}, stage ${run.stage}`;
     if (kind === "host") {
       const waiting = getRunWithPolicy(db, run.id);
       const weight = waiting ? grantWeight(db, waiting, positionOf(db, waiting, waiting.kind)) : "heavy";
-      return { key: `run:${run.id}`, kind, task_id: run.task_id, run_id: run.id, since: run.waiting_since, due: run.waiting_since + deadlines.host, what, ...hostCause(db, config, weight) };
+      return { key: `run:${run.id}`, kind, task_id: run.task_id, run_id: run.id, since: run.waiting_since, due: run.waiting_since + deadlines.host, what, clears_with_work, ...hostCause(db, config, weight) };
     }
     let captain: string | null = null;
     try {
@@ -295,6 +306,7 @@ function runWaits(db: Db, config: FlowrynConfig, deadlines: Record<WaitKind, num
       since: run.waiting_since,
       due: run.waiting_since + deadlines[kind],
       what,
+      clears_with_work,
       cause: why ? `no grant: ${why.reason}` : "no grant yet, and no refusal recorded",
       fix: captain ?? "flowryn capacity",
     };
@@ -570,6 +582,7 @@ function coveringItem(db: Db, config: FlowrynConfig, w: Wait): string | null {
  * One reconciler pass over the waits: recover each newly expired one (an
  * event, then the kick after the transaction), itemize one still expired a
  * pass later, and clear the rows (and resolve the items) of waits that ended.
+ * A wait that clears with running work counts as expired only once nothing runs.
  */
 export function checkWaits(deps: WaitPassDeps): WaitPassResult {
   const { db } = deps;
@@ -579,7 +592,8 @@ export function checkWaits(deps: WaitPassDeps): WaitPassResult {
   const kicks = new Set<"scheduler" | "auto_merger">();
   tx(db, () => {
     const waits = collectWaits(db, config, now, deps.noCi);
-    const expired = new Map(waits.filter((w) => now >= w.due).map((w) => [w.key, w]));
+    const working = crewWorking(db);
+    const expired = new Map(waits.filter((w) => now >= w.due && !(w.clears_with_work && working)).map((w) => [w.key, w]));
     for (const row of db.query("SELECT * FROM waits").all() as WaitRow[]) {
       const w = expired.get(row.key);
       if (w && w.since === row.since) continue;
