@@ -97,8 +97,18 @@ describe("flowryn reviews", () => {
     // The queue: one post at a time, recorded when posted. Jira is not reachable here, so the post says why it has no priority.
     const next = await cli(h, ["reviews", "next"], { env });
     expect(next.stdout).toBe(slack.stdout);
-    const listed = await cliJson(h, ["reviews"], { env });
-    expect((listed.reply.data as { posts: Record<string, unknown>[] }).posts[0]).toMatchObject({ state: "next", priority: "none", priority_note: "Jira not read: jira-axi is not available in tests" });
+    // The daemon reads Jira in the background, so the first posts say "priority not read yet".
+    let listed: Record<string, unknown> | undefined;
+    await waitUntil(
+      async () => {
+        const reply = await cliJson(h, ["reviews"], { env });
+        listed = (reply.reply.data as { posts?: Record<string, unknown>[] } | undefined)?.posts?.[0];
+        return listed !== undefined && listed.priority_note !== "priority not read yet";
+      },
+      20_000,
+      "the post's priority read",
+    );
+    expect(listed).toMatchObject({ state: "next", priority: "none", priority_note: "Jira not read: jira-axi is not available in tests" });
     const badLink = await cliJson(h, ["reviews", "posted", "SEC-276", "--link", "https://evil.example/archives/C1/p1765900000000001"], { env });
     expect(badLink.reply.error).toMatchObject({ code: "bad_args" });
     const link = "https://acme.slack.com/archives/C0123ABC/p1765900000123456";
