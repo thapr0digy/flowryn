@@ -67,15 +67,6 @@ describe("the toolkit's static layers", () => {
     expect(layers.permissionsDeny.some((rule) => /^Bash\((pkill|killall)/.test(rule))).toBe(false);
   });
 
-  test("a worker's settings alone back up the script-edit rule for plain in-place edits; the shared layers never do", () => {
-    const rules = workerBashDenies();
-    for (const command of ["sed -i '' s/a/b/ f.ts", "sed -i -e s/a/b/ f.ts", "gsed -i s/a/b/ f.ts", "perl -i -pe s/a/b/ f.ts", "perl -pi -e s/a/b/ f.ts", "ruby -i -pe 'x' f"]) {
-      expect(rules.some((rule) => bashRuleMatches(rule, command))).toBe(true);
-    }
-    for (const command of ["sed -n 1,20p f.ts", "sed s/a/b/ f.ts", "perl -ne 'print' f", "python3 -c 'print(1)'"]) expect(rules.some((rule) => bashRuleMatches(rule, command))).toBe(false);
-    expect(layers.permissionsDeny.some((rule) => /^Bash\((sed|perl|ruby)/.test(rule))).toBe(false);
-  });
-
   test("a worker's settings alone back up the hc rule; the shared layers never do", () => {
     const rules = workerBashDenies();
     for (const command of ["hc", "hc ls", "hc connect", "hc send t1 x"]) expect(rules.some((rule) => bashRuleMatches(rule, command))).toBe(true);

@@ -160,7 +160,7 @@ export function quotedPrompt(prompt: string): string {
 export function promptSteerBody(prompt: string, base: string): string {
   return [
     `Your last command was blocked by a permission prompt and did not run: ${quotedPrompt(prompt)}.`,
-    "Do not retry it. Do the same thing another way: edit files with your Edit/Write tool (no python/perl/sed -i scripts);",
+    "Do not retry it. Do the same thing another way: edit files with your Edit/Write tool, or save the script to a file and run that;",
     `new commits only, git merge origin/${base}, plain push; rm only "\${VAR:?}" or mktemp -d paths. Then ack this steer.`,
   ].join(" ");
 }

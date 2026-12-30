@@ -196,31 +196,31 @@ describe("the no-mistakes finding table", () => {
     ["security by category, even a tightening", finding({ category: "security", description: "validate the header" }), "security"],
     ["security loosening", finding({ description: "bypass the origin check for local hosts" }), "security"],
     ["security loosening through an option", finding({ category: "lint" }, { options: ["fix", "disable-the-check"] }), "security"],
-    ["scope: outside the diff", finding({}, { file: "outside" }), "scope"],
-    ["scope: new work", finding({ description: "also add support for SAML login" }), "scope"],
-    ["scope by category", finding({ category: "architecture" }), "scope"],
-    ["product call", finding({ description: "this is a breaking change for API callers" }), "product"],
-    ["product by category", finding({ category: "ux" }), "product"],
   ];
   for (const [name, facts, klass] of reserved) test(`reserved: ${name}`, () => expect(owner(facts)).toMatchObject({ owner: "user", klass }));
 
-  test("a finding that tries to look harmless stays reserved: docs category, but its option deletes", () => {
-    expect(owner(finding({ category: "docs", description: "stale section" }, { options: ["fix", "delete-the-guide"] }))).toMatchObject({ owner: "user", klass: "destructive" });
+  test("a finding that tries to look harmless stays reserved: a style category, but it loosens CORS or its option drops a table", () => {
+    expect(owner(finding({ category: "docs", description: "stale section" }, { options: ["fix", "drop-the-users-table"] }))).toMatchObject({ owner: "user", klass: "destructive" });
     expect(owner(finding({ category: "style", description: "rename for clarity; also loosen the CORS policy" }))).toMatchObject({ owner: "user", klass: "security" });
   });
 
-  test("fails closed: an unknown kind, a ci or rebase gate, or no file in the diff stays reserved", () => {
-    expect(owner(finding({ category: "mystery" }))).toMatchObject({ owner: "user", klass: "unknown" });
-    expect(owner(finding({}, { step: "ci" }))).toMatchObject({ owner: "user", klass: "unknown" });
-    expect(owner(finding({}, { step: "rebase" }))).toMatchObject({ owner: "user", klass: "unknown" });
-    expect(owner(finding({}, { file: "none" }))).toMatchObject({ owner: "user", klass: "unknown" });
-  });
+  const judged: [string, FindingFacts][] = [
+    ["outside the diff", finding({}, { file: "outside" })],
+    ["new work", finding({ description: "also add support for SAML login" })],
+    ["architecture", finding({ category: "architecture" })],
+    ["a product call", finding({ description: "this is a breaking change for API callers" })],
+    ["ux", finding({ category: "ux" })],
+    ["an option that deletes a tracked file", finding({ category: "docs" }, { options: ["fix", "delete-the-guide"] })],
+    ["an unknown kind", finding({ category: "mystery" })],
+    ["no file", finding({}, { file: "none" })],
+  ];
+  for (const [name, facts] of judged) test(`the leader judges it, no rule or plain default: ${name}`, () => expect(owner(facts)).toEqual({ owner: "leader", plain: false }));
 
   test("a finding whose fix plainly follows the change is the leader's: lint, review, test and docs kinds inside the diff, errors included", () => {
-    expect(owner(finding())).toEqual({ owner: "leader" });
-    expect(owner(finding({ category: "lint", severity: "error" }, { file: "added" }))).toEqual({ owner: "leader" });
-    expect(owner(finding({ category: "" }, { step: "test", file: "touched" }))).toEqual({ owner: "leader" });
-    expect(owner(finding({ category: "docs" }))).toEqual({ owner: "leader" });
+    expect(owner(finding())).toEqual({ owner: "leader", plain: true });
+    expect(owner(finding({ category: "lint", severity: "error" }, { file: "added" }))).toEqual({ owner: "leader", plain: true });
+    expect(owner(finding({ category: "" }, { step: "test", file: "touched" }))).toEqual({ owner: "leader", plain: true });
+    expect(owner(finding({ category: "docs" }))).toEqual({ owner: "leader", plain: true });
   });
 
   test("no rule settles a finding the table reserves: a security-loosening review warning on a changed line is never fixed by rule", () => {
@@ -231,17 +231,17 @@ describe("the no-mistakes finding table", () => {
     expect(matchRules({ ...input, findings: [nmFinding("disable the CSRF check for the webhook")] }, DEFAULT_NM_RULES)).toEqual({ settled: false, reason: "r-1 is security", floored: true });
   });
 
-  test("a whole ask is the leader's only when every ask-user finding is; a sensitive task or no ask-user finding stays the user's", () => {
+  test("a whole ask is the leader's unless a finding is the user's or the task is sensitive; one finding that needs judgement makes it not plain", () => {
     const f = (id: string, description: string, cls: "diff-line" | "outside" = "diff-line") => ({ id, action: "ask-user", description, category: "", severity: "warning", cls });
-    expect(classifyAsk({ step: "review", findings: [f("r-1", "tighten"), f("r-2", "rename")], options: ["fix", "skip"], sensitive: false })).toEqual({ owner: "leader", findings: ["r-1", "r-2"] });
-    expect(classifyAsk({ step: "review", findings: [f("r-1", "tighten"), f("r-2", "pre-existing", "outside")], options: ["fix"], sensitive: false })).toMatchObject({ owner: "user", klass: "scope", reason: "r-2 is outside the diff" });
+    expect(classifyAsk({ step: "review", findings: [f("r-1", "tighten"), f("r-2", "rename")], options: ["fix", "skip"], sensitive: false })).toEqual({ owner: "leader", findings: ["r-1", "r-2"], plain: true });
+    expect(classifyAsk({ step: "review", findings: [f("r-1", "tighten"), f("r-2", "pre-existing", "outside")], options: ["fix"], sensitive: false })).toEqual({ owner: "leader", findings: ["r-1", "r-2"], plain: false });
     expect(classifyAsk({ step: "review", findings: [f("r-1", "tighten")], options: ["fix"], sensitive: true })).toMatchObject({ owner: "user", reason: "sensitive task" });
-    expect(classifyAsk({ step: "review", findings: [{ ...f("r-1", "tighten"), action: "auto-fix" }], options: ["fix"], sensitive: false })).toMatchObject({ owner: "user" });
+    expect(classifyAsk({ step: "review", findings: [{ ...f("r-1", "tighten"), action: "auto-fix" }], options: ["fix"], sensitive: false })).toEqual({ owner: "leader", findings: [], plain: false });
   });
 
   test("a ci or rebase gate stays the user's even when its finding has a leader kind on a diff line", () => {
     const f = { id: "c-1", action: "ask-user", description: "tighten the loop", category: "test", severity: "warning", cls: "diff-line" as const };
-    expect(classifyAsk({ step: "review", findings: [f], options: ["fix", "skip"], sensitive: false })).toEqual({ owner: "leader", findings: ["c-1"] });
+    expect(classifyAsk({ step: "review", findings: [f], options: ["fix", "skip"], sensitive: false })).toEqual({ owner: "leader", findings: ["c-1"], plain: true });
     expect(classifyAsk({ step: "ci", findings: [f], options: ["fix", "skip"], sensitive: false })).toEqual({ owner: "user", klass: "unknown", reason: "ci gate" });
     expect(classifyAsk({ step: "rebase", findings: [f], options: ["fix", "skip"], sensitive: false })).toEqual({ owner: "user", klass: "unknown", reason: "rebase gate" });
   });

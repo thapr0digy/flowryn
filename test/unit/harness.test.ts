@@ -231,8 +231,8 @@ describe("worker contract text", () => {
   test("the worker contract forbids history rewrites, unguarded rm and approvals, and says what to do at a prompt", () => {
     const text = workerContract("claude", null, { defaultBranch: "main" });
     expect(text).toContain("- Never rewrite pushed history (amend, rebase, force push, reset --hard back); take main by git merge origin/main, plain push.");
-    // Edits by the edit tool, not shell scripts, which trip false "dangerous rm" prompts (docs/notes/2026-11-08-keep-workers-off-pp.md).
-    expect(text).toContain('- Edit with your edit tool, not scripts; rm only "${VAR:?}"/mktemp -d; scratch goes in $TMPDIR.');
+    // Scripts are allowed (docs/notes/2026-12-29-less-rigid-rules.md); an unguarded rm still trips a prompt.
+    expect(text).toContain('- Bulk edits: script, try on one file; rm only "${VAR:?}"/mktemp -d; scratch goes in $TMPDIR.');
     expect(text).toContain("- Never merge, clean up, approve or answer a confirmation prompt (ask --blocking naming it). Exit 75: queued; never retry.");
     for (const harness of ["claude", "pi"] as const) expect(workerContract(harness, null, { defaultBranch: "main" })).toContain("scratch goes in $TMPDIR");
     // Claude moves a call past 270 s to the background (docs/notes/2026-12-14-workers-never-block-pc.md); Pi has no background tool.

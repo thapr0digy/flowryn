@@ -52,6 +52,8 @@ The leader skill frames Flowryn's lines as flowrynd's facts, not the user's word
 
 Before this change, a `--nomistakes` ask that no `[decisions] nomistakes_rules` row settled was always the user's. Now `classifyAsk` (src/policy/nomistakes-classes.ts) reads each ask-user finding's own fields and the ask's options. Rule settlement runs first, unchanged, except that a finding any table row reserves is now floored for the rules too: no rule may "fix" a security-loosening finding. The leader gets the ask with the worker's `--recommend` when every finding passes. The table, first match wins:
 
+**Changed 2026-12-29** (docs/notes/2026-12-29-less-rigid-rules.md): this table still says what no rule may settle by itself. Who answers is narrower: scope, product and unknown kinds are the leader's, and a keyword counts only with the act and the thing it would lose.
+
 | Class | Detected by |
 |---|---|
 | irreversible | description, category or an option names force-push, a history rewrite, "permanent", "cannot be undone" |

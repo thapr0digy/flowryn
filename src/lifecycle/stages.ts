@@ -26,6 +26,7 @@ import { parseGateQuestions } from "../lavish/questions.ts";
 import { MOUNT_SNIPPET, pageMountsWidget } from "../lavish/widget.ts";
 import { findPageForKey, lavishSessionKey, lavishUrlKey } from "../lavish/session-key.ts";
 import { assetsDigest, REFUSAL_HINT, refusalText, snapshotPathFor, snapshotUrl, takeSnapshot } from "../lavish/snapshot.ts";
+import { reviewsAreUsers } from "../policy/gates.ts";
 import { checkReviewPage, dismissGateQuestions, gateAnswersNote, openGateQuestions } from "./gate-questions.ts";
 import { dispatchedBody, reportDirFor, rewriteTaskFile } from "./launcher.ts";
 import { approvePlan, discardPlansOfGate, fileWorkerPlan, parsePlan, unguardedHint } from "./plans.ts";
@@ -1480,7 +1481,7 @@ const stageDone: VerbSpec = {
       const handoffId = handoff !== null ? recordHandoff(ctx.db, run, pos.stage.id, handoff, now) : null;
       // A draft review approves this file's exact bytes: the delivery must carry them (src/lifecycle/draft.ts).
       if (draft) ctx.db.query("UPDATE gates SET draft_path = ?2, draft_blob = ?3, draft_page = ?4 WHERE id = ?1").run(gateId, draft.path, draft.blob, draftPageDigest(draft));
-      const asked = questions && pagePath ? openGateQuestions(ctx.db, run, { id: gateId, stage: pos.stage.id, review_url: gateReview }, listened ?? pagePath, questions, now) : [];
+      const asked = questions && pagePath ? openGateQuestions(ctx.db, run, { id: gateId, stage: pos.stage.id, review_url: gateReview }, listened ?? pagePath, questions, run.sensitive === 1 || planText !== undefined || reviewsAreUsers(ctx.db, ctx.config(), run), now) : [];
       let plan: string | null = null;
       if (planText !== undefined) {
         const project = getProject(ctx.db, run.project_id);

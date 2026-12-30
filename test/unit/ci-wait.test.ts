@@ -8,7 +8,7 @@ import { getMeta, migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import type { ChecksSummary, Forge, PullRequest } from "../../src/forge/types.ts";
 import { ForgeError } from "../../src/forge/types.ts";
-import { acceptedWithoutCi, CI_WAIT_ORIGIN, CI_WAIT_RESERVED, ciWaitMinutes, ciWaitSteer, declaresNoCi, NO_CI_WHY, noCiSettles } from "../../src/lifecycle/ci-wait.ts";
+import { acceptedWithoutCi, CI_WAIT_ORIGIN, ciWaitMinutes, ciWaitSteer, declaresNoCi, NO_CI_WHY, noCiSettles } from "../../src/lifecycle/ci-wait.ts";
 import { answerDecision, overrideRuleAnswer } from "../../src/lifecycle/decision-verbs.ts";
 import { getDecision, type DecisionRow } from "../../src/lifecycle/decisions.ts";
 import { deliveredOf, recordDelivery } from "../../src/lifecycle/delivery.ts";
@@ -169,20 +169,20 @@ afterEach(() => {
 });
 
 describe("the CI-wait watchdog", () => {
-  test("assumption: a pipeline waiting only on CI past the alert with no checks opens one reserved decision, naming main's missing no_ci", async () => {
+  test("assumption: a pipeline waiting only on CI past the alert with no checks opens one decision for the leader, naming main's missing no_ci", async () => {
     mainAddsNoCi();
     nmSays(CI_WAIT("1h5m"));
     await watcher().pass();
     const [d, ...rest] = ciWaits();
     expect(rest).toEqual([]);
-    expect(d).toMatchObject({ run_id: "r1", state: "open", blocking: 0, recommendation: "merge-main", reserved_reason: CI_WAIT_RESERVED });
+    expect(d).toMatchObject({ run_id: "r1", state: "open", blocking: 0, recommendation: "merge-main", reserved_reason: null });
     expect(JSON.parse(d!.options)).toEqual(["merge-main", "accept-without-ci", "keep-waiting"]);
     expect(d!.question).toContain("waited 65 min in CI with no checks registered on PR https://github.com/acme/web/pull/7");
     expect(d!.question).toContain("lacks main's `no_ci: true`");
     const items = openItems();
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "worker_question", decision_id: d!.id });
-    expect(items[0]!.line).toContain(`relay: flowryn decide ${d!.id} <choice> --by captain`);
+    expect(items[0]!.line).toContain(`decide it: flowryn decide ${d!.id} <choice> --rationale -`);
     expect(items[0]!.line.length).toBeLessThanOrEqual(200);
     // One per stall: the next poll asks nothing new.
     now += 10 * 60_000;
@@ -281,11 +281,11 @@ describe("the CI-wait watchdog", () => {
     expect(steers()).toHaveLength(1);
   });
 
-  test("a project with CI still asks the user: its CI wait stays open and reserved, with its item", async () => {
+  test("a project with CI still asks: its CI wait stays open for the leader, with its item", async () => {
     nmSays(CI_WAIT("2h"));
     await watcher().pass();
     const [d] = ciWaits();
-    expect(d).toMatchObject({ state: "open", answered_by: null, reserved_reason: CI_WAIT_RESERVED });
+    expect(d).toMatchObject({ state: "open", answered_by: null, reserved_reason: null });
     expect(openItems()).toHaveLength(1);
     expect(steers()).toEqual([]);
   });

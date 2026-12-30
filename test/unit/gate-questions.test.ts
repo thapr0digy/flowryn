@@ -555,7 +555,7 @@ afterEach(() => {
 
 function open(): string[] {
   const run = getRun(db, runId)!;
-  return tx(db, () => openGateQuestions(db, run, { id: "g1", stage: "design", review_url: null }, page, parseGateQuestions(JSON.stringify(QUESTIONS)), NOW));
+  return tx(db, () => openGateQuestions(db, run, { id: "g1", stage: "design", review_url: null }, page, parseGateQuestions(JSON.stringify(QUESTIONS)), true, NOW));
 }
 
 const ctx = () => ({ db, now: () => NOW + 10 });
@@ -568,7 +568,16 @@ function scriptedLavish(body: string): string {
 }
 
 describe("a gate's questions as decisions", () => {
-  test("each question opens reserved for the user, bound to the gate, with a P1 that carries it", () => {
+  test("a review that is not the user's own leaves its questions to the leader, whose item says how to decide", () => {
+    const ids = tx(db, () => openGateQuestions(db, getRun(db, runId)!, { id: "g1", stage: "design", review_url: null }, page, parseGateQuestions(JSON.stringify(QUESTIONS)), false, NOW));
+    expect(getDecision(db, ids[0]!)).toMatchObject({ gate_id: "g1", recommendation: "db", reserved_reason: null });
+    const line = (db.query("SELECT line FROM items WHERE decision_id = ?1").get(ids[0]!) as { line: string }).line;
+    expect(line).toContain(`decide it: flowryn decide ${ids[0]} <choice> --rationale -`);
+    tx(db, () => answerDecision(ctx(), getDecision(db, ids[0]!)!, { choice: "db", words: "db is transactional", by: "leader", via: "leader" }));
+    expect(gateAnswersNote(db, "g1")).toContain("The answers to your review questions: q1 (token-store) = db [your leader's note: db is transactional]");
+  });
+
+  test("the user's own review: each question opens reserved for the user, bound to the gate, with a P1 that carries it", () => {
     expect(open()).toEqual(["q1", "q2", "q3"]);
     const q1 = getDecision(db, "q1")!;
     expect(q1).toMatchObject({ run_id: runId, gate_id: "g1", kind: "single", origin: "gate:g1", key: "token-store", recommendation: "db", reserved_reason: "a review question for the user", blocks: "which store TokenCache writes to", note: "db is transactional", state: "open", blocking: 0 });

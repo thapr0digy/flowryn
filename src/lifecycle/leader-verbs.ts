@@ -22,7 +22,7 @@ import { explanationDetail, openExplanations, taskExplanations, timelineEntry, w
 import { appendEvent } from "../db/events.ts";
 import { recordIntent } from "../journal/journal.ts";
 import { MAX_LINE_CHARS, sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
-import { answerDecision, captainChannel, decisionView } from "./decision-verbs.ts";
+import { answerDecision, leaderMayNot, captainChannel, decisionView } from "./decision-verbs.ts";
 import { getGrant, grantLines, grantView } from "../policy/grants.ts";
 import { getSession, isHolder, UNCONFIRMED_SCOPE } from "../lease/lease.ts";
 import { wakeLineFor } from "../leader/wake-state.ts";
@@ -139,10 +139,11 @@ const answer: VerbSpec = {
     // answer stays a plain alias for a run-scoped question; a standalone decision carries no run to
     // steer, and the leader's rationale rule (decide --rationale) must not be skippable through it.
     if (!human && d.run_id === null) throw new FlowrynError("bad_args", `a standalone decision needs: flowryn decide ${id} ${choice} --rationale <why>`, `flowryn decide ${id} ${choice} --rationale <why>`);
-    if (!human && d.reserved_reason) {
+    const reserved = human ? null : leaderMayNot(d, choice);
+    if (reserved) {
       // Under a live autonomy grant the leader answers it through decide, which records its reason.
       const help = autonomyForDecision(ctx.db, d, ctx.now()) ? `under the autonomy grant, answer with your reason: flowryn decide ${id} <choice> --rationale -` : `ask the user, then: flowryn decide ${id} <choice> --by captain --body-file -`;
-      throw new FlowrynError("reserved_decision", `${id} is reserved for the user (${d.reserved_reason})`, help);
+      throw new FlowrynError("reserved_decision", `${id} is reserved for the user (${reserved})`, help);
     }
     const done = answerDecision(ctx, d, { choice, words: note, by: human ? "captain" : "leader", via: human ? captainChannel(ctx, d, id, args) : "leader" });
     return { data: { decision: id, answer: choice, steer: done.steer ?? "-", run: done.run ?? "-" } };

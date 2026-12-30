@@ -12,7 +12,7 @@ import { parseConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { SEES_ALL } from "../../src/leader/scope.ts";
-import { CI_WAIT_ORIGIN, CI_WAIT_OPTIONS, CI_WAIT_RESERVED } from "../../src/lifecycle/ci-wait.ts";
+import { CI_WAIT_ORIGIN, CI_WAIT_OPTIONS } from "../../src/lifecycle/ci-wait.ts";
 import type { DecisionRow } from "../../src/lifecycle/decisions.ts";
 import { GATE_QUESTION_RESERVED } from "../../src/lifecycle/gate-questions.ts";
 import type { ProjectRow } from "../../src/lifecycle/projects.ts";
@@ -306,7 +306,7 @@ function decision(over: Partial<DecisionRow> = {}): DecisionRow {
 }
 
 const live = { state: "running" as const, sensitive: 0 };
-const ci = (rec: string) => decision({ origin: CI_WAIT_ORIGIN, options: JSON.stringify(CI_WAIT_OPTIONS), recommendation: rec, reserved_reason: CI_WAIT_RESERVED, reserved_class: "ci-wait", question: "Ship x: its pipeline waited 130 min in CI." });
+const ci = (rec: string) => decision({ origin: CI_WAIT_ORIGIN, options: JSON.stringify(CI_WAIT_OPTIONS), recommendation: rec, reserved_reason: null, reserved_class: "ci-wait", question: "Ship x: its pipeline waited 130 min in CI." });
 const nm = (rec: string) => decision({ options: JSON.stringify(["fix", "approve", "skip"]), recommendation: rec, reserved_reason: "nomistakes: no rule matched", reserved_class: "nomistakes-floor", question: "The ci step: CI never started on the PR." });
 
 describe("which questions autonomy decides, parks or leaves", () => {

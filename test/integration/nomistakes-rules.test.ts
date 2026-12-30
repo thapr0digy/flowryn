@@ -113,29 +113,30 @@ describe("ask --nomistakes", () => {
     expect(JSON.stringify(again)).toContain("already answered");
   });
 
-  test("a review warning outside the branch's diff is reserved for the user, with an item and the reason", async () => {
+  test("a review warning outside the branch's diff is never settled by a rule: it opens with an item, and the leader decides it", async () => {
     const { h, head, ask } = await setup();
     parkAt(h, head, "review", ['r-1,warning,src/old.ts,3,ask-user,"tighten"', 'r-2,warning,src/elsewhere.ts,9,ask-user,"pre-existing"']);
     const asked = await ask("the review gate of the pipeline", "two review findings");
     expect(asked.code).toBe(0);
-    const data = asked.reply.data as { decision: string; reserved: string; answered?: string };
+    const data = asked.reply.data as { decision: string; reserved?: string; answered?: string };
     expect(data.answered).toBeUndefined();
-    expect(data.reserved).toBe("nomistakes: r-2 is outside the diff");
+    expect(data.reserved).toBeUndefined();
     const db = h.db();
-    expect(db.query("SELECT state, answered_by, reserved_reason FROM decisions WHERE id = ?1").get(data.decision)).toEqual({ state: "open", answered_by: null, reserved_reason: "nomistakes: r-2 is outside the diff" });
+    expect(db.query("SELECT state, answered_by, reserved_reason, reserved_class FROM decisions WHERE id = ?1").get(data.decision)).toEqual({ state: "open", answered_by: null, reserved_reason: null, reserved_class: "nomistakes-floor" });
     expect(db.query("SELECT COUNT(*) AS n FROM items WHERE decision_id = ?1").get(data.decision)).toEqual({ n: 1 });
     db.close();
     const leader = { FLOWRYN_TOKEN: seedLeader(h) };
     const byLeader = await cliJson(h, ["decide", data.decision, "fix", "--rationale", "looks fine"], { env: leader });
-    expect(JSON.stringify(byLeader.reply)).toContain("reserved for the user");
+    expect(byLeader.code).toBe(0);
   });
 
-  test("a ci gate and no parked gate are each the user's", async () => {
+  test("a ci gate is the user's; a gate Flowryn cannot read is the leader's, unless the question is about CI", async () => {
     const { h, head, ask } = await setup();
     parkAt(h, head, "ci", ['ci-1,warning,test/new.test.ts,1,ask-user,"flaky check"']);
     expect(((await ask("the ci gate of the pipeline", "ci finding")).reply.data as { reserved: string }).reserved).toBe("nomistakes: ci gate");
     writeFileSync(join(h.home, "nm-status"), "");
-    expect(((await ask("the lint gate of the pipeline", "lint finding")).reply.data as { reserved: string }).reserved).toBe("nomistakes: no parked gate of this worktree's run");
+    expect(((await ask("the lint gate of the pipeline", "lint finding")).reply.data as { reserved?: string }).reserved).toBeUndefined();
+    expect(((await ask("the gate of the pipeline", "CI never started: approve without it?")).reply.data as { reserved: string }).reserved).toBe("nomistakes: no parked gate of this worktree's run");
   });
 
   test("a finding no rule settles but whose fix follows the change is the leader's to decide, with the worker's recommendation", async () => {
@@ -153,13 +154,13 @@ describe("ask --nomistakes", () => {
     expect(byLeader.code).toBe(0);
   });
 
-  test("a security-loosening finding inside the diff stays the user's, and so does one that looks harmless but whose option deletes", async () => {
+  test("a security-loosening finding inside the diff stays the user's, and so does one that looks harmless but whose option drops data", async () => {
     const { h, head, ask } = await setup();
     parkAt(h, head, "review", ['r-1,warning,src/old.ts,3,ask-user,"bypass the origin check for local hosts"']);
     const loosening = (await ask("the review gate of the pipeline", "one review finding", "fix,skip")).reply.data as { decision: string; reserved: string };
     expect(loosening.reserved).toBe("nomistakes: r-1 is security");
     parkAt(h, head, "review", ['r-2,warning,src/old.ts,3,ask-user,"stale wording"']);
-    const deleting = (await ask("the review gate of the pipeline", "one review finding", "fix,delete-the-guide")).reply.data as { decision: string; reserved: string };
+    const deleting = (await ask("the review gate of the pipeline", "one review finding", "fix,drop-the-table")).reply.data as { decision: string; reserved: string };
     expect(deleting.reserved).toBe("nomistakes: r-2 is destructive");
     const db = h.db();
     expect(db.query("SELECT reserved_class FROM decisions WHERE id = ?1").get(loosening.decision)).toEqual({ reserved_class: "security" });

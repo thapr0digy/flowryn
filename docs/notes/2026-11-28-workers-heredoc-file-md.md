@@ -2,6 +2,8 @@
 
 - Status: done
 
+**Removed 2026-12-29** (docs/notes/2026-12-29-less-rigid-rules.md): Claude Code 2.1.358 runs these edits under bypassPermissions with no dialog, so scripts are allowed and the `script-edit` rule and its static denies are gone. The rest of this file records the old rule.
+
 Workers kept editing files with `python3 - <<'EOF' … open(p,'w').write(s)` or `sed -i` in Bash. Claude Code cannot parse a file write inside such a script, raises a confirmation dialog nobody answers, and the run sits in `blocked_dialog` until the dialog auto-blocks (learning l90: three runs on 2026-11-27, again on 2026-11-28). A correction made twice becomes a check, so the toolkit hook now refuses the shape before any dialog.
 
 ## The rule

@@ -15,9 +15,10 @@ import { taskTitle, type RunRow } from "./runs.ts";
 /**
  * A review gate's questions (design: "A design's open questions become
  * Flowryn decisions"). `stage done --questions-file` opens one run-scoped
- * decision per question, reserved for the user and bound to the gate, in the
- * transaction that opens the gate, so the leader sees and relays them even
- * when the user cannot open the review page. The page asks them too, through
+ * decision per question, bound to the gate, in the transaction that opens the
+ * gate. The leader decides them, unless the review is the user's own
+ * (a visual change, `design_gate = "user"`, a plan, a sensitive task): those are
+ * reserved, and the leader relays them when the user cannot open the page. The page asks them too, through
  * the widget Flowryn writes beside it, and the daemon's lavish-axi poll
  * records the answers (src/lavish/poller.ts). The first answer counts, from
  * either side. Answers are held while the gate is open and reach the worker
@@ -63,8 +64,8 @@ export function checkReviewPage(page: string, reportDir: string, opts: { widget:
   return real;
 }
 
-/** Open a gate's questions as reserved decisions. Call inside the transaction that opens the gate. */
-export function openGateQuestions(db: Db, run: RunRow, gate: GateRef, page: string, parsed: GateQuestions, now: number): string[] {
+/** Open a gate's questions as decisions, reserved when the review is the user's own. Call inside the transaction that opens the gate. */
+export function openGateQuestions(db: Db, run: RunRow, gate: GateRef, page: string, parsed: GateQuestions, usersReview: boolean, now: number): string[] {
   db.query("UPDATE gates SET page_path = ?2, decided = ?3 WHERE id = ?1").run(gate.id, page, JSON.stringify(parsed.decided));
   const title = taskTitle(db, run.task_id);
   const ids: string[] = [];
@@ -73,7 +74,7 @@ export function openGateQuestions(db: Db, run: RunRow, gate: GateRef, page: stri
     db.query(
       `INSERT INTO decisions (id, task_id, run_id, question, options, blocking, state, origin, key, recommendation, reserved_reason, created_at, kind, gate_id, note, blocks, consequences, downside)
        VALUES (?1, ?2, ?3, ?4, ?5, 0, 'open', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)`,
-    ).run(id, run.task_id, run.id, q.question, JSON.stringify(q.options), `gate:${gate.id}`, q.key, q.recommend.join(", "), GATE_QUESTION_RESERVED, now, q.kind, gate.id, q.why, q.blocks, JSON.stringify(q.consequences), q.downside);
+    ).run(id, run.task_id, run.id, q.question, JSON.stringify(q.options), `gate:${gate.id}`, q.key, q.recommend.join(", "), usersReview ? GATE_QUESTION_RESERVED : null, now, q.kind, gate.id, q.why, q.blocks, JSON.stringify(q.consequences), q.downside);
     const event = appendEvent(db, { source: "cli", kind: "decision.opened", runId: run.id, taskId: run.task_id, payload: { decision: id, gate: gate.id, key: q.key, kind: q.kind, options: q.options, blocks: q.blocks }, ts: now });
     const choices = q.kind === "text" ? "free answer" : q.options.join(" | ");
     const item = openItem(db, {
@@ -81,7 +82,7 @@ export function openGateQuestions(db: Db, run: RunRow, gate: GateRef, page: stri
       eventSeq: event.seq,
       taskId: run.task_id,
       runId: run.id,
-      line: `Review question ${id} on ${title} (${gate.stage} gate ${gate.id}): "${sanitizeLine(q.question, 120)}" [${choices}] recommends ${q.recommend.join(", ")}; answer on the review page or relay: flowryn decide ${id} <choice> --by captain`,
+      line: `Review question ${id} on ${title} (${gate.stage} gate ${gate.id}): "${sanitizeLine(q.question, 120)}" [${choices}] recommends ${q.recommend.join(", ")}; ${usersReview ? `answer on the review page or relay: flowryn decide ${id} <choice> --by captain` : `decide it: flowryn decide ${id} <choice> --rationale -`}`,
       now,
     });
     db.query("UPDATE items SET decision_id = ?2 WHERE id = ?1").run(item, id);
@@ -133,9 +134,11 @@ export function gateAnswersNote(db: Db, gateId: string): string | null {
   if (answered.length > 0) {
     const list = answered.map((d) => {
       const own = (d.answer ?? "").split(", ").includes(OTHER_ANSWER) && d.kind !== "text";
-      return `${d.id} (${d.key ?? "-"}) = ${sanitizeLine(d.answer ?? "-", 1_000)}${d.rationale ? ` [their ${own ? "words" : "note"}: ${sanitizeLine(d.rationale, 2_000)}]` : ""}`;
+      const whose = d.answered_by === "captain" ? "their" : "your leader's";
+      return `${d.id} (${d.key ?? "-"}) = ${sanitizeLine(d.answer ?? "-", 1_000)}${d.rationale ? ` [${whose} ${own ? "words" : "note"}: ${sanitizeLine(d.rationale, 2_000)}]` : ""}`;
     });
-    parts.push(`The user's answers to your review questions: ${list.join("; ")}.`);
+    const by = answered.every((d) => d.answered_by === "captain") ? "The user's answers" : "The answers";
+    parts.push(`${by} to your review questions: ${list.join("; ")}.`);
   }
   const dismissed = all.filter((d) => d.state === "dismissed").map((d) => d.id);
   if (dismissed.length > 0) parts.push(`Closed unanswered: ${dismissed.join(", ")}.`);

@@ -15,7 +15,7 @@ import { COUNTERSIGN_ORIGIN } from "../policy/countersign.ts";
 import { prepareCaptainGrant, takeGrant, voidItemGrants } from "../policy/grants.ts";
 import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { createStandaloneDecision, DEADLINE_VIA, NO_CI_VIA, VALIDATOR_VIA, DECISION_OPTION, getDecision, isDeferred, isRuleAnswer, LEADER_AWAY_VIA, type DecisionRow } from "./decisions.ts";
-import { CI_WAIT_ORIGIN, ciWaitSteer } from "./ci-wait.ts";
+import { CI_WAIT_ORIGIN, ciWaitSteer, SKIPS_CI } from "./ci-wait.ts";
 import { blockersOf } from "./plans.ts";
 import { getProject, requireActiveProject } from "./projects.ts";
 import { getRunWithPolicy, isTerminal, runBase } from "./runs.ts";
@@ -25,6 +25,12 @@ import { lensFor, projectRefScope, recordTaskScope, refScope, requireInScope } f
 
 const OPTION = DECISION_OPTION;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Why the leader may not give this answer itself, or null when it may. */
+export function leaderMayNot(d: Pick<DecisionRow, "reserved_reason" | "origin">, choice: string): string | null {
+  if (d.reserved_reason) return d.reserved_reason;
+  return d.origin === CI_WAIT_ORIGIN && choice === SKIPS_CI ? `${SKIPS_CI} skips a merge check` : null;
+}
 
 function options(raw: string | undefined): string[] {
   const list = (raw ?? "").split(",").map((o) => o.trim()).filter((o) => o.length > 0);
@@ -306,8 +312,9 @@ const decide: VerbSpec = {
     if (asCaptain) via = captainChannel(ctx, d, id, args);
     else {
       // A reserved question is the user's, except while their autonomy grant covers it: then the leader answers it, with its reason, for the user to review on return.
-      const away = d.reserved_reason ? autonomyForDecision(ctx.db, d, ctx.now()) : null;
-      if (d.reserved_reason && !away) throw new FlowrynError("reserved_decision", `${id} is reserved for the user (${d.reserved_reason})`, `ask the user, then: flowryn decide ${id} <choice> --by captain --body-file -`);
+      const reserved = leaderMayNot(d, choice);
+      const away = reserved ? autonomyForDecision(ctx.db, d, ctx.now()) : null;
+      if (reserved && !away) throw new FlowrynError("reserved_decision", `${id} is reserved for the user (${reserved})`, `ask the user, then: flowryn decide ${id} <choice> --by captain --body-file -`);
       if (!rationale) throw new FlowrynError("bad_args", "a leader answer needs --rationale <why>");
       const done = answerDecision(ctx, d, { choice, words: words ? `${rationale}\n${words}` : rationale, by: "leader", via: away ? LEADER_AWAY_VIA : "leader", ...(away ? { autonomy: away.id } : {}) });
       const out = reply(ctx, d, choice, "leader", done);

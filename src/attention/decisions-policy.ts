@@ -5,21 +5,48 @@ import { checkUsd } from "../config/ask.ts";
 
 /**
  * Which decisions only the user may answer (cutover C1). The leader decides
- * everything else and records why. A source's own reason wins; otherwise
- * the text is matched against the reserved classes, erring toward reserved.
+ * everything else and records why. A source's own reason wins; otherwise the
+ * text is matched against USER_ONLY_PATTERNS: an action that cannot be taken
+ * back, not a word that sounds like one.
  * The leader may add a reason later but never remove one.
  */
 
 export const RESERVED_CLASSES = ["merge", "destructive", "irreversible", "security", "credential", "outward"] as const;
 export type ReservedClass = (typeof RESERVED_CLASSES)[number];
 
-/** The keyword classes' patterns, shared with the no-mistakes finding table (src/policy/nomistakes-classes.ts). */
+/**
+ * The broad patterns: any mention of a class. They guard the paths where the daemon answers
+ * without judgement (deadlines, unattended mode, the validator, no-mistakes rules).
+ */
 export const RESERVED_PATTERNS: Readonly<Record<Exclude<ReservedClass, "merge">, RegExp>> = {
   irreversible: /\b(force[- ]push|rewrite (the )?history|irreversibl\w*|cannot be undone|permanent(ly)?)\b/i,
   destructive: /\b(delete|drop|destroy|wipe|purge|erase|truncate|discard|remove (the )?(data|rows|bucket|database))\b/i,
   credential: /\b(credential|secret|api[- ]?key|token|password|signing key|private key|rotate (the )?key|revoke)\b/i,
   security: /\b(disable (tls|ssl|auth|mfa|2fa|verification)|loosen|weaken|allow ?list|permission(s)? (to|for) all|public(ly)? (bucket|access)|security (exception|risk))\b/i,
   outward: /\b(publish|announce|post (to|on)|email (the )?(client|customer)|tweet|press release|send to (the )?(client|customer))\b/i,
+};
+
+const DATA = "(?:data|rows?|records|tables?|columns?|databases?|db|dbs|buckets?|s3|gcs|storage|disks?|clusters?|logs|history|backups?|volumes?|snapshots?|accounts?|users|customers?|tenants?|production|prod|remote branch(?:es)?|(?:uncommitted|unpushed|unlanded) \\w+)";
+const SECRET = "(?:credentials?|secrets?|api[- ]?keys?|tokens?|passwords?|signing keys?|private keys?)";
+const NEAR = "\\b[^.?!\\n]{0,60}\\b";
+
+/**
+ * The narrow patterns: what the leader, who can judge, still brings to the user
+ * (docs/notes/2026-12-29-less-rigid-rules.md). Each names the irreversible act and its object, so
+ * "drop the users table" is the user's and "delete the unreachable branch" of an if is not.
+ */
+export const USER_ONLY_PATTERNS: typeof RESERVED_PATTERNS = {
+  irreversible: /\b(force[- ]push\w*|rewrit(e|es|ing) (the |pushed |published )*history|irreversibl\w*|(cannot|can't) be undone|permanently (delet|remov|eras|destroy|los)\w*)\b/i,
+  destructive: new RegExp(
+    `\\b(?:delet\\w*|drop(?:s|ped|ping)?|destroy\\w*|wip(?:e|es|ed|ing)|purg\\w*|eras\\w*|truncat\\w*|discard\\w*|remov\\w*|reset\\w*|overwrit\\w*|los(?:e|es|ing))${NEAR}${DATA}\\b|\\b${DATA}${NEAR}(?:deleted|dropped|destroyed|wiped|purged|erased|truncated|lost)\\b`,
+    "i",
+  ),
+  credential: new RegExp(
+    `\\b(?:rotat\\w*|revok\\w*|regenerat\\w*|expos\\w*|leak\\w*|shar(?:e|es|ed|ing)|commit(?:s|ted|ting)?|print(?:s|ed|ing)?|log(?:s|ged|ging)?|hard-?cod\\w*)${NEAR}${SECRET}\\b|\\b${SECRET}${NEAR}(?:rotated|revoked|exposed|leaked|shared|committed|printed|logged|hard-?coded)\\b`,
+    "i",
+  ),
+  security: new RegExp(`${RESERVED_PATTERNS.security.source}|\\b(?:disabl\\w*|turn(?:s|ed|ing)? off|skip\\w*|bypass\\w*|remov\\w*)${NEAR}(?:auth\\w*|tls|ssl|mfa|2fa|csrf|cors|sandbox|signature checks?|permission checks?)\\b`, "i"),
+  outward: /\b(publish\w*\b[^.?!\n]{0,40}\b(release|package|npm|registry|blog|site|app|store|marketplace|announcement|publicly)|announc(e|es|ing|ement)|(post|send|message|email)\w* (to |on |it to )?(the |a |our )?(clients?|customers?|twitter|linkedin|slack|mailing list)|tweet|press release)\b/i,
 };
 
 /**
@@ -210,14 +237,17 @@ export function keywordClasses(text: string): Exclude<ReservedClass, "merge">[] 
   return (["irreversible", "destructive", "credential", "security", "outward"] as const).filter((klass) => RESERVED_PATTERNS[klass].test(text));
 }
 
-/** The reason only the user may answer, or null when the leader may. */
-export function reservedReason(input: ReservedInput, cfg: Pick<DecisionsConfig, "reserved_classes">): string | null {
+/**
+ * The reason only the user may answer, or null when the leader may. A caller that would answer
+ * without judgement, or asks about a sensitive task, passes the broad RESERVED_PATTERNS.
+ */
+export function reservedReason(input: ReservedInput, cfg: Pick<DecisionsConfig, "reserved_classes">, patterns: typeof RESERVED_PATTERNS = USER_ONLY_PATTERNS): string | null {
   if (input.sourceReason && input.sourceReason.trim().length > 0) return input.sourceReason.trim().slice(0, 200);
   const enabled = new Set(cfg.reserved_classes);
   if (input.blocksYoloOff && enabled.has("merge")) return "merge";
   const text = `${input.question}\n${input.context ?? ""}`;
   for (const klass of ["irreversible", "destructive", "credential", "security", "outward"] as const) {
-    if (enabled.has(klass) && RESERVED_PATTERNS[klass].test(text)) return klass;
+    if (enabled.has(klass) && patterns[klass].test(text)) return klass;
   }
   return null;
 }

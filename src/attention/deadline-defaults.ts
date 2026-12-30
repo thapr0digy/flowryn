@@ -4,11 +4,11 @@ import { answerDecision } from "../lifecycle/decision-verbs.ts";
 import { DEADLINE_VIA, isDeferred, type DecisionRow } from "../lifecycle/decisions.ts";
 import { getRunWithPolicy, isTerminal, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { userStartedAway } from "./away.ts";
-import { DEADLINE_CLASSES, DEADLINE_FLOOR, DEADLINE_REFUSED_ANSWERS, reservedReason, type DecisionsConfig } from "./decisions-policy.ts";
+import { DEADLINE_CLASSES, DEADLINE_FLOOR, DEADLINE_REFUSED_ANSWERS, RESERVED_PATTERNS, reservedReason, type DecisionsConfig } from "./decisions-policy.ts";
 
 /**
  * Deadline defaults (docs/notes/2026-10-30-deadline-defaults-for-gg.md): a
- * run-scoped question reserved for the user, of a kind `[decisions]
+ * run-scoped question whose kind was recorded when it opened, of a kind `[decisions]
  * default_classes` opts in, carrying a recommendation, is answered as
  * recommended once it has waited `default_after_h` while an away the user
  * started themselves is on (userStartedAway: never automatic away, a leader's
@@ -23,7 +23,7 @@ import { DEADLINE_CLASSES, DEADLINE_FLOOR, DEADLINE_REFUSED_ANSWERS, reservedRea
 /** Why a question is not answered by deadline now, or null when it may be. Pure: the run and the clock are read before. */
 export function deadlineRefusal(d: DecisionRow, run: Pick<RunWithPolicy, "state" | "sensitive"> | null, cfg: Pick<DecisionsConfig, "default_after_h" | "default_classes" | "reserved_classes">, now: number): string | null {
   if (d.state !== "open") return "not open";
-  if (d.reserved_reason === null) return "not reserved";
+  if (d.reserved_reason === null && d.reserved_class === null) return "not reserved";
   if (d.run_id === null) return "standalone decision";
   if (d.gate_id !== null) return "review-gate question";
   if (isDeferred(d, now)) return "deferred";
@@ -38,7 +38,7 @@ export function deadlineRefusal(d: DecisionRow, run: Pick<RunWithPolicy, "state"
   if (run.sensitive === 1) return "sensitive task";
   // The wording is checked again with every keyword class on, whatever reserved_classes narrows.
   const all = { ...cfg, reserved_classes: [...DEADLINE_FLOOR], nomistakes_rules: [] };
-  if (reservedReason({ question: d.question, context: d.context, sourceReason: null, blocksYoloOff: false }, all) !== null) return "its wording names a protected kind";
+  if (reservedReason({ question: d.question, context: d.context, sourceReason: null, blocksYoloOff: false }, all, RESERVED_PATTERNS) !== null) return "its wording names a protected kind";
   return null;
 }
 
