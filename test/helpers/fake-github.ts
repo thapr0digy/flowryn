@@ -532,7 +532,7 @@ export class FakeGitHub {
       return new Response(JSON.stringify({ message: "Service Unavailable (fake)" }), { status: 503 });
     }
     if (this.rateLimited) {
-      return this.json(req, path, 403, { message: "API rate limit exceeded (fake)" }, { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": String(Math.floor(Date.now() / 1000) + 60) });
+      return this.json(req, path, 403, { message: "API rate limit exceeded (fake)" }, { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": String(Math.floor(Date.now() / 1000) + 600) });
     }
     if (req.method === "POST" && url.pathname === "/graphql") {
       let query: Record<string, unknown> = {};

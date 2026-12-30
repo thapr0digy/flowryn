@@ -582,6 +582,17 @@ describe("rule: script-edit (a Claude worker edits files with Edit or Write, nev
     "bash -c \"sed -i '' s/a/b/ src/a.ts\"",
     "cd x && /usr/bin/sed -i '' 's/a/b/' src/a.ts && bun run typecheck",
     "/opt/homebrew/bin/python3.12 -c \"open('a','w')\"",
+    // Not only temp files: one real target, a way out of the folder, a target the line does not spell out.
+    "sed -i '' 's/a/b/' /tmp/a.ts src/a.ts",
+    "sed -i '' 's/a/b/' /tmp/../Users/u/a.ts",
+    "sed -i '' 's/a/b/' /tmp/x/../../Users/u/a.ts",
+    "sed -i '' 's/a/b/' \"$F\"",
+    "sed -i '' /tmp/x",
+    "sed -i '' 's/a/b/' /tmpfoo/a.ts",
+    "python3 - <<'EOF'\nopen('/tmp/a','w').write('b')\nopen('src/a.ts','w').write('b')\nEOF",
+    "python3 -c \"open('/tmp/../etc/a','w')\"",
+    "python3 -c \"import sys; open(sys.argv[1],'w')\" /tmp/a",
+    "node -e \"fs.writeFileSync('/tmp/' + name, s)\"",
   ])("denies %s", (cmd) => {
     const v = bash(cmd);
     expect(v?.rule).toBe("script-edit");
@@ -618,6 +629,20 @@ describe("rule: script-edit (a Claude worker edits files with Edit or Write, nev
     expect(ruleOf(cmd)).toBeNull();
   });
 
+  test.each([
+    "sed -i '' 's/a/b/' /tmp/a.ts",
+    "sed -i.bak -e 's/a/b/' /private/tmp/claude-501/x/a.ts /tmp/b.ts",
+    "sed -i '' 's/a/b/' \"$TMPDIR/a.ts\"",
+    "perl -pi -e 's/a/b/' ${TMPDIR}/a.ts",
+    "python3 -c \"open('/tmp/a','w').write('b')\"",
+    "python3 - <<'EOF'\nfrom pathlib import Path\nPath('/tmp/a.json').write_text(open('src/a.ts').read())\nEOF",
+    "node -e \"require('fs').writeFileSync('/tmp/a.ts', s)\"",
+    "bun -e \"await Bun.write('/private/tmp/a.ts', s)\"",
+    "ruby -e \"File.write('/tmp/a.rb', s)\"",
+  ])("allows %s: it writes only temp files it names", (cmd) => {
+    expect(ruleOf(cmd)).toBeNull();
+  });
+
   test("a leader and a Pi worker are not held to it (no Claude dialog to block on)", () => {
     for (const cmd of ["sed -i '' s/a/b/ f.ts", "python3 -c \"open('a','w')\""]) {
       expect(ruleOf(cmd, { role: "leader" })).toBeNull();
@@ -627,7 +652,7 @@ describe("rule: script-edit (a Claude worker edits files with Edit or Write, nev
 
   test("the reason names the command, the Edit and Write tools and the dialog that would block the run", () => {
     expect(bash("sed -i '' s/a/b/ f.ts")!.reason).toBe(
-      "Blocked by Flowryn's toolkit rule (script-edit): `sed -i` is not allowed; edit files with the Edit or Write tool. Claude Code cannot read a file write inside a shell script, so it raises a confirmation dialog nobody answers and the run blocks. A script that only reads still runs.",
+      "Blocked by Flowryn's toolkit rule (script-edit): `sed -i` is not allowed; edit files with the Edit or Write tool: a file write inside a shell script can raise a confirmation dialog nobody answers, which blocks the run. A script that only reads, or writes only literal paths under /tmp or $TMPDIR, still runs.",
     );
     expect(bash("python3 - <<'EOF'\nopen('a','w')\nEOF")!.reason).toContain("a python3 script that writes files is not allowed");
   });

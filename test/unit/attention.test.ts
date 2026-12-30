@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { composeBriefing, readOnlyBanner } from "../../src/attention/briefing.ts";
 import { openItem, type ItemKind } from "../../src/attention/items.ts";
 import { NotifyPump } from "../../src/attention/notify.ts";
+import { ForgeError } from "../../src/forge/types.ts";
+import { FORGE_ALERT_AFTER_MS, noteForgeDown, noteForgeUp } from "../../src/reconcile/forge-health.ts";
 import { acceptOffer, carry, confirmTurn, loseCarried, offer, releaseOffer } from "../../src/attention/presentations.ts";
 import { composeDigest, DIGEST_HEADER, digestCandidates, openActionable, p0Candidate, p0Line } from "../../src/attention/router.ts";
 import { syncOverdueTodos } from "../../src/attention/todos-due.ts";
@@ -286,6 +288,52 @@ describe("notifications (design section 9)", () => {
     expect(sent.at(-1)).toBe("Flowryn: 2 P0s need you: first p0 (+1 more: flowryn board)");
     expect(sent.some((s) => s.includes("p2 noise"))).toBe(false);
     expect((db.query("SELECT COUNT(*) AS n FROM notifications").get() as { n: number }).n).toBe(sent.length);
+  });
+
+  test("a landing, and a ready PR the daemon is merging, send nothing; the PR does once the daemon stops", async () => {
+    const clock = { now: Date.now() };
+    const sent: string[] = [];
+    const notifier = pump(clock, sent);
+    tx(db, () => {
+      db.query(
+        `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, stage_state, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+         VALUES ('r1', 'hot-a', 'claude', '2.1.281', 'ready', 'idle', 'fix', 'ship', 'done', '/w', 'b', 'x', 'x', 1, 1)`,
+      ).run();
+      db.query("INSERT INTO auto_merges (id, run_id, task_id, project_id, ref, head_sha, state, created_at, state_since, updated_at, merge) VALUES ('am1', 'r1', 'hot-a', 'hot', 'pr', 'x', 'waiting_checks', 1, 1, 1, 1)").run();
+      const event = appendEvent(db, { source: "cli", kind: "test.item", payload: {} });
+      openItem(db, { kind: "pr_ready", eventSeq: event.seq, line: "PR ready", taskId: "hot-a", runId: "r1", now: clock.now });
+    });
+    open("landed", "it landed", { at: clock.now });
+    await notifier.tick();
+    expect(sent).toEqual([]);
+    tx(db, () => db.query("UPDATE auto_merges SET state = 'held'").run());
+    await notifier.tick();
+    expect(sent).toEqual(["Flowryn: 1 item needs you: PR ready"]);
+  });
+
+  test("a GitHub outage is told once it has lasted 5 minutes while a merge waits; a refused token, or a rate limit that says it will last, at once", () => {
+    const at = 1_000_000;
+    tx(db, () => {
+      db.query("UPDATE task_policy SET delivery_mode = 'direct-PR' WHERE task_id = 'hot-a'").run();
+      db.query(
+        `INSERT INTO runs (id, task_id, harness, harness_version, state, liveness, workflow, stage, stage_state, worktree_path, branch, base_sha, token_hash, started_at, updated_at)
+         VALUES ('r1', 'hot-a', 'claude', '2.1.281', 'ready', 'idle', 'fix', 'ship', 'done', '/w', 'b', 'x', 'x', 1, 1)`,
+      ).run();
+    });
+    const down = (kind: "unreachable" | "auth", now: number) => tx(db, () => noteForgeDown(db, new ForgeError(kind, "no answer"), "github", now));
+    expect(down("unreachable", at)).toBeNull();
+    expect(down("unreachable", at + FORGE_ALERT_AFTER_MS - 1)).toBeNull();
+    expect(down("unreachable", at + FORGE_ALERT_AFTER_MS)).not.toBeNull();
+    expect(down("unreachable", at + FORGE_ALERT_AFTER_MS + 1)).toBeNull();
+    tx(db, () => noteForgeUp(db, "github", at + FORGE_ALERT_AFTER_MS + 2));
+    expect(down("auth", at + 2 * FORGE_ALERT_AFTER_MS)).not.toBeNull();
+    // A rate limit is told at its first read when it says it will last, and not when it is about to end.
+    const limited = (now: number, retryAt: number) => tx(db, () => noteForgeDown(db, new ForgeError("rate_limited", "limited", 403, retryAt), "github", now));
+    const later = at + 3 * FORGE_ALERT_AFTER_MS;
+    tx(db, () => noteForgeUp(db, "github", later - 1));
+    expect(limited(later, later + 60_000)).toBeNull();
+    tx(db, () => noteForgeUp(db, "github", later + 1));
+    expect(limited(later + 2, later + 2 + FORGE_ALERT_AFTER_MS)).not.toBeNull();
   });
 
   test("the herdr channel goes only to a terminal host that has notifications", async () => {

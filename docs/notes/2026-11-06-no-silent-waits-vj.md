@@ -50,6 +50,8 @@ The leader's audit (steer m576) added these:
 | `landing` | each project's first waiting entry while none of its entries is landing | `state_since` | 30 min |
 | `leader` | a yolo run whose open explanation is `merge.ready`, `merge.held` or `decision.leader` ("waiting for the leader"), itemized only when no open pr_ready, auto_merge_held or decision item already wakes the leader (docs/notes/2026-11-07-fix-a-held-ss.md) | when that wait began | 15 min |
 
+Since 2026-12-29 a run waiting for a full pool, a full project, a review panel or the host (`CLEARS_WITH_WORK`) counts as expired only while no run is busy and no verify runs. Those waits end when running work ends, and the scheduler grants them then; the kick at 10 minutes started runs no more often than chance, and its alerts asked for a user nobody needed. When nothing runs, nothing will free the slot, so the alert comes as before. A wait with no refusal recorded still alerts at its deadline.
+
 `[waits] <kind>_min` overrides a deadline in whole minutes, from 1 to 1440. Any other key or value refuses the config at load: the effective config's `waits` section, which `flowryn config` shows. The `capacity` deadline also sets grant order: a run waiting past it is granted ahead of all but fixes for main, except that a scout's overdue research stage goes ahead of other scouts only, after every ship stage (docs/notes/2026-12-26-a-ship-that-p7.md).
 
 ### The pass

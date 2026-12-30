@@ -23,6 +23,9 @@ import { GO_TEST_NO_OWN_TIMEOUT } from "./laws.ts";
  */
 export const WORKER_PATH_GLOBS = ["src/**", "spikes/pi/lib/**", "scripts/build.sh", "package.json", "bun.lock", "bunfig.toml", "tsconfig.json"] as const;
 
+/** The hook's rules: a change to them is replayed over the commands workers really ran (scripts/replay-hooks.ts). */
+export const HOOK_POLICY_GLOB = "src/policy/**";
+
 /**
  * Parallel test workers per verify, with one verify at a time (`[capacity] validation = 1`): the suite
  * is CPU-bound on the 12-core Mac, so two at once took about twice as long each and flaked (the note's "Two at once").
@@ -49,6 +52,7 @@ export function recommendedVerifyToml(jobs = VERIFY_TEST_JOBS): string {
     "  [",
     contract("claude"),
     contract("pi"),
+    `    { run = ${quote("bun scripts/replay-hooks.ts")}, when_changed = [${quote(HOOK_POLICY_GLOB)}] },`,
     "  ],",
     `  ${quote(`FLOWRYN_TEST_JOBS=${jobs} bun run test:unit`)},`,
     `  ${quote(`FLOWRYN_TEST_JOBS=${jobs} bun run test:integration`)},`,

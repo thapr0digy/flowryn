@@ -446,7 +446,7 @@ function killsGroup(args: string[]): boolean {
 // --- a worker's file edits from the shell (docs/notes/2026-11-28-workers-heredoc-file-md.md) --------
 
 const SCRIPT_EDIT_GUIDANCE =
-  "edit files with the Edit or Write tool. Claude Code cannot read a file write inside a shell script, so it raises a confirmation dialog nobody answers and the run blocks. A script that only reads still runs.";
+  "edit files with the Edit or Write tool: a file write inside a shell script can raise a confirmation dialog nobody answers, which blocks the run. A script that only reads, or writes only literal paths under /tmp or $TMPDIR, still runs.";
 
 /** Interpreters whose inline script (`-c`/`-e`, or a heredoc on stdin) the rule reads. */
 const SCRIPT_INTERPRETER = /^(?:python[\d.]*|node|nodejs|ruby|perl|bun|deno)$/;
@@ -471,18 +471,53 @@ const SCRIPT_WRITES: readonly RegExp[] = [
   /\b(?:File|IO)\.(?:write|binwrite)[\s(]/,
 ];
 
+/** A path spelled out under a temp folder, with nothing in it that could lead elsewhere. */
+const TEMP_PATH = String.raw`(?:(?:/private)?/tmp|\$TMPDIR|\$\{TMPDIR(?::\?)?\})/(?!\.\.(?:/|$))(?:(?!/\.\.(?:/|$))[^'"\x60$\s])+`;
+const TEMP_TARGET = new RegExp(`^${TEMP_PATH}$`);
+const TEMP_LITERAL = String.raw`['"]${TEMP_PATH}['"]`;
+/** A script's writes whose target is a quoted temp path, up to where SCRIPT_WRITES would know them. */
+const TEMP_WRITES = new RegExp(
+  [
+    String.raw`\bopen\s*\(\s*${TEMP_LITERAL}\s*,`,
+    String.raw`\bPath\s*\(\s*${TEMP_LITERAL}\s*\)\s*\.write_(?:text|bytes)\s*\(`,
+    String.raw`\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|Bun\.write|Deno\.write(?:Text)?File(?:Sync)?|(?:File|IO)\.(?:write|binwrite))\s*\(\s*${TEMP_LITERAL}`,
+  ].join("|"),
+  "g",
+);
+
+/** Whether a script writes a file other than a temp one it names. */
+function writesFiles(script: string): boolean {
+  const rest = script.replace(TEMP_WRITES, "");
+  return SCRIPT_WRITES.some((write) => write.test(rest));
+}
+
+/** Whether every file an in-place editor names is a temp one: its words after the script, which is the first when no -e or -f gives it. */
+function editsOnlyTemp(args: readonly string[]): boolean {
+  const files: string[] = [];
+  let scripted = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (/^-[a-zA-Z]*[ef]$/.test(a)) {
+      scripted = true;
+      i++;
+    } else if (a !== "" && !a.startsWith("-")) files.push(a);
+  }
+  const targets = scripted ? files : files.slice(1);
+  return targets.length > 0 && targets.every((t) => TEMP_TARGET.test(t));
+}
+
 /**
  * script-edit, Claude workers only (learning l90): `sed -i`, `perl -i`, `ruby -i`, and a python, node,
  * bun, deno, ruby or perl script, inline (`-c`/`-e`) or a heredoc on stdin, whose text writes a file.
- * A script read from a file on disk, a heredoc fed to one, and a `>` inside the script are not seen.
+ * Writes to literal temp paths pass: scratch is no edit to review. A script read from a file on disk, a heredoc fed to one, and a `>` inside the script are not seen.
  */
 function scriptEditVerdict(commands: Command[], call: ToolCall): ToolkitVerdict | null {
   if (call.role !== "worker" || call.harness !== "claude") return null;
   for (const c of commands) {
     const args = c.argv.slice(1);
-    if (IN_PLACE_EDITORS.has(c.name) && args.some((a) => editsInPlace(c.name, a))) return deny("script-edit", call, `\`${c.argv.slice(0, 3).filter(Boolean).join(" ")}\``);
+    if (IN_PLACE_EDITORS.has(c.name) && args.some((a) => editsInPlace(c.name, a)) && !editsOnlyTemp(args)) return deny("script-edit", call, `\`${c.argv.slice(0, 3).filter(Boolean).join(" ")}\``);
     if (!SCRIPT_INTERPRETER.test(c.name)) continue;
-    if (inlineScripts(c.name, args, c.stdin).some((script) => SCRIPT_WRITES.some((write) => write.test(script)))) {
+    if (inlineScripts(c.name, args, c.stdin).some(writesFiles)) {
       return deny("script-edit", call, `a ${c.name} script that writes files`);
     }
   }

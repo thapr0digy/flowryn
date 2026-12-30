@@ -11,6 +11,7 @@ import { scrubbedEnv } from "../runtime/child-env.ts";
 import type { TerminalRuntime } from "../runtime/terminal.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
+import { DAEMON_MERGING_SQL } from "./items.ts";
 import { getAway } from "./away.ts";
 
 /**
@@ -294,8 +295,9 @@ export class NotifyPump {
       }
       const batch = channels.batch.length === 0 ? [] : (db
         .query(
-          `SELECT id, lane, line, task_id, run_id FROM items WHERE lane = 'P1' AND class = 'actionable' AND state IN ('open','presented') AND kind NOT IN ('worker_question','review_feedback','review_summary')
-             AND (last_notified_at IS NULL OR (opened_at <= ?1 AND last_notified_at <= ?2)) ORDER BY opened_at`,
+          `SELECT i.id, i.lane, i.line, i.task_id, i.run_id FROM items i WHERE i.lane = 'P1' AND i.class = 'actionable' AND i.state IN ('open','presented') AND i.kind NOT IN ('worker_question','review_feedback','review_summary','landed')
+             AND NOT (i.kind = 'pr_ready' AND ${DAEMON_MERGING_SQL})
+             AND (i.last_notified_at IS NULL OR (i.opened_at <= ?1 AND i.last_notified_at <= ?2)) ORDER BY i.opened_at`,
         )
         .all(now - ageMs, now - DAY_MS) as Pending[]);
       const lastBatch = lastSent(db, "batch");

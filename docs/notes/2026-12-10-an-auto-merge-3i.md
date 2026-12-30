@@ -22,7 +22,7 @@ The text comes from the PR's own code, so it only proposes: git decides. A head 
 In the row's `verifying` step (src/verify/auto-merge.ts, `mergeBaseIfBehind`), before the flaky-test rerun and before escalation (so a repeat behind-main failure is merged too, not held):
 
 1. Only a PR delivery at the row's head, on a project whose landing mode is `manual` (a landing-queue project's queue merges the base at its turn), and a task with fewer than `MAX_BASE_MERGES` (3) `auto_merge.base_merged` events.
-2. `catchUpWithBase` (src/verify/catch-up.ts), the landing queue's own merge moved into one place both use: the worktree exists, the worker is not busy or showing a dialog, the worktree is clean; a bounded fetch of `origin/<base>`; a plain `git merge --no-ff --no-edit` ("Merge origin/<base> into <branch> (Flowryn auto-merge)") in the run's worktree; a conflict is read (`--diff-filter=U`) and undone (`merge --abort`); a plain push to the PR's head branch; `cleanMainMerge` from the delivered head to the pushed one. Never a rebase, amend or forced push.
+2. `catchUpWithBase` (src/verify/catch-up.ts), the landing queue's own merge moved into one place both use: the worktree exists, the worker is not showing a dialog or busy (a busy one is waited for, up to `BASE_MERGE_BUSY_WAIT_MS`, 10 min after the verify ended; see "A worker still in its turn"), the worktree is clean; a bounded fetch of `origin/<base>`; a plain `git merge --no-ff --no-edit` ("Merge origin/<base> into <branch> (Flowryn auto-merge)") in the run's worktree; a conflict is read (`--diff-filter=U`) and undone (`merge --abort`); a plain push to the PR's head branch; `cleanMainMerge` from the delivered head to the pushed one. Never a rebase, amend or forced push.
 3. In one transaction:
    - **merged**: `carryLanding(..., "auto_merge")` (the artifact with `carried_from`, human approvals voided, `run.head_carried` with `via: "auto_merge"`, the new head's verify queued, the ready line "head B is A plus only a clean merge of main; verify queued"), `settleHeadMove`, the old row `superseded` with reason `base_merged`, an `auto_merge.base_merged` event (`auto_merge`, `from`, `to`, `base`, `verification`, `attempt`, `request`), and a new row (`createAutoMerge`, the old row's `merge` flag) on the queued verify. No send-back, no gate change, no worker turn.
    - **conflict**: sent back as a conflicting PR is (`run.conflict_nudged` with the files), the row `sent_back` with reason `merge_conflict`, as the merge check's conflict.
@@ -30,6 +30,12 @@ In the row's `verifying` step (src/verify/auto-merge.ts, `mergeBaseIfBehind`), b
    - The GitHub watcher may see the pushed head first and carry it itself (its auto-merge hook then supersedes the row and starts one at the new head). The transaction then only appends `auto_merge.base_merged` with `carried_by: "watcher"`, so the cap still counts it.
 
 A daemon stopped between the push and the transaction leaves a pushed clean merge, which the watcher carries as any merge of main made on GitHub.
+
+## A worker still in its turn
+
+Added 2026-12-29. The gate is a verify's first step and refuses in about a second, usually while the worker is still ending the turn that delivered. 133 of the 143 merge-main send-backs from 2026-12-15 to 12-29 were for "the worker is busy" alone, so the daemon woke a worker to do the merge it was about to do itself. The row now stays in `verifying` and each pass tries again until the turn ends; a worker busy for longer gets the send-back as before.
+
+Merging before the first verify was measured and rejected: at the request the worker was busy in 328 of 371 cases, so it would wait for the same turn, and the refused verify it saves costs about a second.
 
 ## Why three
 

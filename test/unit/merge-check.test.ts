@@ -17,7 +17,7 @@ import { MERGE_REF_PREFIX, mergeCheckPolicy, mergeCheckRef } from "../../src/pol
 import { prepareDaemonMerge, type MergeServices } from "../../src/policy/merge-path.ts";
 import { inertDelivery } from "../../src/policy/services.ts";
 import type { GitRunner } from "../../src/policy/landed.ts";
-import { AutoMerger, BASE_MERGED_KIND, createAutoMerge, getAutoMerge, liveAutoMerge, MAX_BASE_MERGES, MAX_MERGE_CHECKS, POLICY_REVERIFY_KIND, type AutoMergeRow } from "../../src/verify/auto-merge.ts";
+import { AutoMerger, BASE_MERGE_BUSY_WAIT_MS, BASE_MERGED_KIND, createAutoMerge, getAutoMerge, liveAutoMerge, MAX_BASE_MERGES, MAX_MERGE_CHECKS, POLICY_REVERIFY_KIND, type AutoMergeRow } from "../../src/verify/auto-merge.ts";
 import { behindBaseOnly } from "../../src/verify/route.ts";
 import { verifyConfig } from "../../src/verify/config.ts";
 import { verifyPolicyId } from "../../src/verify/policy.ts";
@@ -530,6 +530,30 @@ describe("a verify that failed only because main moved", () => {
     expect(getAutoMerge(db, row.id)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
     expect(events("verify.sent_back")).toEqual([expect.objectContaining({ base_merge: "the head already holds origin/main" })]);
     expect(events("verify.sent_back")[0]).not.toHaveProperty("behind_base");
+  });
+
+  test("a worker still ending its turn is waited for, then main is merged; one busy past the wait is steered to merge it", async () => {
+    mergeOnOrigin(other, "z.txt", "landed meanwhile\n");
+    const row = delivered();
+    failVerify(row, { [GATE]: behindLine(1) });
+    db.query("UPDATE runs SET liveness = 'busy' WHERE id = 'r1'").run();
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)!.state).toBe("verifying");
+    expect(events("verify.sent_back")).toEqual([]);
+    expect(originHead()).toBe(head);
+    db.query("UPDATE runs SET liveness = 'idle' WHERE id = 'r1'").run();
+    await merger().auto.pass();
+    expect(getAutoMerge(db, row.id)).toMatchObject({ state: "superseded", reason: "base_merged" });
+    expect(events("verify.sent_back")).toEqual([]);
+
+    const next = liveAutoMerge(db, "r1")!;
+    mergeOnOrigin(other, "y.txt", "landed again\n");
+    failVerify(next, { [GATE]: behindLine(1) });
+    db.query("UPDATE runs SET liveness = 'busy' WHERE id = 'r1'").run();
+    now += BASE_MERGE_BUSY_WAIT_MS + 1;
+    await merger().auto.pass();
+    expect(getAutoMerge(db, next.id)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(events("verify.sent_back")).toEqual([expect.objectContaining({ base_merge: "the worker is busy" })]);
   });
 
   test("a worktree with uncommitted changes is not moved: the worker is steered to merge main, saying why", async () => {
