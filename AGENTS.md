@@ -91,14 +91,14 @@ A correction made twice becomes a check (the correct skill; docs/notes/2026-11-2
 | `ERROR_CODES` in alphabetical order | test/unit/basics.test.ts | - |
 | Migrations run 1..N | test/unit/db.test.ts | - |
 | No version change mixed with other files | test/unit/release.test.ts | - |
-| A no_ci project's no-checks CI wait is answered accept-without-ci by Flowryn (a policy answer), never asked of the user; with CI or any check it stays the user's | test/unit/ci-wait.test.ts | fails at 538cace1, passes at HEAD |
+| A no_ci project's no-checks CI wait is answered accept-without-ci by Flowryn (a policy answer), never asked of the user; with CI or any check the leader decides, but only the user skips CI | test/unit/ci-wait.test.ts; test/unit/decisions-policy.test.ts | fails at 538cace1, passes at HEAD |
+| The leader decides what can be undone: scope and product findings, an unreadable gate, review questions outside the user's own reviews; data loss, credentials, security, outward acts, sensitive tasks and CI gates stay the user's | test/unit/decisions-policy.test.ts; test/unit/prompts-that-keep.test.ts; test/unit/gate-questions.test.ts | fails at d93f4129, passes at HEAD |
 | Frozen docs gain no heading; notes files well formed | test/unit/docs-notes.test.ts | - |
 | Toolkit rules (gh-axi, sqlite-axi, ...) | the hook, src/policy/toolkit.ts; test/integration/toolkit.test.ts | - |
 | Leader skill under 6,000 characters | test/unit/prompts-that-keep.test.ts | - |
 | An open q<N>'s item cannot be dismissed | test/unit/dismiss-open-question.test.ts | fails at 7753f46, passes at HEAD |
 | Every law names an enforcer verify runs or confirms; a new law names its commit | test/unit/laws.test.ts | fails at ce93110, passes at HEAD |
 | A worker cannot end its turn while its own background Bash job runs (bounded: its end, the 60 min cap, refusals per turn end) | test/unit/background-hold.test.ts | fails at a01bd23, passes at HEAD |
-| A Claude worker edits files with Edit or Write: `sed -i`, `perl -i` and a python/node/ruby/perl script that writes a file are refused, except to literal temp paths | hook: script-edit; test/unit/toolkit.test.ts `rule: script-edit`; test/integration/toolkit.test.ts | fails at a6e350c, passes at HEAD |
 | A no-mistakes run is judged against the validation cap once, at its first sighting (no P1 for one still in its ci step after a send-back) | test/unit/validation-outside-cap.test.ts | fails at 6aa5659, passes at HEAD |
 | Global laws are hook refusals: rebase, force-push, tag moves and non-vX.Y.Z tags, `.remember/` in a push, a worker on port 8081, writing the laws file | test/unit/global-laws.test.ts | fails at 9b2f521, passes at HEAD |
 | A change to the hook's rules is replayed over the commands workers really ran; its note names the rules that changed (`Replay: <rule>`) | scripts/replay-hooks.ts, a verify step on `src/policy/**`; test/unit/replay-hooks.test.ts | new at HEAD: d93f4129 has no such script |

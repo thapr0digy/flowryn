@@ -9,9 +9,9 @@ The design was reviewed at gate g374 and passed, with no open questions.
 
 ## Prevention: the worker contract
 
-The worker contract (`workerContract`, src/harness/contract-text.ts) already forbade history rewrites and an `rm` of a maybe-empty variable. Its rm line now also says to edit with the edit tool, not scripts:
+The worker contract (`workerContract`, src/harness/contract-text.ts) already forbade history rewrites and an `rm` of a maybe-empty variable. Its rm line first also said to edit with the edit tool, not scripts; since 2026-12-29 it allows them:
 
-    - Edit with your edit tool, not scripts; rm only "${VAR:?}"/mktemp -d; scratch goes in $TMPDIR.
+    - Bulk edits: script, try on one file; rm only "${VAR:?}"/mktemp -d; scratch goes in $TMPDIR.
 
 The contract's budgets (test/unit/harness.test.ts, test/unit/instruction-budgets.test.ts) had no room left, so the rule shares the rm line rather than adding one, and "don't retry a blocked command" lives in the steer below, where it is needed. Both harnesses share the text, so `CONTRACT_REVISIONS` goes to claude 10 (also for the new hook) and pi 9, as the last contract-text change did.
 
@@ -27,7 +27,7 @@ Claude only. A Pi worker's prompt item is a stall guess with no outcome signal, 
   - **void**: a new or resumed session (`hook worker-start`), or a second prompt opening while one is undecided.
 - **Denied**, fewer than 3 blocked episodes for the run in the last 30 minutes (this one included; answered ones do not count): one ordinary steer through `createSteer`, which rings by the usual paths (a Stop continues the turn with it at once):
 
-      Your last command was blocked by a permission prompt and did not run: "<prompt line>". Do not retry it. Do the same thing another way: edit files with your Edit/Write tool (no python/perl/sed -i scripts); new commits only, git merge origin/<base>, plain push; rm only "${VAR:?}" or mktemp -d paths. Then ack this steer.
+      Your last command was blocked by a permission prompt and did not run: "<prompt line>". Do not retry it. Do the same thing another way: edit files with your Edit/Write tool, or save the script to a file and run that; new commits only, git merge origin/<base>, plain push; rm only "${VAR:?}" or mktemp -d paths. Then ack this steer.
 
   The prompt line has its double quotes and backticks replaced and is capped again, so it is only ever quoted data. Not urgent: an urgent steer would cancel the very tool call that does it another way.
 - **Denied**, the 3rd or later within 30 minutes: no steer; one P1 item `prompt_repeat` for the run (once while open) with up to the last three blocked prompt texts, resolved when the run fails, lands or is cleaned. Fixed limits (`PROMPT_REPEAT_LIMIT`, `PROMPT_REPEAT_WINDOW_MS`), no config keys.

@@ -20,7 +20,7 @@ import { bareAssignments, basename, cdDestination, lineCloses, rawCommands, shel
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "script-edit", "rm-target", "browser-session", "leader-prompt", "hc", "em-dash", "signal-key", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "rm-target", "browser-session", "leader-prompt", "hc", "em-dash", "signal-key", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 /** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
 export const POST_TOOL_RULES = ["config-reload"] as const;
@@ -138,7 +138,6 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   "review-page": "$FLOWRYN_BIN review reply",
   "review-page-away": "a private claude.ai artifact or your leader",
   "process-kill": "kill <pid>",
-  "script-edit": "the Edit or Write tool",
   "rm-target": 'rm "${VAR:?}"/...',
   "browser-session": "chrome-devtools-axi in your run's own session",
   "leader-prompt": "git -C <dir>, an absolute path or the Read tool",
@@ -183,7 +182,6 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
     if (law) return deny(law.rule, call, law.what);
     return (
       processKillVerdict(commands, call) ??
-      scriptEditVerdict(commands, call) ??
       rmTargetVerdict(command, commands, call) ??
       browserSessionVerdict(command, commands, call) ??
       scopeShellVerdict(command, commands, call, paths) ??
@@ -277,8 +275,6 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
         : "the user is away: send what the page says in chat instead; Lavish opens only when they're back.";
     case "process-kill":
       return PROCESS_KILL_GUIDANCE;
-    case "script-edit":
-      return SCRIPT_EDIT_GUIDANCE;
     case "rm-target":
       return RM_TARGET_GUIDANCE;
     case "browser-session":
@@ -441,103 +437,6 @@ function killsGroup(args: string[]): boolean {
   else if (args[0] !== undefined && args[0] !== "--" && args[0].startsWith("-")) i = 1;
   if (args[i] === "--") i++;
   return args.slice(i).some((a) => a.startsWith("-") || /^0+$/.test(a));
-}
-
-// --- a worker's file edits from the shell (docs/notes/2026-11-28-workers-heredoc-file-md.md) --------
-
-const SCRIPT_EDIT_GUIDANCE =
-  "edit files with the Edit or Write tool: a file write inside a shell script can raise a confirmation dialog nobody answers, which blocks the run. A script that only reads, or writes only literal paths under /tmp or $TMPDIR, still runs.";
-
-/** Interpreters whose inline script (`-c`/`-e`, or a heredoc on stdin) the rule reads. */
-const SCRIPT_INTERPRETER = /^(?:python[\d.]*|node|nodejs|ruby|perl|bun|deno)$/;
-/** The flag whose next word is the script: python -c, node/bun -e/-p, ruby -e, perl -e/-E, in a cluster too (`perl -lne`). */
-const INLINE_SCRIPT_FLAG = /^(?:--eval|--print|-p|-[a-zA-Z0-9]*[ceE])$/;
-/** Commands with an in-place edit flag (editsInPlace). */
-const IN_PLACE_EDITORS = new Set(["sed", "gsed", "perl", "ruby"]);
-
-/** A script's file writes, in python, node, bun, deno, ruby and perl. Reads (open(p), readFileSync, File.read) match none. */
-const SCRIPT_WRITES: readonly RegExp[] = [
-  // open(p, 'w') / File.open(p, "a"): the second argument, after a path with one level of nested parens.
-  /\bopen\s*\((?:[^(),]|\([^()]*\))*,\s*['"][rbtU]*[wax+][rbtU+]*['"]/,
-  // open(p, encoding="utf-8", mode="r+")
-  /\bopen\s*\((?:[^()]|\([^()]*\))*?\bmode\s*=\s*['"][rbtU]*[wax+][rbtU+]*['"]/,
-  // perl open($fh, '>', $p) / open(FH, ">$p")
-  /\bopen\s*\(?\s*(?:my\s+)?[$\w]+\s*,\s*['"]\s*\+?>/,
-  /\.write_(?:text|bytes)\s*\(/,
-  /\binplace\s*=\s*True\b/,
-  /\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream)\s*\(/,
-  /\bBun\.write\s*\(/,
-  /\bDeno\.write(?:Text)?File(?:Sync)?\s*\(/,
-  /\b(?:File|IO)\.(?:write|binwrite)[\s(]/,
-];
-
-/** A path spelled out under a temp folder, with nothing in it that could lead elsewhere. */
-const TEMP_PATH = String.raw`(?:(?:/private)?/tmp|\$TMPDIR|\$\{TMPDIR(?::\?)?\})/(?!\.\.(?:/|$))(?:(?!/\.\.(?:/|$))[^'"\x60$\s])+`;
-const TEMP_TARGET = new RegExp(`^${TEMP_PATH}$`);
-const TEMP_LITERAL = String.raw`['"]${TEMP_PATH}['"]`;
-/** A script's writes whose target is a quoted temp path, up to where SCRIPT_WRITES would know them. */
-const TEMP_WRITES = new RegExp(
-  [
-    String.raw`\bopen\s*\(\s*${TEMP_LITERAL}\s*,`,
-    String.raw`\bPath\s*\(\s*${TEMP_LITERAL}\s*\)\s*\.write_(?:text|bytes)\s*\(`,
-    String.raw`\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|Bun\.write|Deno\.write(?:Text)?File(?:Sync)?|(?:File|IO)\.(?:write|binwrite))\s*\(\s*${TEMP_LITERAL}`,
-  ].join("|"),
-  "g",
-);
-
-/** Whether a script writes a file other than a temp one it names. */
-function writesFiles(script: string): boolean {
-  const rest = script.replace(TEMP_WRITES, "");
-  return SCRIPT_WRITES.some((write) => write.test(rest));
-}
-
-/** Whether every file an in-place editor names is a temp one: its words after the script, which is the first when no -e or -f gives it. */
-function editsOnlyTemp(args: readonly string[]): boolean {
-  const files: string[] = [];
-  let scripted = false;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (/^-[a-zA-Z]*[ef]$/.test(a)) {
-      scripted = true;
-      i++;
-    } else if (a !== "" && !a.startsWith("-")) files.push(a);
-  }
-  const targets = scripted ? files : files.slice(1);
-  return targets.length > 0 && targets.every((t) => TEMP_TARGET.test(t));
-}
-
-/**
- * script-edit, Claude workers only (learning l90): `sed -i`, `perl -i`, `ruby -i`, and a python, node,
- * bun, deno, ruby or perl script, inline (`-c`/`-e`) or a heredoc on stdin, whose text writes a file.
- * Writes to literal temp paths pass: scratch is no edit to review. A script read from a file on disk, a heredoc fed to one, and a `>` inside the script are not seen.
- */
-function scriptEditVerdict(commands: Command[], call: ToolCall): ToolkitVerdict | null {
-  if (call.role !== "worker" || call.harness !== "claude") return null;
-  for (const c of commands) {
-    const args = c.argv.slice(1);
-    if (IN_PLACE_EDITORS.has(c.name) && args.some((a) => editsInPlace(c.name, a)) && !editsOnlyTemp(args)) return deny("script-edit", call, `\`${c.argv.slice(0, 3).filter(Boolean).join(" ")}\``);
-    if (!SCRIPT_INTERPRETER.test(c.name)) continue;
-    if (inlineScripts(c.name, args, c.stdin).some(writesFiles)) {
-      return deny("script-edit", call, `a ${c.name} script that writes files`);
-    }
-  }
-  return null;
-}
-
-/**
- * The script texts an interpreter runs from its words: each inline-flag value, `deno eval`'s script, or
- * stdin when it names no script file. bun and deno take a `run` subcommand before the script (`deno run -`).
- */
-function inlineScripts(name: string, words: string[], stdin: string): string[] {
-  const args = (name === "bun" || name === "deno") && words[0] === "run" ? words.slice(1) : words;
-  if (name === "deno" && args[0] === "eval") {
-    const script = args.slice(1).find((a) => !a.startsWith("-"));
-    return script === undefined ? [] : [script];
-  }
-  const inline = args.flatMap((a, i) => (INLINE_SCRIPT_FLAG.test(a) && args[i + 1] !== undefined ? [args[i + 1]!] : []));
-  if (inline.length > 0) return inline;
-  const operands = args.filter((a) => !a.startsWith("-"));
-  return operands.length === 0 || operands[0] === "-" ? [stdin] : [];
 }
 
 // --- a worker's rm on an unresolvable target (docs/notes/2026-12-21-a-worker-s-mv.md) -------------

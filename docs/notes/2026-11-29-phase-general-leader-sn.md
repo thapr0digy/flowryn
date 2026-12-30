@@ -32,7 +32,7 @@ Phase of "Flowryn keeps what we learned" (plan p170): ten general leader rules t
 | 7 | Simplest option that is still security conscious; ask for the simplest secure alternative before adding keys, services or credentials | Added infrastructure is added attack surface and upkeep |
 | 8 | Gap-check every design before presenting it (design-gap-check, when installed) | Gaps found by the user cost a full review round |
 | 9 | A project with a push remote: see main pushed after landings (`push_after_landing`); each CI result on its main wakes you as a `main_ci` item (docs/notes/2026-12-02-the-leader-wakes-xn.md), file a fix for a red one | Otherwise landings wait on local main for a manual push, and a red CI run on main goes unseen; nothing pushes unless a project names a remote |
-| 10 | Edit files with Edit or Write, never sed, perl or script heredocs; brief workers the same | Those raise permission dialogs that block runs (a hook refuses them for Claude workers, `hook: script-edit`) |
+| 10 | Small edits go through Edit or Write; a bulk edit is a script, proved on one file first | A codemod is faster and easier to review than many hand edits (docs/notes/2026-12-29-less-rigid-rules.md) |
 | 12 | Independent changes ship as parallel PRs off main; chain only work that builds on other work | 281 of 546 later plan phases since 2026-11-29 waited on an earlier one, on a Mac that already runs few workers. Adapted from pstack's autopilot playbooks |
 | 13 | Settle a choice by running a prototype, not by asking | 127 of 133 answers matched the recommendation; a run settles what an opinion cannot. Adapted from pstack's poteto-mode |
 

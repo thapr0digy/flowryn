@@ -88,7 +88,7 @@ function queueSend(e: FleetEnv, n: number, gate: string, answers: { d: string; c
 
 describe("a review gate's questions", () => {
   test(
-    "open as reserved decisions with the gate; answered on the page and through the leader; held until the verdict, which carries them",
+    "open as the leader's decisions with the gate; answered on the page and through the leader; held until the verdict, which carries them",
     async () => {
       ship = await makeShipEnv({ mode: "local-only" });
       const e = ship;
@@ -107,15 +107,15 @@ describe("a review gate's questions", () => {
       await f.waitRun(run, (r) => r.stage === "design" && r.stage_state === "review", "the design review");
       const gate = one<{ id: string; page_path: string }>(f, "SELECT id, page_path FROM gates WHERE run_id = ?1 AND state = 'open'", run)!;
 
-      // Item 3: each question is a decision reserved for the user, open as the gate opens, listed for the leader.
-      const reserved = await f.json(["decision", "list", "--reserved"], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
+      // Item 3: each question is a decision, open as the gate opens, listed for the leader; this workflow has no visual review, so none is reserved.
+      const reserved = await f.json(["decision", "list"], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
       expect((reserved.reply.data as { decisions: { id: string; gate: string }[] }).decisions.map((d) => [d.id, d.gate])).toEqual([
         ["q1", gate.id],
         ["q2", gate.id],
         ["q3", gate.id],
       ]);
       const shown = await f.json(["show", "q2"], { env: { FLOWRYN_TOKEN: e.leaderToken() } });
-      expect(shown.reply.data).toMatchObject({ decision: "q2", kind: "multi", gate: gate.id, blocks: "which adapters the build touches", reserved: "a review question for the user" });
+      expect(shown.reply.data).toMatchObject({ decision: "q2", kind: "multi", gate: gate.id, blocks: "which adapters the build touches", reserved: "-" });
       expect(one<{ line: string }>(f, "SELECT line FROM items WHERE kind = 'gate_ready' AND run_id = ?1", run)!.line).toContain("with 3 questions for you (q1, q2, q3)");
       // Away mode: show names the open gate's page file, so the leader can publish it as an artifact.
       const shownTask = await f.json(["show", task], { env: { FLOWRYN_TOKEN: e.leaderToken() } });

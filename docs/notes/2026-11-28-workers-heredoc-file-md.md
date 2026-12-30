@@ -2,6 +2,8 @@
 
 - Status: done
 
+**Removed 2026-12-29** (docs/notes/2026-12-29-less-rigid-rules.md): Claude Code 2.1.358 runs these edits under bypassPermissions with no dialog, so scripts are allowed and the `script-edit` rule and its static denies are gone. The rest of this file records the old rule.
+
 Workers kept editing files with `python3 - <<'EOF' … open(p,'w').write(s)` or `sed -i` in Bash. Claude Code cannot parse a file write inside such a script, raises a confirmation dialog nobody answers, and the run sits in `blocked_dialog` until the dialog auto-blocks (learning l90: three runs on 2026-11-27, again on 2026-11-28). A correction made twice becomes a check, so the toolkit hook now refuses the shape before any dialog.
 
 ## The rule
@@ -11,7 +13,7 @@ Workers kept editing files with `python3 - <<'EOF' … open(p,'w').write(s)` or 
 - `sed -i`/`gsed -i` (any form: `-i ''`, `-i.bak`, `--in-place`, `-ni`), `perl -i`/`-pi`, `ruby -i`;
 - a python (any `python[N.N]`), node, bun, deno, ruby or perl script, inline (`-c`, `-e`, `-E`, `-p`, `--eval`, `--print`, in a flag cluster too, or `deno eval`) or a heredoc or pipe on stdin when the interpreter names no script file (`bun run -` and `deno run -` too), whose text writes a file: `open(p, 'w'|'a'|'x'|'r+'…)` as the second argument or `mode=`, perl's `open($fh, '>' …)`, `write_text`/`write_bytes`, `fileinput … inplace=True`, `writeFile[Sync]`/`appendFile[Sync]`/`createWriteStream`, `Bun.write`, `Deno.writeFile`/`writeTextFile`, `File.write`/`IO.write`/`binwrite`.
 
-Since 2026-12-29 a write passes when every target is a literal path under `/tmp`, `/private/tmp` or `$TMPDIR` with no `..`: all the files an in-place editor names, or each quoted path a script opens (`open('/tmp/a','w')`, `Path('/tmp/a').write_text(`, `writeFileSync('/tmp/a'`). Scratch is no edit to review, and Claude 2.1 ran all of these shapes under bypassPermissions with no dialog. A path from a variable, `sys.argv` or a `cd` is still refused: the line does not say where it goes. Replayed over 14 days of worker commands, 120 of about 1,800 refusals now pass and nothing else changed.
+A first loosening on 2026-12-29, before the rule was removed: a write passed when every target is a literal path under `/tmp`, `/private/tmp` or `$TMPDIR` with no `..`: all the files an in-place editor names, or each quoted path a script opens (`open('/tmp/a','w')`, `Path('/tmp/a').write_text(`, `writeFileSync('/tmp/a'`). Scratch is no edit to review, and Claude 2.1 ran all of these shapes under bypassPermissions with no dialog. A path from a variable, `sys.argv` or a `cd` is still refused: the line does not say where it goes. Replayed over 14 days of worker commands, 120 of about 1,800 refusals now pass and nothing else changed.
 
 The refusal names the Edit or Write tool and says the dialog would block the run. It is plain pattern matching on the normalized line (`src/policy/shell.ts`); no model.
 

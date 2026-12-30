@@ -97,7 +97,7 @@ describe("the CI-wait watchdog", () => {
       const item = rows<{ id: string; kind: string; line: string }>(f, "SELECT id, kind, line FROM items WHERE decision_id = ?1", d!.id)[0]!;
       expect(item.kind).toBe("worker_question");
 
-      // Reserved: the leader cannot answer it by itself.
+      // Skipping CI waives a merge check: the leader cannot pick it by itself.
       const alone = await leader.runBash(`flowryn decide ${d!.id} accept-without-ci --rationale "CI is off" --json`, { approve: true });
       expect(alone.code).toBe(2);
       expect(alone.stdout).toContain("reserved_decision");

@@ -27,7 +27,7 @@ import { sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { block, CLAUDE_REVIEW_TOOLS, cut, MAX_DIFF_BYTES, prDiff } from "../verify/review.ts";
 import { userStartedAway, type AwayPosture } from "./away.ts";
 import { designEvidence, EVIDENCE_CHANNEL, evidenceRefusal } from "./evidence-gate.ts";
-import { DEADLINE_FLOOR, reservedReason, type DecisionsConfig } from "./decisions-policy.ts";
+import { DEADLINE_FLOOR, RESERVED_PATTERNS, reservedReason, type DecisionsConfig } from "./decisions-policy.ts";
 import { openItem } from "./items.ts";
 import { getValidation, MERGE_STAGE, type ValidationRow, type ValidationState, type ValidatorFinding, type ValidatorQuestion, type ValidatorVerdict } from "./validator-report.ts";
 
@@ -135,7 +135,7 @@ export function validatorRefusal(f: GateFacts, cfg: Pick<DecisionsConfig, "defau
   for (const q of f.questions) {
     if (q.reserved_class !== null && DEADLINE_FLOOR.includes(q.reserved_class)) return `a question of kind ${q.reserved_class} is the user's`;
     // The wording is checked with every keyword class on, whatever reserved_classes narrows.
-    if (reservedReason({ question: q.question, context: q.context, sourceReason: null, blocksYoloOff: false }, { reserved_classes: [...DEADLINE_FLOOR] }) !== null) return "a question's wording names a protected kind";
+    if (reservedReason({ question: q.question, context: q.context, sourceReason: null, blocksYoloOff: false }, { reserved_classes: [...DEADLINE_FLOOR] }, RESERVED_PATTERNS) !== null) return "a question's wording names a protected kind";
   }
   return null;
 }

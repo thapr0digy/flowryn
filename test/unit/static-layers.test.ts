@@ -67,7 +67,7 @@ describe("the toolkit's static layers", () => {
     expect(layers.permissionsDeny.some((rule) => /^Bash\((pkill|killall)/.test(rule))).toBe(false);
   });
 
-  test("script-edit has no settings layer: a prefix cannot tell a temp file from the repository's", () => {
+  test("no settings layer refuses an in-place edit: scripts are allowed (docs/notes/2026-12-29-less-rigid-rules.md)", () => {
     expect([...workerBashDenies(), ...layers.permissionsDeny].some((rule) => /^Bash\((g?sed|perl|ruby)/.test(rule))).toBe(false);
   });
 

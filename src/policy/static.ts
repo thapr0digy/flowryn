@@ -68,10 +68,9 @@ export const DENIED_BASH_PREFIXES = [
 const BROWSER_SESSION_PREFIXES = [`${BROWSER_SESSION_VAR}=`, `export ${BROWSER_SESSION_VAR}=`, `unset ${BROWSER_SESSION_VAR}`] as const;
 
 /**
- * Workers only: the process-kill rule's backstop, for the commands that kill by name, the hc
- * rule's, and the browser-session rule's. The hook's normalizer catches the rest (`kill $(pgrep …)`,
- * negative pids, wrappers); a leader and the user keep them. None for script-edit: a settings prefix
- * cannot tell a temp file from the repository's.
+ * Workers only: the process-kill rule's backstop, for the commands that kill by name, the
+ * hc rule's, and the browser-session rule's. The hook's normalizer catches the rest
+ * (`kill $(pgrep …)`, negative pids, wrappers); a leader and the user keep them.
  */
 export function workerBashDenies(): string[] {
   return [...[...KILL_BY_NAME, "hc"].map((prefix) => `Bash(${prefix} *)`), ...BROWSER_SESSION_PREFIXES.map((prefix) => `Bash(${prefix}*)`)];

@@ -5,7 +5,7 @@ import { FlowrynError } from "../api/errors.ts";
 import { appendEvent } from "../db/events.ts";
 import { openItem, resolveRunItems } from "../attention/items.ts";
 import { boolArg, listArg, stringArg, type HandlerCtx, type VerbSpec } from "../api/verbs.ts";
-import { decisionsConfig, keywordClass, reservedReason } from "../attention/decisions-policy.ts";
+import { decisionsConfig, keywordClass, RESERVED_PATTERNS, reservedReason } from "../attention/decisions-policy.ts";
 import { recordIntent } from "../journal/journal.ts";
 import { capStoredText, MAX_LINE_CHARS, sanitizeBlock, sanitizeLine } from "../util/sanitize.ts";
 import { steerLine } from "../harness/contract-text.ts";
@@ -259,7 +259,8 @@ const ask: VerbSpec = {
     const verdict: RuleVerdict | null = facts === null ? null : facts.ok ? matchRules({ ...facts, worktree: run.worktree_path, options, sensitive: run.sensitive === 1 }, cfg.nomistakes_rules) : { settled: false, reason: facts.reason };
     const sourceReason = stringArg(args, "reserved") ?? null;
     // A gate no rule settles goes through the finding table (src/policy/nomistakes-classes.ts): the
-    // leader's when every finding plainly follows the change, else the user's with the class why.
+    // leader's unless a finding loses data, touches a credential, is about security or goes out.
+    // A gate Flowryn could not read is the leader's too, unless the task is sensitive or the question is about CI.
     const classified = facts?.ok ? facts.findings.map((f) => ({ ...f, cls: fileClass(findingPath(f.file, run.worktree_path), f.line, facts.diff) })) : [];
     const owner = facts?.ok && verdict && !verdict.settled ? classifyAsk({ step: facts.step, findings: classified, options, sensitive: run.sensitive === 1 }) : null;
     // A gate a rule settles is judged on no-mistakes' and git's facts, not on the question's wording
@@ -267,13 +268,16 @@ const ask: VerbSpec = {
     const ownReason = sourceReason?.trim() ? sourceReason : null;
     // The daemon's own read, kept for unattended mode's finding rule; a worker-reserved ask keeps none, so it never qualifies.
     const nmRecord = facts?.ok && !ownReason ? nmRecordJson(facts.step, classified) : null;
-    const keyword = () => reservedReason({ question, context: null, sourceReason, blocksYoloOff: false }, cfg);
+    const keyword = () => reservedReason({ question, context: null, sourceReason, blocksYoloOff: false }, cfg, run.sensitive === 1 ? RESERVED_PATTERNS : undefined);
     let reserved: string | null;
+    const unreadIsLeaders = facts?.ok === false && run.sensitive !== 1 && !CI_QUESTION.test(question);
     if (verdict?.settled && !ownReason) reserved = null;
-    else if (owner?.owner === "leader" && !ownReason) reserved = keyword();
+    else if ((owner?.owner === "leader" || unreadIsLeaders) && !ownReason) reserved = keyword();
     else reserved = keyword() ?? (verdict && !verdict.settled ? sanitizeLine(`nomistakes: ${nmReason(verdict, owner)}`, 200) : null);
-    // The question's kind, for deadline defaults: a keyword class, or a no-mistakes ask the table kept for the user.
-    const reservedClass = reserved === null ? null : (keywordClass(reserved) ?? (sourceReason?.trim() || !verdict || verdict.settled ? null : !facts?.ok ? "nomistakes-unread" : nmClass(verdict, owner)));
+    // The question's kind, for deadline defaults and unattended mode, whoever answers it: a keyword class, or a no-mistakes ask that needs judgement.
+    // Recorded with the broad patterns: those paths answer without judgement.
+    const broad = ownReason || verdict?.settled ? null : keywordClass(reservedReason({ question, context: null, sourceReason: null, blocksYoloOff: false }, cfg, RESERVED_PATTERNS));
+    const reservedClass = keywordClass(reserved) ?? broad ?? (ownReason || !verdict || verdict.settled ? null : !facts?.ok ? "nomistakes-unread" : nmClass(verdict, owner));
     ctx.db
       .query("INSERT INTO decisions (id, task_id, run_id, question, options, blocking, state, origin, key, recommendation, reserved_reason, reserved_class, created_at, blocks, note, nm_record, consequences, downside) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)")
       .run(id, run.task_id, run.id, question, JSON.stringify(options), blocking ? 1 : 0, key ? run.task_id : null, key, recommend, reserved, reservedClass, now, blocks, why, nmRecord, JSON.stringify(costs.consequences), costs.downside);
@@ -323,6 +327,9 @@ function askCosts(options: string[], given: string[], recommend: string | null, 
   return costs;
 }
 
+/** A no-mistakes question about CI: its answer may skip the checks, which is the user's. */
+const CI_QUESTION = /\bCI\b|never started/i;
+
 /** What a worker does after an ask: a blocking or reserved one (or a parked pipeline) ends the turn; any other goes on with its recommendation. */
 function askHint(waits: boolean): string {
   return waits ? "end your turn; the answer arrives as a steer" : "go on with your recommendation now; the answer arrives as a steer (redo what it changes)";
@@ -334,7 +341,8 @@ function nmReason(verdict: Extract<RuleVerdict, { settled: false }>, owner: AskV
 }
 
 /** The kind a deadline reads: the keyword class the table found, a floor (scope, product, a floored gate) none answers, or nomistakes. */
-function nmClass(verdict: Extract<RuleVerdict, { settled: false }>, owner: AskVerdict | null): string {
+function nmClass(verdict: Extract<RuleVerdict, { settled: false }>, owner: AskVerdict | null): string | null {
+  if (owner?.owner === "leader" && owner.plain) return null;
   if (owner?.owner === "user" && owner.klass !== "unknown") return keywordClass(owner.klass) ?? "nomistakes-floor";
   return verdict.floored ? "nomistakes-floor" : "nomistakes";
 }

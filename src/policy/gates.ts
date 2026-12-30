@@ -103,7 +103,7 @@ type DesignGateRun = Pick<RunWithPolicy, "id" | "workflow" | "kind" | "project_i
  * unset, a workflow with a visual QA stage (docs/notes/2026-11-28-phase-tuned-defaults-5w.md:
  * a change the user will see waits for their go on its design). `design_gate = "review"` opts out.
  */
-function designsAreUsers(db: Db, config: FlowrynConfig, run: DesignGateRun): boolean {
+export function reviewsAreUsers(db: Db, config: FlowrynConfig, run: DesignGateRun): boolean {
   const setting = designGateSetting(config, run.project_id);
   if (setting !== null) return setting === DESIGN_GATE_USER;
   return runWorkflow(db, run, run.kind).stages.some((s) => s.skill === QA_SKILL);
@@ -114,9 +114,9 @@ function designReview(db: Db, run: DesignGateRun, gate: Pick<GateRow, "kind" | "
   return gate.kind === "review" && stageSkill(db, run, gate.stage) === DESIGN_SKILL;
 }
 
-/** The run's design reviews are the user's (designsAreUsers), and this gate is one. */
+/** The run's design reviews are the user's (reviewsAreUsers), and this gate is one. */
 export function designGateIsUsers(db: Db, config: FlowrynConfig, run: DesignGateRun, gate: Pick<GateRow, "kind" | "stage">): boolean {
-  return designReview(db, run, gate) && designsAreUsers(db, config, run);
+  return designReview(db, run, gate) && reviewsAreUsers(db, config, run);
 }
 
 /** A verifier stage's review gate: opened only when its verdict cannot route the run (openVerifierGate, src/lifecycle/stages.ts). */

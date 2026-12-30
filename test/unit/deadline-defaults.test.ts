@@ -6,7 +6,7 @@ import { DEADLINE_FLOOR, decisionsConfig, RESERVED_CLASSES, type DecisionsConfig
 import { parseConfig } from "../../src/config/config.ts";
 import { configSectionProblems } from "../../src/config/effective.ts";
 import { tx, type Db } from "../../src/db/db.ts";
-import { CI_WAIT_ORIGIN, CI_WAIT_OPTIONS, CI_WAIT_RESERVED } from "../../src/lifecycle/ci-wait.ts";
+import { CI_WAIT_ORIGIN, CI_WAIT_OPTIONS } from "../../src/lifecycle/ci-wait.ts";
 import { overrideRuleAnswer } from "../../src/lifecycle/decision-verbs.ts";
 import { getDecision, isRuleAnswer, type DecisionRow } from "../../src/lifecycle/decisions.ts";
 import { claim, openSession } from "../../src/lease/lease.ts";
@@ -59,7 +59,7 @@ function question(ageH: number, over: Partial<DecisionRow> = {}): DecisionRow {
     origin: CI_WAIT_ORIGIN,
     key: id,
     recommendation: "merge-main",
-    reserved_reason: CI_WAIT_RESERVED,
+    reserved_reason: null,
     reserved_class: "ci-wait",
     created_at: NOW - ageH * HOUR,
     ...over,
@@ -106,7 +106,8 @@ describe("deadlineRefusal: each check alone", () => {
   });
 
   test.each<[string, Partial<DecisionRow>, string]>([
-    ["a question with no kind (older rows, a worker's own reason)", { reserved_class: null }, "kind none is always the user's"],
+    ["an unreserved question with no kind", { reserved_class: null }, "not reserved"],
+    ["the user's own question with no kind", { reserved_class: null, reserved_reason: "a scope call" }, "kind none is always the user's"],
     ["a keyword class", { reserved_class: "destructive" }, "kind destructive is always the user's"],
     ["a no-mistakes ask a floor kept for the user", { reserved_class: "nomistakes-floor" }, "kind nomistakes-floor is always the user's"],
     ["a no-mistakes ask whose facts did not read", { reserved_class: "nomistakes-unread" }, "kind nomistakes-unread is always the user's"],

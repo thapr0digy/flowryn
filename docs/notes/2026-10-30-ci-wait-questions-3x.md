@@ -2,6 +2,8 @@
 
 - Status: done
 
+**Changed 2026-12-29** (docs/notes/2026-12-29-less-rigid-rules.md): where a CI wait is still asked, the leader decides it; only the user picks accept-without-ci.
+
 A defect the leader saw on 2026-10-30: five CI-wait questions (q135 to q139, merge-main | accept-without-ci | keep-waiting) reached the user after the PR-conflict nudge had already sent their ship back. The user answered, and the grant hook replied "decision qN is already dismissed". Plain code fixes it; no model is involved.
 
 ## What happened

@@ -24,7 +24,8 @@ import { taskTitle, type RunRow } from "./runs.ts";
 export const CI_WAIT_ORIGIN = "ci-wait";
 export const CI_WAIT_OPTIONS = ["merge-main", "accept-without-ci", "keep-waiting"] as const;
 export type CiWaitChoice = (typeof CI_WAIT_OPTIONS)[number];
-export const CI_WAIT_RESERVED = "the user's call: a ship waiting on CI";
+/** Skipping CI waives a merge check, so only the user (or their autonomy grant) picks it; the leader picks any other answer. */
+export const SKIPS_CI: CiWaitChoice = "accept-without-ci";
 /** The rationale of the no_ci policy answer (docs/notes/2026-12-17-a-no-ci-sv.md). */
 export const NO_CI_WHY = "no_ci project: verify is the merge gate";
 /** Who carried out a CI-wait answer, for the steer's opening words. */
@@ -170,9 +171,9 @@ export function openCiWait(db: Db, run: RunRow, project: string, stall: CiStall,
   const id = nextRunDecisionId(db);
   const key = `${stallPrefix(stall.nmRun)}${stallDecisions(db, run.id, stall.nmRun).length + 1}`;
   db.query(
-    `INSERT INTO decisions (id, task_id, run_id, question, options, blocking, state, origin, key, context, recommendation, reserved_reason, reserved_class, created_at, blocks)
-     VALUES (?1, ?2, ?3, ?4, ?5, 0, 'open', ?6, ?7, ?8, ?9, ?10, ?6, ?11, ?12)`,
-  ).run(id, run.task_id, run.id, question, JSON.stringify(CI_WAIT_OPTIONS), CI_WAIT_ORIGIN, key, context, recommend, CI_WAIT_RESERVED, now, "the ship's CI wait");
+    `INSERT INTO decisions (id, task_id, run_id, question, options, blocking, state, origin, key, context, recommendation, reserved_class, created_at, blocks)
+     VALUES (?1, ?2, ?3, ?4, ?5, 0, 'open', ?6, ?7, ?8, ?9, ?6, ?10, ?11)`,
+  ).run(id, run.task_id, run.id, question, JSON.stringify(CI_WAIT_OPTIONS), CI_WAIT_ORIGIN, key, context, recommend, now, "the ship's CI wait");
   const event = appendEvent(db, {
     source: "nomistakes",
     kind: "decision.opened",
@@ -188,7 +189,7 @@ export function openCiWait(db: Db, run: RunRow, project: string, stall: CiStall,
     eventSeq: event.seq,
     taskId: run.task_id,
     runId: run.id,
-    line: `CI wait ${id} on ${sanitizeLine(title, 60)}: no checks for ${stall.minutes} min${lacks} [${CI_WAIT_OPTIONS.join(" | ")}] recommends ${recommend}; relay: flowryn decide ${id} <choice> --by captain`,
+    line: `CI wait ${id} on ${sanitizeLine(title, 60)}: no checks for ${stall.minutes} min${lacks} [${CI_WAIT_OPTIONS.join(" | ")}] recommends ${recommend}; decide it: flowryn decide ${id} <choice> --rationale -`,
     now,
   });
   db.query("UPDATE items SET decision_id = ?2 WHERE id = ?1").run(item, id);
