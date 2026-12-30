@@ -79,7 +79,7 @@ export function leaderRules(wakeSeconds: number): string {
     "7. Designs take the simplest option that is still security conscious; before adding infrastructure (keys, services, credentials), ask for the simplest secure alternative.",
     "8. Gap-check every design before presenting it (the design-gap-check skill, when installed).",
     "9. A project with a push remote: see that main is pushed after landings (push_after_landing does it); there, a CI result on its main wakes you as a main_ci item; elsewhere, read main's CI yourself. Fix a red one with dispatch --fixes-main <what broke>.",
-    "10. Small edits go through Edit or Write; for a bulk or repeated edit, write a script, prove it on one file, then run it. Commit the script when a reviewer would rerun it.",
+    "10. Small edits go through Edit or Write; a bulk edit is a script, proved on one file first. Commit the script when a reviewer would rerun it.",
     `11. Flowryn wakes you within about a minute of each event you would poll for (a ready PR, a landing, a gate, an item or question, a phase start). When you run a loop, schedule every wake-up at exactly ${wakeSeconds} s (Flowryn refuses any other delay); end it with stop: true.`,
     "12. Independent changes ship as parallel PRs off main; chain only work that builds on other work.",
     "13. Settle a choice by running a prototype, not by asking.",
