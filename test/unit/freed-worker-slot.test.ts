@@ -573,7 +573,7 @@ describe("a run waiting for its grant on no slot is parked (docs/notes/2026-12-2
     tx(db, () => {
       db.query("UPDATE runs SET state = 'running', stage = 'build', stage_state = 'waiting', waiting_since = ?1, pending_launch = ?2, stage_note = 'Fix the failing claim.' WHERE id = 'r1'").run(START, launch);
       appendEvent(db, { source: "daemon", kind: TASK_CAPPED_KIND, taskId: "t1", payload: { usd: 31, cap: 30 }, ts: START });
-      holdAtCap(db, getRun(db, "r1")!, "claims failed", START);
+      holdAtCap(db, "r1", "claims failed", START);
     });
     await pass(fresh(), undefined, CAPPED);
     expect(holdsLease(db, "r1", "worker")).toBe(true);
@@ -596,6 +596,27 @@ describe("a run waiting for its grant on no slot is parked (docs/notes/2026-12-2
     const released = fresh();
     await pass(released, undefined, CAPPED);
     expect(released.launches).toEqual([`r1:${launch}`]);
+  });
+
+  test.each(["idle", "dead"])("a held stage with no launch pending, its worker %s: the release's instruction joins its note, after the failure", async (read) => {
+    delivered("r1", "live");
+    tx(db, () => {
+      db.query("UPDATE runs SET state = 'running', stage = 'build', stage_state = 'waiting', waiting_since = ?1, stage_note = 'Fix the major finding.' WHERE id = 'r1'").run(START);
+      appendEvent(db, { source: "daemon", kind: TASK_CAPPED_KIND, taskId: "t1", payload: { usd: 31, cap: 30 }, ts: START });
+      holdAtCap(db, "r1", "a major finding", START);
+      db.query("UPDATE runs SET liveness = ?1 WHERE id = 'r1'").run(read);
+      releaseRun(db, getRun(db, "r1")!, "Drop it and deliver.", "leader", START);
+    });
+    expect(getRun(db, "r1")).toMatchObject({ held_at: null, pending_launch: null });
+    const inOrder = /Fix the major finding\.[\s\S]*Drop it and deliver\./;
+    expect(getRun(db, "r1")!.stage_note).toMatch(inOrder);
+    if (read === "dead") return;
+    await pass(fresh(), undefined, CAPPED);
+    expect(getRun(db, "r1")).toMatchObject({ stage_state: "active", stage_note: null });
+    const started = JSON.parse((db.query("SELECT payload FROM events WHERE run_id = 'r1' AND kind = 'stage.started'").get() as { payload: string }).payload) as { steer: string };
+    const steers = unackedSteers(db, "r1");
+    expect(steers.at(-1)!.id).toBe(started.steer);
+    expect(steers.at(-1)!.body).toMatch(inOrder);
   });
 
   test("a refused exit backs off and does not park", async () => {

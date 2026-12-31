@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Args, HandlerCtx } from "../../src/api/verbs.ts";
 import { composeBriefing } from "../../src/attention/briefing.ts";
+import { TASK_CAPPED_KIND } from "../../src/cost/cap.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
 import { failureSignature } from "../../src/forge/failure-signature.ts";
 import { GitHubForge } from "../../src/forge/github.ts";
 import type { ChecksSummary, PullRequest } from "../../src/forge/types.ts";
@@ -767,6 +769,11 @@ function heldBy(task: string): string | null {
   return getRun(db, `r-${task}`)!.held_at === null ? null : (row?.by ?? null);
 }
 
+/** The cost pass found the task past its cap. */
+function overCap(task: string): void {
+  tx(db, () => appendEvent(db, { source: "daemon", kind: TASK_CAPPED_KIND, taskId: task, payload: { usd: 31, cap: 30 }, ts: clock }));
+}
+
 describe("two strikes on a PR's own red checks", () => {
   test("the same failure at a second head holds the run with one item naming both heads, and no checks_red", () => {
     observe("a1", ["unit"], own());
@@ -909,6 +916,19 @@ describe("two strikes on a PR's own red checks", () => {
     expect(heldBy("a1")).toBeNull();
   });
 
+  test("past the task's cost cap, the leader's decline of the two-strikes hold is held at the cap with one item", () => {
+    overCap("a1");
+    observe("a1", ["unit"], own());
+    observe("a1", ["unit"], own(), head("a1", 2));
+    expect(heldBy("a1")).toBe("two-strikes");
+    decline("a1", "Stub the session store instead of the clock.");
+    expect(heldBy("a1")).toBe("cost-cap");
+    expect(getRun(db, "r-a1")).toMatchObject({ state: "running", stage_state: "waiting" });
+    expect(openItems("failed_twice")).toEqual([]);
+    expect(openItems("cost_capped").map((i) => i.task_id)).toEqual(["a1"]);
+    expect(eventCount("cost.cap_held")).toBe(1);
+  });
+
   test("a leader's own hold is left alone: the repeat raises nothing while it holds", () => {
     observe("a1", ["unit"], own());
     hold("a1");
@@ -945,6 +965,16 @@ describe("the red send-back", () => {
     expect(eventCount(RED_SENT_BACK_KIND)).toBe(1);
     expect(openItems("checks_red")).toEqual([]);
     expect(openItems("checks_sent_back").map((i) => i.line)).toEqual([`PR checks failed at ${head("a1").slice(0, 8)}: a1 (web): unit; sent back to fix them and deliver again`]);
+  });
+
+  test("past the task's cost cap it is held with the cost_capped item alone", () => {
+    overCap("a1");
+    observe("a1", ["unit"], own(), head("a1"), undefined, [], true);
+    expect(heldBy("a1")).toBe("cost-cap");
+    expect(eventCount(RED_SENT_BACK_KIND)).toBe(1);
+    expect(openItems("cost_capped")).toHaveLength(1);
+    expect(openItems("checks_sent_back")).toEqual([]);
+    expect(openItems("checks_red")).toEqual([]);
   });
 
   test("a check still pending with none red, or all green, sends nothing", () => {

@@ -235,6 +235,7 @@ export const RED_SENT_BACK_KIND = "run.red_sent_back";
  * ship goes back to work as `decline` sends it, told which checks failed at which head, so its worker is woken
  * by the result instead of polling CI. Once per head: a head already sent back (delivered again unchanged)
  * is left to the checks_red item and the leader. The text names checks and the PR only, never their logs.
+ * A send-back held at the task's cost cap opens no checks_sent_back line: its cost_capped item says what failed.
  * Returns whether it was sent back. Call inside a transaction, on a ready run that is not held.
  */
 function sendRedBack(db: Db, run: RunWithPolicy, pr: PullRequest, red: readonly string[], title: string, now: number): boolean {
@@ -243,8 +244,9 @@ function sendRedBack(db: Db, run: RunWithPolicy, pr: PullRequest, red: readonly 
   const text =
     `Your PR ${pr.url} has failing checks at ${head}: ${red.join(", ")}. Read their logs (gh-axi pr checks ${pr.number}), fix the cause in new commits, run the tests, ` +
     "then ship it again and deliver. A failure your change did not cause (a flaky test, the runner, one main fails too): $FLOWRYN_BIN report finding with the evidence, then deliver the same head again (it goes to your leader). Never rebase or force-push.";
-  const { seq } = sendBack(db, run, { text, feedback: "red checks", why: "the PR's checks failed", event: { source: "github", kind: RED_SENT_BACK_KIND, payload: { pr: pr.url, head: pr.headSha, red } } }, now);
+  const { seq, held } = sendBack(db, run, { text, feedback: "red checks", why: "the PR's checks failed", event: { source: "github", kind: RED_SENT_BACK_KIND, payload: { pr: pr.url, head: pr.headSha, red } } }, now);
   resolveRunItems(db, run.id, ["checks_red"], "sent back", now);
+  if (held) return true;
   openItem(db, {
     kind: "checks_sent_back",
     eventSeq: seq,

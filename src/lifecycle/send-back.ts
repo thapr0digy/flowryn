@@ -42,14 +42,15 @@ export function resumableSession(run: Pick<RunRow, "agent_session" | "transcript
  * the commit. Call inside a transaction, on a run in state `ready`.
  *
  * A send-back starts a new fix round unless `send.round` is false (one that only takes main in, or carries a person's
- * own words): past its task's cost cap that round is held for the leader instead (src/cost/cap.ts holdAtCap).
+ * own words): past its task's cost cap that round is held for the leader instead (src/cost/cap.ts holdAtCap), and
+ * `held` says so.
  */
 export function sendBack(
   db: Db,
   run: RunWithPolicy,
   send: { text: string; feedback: string; why: string; round?: boolean; event: { source: EventSource; kind: string; payload: Record<string, unknown> } },
   now: number,
-): { stage: string; seq: number } {
+): { stage: string; seq: number; held: boolean } {
   db.query("UPDATE runs SET state = 'running', updated_at = ?2 WHERE id = ?1").run(run.id, now);
   voidApprovals(db, run.task_id, now, send.why);
   resolveRunItems(db, run.id, ["pr_ready", "sensitive_action_waiting", "checks_red", "checks_held", "failed_twice", "pr_closed", "auto_merge_held", "verify_failed"], send.event.kind, now);
@@ -63,6 +64,6 @@ export function sendBack(
   run.pending_launch = launch ?? run.pending_launch;
   requestStage(db, run, pos.def, pos.index, send.text, now);
   run.state = "running";
-  if (send.round !== false) holdAtCap(db, run, send.why, now);
-  return { stage: pos.stage.id, seq };
+  const held = send.round !== false && holdAtCap(db, run.id, send.why, now) !== null;
+  return { stage: pos.stage.id, seq, held };
 }

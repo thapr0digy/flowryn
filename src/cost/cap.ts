@@ -3,7 +3,7 @@ import { FlowrynError } from "../api/errors.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { heldBy, holdRun, isHeld } from "../lifecycle/hold.ts";
-import { taskTitle, type RunRow } from "../lifecycle/runs.ts";
+import { getRun, taskTitle, type RunRow } from "../lifecycle/runs.ts";
 import { workerSlot } from "../sched/pools.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 
@@ -62,11 +62,13 @@ export function heldAtCap(db: Db, run: Pick<RunRow, "id" | "held_at">): boolean 
  * At a send-back that starts a new fix round: when the task's cap binds and the run is not held already, hold the run
  * (a worker still in its slot is steered to stop), append `cost.cap_held`, and open one cost_capped item naming the
  * task, its cost, the cap, `why` (what failed) and the ways on. Returns the item id, or null when nothing was held.
- * Call inside the send-back's transaction, after the stage was requested.
+ * Reads the run as stored, since a caller's row may predate a hold it just lifted. Call inside the send-back's
+ * transaction, after the stage was requested.
  */
-export function holdAtCap(db: Db, run: RunRow, why: string, now: number): string | null {
-  const mark = capped(db, run.task_id);
-  if (mark === null || isHeld(run)) return null;
+export function holdAtCap(db: Db, runId: string, why: string, now: number): string | null {
+  const run = getRun(db, runId);
+  const mark = run === null ? null : capped(db, run.task_id);
+  if (run === null || mark === null || isHeld(run)) return null;
   const what = sanitizeLine(why, WHY_CHARS);
   const cost = `$${mark.usd.toFixed(2)}`;
   const live = run.liveness !== "dead" && workerSlot(db, run.id) !== null;

@@ -206,8 +206,8 @@ export function rewordHold(db: Db, run: Pick<RunRow, "id" | "held_at" | "held_re
 
 /**
  * Lift the hold and steer the worker with the instruction (none when its run has ended, or `opts.steer` is false), in
- * the caller's transaction. With a launch pending the instruction also joins the stage note, which that launch's session
- * reads first: the steer alone could be acknowledged by the outgoing worker.
+ * the caller's transaction. The instruction also joins, last, a stage note still to be delivered: one a pending launch's
+ * session reads (the outgoing worker could acknowledge the steer), or one a waiting stage's start carries.
  */
 export function releaseRun(db: Db, run: RunRow, instructionText: string, by: string, now: number, opts: HoldOptions = {}): { steer: string | null } {
   if (!isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is not held`, `flowryn show ${run.task_id}`);
@@ -221,7 +221,9 @@ export function releaseRun(db: Db, run: RunRow, instructionText: string, by: str
   const launch = regrant && run.pending_launch !== "stage" ? "relaunch" : run.pending_launch;
   const reaches = opts.steer !== false && !isTerminal(run.state) && (launch !== null || run.liveness !== "dead");
   const text = releaseSteer(instruction);
-  const noted = reaches && launch !== null && launch !== "resume";
+  const launchReadsNote = launch !== null && launch !== "resume";
+  const startCarriesNote = run.stage_state === "waiting" && run.stage_note !== null;
+  const noted = opts.steer !== false && !isTerminal(run.state) && (launchReadsNote || startCarriesNote);
   const note = noted ? [run.stage_note, text].filter((part) => part !== null).join("\n\n") : run.stage_note;
   db.query(
     `UPDATE runs SET held_at = NULL, held_reason = NULL, pending_launch = ?4, stage_note = ?5,
