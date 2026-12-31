@@ -108,7 +108,33 @@ describe("replyElapsedMs: how long a worker's reply has run, for the cache-wait 
     expect(replyElapsedMs({ transcript_path: transcript({ request: false }), tool_use_id: "toolu_B" }, now)).toBe(270_100);
   });
 
-  test("cannot tell: the call not yet written, no transcript, a folder, no id", () => {
+  describe("a reply's first call, not yet written when the hook runs (spike c18)", () => {
+    const request = (ms: number) => line({ type: "api-request", querySource: "repl_main_thread", timestamp: at(ms) });
+    const earlier = [request(-60_000), assistant(-50_000, { type: "tool_use", id: "toolu_prev", input: { command: "git status" } }, "msg_1")];
+    const first = (lines: string[], input: Record<string, unknown> = {}) => {
+      const file = join(dir, "first.jsonl");
+      writeFileSync(file, lines.join("\n") + "\n");
+      return replyElapsedMs({ transcript_path: file, tool_use_id: "toolu_new", ...input }, T1 + 45_100);
+    };
+
+    test("from its reply's request line, also with its thinking written after it", () => {
+      const open = [...earlier, result(-1_000, "toolu_prev"), request(0)];
+      expect(first(open)).toBe(45_100);
+      expect(first([...open, assistant(45_000, { type: "thinking" })])).toBe(45_100);
+    });
+
+    test("cannot tell while the newest request line is an earlier reply's", () => {
+      expect(first(earlier)).toBeUndefined();
+      expect(first([...earlier, result(-1_000, "toolu_prev")])).toBeUndefined();
+      expect(first([request(-60_000), assistant(-50_000, { type: "text" }, "msg_1"), line({ type: "user", timestamp: at(0), message: { content: "go on" } })])).toBeUndefined();
+    });
+
+    test("a subagent's call is not timed by the main thread's request", () => {
+      expect(first([...earlier, result(-1_000, "toolu_prev"), request(0)], { agent_id: "agent_1" })).toBeUndefined();
+    });
+  });
+
+  test("cannot tell: a later call not yet written, no transcript, a folder, no id", () => {
     const file = transcript();
     expect(replyElapsedMs({ transcript_path: file, tool_use_id: "toolu_C" }, now)).toBeUndefined();
     expect(replyElapsedMs({ transcript_path: join(dir, "missing.jsonl"), tool_use_id: "toolu_B" }, now)).toBeUndefined();

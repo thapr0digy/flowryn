@@ -176,6 +176,18 @@ describe("rule: cache-wait (docs/notes/2026-12-31-a-worker-s-b7.md)", () => {
       expect(await preTool(env, token, "Bash", { command: "git status", timeout: 5_000 }, extraEnv, second)).toBeNull();
     }
   }, 60_000);
+
+  test("a reply's first call after 45 s of thinking, its own line not yet in the transcript, is refused at 270 s and runs at a timeout that fits", async () => {
+    const env = await fleet();
+    const { token } = await worker(env);
+    const transcript = join(env.repo, "session.jsonl");
+    writeFileSync(transcript, `${JSON.stringify({ type: "api-request", querySource: "repl_main_thread", timestamp: new Date(Date.now() - 45_000).toISOString() })}\n`);
+    const first = { transcript_path: transcript, tool_use_id: "toolu_first" };
+    const decision = await preTool(env, token, "Bash", { command: "make test", timeout: 270_000 }, {}, first);
+    expect(decision).toMatchObject({ permissionDecision: "deny" });
+    expect(decision!.permissionDecisionReason).toContain("toolkit rule (cache-wait)");
+    expect(await preTool(env, token, "Bash", { command: "make test", timeout: 200_000 }, {}, first)).toBeNull();
+  }, 60_000);
 });
 
 describe("rule: review-page-away: no Lavish page opens while the user is away", () => {

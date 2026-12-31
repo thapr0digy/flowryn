@@ -10,7 +10,7 @@
 #       transcript holds the assistant line with its tool_use_id and a main-thread "api-request" line
 #       before it (the reply's start). A reply's first call may not be on disk yet: Claude writes the
 #       transcript lazily (seen 2026-12-31: 1 of 5 calls found, the later one). The cache-wait rule
-#       checks the later calls; a first call it cannot find runs unchecked (F4 in the note).
+#       then times a first call from its reply's request line, which is on disk (seen by hand; the note).
 #   T5  BASH_MAX_TIMEOUT_MS=8000 on a 20 s command whose own timeout is 30000, one session each: with
 #       BASH_DEFAULT_TIMEOUT_MS=5000 the call is moved to the background at 8 s; with 12000 it is moved
 #       at 12 s, because the cap is never below the default timeout; with no default set (120 s) the

@@ -203,19 +203,18 @@ export const REPLY_SCAN_BYTES = 2 * 1024 * 1024;
  * For the cache-wait rule (src/policy/toolkit.ts): how long the reply that made this Bash call has run, from its
  * request's start, read from the session transcript Claude passes the hook (docs/notes/2026-12-31-a-worker-s-b7.md).
  * The start is the main-thread `api-request` line before the call's assistant line, else that assistant message's
- * earliest line. Claude writes the transcript lazily: a later call, which starts once an earlier one has run, is on
- * disk, but a reply's first call usually is not (spike c18). So a first call after long thinking runs unchecked and can
- * still pass the cache: a known gap (F4 in the note).
- * Undefined when the hook cannot tell: no transcript or id, the id not in the last REPLY_SCAN_BYTES (not yet written,
- * or a subagent's call, which is in its own file), a line it cannot read. Read like readPostedFile: a regular file only, opened without blocking.
+ * earliest line. Claude writes the transcript lazily: a reply's first call is usually not on disk yet, but its request
+ * line is (spike c18), so a call not found is timed from that (openRequestStart).
+ * Undefined when the hook cannot tell: no transcript or id, a subagent's call (it is in its own file), no line of the
+ * reply in the last REPLY_SCAN_BYTES. Read like readPostedFile: a regular file only, opened without blocking.
  */
 export function replyElapsedMs(hookInput: Record<string, unknown>, now: number): number | undefined {
   const { transcript_path: transcript, tool_use_id: id } = hookInput;
-  if (typeof transcript !== "string" || typeof id !== "string" || id.length === 0) return undefined;
+  if (typeof transcript !== "string" || typeof id !== "string" || id.length === 0 || hookInput.agent_id) return undefined;
   const lines = readTailLines(transcript, REPLY_SCAN_BYTES);
   if (!lines) return undefined;
   const at = lines.findLastIndex((line) => line.includes(`"id":"${id}"`) && line.includes('"type":"assistant"'));
-  const start = at === -1 ? null : replyStart(lines, at);
+  const start = at === -1 ? openRequestStart(lines) : replyStart(lines, at);
   return start === null || start > now ? undefined : now - start;
 }
 
@@ -231,8 +230,8 @@ function replyStart(lines: readonly string[], at: number): number | null {
     const entry = parseRecord(lines[i]!);
     if (!entry) continue;
     const ts = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
-    if (entry.type === "api-request" && entry.querySource === "repl_main_thread") return Number.isFinite(ts) ? ts : earliest;
-    if (entry.type === "user" && !isToolResult(entry)) break;
+    if (isMainRequest(entry)) return Number.isFinite(ts) ? ts : earliest;
+    if (entry.type === "user" && !hasBlock(entry, "tool_result")) break;
     if (entry.type !== "assistant") continue;
     if (!isRecord(entry.message) || entry.message.id !== messageId) break;
     if (Number.isFinite(ts)) earliest = earliest === null ? ts : Math.min(earliest, ts);
@@ -240,9 +239,32 @@ function replyStart(lines: readonly string[], at: number): number | null {
   return earliest;
 }
 
-function isToolResult(entry: Record<string, unknown>): boolean {
+/**
+ * The newest main-thread request's start, for a call not written yet; null when a prompt, a tool result or a tool call
+ * follows it, because it may then be an earlier reply's and the call's own request not on disk either.
+ */
+function openRequestStart(lines: readonly string[]): number | null {
+  for (const line of lines.toReversed()) {
+    const entry = parseRecord(line);
+    if (!entry) continue;
+    if (isMainRequest(entry)) {
+      const ts = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
+      return Number.isFinite(ts) ? ts : null;
+    }
+    if (entry.type === "user" || hasBlock(entry, "tool_use")) return null;
+  }
+  return null;
+}
+
+function isMainRequest(entry: Record<string, unknown>): boolean {
+  return entry.type === "api-request" && entry.querySource === "repl_main_thread";
+}
+
+/** Whether a user or assistant line holds a content block of this type. */
+function hasBlock(entry: Record<string, unknown>, type: "tool_use" | "tool_result"): boolean {
+  if (entry.type !== "user" && entry.type !== "assistant") return false;
   const content = isRecord(entry.message) ? entry.message.content : undefined;
-  return Array.isArray(content) && content.some((block) => isRecord(block) && block.type === "tool_result");
+  return Array.isArray(content) && content.some((block) => isRecord(block) && block.type === type);
 }
 
 /** A JSON object, or null for anything else. */
