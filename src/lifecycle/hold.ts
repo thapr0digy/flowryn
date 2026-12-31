@@ -204,7 +204,11 @@ export function rewordHold(db: Db, run: Pick<RunRow, "id" | "held_at" | "held_re
   return true;
 }
 
-/** Lift the hold and steer the worker with the instruction (none when its run has ended, or `opts.steer` is false), in the caller's transaction. */
+/**
+ * Lift the hold and steer the worker with the instruction (none when its run has ended, or `opts.steer` is false), in
+ * the caller's transaction. With a launch pending the instruction also joins the stage note, which that launch's session
+ * reads first: the steer alone could be acknowledged by the outgoing worker.
+ */
 export function releaseRun(db: Db, run: RunRow, instructionText: string, by: string, now: number, opts: HoldOptions = {}): { steer: string | null } {
   if (!isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is not held`, `flowryn show ${run.task_id}`);
   const instruction = sanitizeBlock(instructionText).trim();
@@ -214,15 +218,19 @@ export function releaseRun(db: Db, run: RunRow, instructionText: string, by: str
   // A worker retired on a slot freed while held comes back only through the scheduler's grant: a relaunch exits it if it
   // still lives, and resumes its session either way.
   const regrant = !isTerminal(run.state) && workerFreedWhileHeld(db, run.id);
+  const launch = regrant && run.pending_launch !== "stage" ? "relaunch" : run.pending_launch;
+  const reaches = opts.steer !== false && !isTerminal(run.state) && (launch !== null || run.liveness !== "dead");
+  const text = releaseSteer(instruction);
+  const noted = reaches && launch !== null && launch !== "resume";
+  const note = noted ? [run.stage_note, text].filter((part) => part !== null).join("\n\n") : run.stage_note;
   db.query(
-    `UPDATE runs SET held_at = NULL, held_reason = NULL, pending_launch = CASE WHEN ?3 = 1 THEN 'relaunch' ELSE pending_launch END,
+    `UPDATE runs SET held_at = NULL, held_reason = NULL, pending_launch = ?4, stage_note = ?5,
        waiting_since = CASE WHEN ?3 = 1 THEN ?2 WHEN waiting_since IS NULL THEN NULL ELSE ?2 END, updated_at = ?2 WHERE id = ?1`,
-  ).run(run.id, now, regrant ? 1 : 0);
+  ).run(run.id, now, regrant ? 1 : 0, launch, note);
   db.query("UPDATE shared_failure_holds SET released_at = ?2 WHERE run_id = ?1 AND released_at IS NULL").run(run.id, now);
   resolveRunItems(db, run.id, ["failed_twice", "cost_capped"], "run.released", now);
-  const reaches = opts.steer !== false && (regrant || (!isTerminal(run.state) && run.liveness !== "dead"));
-  const steer = reaches ? createSteer(db, run, releaseSteer(instruction), now, null, false, false, by, "release").id : null;
-  appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length, ...(regrant ? { launch: "relaunch" } : {}) }, ts: now });
+  const steer = reaches ? createSteer(db, run, text, now, null, false, false, by, "release").id : null;
+  appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length, ...(regrant ? { launch } : {}) }, ts: now });
   return { steer };
 }
 

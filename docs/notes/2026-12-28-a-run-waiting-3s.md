@@ -9,7 +9,7 @@ Task a-run-waiting-3s. On 2026-12-28, 20 runs were live on hc, all idle. Eleven 
 ## What happens
 
 1. **The rule** (`workersToPark`, `src/sched/pools.ts`). A run is parked when all of these hold:
-   - it is not terminal and not held;
+   - it is not terminal (a held run counts: its grant comes after the release);
    - it waits for a grant with a relaunch or a fresh stage pending (`pending_launch` `relaunch` or `stage`);
    - no operation is open or escalated;
    - its worker is idle and not busy, with every steer acknowledged and no open question; or its worker is already gone, retired or exited before the run was sent back or released, and only its terminal is left;
@@ -45,7 +45,7 @@ A parked run has no worker, so it counts as a dead one does where that matters: 
 ## Choices
 
 - **Extend the retire step, not a new run state.** `parked` is a liveness value set by the scheduler; `stage_state = waiting` and `pending_launch` already say what the run waits for and how it starts again. `runs.liveness` has no CHECK constraint, so there is no migration.
-- **Held runs.** A held run's worker was already retired by the held rule (`freeHeldWorkers`, then the retire step). A held run that is parked keeps its pending launch through hold and release, and its steers wait. The park rule itself skips held runs.
+- **Held runs.** With no launch pending, a held run's worker is retired by the held rule (`freeHeldWorkers`, then the retire step). With a relaunch or fresh stage pending (a send-back held at the cost cap), `freeHeldWorkers` frees its slot and this rule parks it. A held run that is parked keeps its pending launch through hold and release, and its steers wait.
 - **Review gates are out of scope.** A run at a review gate holds no pending launch and its verdict comes as a steer to the live session. Parking it would need a resume-on-verdict path.
 
 ## Known limits
@@ -58,7 +58,7 @@ A parked run has no worker, so it counts as a dead one does where that matters: 
 - `test/unit/freed-worker-slot.test.ts` "a run waiting for its grant on no slot is parked":
   - the grace boundary and payload, with no intents and no re-park;
   - the grace counting from the latest timestamp;
-  - kept when busy, owing a steer, asking a question, running a background job or held;
+  - kept when busy, owing a steer, asking a question or running a background job; a held one is parked;
   - the grant resuming the same session, and a fresh stage getting a new one;
   - a steer while parked delivered first after the resume;
   - a delivered run that was sent back being parked, its worker still alive or already retired;

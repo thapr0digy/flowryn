@@ -1008,6 +1008,7 @@ export class AutoMerger {
         text: base === undefined ? sendBackText(v, step, title) : behindBaseText(v, step, base, title),
         feedback: `${label} verify ${v.id} failed`,
         why: `the ${label}'s verify ${v.id} failed`,
+        round: base === undefined,
         event: { source: "daemon", kind: SENT_BACK_KIND, payload: sentBackPayload(v, step, "auto_merge", { auto_merge: row.id, ...noted, ...(base === undefined ? {} : { behind_base: base }) }) },
       },
       now,

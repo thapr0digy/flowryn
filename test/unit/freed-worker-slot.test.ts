@@ -6,6 +6,7 @@ import type { FlowrynError } from "../../src/api/errors.ts";
 import type { HandlerCtx } from "../../src/api/verbs.ts";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { contractRevision } from "../../src/contracts/revision.ts";
+import { holdAtCap, TASK_CAPPED_KIND } from "../../src/cost/cap.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { holdRun, releaseRun } from "../../src/lifecycle/hold.ts";
 import { landRun } from "../../src/lifecycle/landing.ts";
@@ -275,6 +276,21 @@ describe("a held run", () => {
 });
 
 describe("a send-back after the slot was freed", () => {
+  test("held at the cost cap with its worker retired, it relaunches with the release's instruction after the failure", async () => {
+    delivered("r1", "freed", "dead");
+    tx(db, () => appendEvent(db, { source: "daemon", kind: TASK_CAPPED_KIND, taskId: "t1", payload: { usd: 31, cap: 30 }, ts: now() }));
+    sendBackRun("r1", "Fix the failing test.");
+    expect(getRun(db, "r1")!.held_at).not.toBeNull();
+    const { steer } = tx(db, () => releaseRun(db, getRun(db, "r1")!, "Drop X and deliver; the rest is task Y.", "leader", now()));
+    expect(steer).not.toBeNull();
+    const recorded = fresh();
+    await pass(recorded);
+    expect(recorded.launches).toEqual(["r1:relaunch"]);
+    const note = getRun(db, "r1")!.stage_note!;
+    expect(note.indexOf("Fix the failing test.")).toBeGreaterThanOrEqual(0);
+    expect(note.indexOf("Drop X and deliver; the rest is task Y.")).toBeGreaterThan(note.indexOf("Fix the failing test."));
+  });
+
   test("resumes the worker's stored session through the grant: the worker slot is taken again and the failure rides in the task file's note", async () => {
     delivered("r1", "freed");
     sendBackRun("r1");
@@ -430,7 +446,7 @@ describe("a run waiting for its grant on no slot is parked (docs/notes/2026-12-2
     expect(workersToPark(db, START + 30_000 + GRACE, GRACE).map((w) => w.id)).toEqual(["r1"]);
   });
 
-  test("a worker that is busy, owes an acknowledgement, has an open question, runs a background job or is held is kept", async () => {
+  test("a worker that is busy, owes an acknowledgement, has an open question, or runs a background job is kept; a held one is parked", async () => {
     for (const r of ["r1", "r2", "r3", "r4", "r5"]) buildWaiting(r);
     tx(db, () => {
       db.query("UPDATE runs SET busy_until = ?1 WHERE id = 'r1'").run(START + 10 * GRACE);
@@ -444,8 +460,9 @@ describe("a run waiting for its grant on no slot is parked (docs/notes/2026-12-2
     clock = START + 2 * GRACE;
     const recorded = fresh();
     await pass(recorded, undefined, CAPPED);
-    expect(recorded.exits).toEqual([]);
-    expect(["r1", "r2", "r3", "r4", "r5"].map(liveness)).toEqual(["idle", "idle", "idle", "idle", "idle"]);
+    expect(recorded.exits).toEqual(["r5"]);
+    expect(recorded.launches).toEqual([]);
+    expect(["r1", "r2", "r3", "r4", "r5"].map(liveness)).toEqual(["idle", "idle", "idle", "idle", "parked"]);
   });
 
   test("the grant after a park resumes the same session in a new terminal; a fresh stage gets a new session", async () => {
@@ -549,6 +566,36 @@ describe("a run waiting for its grant on no slot is parked (docs/notes/2026-12-2
     expect(liveness("r1")).toBe("parked");
     expect(retired("r1")).toHaveLength(1);
     expect(unackedSteers(db, "r1").map((m) => m.id)).toEqual([steer!]);
+  });
+
+  test.each(["relaunch", "stage"] as const)("a run held at its cost cap with a %s pending frees its slot, is parked, and its release keeps that launch", async (launch) => {
+    delivered("r1", "live");
+    tx(db, () => {
+      db.query("UPDATE runs SET state = 'running', stage = 'build', stage_state = 'waiting', waiting_since = ?1, pending_launch = ?2, stage_note = 'Fix the failing claim.' WHERE id = 'r1'").run(START, launch);
+      appendEvent(db, { source: "daemon", kind: TASK_CAPPED_KIND, taskId: "t1", payload: { usd: 31, cap: 30 }, ts: START });
+      holdAtCap(db, getRun(db, "r1")!, "claims failed", START);
+    });
+    await pass(fresh(), undefined, CAPPED);
+    expect(holdsLease(db, "r1", "worker")).toBe(true);
+    tx(db, () => db.query("UPDATE messages SET acked_at = ?1 WHERE run_id = 'r1'").run(START));
+    await pass(fresh(), undefined, CAPPED);
+    expect(liveCounts(db).worker ?? 0).toBe(0);
+    expect(liveness("r1")).toBe("idle");
+
+    clock = START + GRACE;
+    const held = fresh();
+    await pass(held, undefined, CAPPED);
+    expect(held).toMatchObject({ exits: ["r1"], launches: [] });
+    expect(getRun(db, "r1")).toMatchObject({ liveness: "parked", pending_launch: launch, stage_note: "Fix the failing claim." });
+    clock += GRACE;
+    await pass(fresh(), undefined, CAPPED);
+    expect(retired("r1")).toHaveLength(1);
+
+    tx(db, () => releaseRun(db, getRun(db, "r1")!, "Drop it and deliver.", "leader", now()));
+    expect(getRun(db, "r1")!.pending_launch).toBe(launch);
+    const released = fresh();
+    await pass(released, undefined, CAPPED);
+    expect(released.launches).toEqual([`r1:${launch}`]);
   });
 
   test("a refused exit backs off and does not park", async () => {

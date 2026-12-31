@@ -201,7 +201,8 @@ export class CostWatch {
     // Cap off: every capped task is let go; nothing needs measuring for that.
     if (cap <= 0) for (const task of marked) uncapped.push(this.uncap(task, 0));
     const alertTasks = threshold > 0 ? recent.filter((t) => !this.alerted(t)) : [];
-    const capTasks = cap > 0 ? [...new Set([...recent, ...marked])].filter((t) => capMark(this.deps.db, t)?.cap !== cap && !capLifted(this.deps.db, t)) : [];
+    // A task marked under this cap is measured again only while it may still spend; a changed cap measures every marked one.
+    const capTasks = cap > 0 ? [...new Set([...recent, ...marked.filter((t) => capMark(this.deps.db, t)?.cap !== cap)])].filter((t) => !capLifted(this.deps.db, t)) : [];
     const tasks = [...new Set([...alertTasks, ...capTasks])];
     const sources = costSources(this.deps.db, this.deps.config(), { since: this.firstStart(tasks, now), until: now, tasks, lens: SEES_ALL });
     this.reader.retainSessions(sources.runs.flatMap((r) => r.sessions));
@@ -217,8 +218,10 @@ export class CostWatch {
     const capped: CostPassReport["capped"] = [];
     for (const task of capTasks) {
       const usd = byTask.get(task)?.usd ?? 0;
+      const mark = capMark(this.deps.db, task);
+      if (mark?.cap === cap && usd <= mark.usd) continue;
       if (usd >= cap) capped.push({ task, usd: this.markCapped(task, usd, cap) });
-      else if (capMark(this.deps.db, task) !== null) uncapped.push(this.uncap(task, cap));
+      else if (mark !== null) uncapped.push(this.uncap(task, cap));
     }
     if (capped.length > 0) this.deps.log(`cost: ${capped.map((c) => `${c.task} $${c.usd}`).join(", ")} at or over [upkeep] task_cost_cap_usd ($${cap}): new fix rounds wait for the leader`);
     return { alerted, capped, uncapped };

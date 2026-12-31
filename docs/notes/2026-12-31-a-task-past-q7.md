@@ -23,16 +23,19 @@ the transcript lines added since the last pass.
 
 ## What happens at the cap
 
-1. The cost pass appends one `cost.task_capped {usd, cap}` when a task's total reaches the cap. Nothing else changes:
-   a run moving forward keeps going to ship, and the stage running is never cut off.
+1. The cost pass appends `cost.task_capped {usd, cap}` when a task's total reaches the cap, and again on a later pass
+   when a live or recent task's total grew, so a hold names the current cost. Nothing else changes: a run moving forward keeps going to ship, and the stage running is never cut off.
 2. A later send-back that would start a new fix round is recorded as always (the stage is requested with its note, the
    merge gate closed, approvals voided) and the run is held: `run.held` with `by: cost-cap`, `cost.cap_held {why, usd,
    cap, stage}`, and one `cost_capped` item (P1, an action item, so it wakes the leader) naming the task, its cost, the
    cap, what failed and the ways on. The scheduler grants a held run nothing. A worker still in its slot is told to
-   stop; one already gone gets nothing until the release.
+   stop; one already gone gets nothing until the release. Once that worker is idle its slot is freed, and with a launch
+   pending it is parked (docs/notes/2026-12-28-a-run-waiting-3s.md). A leader's `decline` or `gate changes` that is held
+   replies that the run is held at its cost cap, with the release command.
 3. The leader decides:
    - Ship what passes, or split the rest into a follow-up task: `flowryn release <task> --body-file -` with that
-     instruction (drop what failed and deliver; the rest is task X). The held round goes on with it; a later counted
+     instruction (drop what failed and deliver; the rest is task X). With a launch pending, the instruction is added
+     to the stage note the new session reads, and the pending launch keeps its kind. The held round goes on with it; a later counted
      send-back holds again with a new item (one item per hold).
    - Lift the cap for this task for good: `flowryn release <task> --lift-cap "<reason>" --body-file -` appends
      `cost.cap_lifted {by, reason, usd, cap}` and releases. Refused on a hold that is not the cap's, or with a blank
@@ -59,9 +62,10 @@ Counted (a new fix round Flowryn or the leader would start):
 - a review panel's major finding back to build (src/panel/route.ts).
 
 Not counted (`round: false`): sends that only take main in (conflict nudge, merge main, stacked base landed, shared
-failure fixed, policy follow, a landing batch's migration-number clash, a batch drop with no failed verify) and a
+failure fixed, policy follow, an auto-merge verify that failed only behind its base, a landing batch's migration-number clash, a batch drop with no failed verify) and a
 person's own words (PR review feedback, a human's decline or review-gate changes, the user reopening a review). A new
 send-back path counts unless it says otherwise.
+Also not counted: a revived review (`reviveReview`, changes on a review whose run ended for good), since it is the leader's own deliberate start.
 
 ## Why not a hard stop
 
@@ -83,4 +87,7 @@ synchronous transactions at about 25 call sites); a new `flowryn cost lift` verb
 - test/unit/cost.test.ts: the pass marks a task once beside the alert; a raised cap or 0 uncaps; a lifted task stays
   unmarked.
 - test/unit/hold.test.ts: `release --lift-cap` on a cap hold lifts and releases; on a leader's hold it is refused.
+- test/unit/freed-worker-slot.test.ts: a release reaches the relaunch of a retired worker; a capped run with a launch
+  pending frees its slot, is parked and keeps that launch through the release.
+- test/unit/verify-route.test.ts: a behind-main send-back is not held; held decline and gate-changes replies.
 - test/unit/upkeep.test.ts: the cost pass runs on every upkeep pass.

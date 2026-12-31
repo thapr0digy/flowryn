@@ -225,21 +225,23 @@ const SETTLED_WORKER = `r.pending_launch IS NULL AND ${NOTHING_UNDER_WAY}`;
 
 /**
  * Held runs whose worker the reconciler judges idle and that still hold a worker slot: the slot goes back,
- * with the stage's pools, as a dead worker's do, and the stage waits for `flowryn release` and a grant.
+ * with the stage's pools, as a dead worker's do, and the stage waits for `flowryn release` and a grant. A run held with
+ * a `relaunch` or `stage` launch pending (a send-back at the cost cap) keeps that launch and its stage note.
  * Call inside a transaction. Returns the freed runs.
  */
 export function freeHeldWorkers(db: Db, now: number): string[] {
   const rows = db
     .query(
       `SELECT r.id, r.task_id FROM runs r
-       WHERE r.held_at IS NOT NULL AND r.state NOT IN ('cleaned','failed','cancelled') AND r.proc_pid IS NOT NULL AND r.liveness = 'idle' AND ${SETTLED_WORKER}
+       WHERE r.held_at IS NOT NULL AND r.state NOT IN ('cleaned','failed','cancelled') AND r.proc_pid IS NOT NULL AND r.liveness = 'idle'
+         AND COALESCE(r.pending_launch, 'relaunch') IN ('relaunch','stage') AND ${NOTHING_UNDER_WAY}
          AND EXISTS (SELECT 1 FROM pool_leases l WHERE l.run_id = r.id AND l.pool IN (${SLOT_POOLS_SQL}) AND l.released_at IS NULL)
        ORDER BY r.id`,
     )
     .all() as { id: string; task_id: string }[];
   for (const run of rows) {
     releaseLeases(db, run.id, run.task_id, { keepWorker: false }, FREED_WHILE_HELD, now);
-    db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = NULL, stage_note = NULL WHERE id = ?1 AND stage_state = 'active'").run(run.id);
+    db.query("UPDATE runs SET stage_state = 'waiting', waiting_since = NULL, stage_note = CASE WHEN pending_launch IS NULL THEN NULL ELSE stage_note END WHERE id = ?1 AND stage_state = 'active'").run(run.id);
   }
   return rows.map((r) => r.id);
 }
@@ -287,7 +289,7 @@ const latestSlotLease = (column: "released_by" | "released_at") =>
 /**
  * Runs waiting for a grant on no slot whose worker is to be parked (docs/notes/2026-12-28-a-run-waiting-3s.md): the
  * run's latest worker slot was released while it waits (WAITS_ON_NO_SLOT), the grant will replace the worker anyway (a
- * `relaunch` or `stage` launch is pending), no operation is open, the leader does not hold it, and it has waited and
+ * `relaunch` or `stage` launch is pending; a held run's comes after its release), no operation is open, and it has waited and
  * been idle at least `graceMs`. Its worker is either gone (WORKER_GONE), or idle with its turn ended (no lease), every
  * steer acknowledged and no decision of the run open. The scheduler exits these workers and closes their terminals
  * (liveness parked); the grant resumes their session. A live worker's running background job is checked by the caller
@@ -299,7 +301,7 @@ export function workersToPark(db: Db, now: number, graceMs: number, runId: strin
     .query(
       `SELECT id, task_id, proc_pid, liveness, gone, reason FROM (
          SELECT r.id, r.task_id, r.proc_pid, r.liveness, ${WORKER_GONE} AS gone, r.waiting_since, r.idle_since, ${latestSlotLease("released_by")} AS reason, ${latestSlotLease("released_at")} AS released_at FROM runs r
-         WHERE (?1 IS NULL OR r.id = ?1) AND r.state NOT IN ('cleaned','failed','cancelled') AND r.held_at IS NULL
+         WHERE (?1 IS NULL OR r.id = ?1) AND r.state NOT IN ('cleaned','failed','cancelled')
            AND r.pending_launch IN ('relaunch','stage') AND r.proc_pid IS NOT NULL AND ${NO_OPERATION}
            AND (${WORKER_GONE} OR (r.liveness = 'idle' AND (r.busy_until IS NULL OR r.busy_until <= ?2) AND ${NOTHING_UNDER_WAY}
              AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run_id = r.id AND d.state = 'open'))))

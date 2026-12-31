@@ -467,6 +467,22 @@ describe("the daemon's cost pass", () => {
     expect(capped(db, "web-a")).toBeNull();
   });
 
+  test("a capped task that keeps spending is marked again at its new total; a lower reading keeps the mark", async () => {
+    seedTask("web-a");
+    seedRunRow({ run: "r1", task: "web-a", started: NOW - 2 * HOUR, sessions: ["s1"] });
+    writeSession("s1", [line({ id: "a", at: NOW - HOUR, output: 100_000 })]); // $2
+    const w = watch("[upkeep]\ntask_cost_alert_usd = 0\ntask_cost_cap_usd = 1.5\n");
+    await w.pass();
+    appendFileSync(join(transcripts, "s1.jsonl"), `${line({ id: "b", at: NOW - MIN, output: 100_000 })}\n`);
+    expect((await w.pass()).capped).toEqual([{ task: "web-a", usd: 4 }]);
+    expect(capped(db, "web-a")).toEqual({ usd: 4, cap: 1.5 });
+    expect((await w.pass()).capped).toEqual([]);
+    writeSession("s1", [line({ id: "a", at: NOW - HOUR, output: 10_000 })]);
+    const lower = await watch("[upkeep]\ntask_cost_alert_usd = 0\ntask_cost_cap_usd = 1.5\n").pass();
+    expect([lower.capped, lower.uncapped]).toEqual([[], []]);
+    expect(capped(db, "web-a")).toEqual({ usd: 4, cap: 1.5 });
+  });
+
   test("0 turns the alert off", async () => {
     seedTask("web-a");
     seedRunRow({ run: "r1", task: "web-a", started: NOW - 2 * HOUR, sessions: ["s1"] });
