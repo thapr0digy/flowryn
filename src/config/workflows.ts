@@ -6,6 +6,7 @@ import { table, type FlowrynConfig } from "./config.ts";
 import { checkEffort, checkModelName, NO_PINS, overPins, STAGE_EFFORT_LEVELS, type ModelPins } from "./model-choice.ts";
 import { toAbsolute } from "./paths.ts";
 import { GlobListError, readGlobList } from "../verify/changed.ts";
+import { RISKY_PATHS } from "../verify/risk.ts";
 
 /**
  * Typed views of the config sections M5 owns (design section 11): the
@@ -58,6 +59,10 @@ export interface StageDef {
    * its verdict (all hold: on; one failed: back to build). Implies fresh; absent on an ordinary stage.
    */
   verifier?: boolean;
+  /** `verifier = "risky"`: the verifier runs only when the change touches one of `risky_paths` (never a config key). */
+  risky?: true;
+  /** The globs a risky verifier matches, the built-in list and the project's, frozen when the run is dispatched (never a config key). */
+  risky_paths?: string[];
   /**
    * A built-in ship stage's (never a config key, so a [workflows] table's own pools always hold): its pools are
    * for the no-mistakes pipeline, which validates, so a direct-PR or local-only run holds none
@@ -407,10 +412,28 @@ export function projectReviewModel(config: FlowrynConfig, projectId: string): st
   return checkModelName(value, `[projects.${projectId}] review_model`, "config_invalid");
 }
 
-/** The workflow as a run freezes it: each review stage carries the project's review model (none: the builder's). */
-export function freezeWorkflow(wf: WorkflowDef, reviewModel: string | null): WorkflowDef {
-  if (reviewModel === null || !wf.stages.some((s) => s.review === true)) return wf;
-  return { ...wf, stages: wf.stages.map((s) => (s.review === true ? { ...s, review_model: reviewModel } : s)) };
+/** `[projects.<id>] risky_paths`: the project's own globs for `verifier = "risky"`, added to the built-in list; [] without the key. */
+export function projectRiskyPaths(config: FlowrynConfig, projectId: string): string[] {
+  const projects = table(config.extra.projects, "[projects]");
+  const value = table(projects[projectId], `[projects.${projectId}]`).risky_paths;
+  return value === undefined ? [] : globList(value, `[projects.${projectId}] risky_paths`);
+}
+
+/**
+ * The workflow as a run freezes it: each review stage carries the project's review model (none: the builder's),
+ * and each risky verifier the paths it runs for.
+ */
+export function freezeWorkflow(wf: WorkflowDef, reviewModel: string | null, riskyPaths: readonly string[]): WorkflowDef {
+  const takesModel = (s: StageDef) => reviewModel !== null && s.review === true;
+  if (!wf.stages.some((s) => takesModel(s) || s.risky)) return wf;
+  return {
+    ...wf,
+    stages: wf.stages.map((s) => ({
+      ...s,
+      ...(takesModel(s) ? { review_model: reviewModel } : {}),
+      ...(s.risky ? { risky_paths: [...RISKY_PATHS, ...riskyPaths] } : {}),
+    })),
+  };
 }
 
 /** Every project's worker limit that is set, in config order. */
@@ -439,9 +462,10 @@ function parseStage(raw: unknown, where: string, pools: Record<string, number>):
   }
   if (t.fresh !== undefined && typeof t.fresh !== "boolean") throw new FlowrynError("config_invalid", `${where} fresh must be true or false`);
   if (t.review !== undefined && typeof t.review !== "boolean") throw new FlowrynError("config_invalid", `${where} review must be true or false`);
-  if (t.verifier !== undefined && typeof t.verifier !== "boolean") throw new FlowrynError("config_invalid", `${where} verifier must be true or false`);
+  const risky = t.verifier === "risky";
+  if (t.verifier !== undefined && typeof t.verifier !== "boolean" && !risky) throw new FlowrynError("config_invalid", `${where} verifier must be true or false, or "risky"`);
   if (t.send_back !== undefined && typeof t.send_back !== "boolean") throw new FlowrynError("config_invalid", `${where} send_back must be true or false`);
-  const verifier = t.verifier === true;
+  const verifier = t.verifier === true || risky;
   if (verifier && t.fresh === false) throw new FlowrynError("config_invalid", `${where}: a verifier is always a fresh session; drop fresh = false`);
   if (t.fanout !== undefined) checkPanelKind(t.fanout, skill === DESIGN_SKILL, gate, where);
   return {
@@ -452,6 +476,7 @@ function parseStage(raw: unknown, where: string, pools: Record<string, number>):
     fresh: t.fresh === true || verifier,
     ...optionalStageKeys(t, where),
     ...(verifier ? { verifier: true } : {}),
+    ...(risky ? { risky: true } : {}),
     ...(t.send_back === true ? { send_back: true } : {}),
   };
 }
@@ -531,7 +556,7 @@ function parseLens(raw: unknown, where: string): LensDef {
   return lensDef(t.lens, { skill: skill as string | null, model: stageModelOf(t.model, where), lead: t.lead === true, max_usd: maxUsd, timeout_ms: minutes * 60_000, ...(whenChanged ? { when_changed: whenChanged } : {}) });
 }
 
-/** The security lens's built-in name and skill: it never takes `when_changed`, since no project marks its sensitive paths. */
+/** The security lens's built-in name and skill: it never takes `when_changed`, since it reads every change. */
 const SECURITY_LENS = "security";
 
 /**
@@ -542,11 +567,16 @@ function lensWhenChanged(t: Record<string, unknown>, lens: string, skill: string
   if (t.when_changed === undefined) return null;
   if (lens === SECURITY_LENS || skill === `lens-${SECURITY_LENS}`) throw new FlowrynError("config_invalid", `${where} when_changed: the security lens reads every change, so it is never skipped`);
   if (t.lead === true) throw new FlowrynError("config_invalid", `${where} when_changed: a lead joins the other lenses' findings, not files, so it is never skipped on its own`);
+  return globList(t.when_changed, `${where} when_changed`);
+}
+
+/** A list of globs in config, refused as config_invalid with the setting and the bad glob named. */
+function globList(value: unknown, setting: string): string[] {
   try {
-    return readGlobList(t.when_changed);
+    return readGlobList(value);
   } catch (error) {
     if (!(error instanceof GlobListError)) throw error;
-    throw new FlowrynError("config_invalid", `${where} when_changed ${error.glob === null ? "" : `glob "${error.glob}" `}${error.message}`);
+    throw new FlowrynError("config_invalid", `${setting} ${error.glob === null ? "" : `glob "${error.glob}" `}${error.message}`);
   }
 }
 
@@ -741,8 +771,8 @@ export function styleBlock(config: FlowrynConfig): string | null {
 /** Validate every section M5 owns; returns the problems (empty when sound). */
 export function workflowConfigProblems(config: FlowrynConfig): string[] {
   const problems: string[] = [];
-  const reviewModels = () => Object.keys(table(config.extra.projects, "[projects]")).forEach((id) => projectReviewModel(config, id));
-  for (const check of [() => capacityConfig(config), () => workflowsConfig(config), reviewModels, () => defaultAutonomy(config), () => schedTiming(config), () => styleBlock(config)]) {
+  const eachProject = (read: (config: FlowrynConfig, id: string) => unknown) => () => Object.keys(table(config.extra.projects, "[projects]")).forEach((id) => read(config, id));
+  for (const check of [() => capacityConfig(config), () => workflowsConfig(config), eachProject(projectReviewModel), eachProject(projectRiskyPaths), () => defaultAutonomy(config), () => schedTiming(config), () => styleBlock(config)]) {
     try {
       check();
     } catch (error) {

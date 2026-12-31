@@ -16,7 +16,7 @@ import { signalFixesView } from "./signal-fixes.ts";
 import { parseTomlText } from "./toml-parse.ts";
 import { validationConfig } from "./validation.ts";
 import { hcConfig, herdrConfig, timingConfig, workersConfig } from "./workers.ts";
-import { capacityConfig, defaultAutonomy, DEFAULT_WORKFLOWS, projectMaxWorkers, projectReviewModel, schedTiming, styleBlock, workflowsConfig } from "./workflows.ts";
+import { capacityConfig, defaultAutonomy, DEFAULT_WORKFLOWS, projectMaxWorkers, projectReviewModel, projectRiskyPaths, schedTiming, styleBlock, workflowsConfig } from "./workflows.ts";
 import { isRecord } from "../util/record.ts";
 
 /**
@@ -57,12 +57,13 @@ function projectsView(config: FlowrynConfig, _env: NodeJS.ProcessEnv, modes: Rea
     const verify = verifyConfig(config, id);
     const maxWorkers = projectMaxWorkers(config, id);
     const reviewModel = projectReviewModel(config, id);
+    const riskyPaths = projectRiskyPaths(config, id);
     const pushRemote = pushAfterLanding(config, id);
     const safeguard = safeguardAccount(config, id);
     // The config alone: a local-only project (its mode is in the database) also batches when landing is unset.
     landingMode(config, id, modes[id] ?? null);
     const landing = landingMode(config, id, null);
-    out[id] = { ...(verify ? { ...verify, ...(autoMergeSetting(config, id) !== null ? { auto_merge: autoMergeSetting(config, id) } : {}), ...(landing === "queue" ? { landing: "queue", landing_train_depth: landingTrainDepth(config, id, null) } : landing === "batch" ? { landing: "batch", batch_max: batchMax(config, id) } : {}) } : { verify: "none" }), ...(maxWorkers !== null ? { max_workers: maxWorkers } : {}), ...(reviewModel !== null ? { review_model: reviewModel } : {}), ...(pushRemote !== null ? { push_after_landing: pushRemote } : {}), ...(safeguard !== null ? { safeguard_account: safeguard } : {}) };
+    out[id] = { ...(verify ? { ...verify, ...(autoMergeSetting(config, id) !== null ? { auto_merge: autoMergeSetting(config, id) } : {}), ...(landing === "queue" ? { landing: "queue", landing_train_depth: landingTrainDepth(config, id, null) } : landing === "batch" ? { landing: "batch", batch_max: batchMax(config, id) } : {}) } : { verify: "none" }), ...(maxWorkers !== null ? { max_workers: maxWorkers } : {}), ...(reviewModel !== null ? { review_model: reviewModel } : {}), ...(riskyPaths.length > 0 ? { risky_paths: riskyPaths } : {}), ...(pushRemote !== null ? { push_after_landing: pushRemote } : {}), ...(safeguard !== null ? { safeguard_account: safeguard } : {}) };
   }
   return out;
 }

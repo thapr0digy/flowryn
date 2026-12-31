@@ -55,8 +55,17 @@ describe("the verifier stage key", () => {
     expect(STAGE_SKILLS.some((s) => s.name === VERIFIER_SKILL)).toBe(true);
   });
 
+  test('verifier = "risky" is a verifier that runs only for risky changes', () => {
+    const stages = workflow('{ id = "build" },\n{ id = "verify", verifier = "risky" },\n{ id = "ship", gate = "merge" }').stages;
+    expect(stages[1]).toEqual({ id: "verify", skill: VERIFIER_SKILL, gate: "none", pools: [], fresh: true, verifier: true, risky: true });
+  });
+
   test("each refusal names what is wrong", () => {
     const at = (stages: string) => refused(() => workflow(stages)).message;
+    expect(at('{ id = "build" },\n{ id = "ship", gate = "merge", verifier = "risky" }')).toContain("put the verifier on a stage before it");
+    expect(at('{ id = "build" },\n{ id = "verify", verifier = "risky", gate = "review" },\n{ id = "ship", gate = "merge" }')).toContain("drop its gate");
+    expect(at('{ id = "build" },\n{ id = "verify", verifier = true, risky = true },\n{ id = "ship", gate = "merge" }')).toContain("risky is not a known setting");
+    expect(at('{ id = "build" },\n{ id = "verify", verifier = "risky", risky_paths = ["src/a.ts"] },\n{ id = "ship", gate = "merge" }')).toContain("risky_paths is not a known setting");
     expect(at('{ id = "build" },\n{ id = "ship", gate = "merge", verifier = true }')).toContain("put the verifier on a stage before it");
     expect(at('{ id = "build" },\n{ id = "verify", verifier = true, gate = "review" },\n{ id = "ship", gate = "merge" }')).toContain("drop its gate");
     expect(at('{ id = "build" },\n{ id = "verify", verifier = true, fanout = "review-panel" },\n{ id = "ship", gate = "merge" }')).toContain("a verifier or a fan-out, not both");
