@@ -9,8 +9,8 @@
 #   T4  when the PreToolUse hook runs for a reply's later call (serial-two, after serial-one ran), the
 #       transcript holds the assistant line with its tool_use_id and a main-thread "api-request" line
 #       before it (the reply's start). A reply's first call may not be on disk yet: Claude writes the
-#       transcript lazily (seen 2026-12-31: 1 of 5 calls found, the later one). The cache-wait rule only
-#       needs the later calls, which start once an earlier one has run.
+#       transcript lazily (seen 2026-12-31: 1 of 5 calls found, the later one). The cache-wait rule
+#       checks the later calls; a first call it cannot find runs unchecked (F4 in the note).
 #
 # Method: CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS=270000 as every worker has it (spike c17), plus
 # BASH_DEFAULT_TIMEOUT_MS=5000. perl sleeps, because Claude refuses a foreground `sleep N && ...`.

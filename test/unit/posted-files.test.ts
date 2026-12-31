@@ -49,19 +49,21 @@ describe("replyElapsedMs: how long a worker's reply has run, for the cache-wait 
   const T1 = Date.parse("2026-12-30T06:16:40.445Z");
   const at = (ms: number) => new Date(T1 + ms).toISOString();
   const line = (entry: Record<string, unknown>) => JSON.stringify(entry);
-  const assistant = (ms: number, block: Record<string, unknown>) => line({ type: "assistant", timestamp: at(ms), message: { id: "msg_2", content: [block] } });
+  const assistant = (ms: number, block: Record<string, unknown>, id = "msg_2") => line({ type: "assistant", timestamp: at(ms), message: { id, content: [block] } });
+  const result = (ms: number, id: string) => line({ type: "user", timestamp: at(ms), message: { content: [{ type: "tool_result", tool_use_id: id }] } });
   /** The shape spike c18 saw: the reply's request line, its blocks, then the first call's start and result. */
   function transcript(opts: { request?: boolean } = {}): string {
     const file = join(dir, "session.jsonl");
     const lines = [
       line({ type: "api-request", querySource: "repl_main_thread", timestamp: at(-60_000) }),
-      line({ type: "user", timestamp: at(-1_000), message: { content: [{ type: "tool_result", tool_use_id: "toolu_prev" }] } }),
+      assistant(-50_000, { type: "tool_use", id: "toolu_prev", input: { command: "git status" } }, "msg_1"),
+      result(-1_000, "toolu_prev"),
       ...(opts.request === false ? [] : [line({ type: "api-request", querySource: "repl_main_thread", timestamp: at(0) })]),
       assistant(2_000, { type: "thinking" }),
       assistant(3_000, { type: "tool_use", id: "toolu_A", input: { command: "sleep 268; tail -1 x.log" } }),
       assistant(4_000, { type: "tool_use", id: "toolu_B", input: { command: "sleep 268; tail -1 y.log" } }),
       line({ type: "call-started", toolUseId: "toolu_A", timestamp: at(4_100) }),
-      line({ type: "user", timestamp: at(272_000), message: { content: [{ type: "tool_result", tool_use_id: "toolu_A" }] } }),
+      result(272_000, "toolu_A"),
     ];
     writeFileSync(file, lines.join("\n") + "\n");
     return file;
@@ -72,10 +74,34 @@ describe("replyElapsedMs: how long a worker's reply has run, for the cache-wait 
     expect(replyElapsedMs({ transcript_path: transcript(), tool_use_id: "toolu_B" }, now)).toBe(272_100);
   });
 
-  test("print mode's request line counts the same", () => {
-    const file = transcript();
-    writeFileSync(file, readFileSync(file, "utf8").replaceAll("repl_main_thread", "sdk"));
-    expect(replyElapsedMs({ transcript_path: file, tool_use_id: "toolu_B" }, now)).toBe(272_100);
+  /** The order a real transcript has when each result is written before the reply's next call. */
+  function interleaved(before: string[]): string {
+    const file = join(dir, "interleaved.jsonl");
+    const lines = [
+      assistant(-50_000, { type: "tool_use", id: "toolu_prev", input: { command: "git status" } }, "msg_1"),
+      result(-1_000, "toolu_prev"),
+      ...before,
+      assistant(45_000, { type: "tool_use", id: "toolu_A", input: { command: "git status" } }),
+      result(46_000, "toolu_A"),
+      assistant(47_000, { type: "tool_use", id: "toolu_B", input: { command: "bun test" } }),
+      result(247_000, "toolu_B"),
+      assistant(247_050, { type: "tool_use", id: "toolu_C", input: { command: "bun run build" } }),
+    ];
+    writeFileSync(file, lines.join("\n") + "\n");
+    return file;
+  }
+
+  test("earlier calls' results between the reply's lines do not end it", () => {
+    const file = interleaved([line({ type: "api-request", querySource: "repl_main_thread", timestamp: at(0) })]);
+    expect(replyElapsedMs({ transcript_path: file, tool_use_id: "toolu_B" }, T1 + 47_100)).toBe(47_100);
+    expect(replyElapsedMs({ transcript_path: file, tool_use_id: "toolu_C" }, T1 + 247_100)).toBe(247_100);
+  });
+
+  test("interleaved results and no request line: the message's earliest line, after a reply or a prompt", () => {
+    const prompt = line({ type: "user", timestamp: at(-500), message: { content: "go on" } });
+    for (const before of [[], [prompt]]) {
+      expect(replyElapsedMs({ transcript_path: interleaved(before), tool_use_id: "toolu_C" }, T1 + 247_100)).toBe(202_100);
+    }
   });
 
   test("no request line in the reply: its message's earliest line, never the reply before", () => {

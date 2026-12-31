@@ -203,8 +203,9 @@ export const REPLY_SCAN_BYTES = 2 * 1024 * 1024;
  * For the cache-wait rule (src/policy/toolkit.ts): how long the reply that made this Bash call has run, from its
  * request's start, read from the session transcript Claude passes the hook (docs/notes/2026-12-31-a-worker-s-b7.md).
  * The start is the main-thread `api-request` line before the call's assistant line, else that assistant message's
- * earliest line. Claude writes the transcript lazily: a reply's first call may not be on disk yet, but a later one,
- * which starts once an earlier call has run, is (spike c18), and only a later call can carry a reply past the cache.
+ * earliest line. Claude writes the transcript lazily: a later call, which starts once an earlier one has run, is on
+ * disk, but a reply's first call usually is not (spike c18). So a first call after long thinking runs unchecked and can
+ * still pass the cache: a known gap (F4 in the note).
  * Undefined when the hook cannot tell: no transcript or id, the id not in the last REPLY_SCAN_BYTES (not yet written,
  * or a subagent's call, which is in its own file), a line it cannot read. Read like readPostedFile: a regular file only, opened without blocking.
  */
@@ -218,10 +219,10 @@ export function replyElapsedMs(hookInput: Record<string, unknown>, now: number):
   return start === null || start > now ? undefined : now - start;
 }
 
-/** The request lines of a session's own replies: interactive (every worker) and print mode (spike c18). */
-const MAIN_QUERY_SOURCES: ReadonlySet<string> = new Set(["repl_main_thread", "sdk"]);
-
-/** Walk back from the call's assistant line to its reply's request line, inside the reply (a user line ends it). */
+/**
+ * Walk back from the call's assistant line to its reply's request line. The results of the reply's earlier calls lie
+ * between its assistant lines and are passed over; a prompt or another reply's assistant line ends the walk.
+ */
 function replyStart(lines: readonly string[], at: number): number | null {
   const message = parseRecord(lines[at]!)?.message;
   const messageId = isRecord(message) ? message.id : undefined;
@@ -230,11 +231,18 @@ function replyStart(lines: readonly string[], at: number): number | null {
     const entry = parseRecord(lines[i]!);
     if (!entry) continue;
     const ts = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
-    if (entry.type === "api-request" && MAIN_QUERY_SOURCES.has(String(entry.querySource))) return Number.isFinite(ts) ? ts : earliest;
-    if (entry.type === "user") break;
-    if (entry.type === "assistant" && isRecord(entry.message) && entry.message.id === messageId && Number.isFinite(ts)) earliest = earliest === null ? ts : Math.min(earliest, ts);
+    if (entry.type === "api-request" && entry.querySource === "repl_main_thread") return Number.isFinite(ts) ? ts : earliest;
+    if (entry.type === "user" && !isToolResult(entry)) break;
+    if (entry.type !== "assistant") continue;
+    if (!isRecord(entry.message) || entry.message.id !== messageId) break;
+    if (Number.isFinite(ts)) earliest = earliest === null ? ts : Math.min(earliest, ts);
   }
   return earliest;
+}
+
+function isToolResult(entry: Record<string, unknown>): boolean {
+  const content = isRecord(entry.message) ? entry.message.content : undefined;
+  return Array.isArray(content) && content.some((block) => isRecord(block) && block.type === "tool_result");
 }
 
 /** A JSON object, or null for anything else. */
