@@ -52,7 +52,7 @@ function stageOf(text: string, id: string): StageDef {
 function choose(text: string, stageId: string, opts: { pins?: ModelPins; account?: string } = {}) {
   const c = config(text);
   const account = accountsConfig(c).accounts[opts.account ?? "claude"]!;
-  const workflow = freezeWorkflow(workflowsConfig(c).tiered!, projectReviewModel(c, "web"));
+  const workflow = freezeWorkflow(workflowsConfig(c).tiered!, projectReviewModel(c, "web"), []);
   const stage = workflow.stages.find((s) => s.id === stageId)!;
   return resolveModelChoice(c, { pins: opts.pins ?? NO_PINS, workflow, account, stage });
 }
@@ -119,15 +119,15 @@ describe("lookup: the stage's effort and the review model", () => {
 
   test("freezing puts the review model on review stages only, and leaves a workflow without one as it was", () => {
     const wf = workflowsConfig(config(TIERED)).tiered!;
-    const frozen = freezeWorkflow(wf, "sonnet");
+    const frozen = freezeWorkflow(wf, "sonnet", []);
     expect(frozen.stages.map((s) => s.review_model ?? null)).toEqual([null, null, "sonnet", null]);
-    expect(freezeWorkflow(wf, null)).toBe(wf);
-    expect(freezeWorkflow(DEFAULT_WORKFLOWS.feature!, "sonnet")).toBe(DEFAULT_WORKFLOWS.feature!);
+    expect(freezeWorkflow(wf, null, [])).toBe(wf);
+    expect(freezeWorkflow(DEFAULT_WORKFLOWS.feature!, "sonnet", [])).toBe(DEFAULT_WORKFLOWS.feature!);
   });
 });
 
 describe("a stage start relaunches the live worker only when its model or effort changes", () => {
-  const frozen = freezeWorkflow(workflowsConfig(config(TIERED)).tiered!, "sonnet");
+  const frozen = freezeWorkflow(workflowsConfig(config(TIERED)).tiered!, "sonnet", []);
   const at = (id: string) => frozen.stages.find((s) => s.id === id)!;
 
   test("design (high) to build (low) changes; to a stage asking what the worker already runs does not", () => {
@@ -198,7 +198,7 @@ describe("config: a stage's model", () => {
   });
 
   test("freezing keeps each stage's model with the run's workflow, through its JSON form", () => {
-    const frozen = freezeWorkflow(workflowsConfig(config(SPLIT)).tiered!, "claude-haiku-5-5");
+    const frozen = freezeWorkflow(workflowsConfig(config(SPLIT)).tiered!, "claude-haiku-5-5", []);
     const stored = JSON.parse(JSON.stringify(frozen)) as typeof frozen;
     expect(stored.stages.map((s) => s.model ?? null)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-5", null]);
   });
@@ -230,7 +230,7 @@ describe("lookup: the stage's model", () => {
 });
 
 describe("a stage start relaunches the live worker when the stage's model changes", () => {
-  const frozen = freezeWorkflow(workflowsConfig(config(SPLIT)).tiered!, null);
+  const frozen = freezeWorkflow(workflowsConfig(config(SPLIT)).tiered!, null, []);
   const at = (id: string) => frozen.stages.find((s) => s.id === id)!;
 
   test("design (opus) to build (sonnet) relaunches; a worker already on the build model does not", () => {

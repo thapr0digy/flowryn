@@ -9,6 +9,7 @@ import { isRecord } from "../util/record.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 import type { CarriedClaim, CarriedSource } from "./carried.ts";
 import { extractClaims, MAX_CLAIM_CHARS, type ClaimSource } from "./extract.ts";
+import type { ReviewClaims } from "./review-findings.ts";
 
 /**
  * A verifier stage's record (docs/notes/2026-11-28-phase-adversarial-verifi-7e.md): a round per entry into the
@@ -29,8 +30,12 @@ export interface Evidence {
 
 export interface Claim {
   id: string;
-  source: ClaimSource | CarriedSource | "derived";
+  source: ClaimSource | CarriedSource | "review-panel" | "derived";
   text: string;
+  /** A review finding's place and whole trigger, which its text cuts short. */
+  file?: string;
+  line?: number | null;
+  trigger?: string;
   verdict?: Verdict;
   how?: string;
   why?: string;
@@ -114,20 +119,21 @@ export function roundDirForWorker(round: Pick<ClaimRoundRow, "round_no">): strin
 
 /**
  * A run entered a verifier stage: a new round, its claims frozen now (c1..cN): the brief's, then the ones the task
- * carries from its design (src/claims/carried.ts), so a later edit or the builder's account never reshapes what is
- * judged. A brief with no claims of its own makes the verifier write 1 to MAX_DERIVED from its intent (`derived`),
- * beside any carried ones.
+ * carries from its design (src/claims/carried.ts), then the review panel's serious findings
+ * (src/claims/review-findings.ts), so a later edit or the builder's account never reshapes what is judged. A brief
+ * with no claims of its own makes the verifier write 1 to MAX_DERIVED from its intent (`derived`), beside any others.
  */
-export function createClaimRound(db: Db, run: { id: string; task_id: string }, stage: string, brief: string, carried: { claims: readonly CarriedClaim[]; cut: number }, now: number): ClaimRoundRow {
+export function createClaimRound(db: Db, run: { id: string; task_id: string }, stage: string, brief: string, carried: { claims: readonly CarriedClaim[]; cut: number }, review: ReviewClaims, now: number): ClaimRoundRow {
   const last = db.query("SELECT MAX(round_no) AS n FROM claim_rounds WHERE run_id = ?1 AND stage = ?2").get(run.id, stage) as { n: number | null };
   const id = nextRoundId(db);
   const roundNo = (last.n ?? 0) + 1;
   const { claims: extracted, cut } = extractClaims(brief);
-  const taken: { source: Claim["source"]; text: string }[] = [...extracted, ...carried.claims];
-  const claims: Claim[] = taken.map((c, i) => ({ id: `c${i + 1}`, source: c.source, text: c.text }));
+  const taken: Omit<Claim, "id">[] = [...extracted, ...carried.claims.map(({ source, text }) => ({ source, text })), ...review.claims];
+  const claims: Claim[] = taken.map((c, i) => ({ id: `c${i + 1}`, ...c }));
   const notes = [
     cut > 0 ? `the brief has ${cut} more claim${cut === 1 ? "" : "s"} past the first ${extracted.length}; only these are judged` : null,
     carried.cut > 0 ? `the design produced ${carried.cut} more claim${carried.cut === 1 ? "" : "s"} past the ${carried.claims.length} carried` : null,
+    review.cut > 0 ? `the review panel raised ${review.cut} more serious finding${review.cut === 1 ? "" : "s"} past the ${review.claims.length} carried` : null,
     extracted.length === 0 ? "the brief has no numbered requirements or Acceptance line: the verifier states its own claims" : null,
   ].filter((n): n is string => n !== null);
   const note = notes.length > 0 ? notes.join("; ") : null;
@@ -141,13 +147,14 @@ export function createClaimRound(db: Db, run: { id: string; task_id: string }, s
     note,
     now,
   );
-  appendEvent(db, { source: "daemon", kind: "claims.round_created", runId: run.id, taskId: run.task_id, payload: { round: id, stage, round_no: roundNo, claims: claims.length, carried: carried.claims.length, ...(note ? { note } : {}) }, ts: now });
+  appendEvent(db, { source: "daemon", kind: "claims.round_created", runId: run.id, taskId: run.task_id, payload: { round: id, stage, round_no: roundNo, claims: claims.length, carried: carried.claims.length, review: review.claims.length, ...(note ? { note } : {}) }, ts: now });
   return getClaimRound(db, id)!;
 }
 
-/** The round's claims taken from the brief itself (not carried from the design, nor the verifier's own). */
-export function briefClaimsOf(claims: readonly Claim[]): Claim[] {
-  return claims.filter((c) => c.source === "requirements" || c.source === "acceptance");
+/** How many of the round's claims came from each source, the verifier's own left out. */
+export function claimCounts(claims: readonly Claim[]): { brief: number; design: number; review: number } {
+  const from = (...sources: Claim["source"][]): number => claims.filter((c) => sources.includes(c.source)).length;
+  return { brief: from("requirements", "acceptance"), design: from("design-panel", "design-review"), review: from("review-panel") };
 }
 
 export function getClaimRound(db: Db, id: string): ClaimRoundRow | null {
@@ -247,7 +254,7 @@ export function parseClaimsFile(text: string, round: ClaimRoundRow, reportDir: s
   const derived = listOf(body.derived, "derived", problems);
   const dir = evidenceRoot(reportDir, round, problems);
   const judged: Claim[] = [];
-  const fromBrief = briefClaimsOf(frozen).length;
+  const fromBrief = claimCounts(frozen).brief;
   if (frozen.length > 0) {
     const byId = new Map<string, RawJudged>();
     for (const entry of given) {

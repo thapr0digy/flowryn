@@ -10,6 +10,7 @@ import { dispatchedBody } from "../lifecycle/launcher.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import type { GitRunner } from "../policy/landed.ts";
 import type { BoundedOptions, BoundedResult } from "../runtime/bounded.ts";
+import { DOC_PATH } from "./changed.ts";
 import type { ReviewConfig } from "./config.ts";
 
 /**
@@ -130,8 +131,6 @@ export async function prDiff(git: GitRunner, worktree: string, branch: string): 
  * maintainability review, docs/notes/2026-12-01-the-fix-workflow-ty.md).
  */
 export const SMALL_CHANGE_LINES = 10;
-/** Documentation: its lines never count towards a review of the code. */
-const DOC_PATH = /(^|\/)docs?\/|\.(md|mdx|markdown|txt|rst|adoc)$/i;
 
 /**
  * Why a change is too small for a send-back review panel to read, or null when the panel reads it: no diff, docs

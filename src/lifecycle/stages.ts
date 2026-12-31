@@ -64,6 +64,7 @@ import {
   type RoundRow,
 } from "../panel/store.ts";
 import { sha256Hex } from "../util/hash.ts";
+import { reviewClaims } from "../claims/review-findings.ts";
 import { cancelClaimRound, createClaimRound, failedStreak, FAILED_ROUNDS_LIMIT, getClaimRound, latestClaimRound, openClaimRound, parseClaimsFile, repeatedFailedClaims, settleClaimRound, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { failedNote, gateDetail, passedNote, verifierInstructions } from "../claims/view.ts";
 import { byValidator, carriedClaims, changedDesignGates, claimsCheckedBy } from "../claims/carried.ts";
@@ -438,8 +439,8 @@ export function requestStage(db: Db, run: RunRow, def: WorkflowDef, index: numbe
   // Entering a fan-out stage from another stage (a send-back from a later one included) starts a new review panel round;
   // a design panel's round starts only when the designer sends the finished design (stage done).
   if (stage.fanout && stage.fanout.length > 0 && run.stage !== stage.id && !readsDesign(stage)) createRound(db, run, { id: stage.id, fanout: stage.fanout }, now);
-  // Entering a verifier stage freezes the brief's claims in a new round; leaving it otherwise ends its open round unjudged.
-  if (entersVerifier) createClaimRound(db, run, stage.id, dispatchedBody(db, run.id), carriedClaims(db, run.task_id), now);
+  // Entering a verifier stage freezes its claims (the brief's, the design's, the review panel's) in a new round; leaving it otherwise ends its open round unjudged.
+  if (entersVerifier) createClaimRound(db, run, stage.id, dispatchedBody(db, run.id), carriedClaims(db, run.task_id), reviewClaims(db, run.id), now);
   if (leavesVerifier) cancelClaimRound(db, run.id, leaving.id, `the run left stage ${leaving.id} for ${stage.id} before a verdict`, now);
   if (builder) {
     db.query("UPDATE runs SET agent_session = ?2, parked_session = NULL, transcript_path = NULL WHERE id = ?1").run(run.id, builder);

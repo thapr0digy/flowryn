@@ -9,6 +9,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { listTasks, processRunner, type BacklogTask } from "../../src/journal/tasks-axi.ts";
+import type { WorkflowDef } from "../../src/config/workflows.ts";
+import { RISKY_PATHS } from "../../src/verify/risk.ts";
 import { makeFleetEnv, type FleetEnv } from "../helpers/fleet-env.ts";
 import { realTasksAxi, waitUntil } from "../helpers/harness.ts";
 import { filledDesignPage } from "../helpers/design-page.ts";
@@ -52,6 +54,21 @@ function messageCount(env: FleetEnv, gateId: string): number {
   const db = env.h.db();
   try {
     return (db.query("SELECT COUNT(*) AS n FROM review_messages WHERE gate_id = ?1 AND author = 'user'").get(gateId) as { n: number }).n;
+  } finally {
+    db.close();
+  }
+}
+
+const RISKY_CONFIG = `[projects.web]
+risky_paths = ["src/money.ts"]
+[workflows.verified]
+stages = [ { id = "build" }, { id = "verify", verifier = "risky" }, { id = "ship", gate = "merge" } ]
+`;
+
+function storedWorkflow(env: FleetEnv, runId: string): WorkflowDef {
+  const db = env.h.db();
+  try {
+    return JSON.parse((db.query("SELECT workflow_def FROM runs WHERE id = ?1").get(runId) as { workflow_def: string }).workflow_def) as WorkflowDef;
   } finally {
     db.close();
   }
@@ -103,9 +120,9 @@ describe("a scout at work", () => {
     { timeout: 90_000 },
   );
   test(
-    "is refused while its worker is still launching, and promoted once it runs",
+    "is refused while its worker is still launching, and promoted once it runs, with the project's risky paths frozen into its workflow",
     async () => {
-      const env = await fleet();
+      const env = await fleet({ extraConfig: RISKY_CONFIG });
       env.herdr.holdStarts = true;
       const { task, run } = await env.dispatch("Scout the login bug\nFAKE: sleep 60000");
       await waitUntil(() => env.herdr.calls.some((c) => c.method === "agent.start"), 10_000, "the scout's agent.start");
@@ -117,8 +134,9 @@ describe("a scout at work", () => {
       env.herdr.releaseStarts();
       const scouting = await env.waitRun(run, (r) => r.proc_pid !== null && r.state === "running", "the scout running");
       expect(scouting).toMatchObject({ pending_launch: null, stage_note: null });
-      const promoted = await env.json(["promote", task]);
+      const promoted = await env.json(["promote", task, "--workflow", "verified"]);
       expect(promoted.code).toBe(0);
+      expect(storedWorkflow(env, run).stages.find((s) => s.id === "verify")!.risky_paths).toEqual([...RISKY_PATHS, "src/money.ts"]);
       await env.waitRun(run, (r) => r.proc_pid !== null && r.proc_pid !== scouting.proc_pid && r.pending_launch === null, "the relaunched worker", 20_000);
       expect(readFileSync(join(runDir(env, run), "task.md"), "utf8")).toContain("Your leader promoted this scout to a ship");
     },

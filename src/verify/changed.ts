@@ -1,4 +1,5 @@
 import type { GitRunner } from "../policy/landed.ts";
+import { TIMED_OUT } from "../runtime/bounded.ts";
 
 /**
  * A verify step's `when_changed` globs (docs/notes/2026-11-06-fast-tests-parallel-36.md):
@@ -10,6 +11,9 @@ import type { GitRunner } from "../policy/landed.ts";
  */
 
 const MAX_GLOB = 256;
+
+/** Documentation: its lines never count towards a review of the code, and its files are never risky. */
+export const DOC_PATH = /(^|\/)docs?\/|\.(md|mdx|markdown|txt|rst|adoc)$/i;
 
 function escapeRe(ch: string): string {
   return /[.+^$()|\\/]/.test(ch) ? `\\${ch}` : ch;
@@ -231,6 +235,39 @@ export async function changedSinceFork(git: GitRunner, cwd: string, base: string
   const fork = await mergeBaseOf(git, cwd, base);
   if ("error" in fork) return fork;
   return filesSince(git, cwd, fork.sha, fork.base, presentOnly);
+}
+
+/**
+ * The files a worktree changed since it left its base: what HEAD committed (changedSinceFork), tracked files not yet
+ * committed, and untracked files git does not ignore; renames list both paths. Why not, when any of the three reads
+ * fails: a partial list would read as fewer changes than there are.
+ */
+export async function changedInWorktree(git: GitRunner, cwd: string, base: string): Promise<ChangedFiles> {
+  const committed = await changedSinceFork(git, cwd, base);
+  if ("error" in committed) return committed;
+  const files = new Set(committed.files);
+  for (const args of [["diff", "--name-only", "--no-renames", "-z", "HEAD"], ["ls-files", "--others", "--exclude-standard", "-z"]]) {
+    const out = await git(args, cwd);
+    if (out.code !== 0) return { error: `git ${args[0]} failed: ${out.stderr.trim() || `exit ${out.code}`}` };
+    for (const file of out.stdout.split("\0").filter((f) => f.length > 0)) files.add(file);
+  }
+  return { files: [...files].toSorted(), base: committed.base };
+}
+
+/** How long the git commands that read a worktree's changed files get together: the scheduler's pass waits on them. */
+const SHARED_DEADLINE_MS = 30_000;
+
+/**
+ * git under one deadline for every command of a read: each gets the time left, and one that starts with
+ * none left fails as a cut-off command does (code 124). `runner` makes a git runner with a timeout.
+ */
+export function withSharedDeadline(runner: (timeoutMs: number) => GitRunner, clock: () => number = () => performance.now()): GitRunner {
+  const endsAt = clock() + SHARED_DEADLINE_MS;
+  return async (args, cwd, input) => {
+    const left = Math.ceil(endsAt - clock());
+    if (left <= 0) return { code: TIMED_OUT, stdout: "", stderr: `git did not finish within ${SHARED_DEADLINE_MS / 1000} s` };
+    return runner(left)(args, cwd, input);
+  };
 }
 
 /**

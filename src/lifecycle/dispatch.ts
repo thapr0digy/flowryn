@@ -10,7 +10,7 @@ import { resolveAccount, type Account } from "../config/accounts.ts";
 import { herdrConfig, plannedWorktree, workersConfig, type TerminalBackend } from "../config/workers.ts";
 import { accountSignIn } from "../harness/sign-in.ts";
 import { alertHerdrIfDue, noteHerdrNeeded, noteHerdrUp } from "../reconcile/herdr-health.ts";
-import { freezeWorkflow, phaseKind, projectReviewModel, workflowFor, type WorkflowDef } from "../config/workflows.ts";
+import { freezeWorkflow, phaseKind, projectReviewModel, projectRiskyPaths, workflowFor, type WorkflowDef } from "../config/workflows.ts";
 import { checkPins, EFFORT_CHOICES, NO_PINS, overPins, pinsOf, resolveModelChoice, type ModelPins } from "../config/model-choice.ts";
 import { tx, type Db } from "../db/db.ts";
 import { appendEvent, type EventSource } from "../db/events.ts";
@@ -265,8 +265,8 @@ export function createRun(db: Db, config: FlowrynConfig, r: NewRun): string {
   if (isDropped(db, r.taskId)) throw new FlowrynError("not_found", `${r.taskId} was dropped`, `flowryn show ${r.taskId}`);
   const { harness } = r.account;
   const pins = r.pins ?? NO_PINS;
-  // Frozen with the run, like its stages: a review stage carries the project's review model as it is now.
-  const workflow = freezeWorkflow(r.workflow, projectReviewModel(config, r.project.id));
+  // Frozen with the run, like its stages: the project's review model and risky paths as they are now.
+  const workflow = freezeWorkflow(r.workflow, projectReviewModel(config, r.project.id), projectRiskyPaths(config, r.project.id));
   const first = r.stage === undefined ? workflow.stages[0]! : workflow.stages.find((s) => s.id === r.stage);
   if (!first) throw new FlowrynError("bad_args", `workflow ${workflow.id} has no stage ${r.stage}`);
   const choice = resolveModelChoice(config, { pins, workflow, account: r.account, stage: first });
