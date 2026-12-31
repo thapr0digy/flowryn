@@ -190,7 +190,7 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
       scopeShellVerdict(command, commands, call, paths) ??
       signalKeyShellVerdict(command, commands, call, paths) ??
       leaderCdVerdict(command, call, paths, facts.leader) ??
-      cacheWaitVerdict(call, facts.responseElapsedMs)
+      cacheWaitVerdict(commands, call, facts.responseElapsedMs)
     );
   }
   if (FILE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
@@ -482,14 +482,15 @@ const CACHE_WAIT_MIN_ROOM_MS = 30_000;
  * WORKER_WAIT_MS, where Claude moves it to the background (spikes c17, c18). A reply already at the budget
  * has lost the cache either way, so it passes, as does any call when the hook could not tell the reply's start.
  */
-function cacheWaitVerdict(call: ToolCall, elapsedMs: number | undefined): ToolkitVerdict | null {
+function cacheWaitVerdict(commands: Command[], call: ToolCall, elapsedMs: number | undefined): ToolkitVerdict | null {
   if (call.role !== "worker" || call.harness !== "claude" || elapsedMs === undefined) return null;
   if (call.toolInput.run_in_background === true || elapsedMs >= CACHE_BUDGET_MS) return null;
   const timeout = typeof call.toolInput.timeout === "number" && call.toolInput.timeout > 0 ? call.toolInput.timeout : CLAUDE_BASH_DEFAULT_MS;
   const mayBlock = Math.min(timeout, WORKER_WAIT_MS);
   if (elapsedMs + mayBlock <= CACHE_BUDGET_MS) return null;
   const room = CACHE_BUDGET_MS - elapsedMs;
-  const shorter = room >= CACHE_WAIT_MIN_ROOM_MS ? `Or give it a Bash timeout of at most ${Math.floor(room / 1000) * 1000}: Claude then moves it to the background and it runs on.` : undefined;
+  const offersTimeout = room >= CACHE_WAIT_MIN_ROOM_MS && !commands.some(isPipelineDrive);
+  const shorter = offersTimeout ? `Or give it a Bash timeout of at most ${Math.floor(room / 1000) * 1000}: Claude then moves it to the background and it runs on.` : undefined;
   return deny("cache-wait", call, `this call, which could wait ${Math.round(mayBlock / 1000)} s more ${Math.round(elapsedMs / 1000)} s into its reply,`, shorter);
 }
 

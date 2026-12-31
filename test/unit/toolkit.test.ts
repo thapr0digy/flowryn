@@ -634,6 +634,16 @@ describe("rule: cache-wait (a worker's reply never outlasts the 5-minute prompt 
     expect(verdict?.reason).toContain("timeout of at most 90000");
   });
 
+  test.each([
+    "no-mistakes axi run --wait 4m",
+    "cd /repo && no-mistakes axi respond --action approve --wait 4m",
+  ])("a pipeline drive, which must stay in the foreground, is offered only the next reply: %s", (command) => {
+    const verdict = waitCall(100, { command, timeout: 270_000 });
+    expect(verdict?.rule).toBe("cache-wait");
+    expect(verdict?.reason).toContain("next reply");
+    expect(verdict?.reason).not.toContain("timeout of at most");
+  });
+
   test("a call that fits the reply's budget runs: the reply's first wait, a short timeout late on", () => {
     expect(waitCall(5, { timeout: 270_000 })).toBeNull();
     expect(waitCall(5, { timeout: 600_000 })).toBeNull();
