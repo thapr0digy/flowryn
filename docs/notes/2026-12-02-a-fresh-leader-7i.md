@@ -1,4 +1,4 @@
-# A fresh leader conversation; workers compact at 300k
+# A fresh leader conversation; workers compact at about 150k
 
 - Status: done
 - Open: not yet run live (a real /clear and /loop typed into a Claude leader's pane); whether a ScheduleWakeup pending before the /clear also fires after it is unchecked; Pi leaders and Pi workers are left as they were
@@ -20,12 +20,13 @@ State is kept in meta `leader_fresh:<session>` and deleted with the session. Eve
 
 Rejected: a plain auto-compact for the leader. A compaction pays for a summary that re-reads the whole context, and the summary loses the narrative that SESSION.md keeps. Also rejected: restarting the process (`flowryn lead` again). That would mean a new session, a new claim and a new approval key, for nothing a `/clear` does not already give.
 
-## Workers: compact at 300k, steers kept
+## Workers: compact at about 150k, steers kept
 
-- Every Claude worker's settings file sets `autoCompactWindow` to `WORKER_COMPACT_WINDOW` (300,000, `src/harness/claude/adapter.ts`). Claude Code 2.1.334 compacts as the context nears that size, or the model's window if that is smaller (the setting needs at least 100k). The stage goes on in the same session, and the contract already tells the worker to reread `$FLOWRYN_TASK_FILE` after a compaction.
+- Every Claude worker's settings file sets `autoCompactWindow` to `WORKER_COMPACT_WINDOW` (183,000, `src/harness/claude/adapter.ts`; the setting needs at least 100k). Claude Code compacts about 33k below that value, so a worker compacts at about 150k. The stage goes on in the same session, and the contract already tells the worker to reread `$FLOWRYN_TASK_FILE` after a compaction.
+- The window was 300,000 until 2026-12-31. In December, 866 worker compactions at that setting fired at a median of 267.6k. Replaying December's worker sessions (Opus list prices, 0 to 20k tokens re-read after each compaction) gives $17.4k-17.8k at a 267k trigger, $14.4k-15.3k at 150k and $13.5k-14.9k at 117k, which is where a window of 150,000 would fire. Rejected: 117k, because it compacts about 5,000-6,000 times a month against about 3,000-3,300 at 150k, for a small further saving. The replay does not measure any effect on the quality of the work.
 - A compaction replaces the conversation with a summary, so a steer the worker saw but never acknowledged may be gone. Claude's SessionStart(compact) runs the worker-start hook, which now marks every unacknowledged steer that has rung (carried or seen) lost (`markLost(…, seenToo)`), and wakes the run's waiter. Each one rings again at the next tool result, as a lost carry does. A steer that has already used all its rings is not re-rung; it stays for the existing `steer_unacked` P1.
 
 ## Tests
 
-- test/integration/fresh-context.test.ts: a leader below the ceiling gets nothing at Stop; past it, it is asked once. After `leader fresh` and the daemon's tick, which types `/clear` into a stubbed pane, the hooks of a real clear keep the same lease holder and epoch. The briefing re-lists the open item, the session stays open, and the tick types the `/loop` back. A worker's settings carry `autoCompactWindow: 300000`. After a SessionStart(compact), a seen, unacknowledged steer is lost and carried again with the next tool result, and the run stays in its stage.
+- test/integration/fresh-context.test.ts: a leader below the ceiling gets nothing at Stop; past it, it is asked once. After `leader fresh` and the daemon's tick, which types `/clear` into a stubbed pane, the hooks of a real clear keep the same lease holder and epoch. The briefing re-lists the open item, the session stays open, and the tick types the `/loop` back. A worker's settings carry `WORKER_COMPACT_WINDOW`. After a SessionStart(compact), a seen, unacknowledged steer is lost and carried again with the next tool result, and the run stays in its stage.
 - test/unit/fresh-leader.test.ts: the transcript readers (context, and a running or stopped `/loop`); the due rule; no keys while the leader is busy, while you are at the composer, with a draft, or without Herdr; the clear and loop timeouts; conversation age across compact, startup and resume; and the state removed with the session. `markLost` with `seenToo` never touches an acknowledged steer.

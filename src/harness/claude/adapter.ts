@@ -42,13 +42,13 @@ export function promptCacheTtl(main: "5m" | "1h"): { promptCacheTtl: "5m" | "1h"
 }
 
 /**
- * The context a worker's Claude compacts at, in tokens (task a-fresh-leader-7i): Claude's
- * `autoCompactWindow` setting (Claude Code 2.1.334: "Auto-compact summarizes the conversation as
- * the context nears this size, or your model's maximum context window if that is smaller"; at
- * least 100k). A worker on a 1M-context model otherwise re-reads up to its full window on every
- * response. Steers it had not acknowledged ring again after the compaction (hook worker-start).
+ * Claude's `autoCompactWindow` for a worker, in tokens (task a-fresh-leader-7i; at least 100k),
+ * set so a worker compacts at about 150k. Claude compacts about 33k below the window: at 300k,
+ * 866 worker compactions in December 2026 fired at a median of 267.6k. A lower window re-reads
+ * less context on every response but summarizes away more of the work. Steers it had not
+ * acknowledged ring again after the compaction (hook worker-start).
  */
-export const WORKER_COMPACT_WINDOW = 300_000;
+export const WORKER_COMPACT_WINDOW = 183_000;
 
 /** Claude's default model for a subagent whose definition names none (Claude Code 2.1.334; `inherit` keeps the session's). */
 export const SUBAGENT_MODEL_ENV = "CLAUDE_CODE_SUBAGENT_MODEL";
