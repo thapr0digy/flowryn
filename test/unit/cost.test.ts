@@ -154,6 +154,15 @@ describe("reading a transcript line", () => {
     expect(waitKindOf(JSON.stringify({ type: "user", isSidechain: true, message: { content: [{ type: "tool_result" }] } }))).toBeNull();
     expect(waitKindOf(JSON.stringify({ type: "attachment", attachment: { type: "hook_success", content: "<task-notification>" } }))).toBeNull();
   });
+
+  test("the steer waiter's wake names no job, so it is a new turn (docs/notes/2026-12-31-a-worker-idle-p7.md)", () => {
+    // As Claude Code 2.1.358 writes an asyncRewake Stop hook's exit 2: a notice with only a summary, the steer after it.
+    const waiter = "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"Stop\": Flowryn: steer m2652 from your leader is waiting.\n</system-reminder>";
+    expect(waitKindOf(userLine(waiter))).toBe("new turn");
+    expect(waitKindOf(queued(waiter))).toBe("new turn");
+    // A job's notice queued beside a steer's still names the job.
+    expect(waitKindOf(queued(`${waiter}\n<task-notification><task-id>b3</task-id></task-notification>`))).toBe("background job");
+  });
 });
 
 describe("prices", () => {
