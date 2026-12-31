@@ -75,7 +75,7 @@ import { cleanupConfig, githubConfig, type GitHubConfig } from "../config/delive
 import { schedTiming } from "../config/workflows.ts";
 import { GitHubForge, tokenSource } from "../forge/github.ts";
 import { cleanupRun, type CleanupReport, type LandingDeps } from "../lifecycle/landing.ts";
-import { getRun } from "../lifecycle/runs.ts";
+import { getRun, runBase } from "../lifecycle/runs.ts";
 import { ChallengeStore, PageCodeStore } from "../policy/approvals.ts";
 import { gitLabel, gitRunner } from "../policy/git.ts";
 import { HEAD_FETCH_TIMEOUT_MS } from "../policy/head-history.ts";
@@ -107,6 +107,7 @@ import { drainVerifyQueue, verifyRoot } from "../verify/start.ts";
 import { adoptLegacyScope } from "../leader/scope.ts";
 import { refreshScopeGuard } from "../leader/scope-guard.ts";
 import { AutoMerger, startAutoMerge, startAutoVerify } from "../verify/auto-merge.ts";
+import { changedInWorktree, withSharedDeadline } from "../verify/changed.ts";
 import { deliveredToQueue, LANDING_NET_TIMEOUT_MS, LandingQueue } from "../verify/landing-queue.ts";
 import { DashboardServer, dashboardPort } from "../dashboard/server.ts";
 import { buildStatus } from "../dashboard/status.ts";
@@ -711,6 +712,13 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<number> {
         }).finally(() => autoMerger?.kick()),
       drainAsks: (isStopped) => drainAsks(askDeps, isStopped),
       drainPanels: (isStopped) => drainPanels(panelDeps, isStopped),
+      changedFiles: async (run) => {
+        const project = getProject(database, run.project_id);
+        if (!project) return { error: `project ${run.project_id} is gone` };
+        const binary = resolveTool(config, "git") ?? "git";
+        const boundedGit = withSharedDeadline((timeoutMs) => gitRunner(binary, timeoutMs));
+        return changedInWorktree(boundedGit, run.worktree_path, runBase(run, project));
+      },
       trimGoCache: (signal) => trimGoCache({ now: Date.now, signal }),
     });
     // Yolo auto-merge (src/verify/auto-merge.ts): an opted-in project's deliveries verified and merged with no leader turn.

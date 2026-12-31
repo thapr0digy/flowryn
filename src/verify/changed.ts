@@ -1,4 +1,5 @@
 import type { GitRunner } from "../policy/landed.ts";
+import { TIMED_OUT } from "../runtime/bounded.ts";
 
 /**
  * A verify step's `when_changed` globs (docs/notes/2026-11-06-fast-tests-parallel-36.md):
@@ -251,6 +252,22 @@ export async function changedInWorktree(git: GitRunner, cwd: string, base: strin
     for (const file of out.stdout.split("\0").filter((f) => f.length > 0)) files.add(file);
   }
   return { files: [...files].toSorted(), base: committed.base };
+}
+
+/** How long the git commands that read a worktree's changed files get together: the scheduler's pass waits on them. */
+const SHARED_DEADLINE_MS = 30_000;
+
+/**
+ * git under one deadline for every command of a read: each gets the time left, and one that starts with
+ * none left fails as a cut-off command does (code 124). `runner` makes a git runner with a timeout.
+ */
+export function withSharedDeadline(runner: (timeoutMs: number) => GitRunner, clock: () => number = () => performance.now()): GitRunner {
+  const endsAt = clock() + SHARED_DEADLINE_MS;
+  return async (args, cwd, input) => {
+    const left = Math.ceil(endsAt - clock());
+    if (left <= 0) return { code: TIMED_OUT, stdout: "", stderr: `git did not finish within ${SHARED_DEADLINE_MS / 1000} s` };
+    return runner(left)(args, cwd, input);
+  };
 }
 
 /**
