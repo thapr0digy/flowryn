@@ -99,7 +99,7 @@ export interface HookFacts {
   leader?: LeaderFacts;
   /** The texts of the body files a gh-axi or jira-axi post names (postedFiles), by absolute path; a file absent here is not checked. */
   postedText?: ReadonlyMap<string, string>;
-  /** A Claude worker's Bash call: how long its reply has run since its request started (the hook's responseElapsedMs); absent when unknown. */
+  /** A Claude worker's Bash call: how long its reply has run since its request started (the hook's replyElapsedMs); absent when unknown. */
   responseElapsedMs?: number;
 }
 
