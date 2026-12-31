@@ -35,7 +35,7 @@ Consecutive means the PR's previous red head however the worker got there: a dec
 
 The way on:
 
-- `flowryn decline <task> --body-file -` lifts a two-strikes hold (`run.released` by the caller) and sends the run back with the words, as any decline does. A decline is the leader's verb for a red PR, and putting the send-back in `flowryn release` would have made hold.ts import send-back.ts, which imports stages.ts, which imports hold.ts.
+- `flowryn decline <task> --body-file -` lifts a two-strikes hold (`run.released` by the caller) and sends the run back with the words, as any decline does (a leader's is held again when the task is past its cost cap: docs/notes/2026-12-31-a-task-past-q7.md). A decline is the leader's verb for a red PR, and putting the send-back in `flowryn release` would have made hold.ts import send-back.ts, which imports stages.ts, which imports hold.ts.
 - `flowryn release <task> --body-file -` lifts it with nothing sent back (the PR stays red and delivered); `releaseRun` now resolves `failed_twice`.
 - A green read of the PR (a re-run passed) lifts it with nothing to redo (`liftTwice`).
 - A send-back, a redelivery or a landing resolves the item with the others.

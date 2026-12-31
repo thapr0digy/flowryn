@@ -142,7 +142,7 @@ export class CostWatch {
     const query = { since, until, lens: SEES_ALL };
     const sources = costSources(this.deps.db, this.deps.config(), query);
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), DAY_TOP);
-    // Recorded even with no runs, so the pass does not price the week again each hour; the brief skips it.
+    // Recorded even with no runs, so the pass does not price the week again on every pass; the brief skips it.
     const week = weekReceipt(date, since, until, runCount(this.deps.db, query), report);
     tx(this.deps.db, () => appendEvent(this.deps.db, { source: "daemon", kind: COST_WEEK_KIND, payload: { ...week }, ts: this.deps.now() }));
     return week;
