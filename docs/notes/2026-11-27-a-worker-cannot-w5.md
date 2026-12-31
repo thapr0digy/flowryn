@@ -17,7 +17,7 @@ Each refusal is a `run.background_hold` event {tool_use_ids, jobs}; the run stay
 
 ## What it does not hold
 
-- Anything that rightly holds the worker wins (`waitBesidesOwnJobs`, the turn-end guard's `pendingWait` without the background job): the run past `running`, a stage not `active` (a review gate, a grant), a pending launch, its own open question, a permission dialog, and a steer sent with `--end-turn`.
+- Anything that rightly holds the worker wins (`waitBesidesOwnJobs`, the turn-end guard's `pendingWait` without the background job): the run past `running`, a stage not `active` (a review gate), a pending launch, its own open question, a permission dialog, and a steer sent with `--end-turn`. The one exception is a next stage waiting for its grant with nothing else holding the worker: the hold then asks it to stop the job instead of waiting for it (docs/notes/2026-12-31-a-worker-idle-p7.md).
 - An asynchronous agent: its hand-back (`<agent-message>`) wakes the worker, and none of the five cases was one. It stays a rightful wait for the turn-end guard, as before.
 - A job of an earlier worker process (before a relaunch or resume), as `runningBackgroundJobs` already counts.
 - Leader sessions: the hold is only in the worker branch of the `stop` verb, and a leader's tool calls record no background starts (integration test).
@@ -31,7 +31,7 @@ A job stops holding when:
 
 | reason | when | recorded |
 |---|---|---|
-| ended | its `<task-notification>` is in the transcript | `run.background_ended`, as before |
+| ended | its `<task-notification>`, or the result of the TaskStop that stopped it, is in the transcript | `run.background_ended`, as before |
 | `cap` | `HOLD_CAP_MS` (60 min) since the job started, the job's deadline: a job whose end was missed holds no longer | `run.background_hold_released` |
 | `refusals` | `HOLD_MAX_REFUSALS` (3) holds ran in a row since the worker's last real turn end (its latest `run.liveness` to `idle`, or the worker start), whichever jobs they named: a worker that keeps ending its turn is let go rather than looped, and every job still holding is released | `run.background_hold_released` |
 
