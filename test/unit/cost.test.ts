@@ -10,7 +10,7 @@ import { SEES_ALL } from "../../src/leader/scope.ts";
 import { priceOf, usdByKind, sumTokens } from "../../src/cost/prices.ts";
 import { buildReport, mainDriver, readSessions, sessionShares, stageAt, wakesOf, WAKE_GAP_MS, zeroDrivers } from "../../src/cost/report.ts";
 import { costSources } from "../../src/cost/sources.ts";
-import { mergeResponse, parseResponseLine, TranscriptReader, type ModelResponse } from "../../src/cost/transcript.ts";
+import { mergeResponse, parseResponseLine, TranscriptReader, waitKindOf, type ModelResponse } from "../../src/cost/transcript.ts";
 import { costSourcesVerb } from "../../src/cost/verbs.ts";
 import { COST_DAY_KIND, COST_WEEK_KIND, CostWatch, lastCostDay, lastCostWeek } from "../../src/cost/watch.ts";
 import type { Args, HandlerCtx, ReadCtx } from "../../src/api/verbs.ts";
@@ -58,6 +58,18 @@ function line(l: Line): string {
 const dime = (id: string, at: number): string => line({ id, at, output: 5_000 });
 
 const USER_LINE =JSON.stringify({ type: "user", timestamp: new Date(0).toISOString(), message: { role: "user", content: "has a \"usage\" word in it" } });
+
+const userLine = (content: unknown) => JSON.stringify({ type: "user", timestamp: new Date(0).toISOString(), message: { role: "user", content } });
+const queued = (prompt: string) => JSON.stringify({ type: "attachment", attachment: { type: "queued_command", prompt } });
+/** One line per wait, in waitKindOf's order of kinds: tool call, background job, new turn, then the queued forms of the last two. */
+const WAIT_LINES = [
+  userLine([{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }]),
+  userLine("<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>"),
+  userLine("Flowryn steer [m1]: rebase is refused, merge main"),
+  queued("<task-notification><task-id>b2</task-id></task-notification>"),
+  queued("Flowryn steer [m2]: go on"),
+];
+const [TOOL_RESULT, NOTIFICATION, PROMPT] = WAIT_LINES;
 
 let h: TestHome;
 let db: Db;
@@ -133,6 +145,14 @@ describe("reading a transcript line", () => {
     for (const [output, at] of [[10, 3_000], [400, 2_000], [1, 1_000]] as const) mergeResponse(byId, parseResponseLine(line({ id: "m1", at, output, read: 50 }), false)!);
     expect([...byId.values()]).toEqual([expect.objectContaining({ id: "m1", ts: 1_000, tokens: expect.objectContaining({ output: 400 }) })]);
   });
+
+  test("the wait a line ends: its own calls' results, a background job's notification, any other prompt; nothing for a response or a subagent's line", () => {
+    expect(WAIT_LINES.map(waitKindOf)).toEqual(["tool call", "background job", "new turn", "background job", "new turn"]);
+    expect(waitKindOf(USER_LINE)).toBe("new turn");
+    expect(waitKindOf(line({ id: "m1", at: 0 }))).toBeNull();
+    expect(waitKindOf(JSON.stringify({ type: "user", isSidechain: true, message: { content: [{ type: "tool_result" }] } }))).toBeNull();
+    expect(waitKindOf(JSON.stringify({ type: "attachment", attachment: { type: "hook_success", content: "<task-notification>" } }))).toBeNull();
+  });
 });
 
 describe("prices", () => {
@@ -177,6 +197,16 @@ describe("TranscriptReader", () => {
     await reader.session(transcripts, "drop");
     reader.retainSessions([{ dir: transcripts, session: "keep" }]);
     expect(reader.remembered().toSorted()).toEqual([join(transcripts, "keep", "subagents", "agent-a.jsonl"), join(transcripts, "keep.jsonl")].toSorted());
+  });
+
+  test("a response records what it waited on, kept across reads; its own tool results win over a prompt in the same wait", async () => {
+    const reader = new TranscriptReader();
+    const path = join(transcripts, "s1.jsonl");
+    writeSession("s1", [line({ id: "m1", at: 1, output: 1 }), PROMPT!, TOOL_RESULT!]);
+    await reader.session(transcripts, "s1");
+    appendFileSync(path, `${line({ id: "m2", at: 2, output: 2 })}\n${NOTIFICATION}\n${line({ id: "m3", at: 3, output: 3 })}\n${line({ id: "m3", at: 4, output: 4 })}\n`);
+    const after = Object.fromEntries((await reader.session(transcripts, "s1"))!.map((r) => [r.id, r.after]));
+    expect(after).toEqual({ m1: undefined, m2: "tool call", m3: "background job" });
   });
 });
 
@@ -275,6 +305,36 @@ describe("the drivers in a report", () => {
     // The session's first write is no miss: an older daemon's sources (no restarts) still price, as other.
     const old = { ...sources, runs: sources.runs.map(({ restarts: _r, ...run }) => run) } as unknown as typeof sources;
     expect(buildReport(old, await readSessions(old, new TranscriptReader()), 10).tasks.find((t) => t.task === "web-relaunch")!.driver).toBe("other cache miss");
+  });
+
+  test("idle misses are split by what the worker waited on, per kind and per task; a relaunch miss is not one", async () => {
+    const t0 = Date.UTC(2026, 11, 1, 10);
+    seedTask("web-wait");
+    seedRunRow({ run: "r-wait", task: "web-wait", started: t0, sessions: ["s-wait"], stages: [["build", t0]] });
+    tx(db, () => appendEvent(db, { source: "hook", kind: "run.worker_started", runId: "r-wait", taskId: "web-wait", payload: { session: "s-wait", cwd: "/tmp/wt", source: "resume" }, ts: t0 + 4 * HOUR - MIN }));
+    // Each re-write is 100k 5m tokens at $5/M: $0.50; the first response opens the session.
+    const miss = (id: string, at: number) => line({ id, at, w5: 100_000 });
+    writeSession("s-wait", [
+      line({ id: "w0", at: t0, w5: 20_000 }),
+      TOOL_RESULT!,
+      miss("w1", t0 + 10 * MIN),
+      NOTIFICATION!,
+      miss("w2", t0 + HOUR),
+      TOOL_RESULT!,
+      miss("w3", t0 + 2 * HOUR),
+      PROMPT!,
+      miss("w4", t0 + 3 * HOUR),
+      PROMPT!,
+      miss("w5", t0 + 4 * HOUR),
+    ]);
+    const sources = costSources(db, config, { since: t0 - HOUR, until: t0 + 5 * HOUR, lens: SEES_ALL });
+    const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), 10);
+    expect(report.idle_misses).toEqual([
+      { wait: "tool call", usd: 1, misses: 2 },
+      { wait: "background job", usd: 0.5, misses: 1 },
+      { wait: "new turn", usd: 0.5, misses: 1 },
+    ]);
+    expect(report.tasks.find((t) => t.task === "web-wait")!.idle_usd).toBe(2);
   });
 });
 

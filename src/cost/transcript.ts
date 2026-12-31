@@ -21,6 +21,38 @@ export interface ModelResponse {
   tokens: Tokens;
   /** A subagent's response, counted to its parent session. */
   sub: boolean;
+  /** What it followed since the session's response before it (waitKindOf); unset for the first or when unknown. */
+  after?: WaitKind;
+}
+
+/**
+ * What a response waited on since the response before it, for the idle-miss split in `flowryn cost`
+ * (docs/notes/2026-12-31-a-worker-s-b7.md): a tool call (its own calls' results came back), a background job (a
+ * `<task-notification>` woke it), or a new turn (any other prompt: a steer, a stage start, a resume, the user).
+ */
+export const WAIT_KINDS = ["tool call", "background job", "new turn"] as const;
+export type WaitKind = (typeof WAIT_KINDS)[number];
+
+/**
+ * The wait a transcript line ends, or null for a line that ends none (a response, a hook record, a subagent's line).
+ * String tests, never a parse: tool-result lines can be megabytes. A user line's own type comes before its message,
+ * so its first `"type":"` is the line's; a queued command (a prompt that arrived inside a busy turn) is an attachment.
+ */
+export function waitKindOf(line: string): WaitKind | null {
+  if (line.includes('"isSidechain":true')) return null;
+  const user = line.indexOf('"type":"user"');
+  if (user !== -1 && user === line.indexOf('"type":"')) {
+    if (line.includes('"type":"tool_result"')) return "tool call";
+    return line.includes("<task-notification>") ? "background job" : "new turn";
+  }
+  if (line.includes('"type":"attachment"') && line.includes('"type":"queued_command"')) return line.includes("<task-notification>") ? "background job" : "new turn";
+  return null;
+}
+
+/** The stronger of two waits since a response: its own tool calls, then a job, then a new turn. */
+function strongerWait(a: WaitKind | null, b: WaitKind | null): WaitKind | null {
+  if (a === null || b === null) return a ?? b;
+  return WAIT_KINDS.indexOf(a) <= WAIT_KINDS.indexOf(b) ? a : b;
 }
 
 /** The tokens a response read as context: uncached input, cache writes and cache reads. */
@@ -72,7 +104,7 @@ export function parseResponseLine(line: string, sub: boolean): ModelResponse | n
 export function mergeResponse(into: Map<string, ModelResponse>, r: ModelResponse): void {
   const prev = into.get(r.id);
   if (!prev) into.set(r.id, r);
-  else if (r.tokens.output > prev.tokens.output) into.set(r.id, { ...r, ts: Math.min(prev.ts, r.ts) });
+  else if (r.tokens.output > prev.tokens.output) into.set(r.id, { ...r, ts: Math.min(prev.ts, r.ts), after: prev.after ?? r.after });
   else if (r.ts < prev.ts) into.set(r.id, { ...prev, ts: r.ts });
 }
 
@@ -80,6 +112,8 @@ interface FileState {
   /** Bytes read so far: always just past a newline, so a line being written is read whole next time. */
   offset: number;
   byId: Map<string, ModelResponse>;
+  /** The strongest wait seen since the last new response, carried across reads. */
+  since: WaitKind | null;
 }
 
 /**
@@ -122,14 +156,22 @@ export class TranscriptReader {
     try {
       size = statSync(path).size;
     } catch {
-      return this.files.get(path) ?? { offset: 0, byId: new Map() };
+      return this.files.get(path) ?? { offset: 0, byId: new Map(), since: null };
     }
     const known = this.files.get(path);
-    const state: FileState = known && size >= known.offset ? known : { offset: 0, byId: new Map() };
+    const state: FileState = known && size >= known.offset ? known : { offset: 0, byId: new Map(), since: null };
     if (size > state.offset) {
       state.offset += await readLines(path, state.offset, (line) => {
         const r = parseResponseLine(line, sub);
-        if (r) mergeResponse(state.byId, r);
+        if (!r) {
+          state.since = strongerWait(state.since, waitKindOf(line));
+          return;
+        }
+        if (!state.byId.has(r.id)) {
+          if (state.since !== null) r.after = state.since;
+          state.since = null;
+        }
+        mergeResponse(state.byId, r);
       });
     }
     this.files.set(path, state);
