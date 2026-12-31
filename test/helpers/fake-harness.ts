@@ -74,6 +74,8 @@
  *                                    backgroundTaskId <job>, as Claude's does
  *   FAKE: bg-end <job>               that job ends: its <task-notification> goes into the fake transcript, as the
  *                                    prompt of a woken turn
+ *   FAKE: bg-stop <job>              the worker stops that job with TaskStop: its result goes into the fake transcript
+ *                                    and no notice follows, as Claude 2.1.358 does (spike c19)
  *   FAKE: in <stage> <step...>       run <step> only in a session launched at stage <stage> (its task file's stage);
  *                                    any other session skips it. Scripts a fresh stage's session (a verifier) apart
  *                                    from the builder's, which one dispatch body serves
@@ -606,6 +608,17 @@ async function runStep(step: string): Promise<"continue" | "end-turn" | "await-s
       const job = rest[0] ?? "bfake";
       const notice = `<task-notification>\n<task-id>${job}</task-id>\n<tool-use-id>${backgroundJobs.get(job) ?? "none"}</tool-use-id>\n<status>completed</status>\n</task-notification>`;
       appendFileSync(transcript, JSON.stringify({ type: "user", message: { role: "user", content: notice } }) + "\n");
+      return "continue";
+    }
+    case "bg-stop": {
+      const job = rest[0] ?? "bfake";
+      const result = { message: `Successfully stopped task: ${job} (bun test)`, task_id: job, task_type: "local_bash", command: "bun test" };
+      await tool(async () => {
+        appendFileSync(
+          transcript,
+          JSON.stringify({ type: "user", message: { role: "user", content: [{ tool_use_id: `toolu_fake_stop_${job}`, type: "tool_result", content: JSON.stringify(result) }] }, toolUseResult: result }) + "\n",
+        );
+      });
       return "continue";
     }
     case "stop-no-outcome": {

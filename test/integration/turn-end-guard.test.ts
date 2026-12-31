@@ -202,6 +202,28 @@ describe("the background hold: a worker's own background Bash job (Claude)", () 
   }, 30_000);
 });
 
+describe("the background hold at a stage wait (docs/notes/2026-12-31-a-worker-idle-p7.md)", () => {
+  test("a worker whose next stage waits is told to stop its own job with TaskStop; once stopped, its turn ends and nothing is left to wake it", async () => {
+    const env = await fleet({
+      extraConfig: '[capacity]\nvalidation = 1\n[workflows.wait]\nstages = [ { id = "build" }, { id = "ship", pools = ["validation"], gate = "merge" } ]\n',
+    });
+    await env.json(["project", "set", "web", "--workflow", "wait"]);
+    // The one validation slot is taken, so the second run's ship stage waits for it.
+    const hog = await env.dispatch("Hog\nFAKE: verb stage done\nFAKE: sleep 600000", { harness: "claude", kind: "ship" });
+    await env.waitRun(hog.run, (r) => r.stage === "ship" && r.stage_state === "active", "the first ship holding the slot");
+    const { task, run } = await env.dispatch(
+      "Waits\nFAKE: bg-start bjob9\nFAKE: verb stage done\nFAKE: stop-no-outcome\nFAKE: bg-stop bjob9\nFAKE: stop-no-outcome\nFAKE: sleep 600000",
+      { harness: "claude", kind: "ship" },
+    );
+    await env.waitRun(run, (r) => r.stage === "ship" && r.stage_state === "waiting" && r.liveness === "idle", "idle while its ship stage waits");
+    expect(holds(env, task)).toEqual([expect.stringMatching(/^Do not end your turn yet: your next stage is waiting, and your background job \(Bash bjob9, started 0m ago\) is still running.*Stop it with TaskStop \(task_id bjob9\), then end your turn/)]);
+    expect(payloads(env, run, "run.background_hold")).toMatchObject([{ jobs: ["bjob9"], reason: "stage_wait" }]);
+    expect(payloads(env, run, "run.background_ended")).toMatchObject([{ job: "bjob9", status: "stopped" }]);
+    expect(payloads(env, run, "run.background_hold_released")).toEqual([]);
+    expect(received(env, task)).toEqual([]);
+  }, 60_000);
+});
+
 describe("steer --end-turn", () => {
   test("a worker the leader told to end its turn is not reminded in that episode", async () => {
     const env = await fleet();

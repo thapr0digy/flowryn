@@ -13,9 +13,10 @@ import { isRecord } from "../util/record.ts";
  * input records a start; Claude's notice of its end, found in the session
  * transcript, records the end: a `<task-notification>` naming the job's tool
  * use id, or for an agent its hand-back, `<agent-message from="<agentId>">`
- * (both seen on 2.1.294). A notice arrives as the prompt of the turn it
- * wakes, or as an attachment inside a busy turn, which fires no hook, so the
- * transcript is the one place that shows both.
+ * (both seen on 2.1.294), or for a job the worker stopped with TaskStop, which
+ * writes no notice, the stop's own result (`stoppedResult`). A notice arrives
+ * as the prompt of the turn it wakes, or as an attachment inside a busy turn,
+ * which fires no hook, so the transcript is the one place that shows both.
  */
 
 export const BACKGROUND_STARTED = "run.background_started";
@@ -107,11 +108,28 @@ function readFrom(path: string, fromByte: number): Buffer | null {
   }
 }
 
+/**
+ * The start of a TaskStop result's transcript record for a stopped job, which then writes no
+ * `<task-notification>` (spike c19, Claude Code 2.1.358). Matched in the unescaped `toolUseResult`, so
+ * a command that only mentions the words never matches.
+ */
+export const stoppedResult = (job: string): string => `"toolUseResult":{"message":"Successfully stopped task: ${job}`;
+
+/** `tail` holds `needle` from `from` on, not followed by another id character (so job b1 never matches b12). */
+function holdsWhole(tail: Buffer, needle: string, from: number): boolean {
+  for (let at = tail.indexOf(needle, from, "utf8"); at >= 0; at = tail.indexOf(needle, at + 1, "utf8")) {
+    const next = tail[at + Buffer.byteLength(needle)];
+    if (next === undefined || !/[A-Za-z0-9_-]/.test(String.fromCharCode(next))) return true;
+  }
+  return false;
+}
+
 /** Where the transcript bytes first show the job ended, from byte `from` on, and how; null while it runs. */
 function endNotice(tail: Buffer, from: number, start: StartPayload): { status: string | null } | null {
   const notice = tail.indexOf(`<tool-use-id>${start.tool_use_id}</tool-use-id>`, from, "utf8");
   if (notice >= 0) return { status: /<status>([a-z_]+)<\/status>/.exec(tail.subarray(notice, notice + 2_000).toString("utf8"))?.[1] ?? null };
   if (start.job && tail.indexOf(`<agent-message from=\\"${start.job}\\"`, from, "utf8") >= 0) return { status: "handed_back" };
+  if (start.job && holdsWhole(tail, stoppedResult(start.job), from)) return { status: "stopped" };
   return null;
 }
 

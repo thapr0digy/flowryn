@@ -5,7 +5,7 @@ import { REVIEW_TURN_END_REMINDER, TURN_END_REMINDER } from "../harness/contract
 import { runningBackgroundJobs } from "./background-jobs.ts";
 import { lastInterruptSent } from "./control.ts";
 import { HELD_WAIT, isHeld } from "./hold.ts";
-import { noteIgnoredReminder, waitingOnOthers } from "./idle-alert.ts";
+import { hasOpenQuestion, noteIgnoredReminder } from "./idle-alert.ts";
 import { unansweredPageSteer } from "./review-chat.ts";
 import type { RunRow } from "./runs.ts";
 
@@ -83,7 +83,23 @@ export function waitBesidesOwnJobs(db: Db, run: RunRow): string | null {
   if (run.stage_state === "review" && unansweredPageSteer(db, run.id)) return null;
   if (run.stage_state !== "active") return `stage ${run.stage_state}`;
   if (run.pending_launch !== null) return `pending launch ${run.pending_launch}`;
-  if (waitingOnOthers(db, run)) return "an open question";
+  return answerOrSteerWait(db, run);
+}
+
+/**
+ * The worker's one wait is its next stage, waiting for its grant: the run is
+ * running and not held, and nothing else (a question, a dialog, a steer that
+ * said end the turn) holds it. The launch that stage will use is part of the
+ * stage wait, not another one. Its own background jobs are left out, as in
+ * `waitBesidesOwnJobs`.
+ */
+export function onlyStageWaiting(db: Db, run: RunRow): boolean {
+  return run.state === "running" && !isHeld(run) && run.stage_state === "waiting" && answerOrSteerWait(db, run) === null;
+}
+
+/** A question, a permission dialog, or a steer that said end the turn. */
+function answerOrSteerWait(db: Db, run: RunRow): string | null {
+  if (hasOpenQuestion(db, run.id)) return "an open question";
   if (findOpenRunItem(db, "blocked_prompt", run.id)) return "a permission dialog";
   if (toldToEndTurn(db, run)) return WAIT_END_TURN;
   return null;

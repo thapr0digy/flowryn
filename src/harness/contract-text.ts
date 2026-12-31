@@ -245,6 +245,21 @@ export function backgroundHoldLine(jobs: string, count: number): string {
 }
 
 /**
+ * The background hold's refusal while the worker's next stage waits for its
+ * grant: the stage's work is handed off, so the job is stopped rather than
+ * awaited. Left running, its end would wake the worker after the prompt cache
+ * lapsed and re-write its whole context (docs/notes/2026-12-31-a-worker-idle-p7.md).
+ * `ids` are Claude's task ids, the ones TaskStop takes.
+ */
+export function backgroundStopLine(jobs: string, ids: readonly string[]): string {
+  const running = ids.length === 1 ? `your background job (${jobs}) is still running, and its end` : `your background jobs (${jobs}) are still running, and their ends`;
+  return (
+    `${BACKGROUND_HOLD_PREFIX} your next stage is waiting, and ${running} would wake you after the prompt cache has lapsed, which re-writes your whole context. ` +
+    `Stop ${ids.length === 1 ? "it" : "each"} with TaskStop (task_id ${ids.join(", ")}), then end your turn: a steer starts the stage.`
+  );
+}
+
+/**
  * What a Claude pointer adds once Flowryn has stopped the session (an urgent
  * cut or the leader's interrupt). Claude 2.1.351 shows that stop as the user's
  * rejection and then reminds the model, every turn until the user writes, not

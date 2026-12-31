@@ -19,7 +19,12 @@ import { taskTitle, type RunRow } from "./runs.ts";
  */
 export function waitingOnOthers(db: Db, run: RunRow): boolean {
   if (isHeld(run) || idleByDesign(db, run) || run.stage_state === "waiting") return true;
-  return db.query("SELECT 1 FROM decisions WHERE run_id = ?1 AND state = 'open'").get(run.id) !== null;
+  return hasOpenQuestion(db, run.id);
+}
+
+/** The run has an open question of its own (q<N>), blocking or not. */
+export function hasOpenQuestion(db: Db, runId: string): boolean {
+  return db.query("SELECT 1 FROM decisions WHERE run_id = ?1 AND state = 'open'").get(runId) !== null;
 }
 
 /**

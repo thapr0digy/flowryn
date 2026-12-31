@@ -1,9 +1,9 @@
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
-import { backgroundHoldLine } from "../harness/contract-text.ts";
+import { backgroundHoldLine, backgroundStopLine } from "../harness/contract-text.ts";
 import { listJobs, runningBackgroundJobs, type BackgroundJob } from "./background-jobs.ts";
 import type { RunRow } from "./runs.ts";
-import { waitBesidesOwnJobs } from "./turn-end-guard.ts";
+import { onlyStageWaiting, waitBesidesOwnJobs } from "./turn-end-guard.ts";
 
 /**
  * The background hold: a Claude worker may not end its turn while a Bash job
@@ -28,6 +28,15 @@ import { waitBesidesOwnJobs } from "./turn-end-guard.ts";
  * rightly holds the worker (a question, a gate, a steer saying end the turn,
  * the run past running) wins, and an asynchronous agent never holds: its
  * hand-back wakes the worker.
+ *
+ * One wait does not win: the worker's next stage waiting for its grant, with
+ * nothing else holding it. Its stage's work is handed off, so a job it left
+ * running is stopped, not awaited: the refusal asks it to stop the job with
+ * TaskStop and then end its turn, as a hold with `reason: "stage_wait"` under
+ * the same bounds. Left running, the job's end would wake the idle worker,
+ * often after the prompt cache lapsed (docs/notes/2026-12-31-a-worker-idle-p7.md).
+ * Only a job Claude named holds there, since TaskStop needs its id. Flowryn
+ * stops nothing itself: TaskStop reaches only the worker's own session.
  */
 
 export const HOLD_KIND = "run.background_hold";
@@ -82,8 +91,9 @@ function releaseReason(job: BackgroundJob, chain: number, now: number): ReleaseR
  * Call inside the transaction.
  */
 export function holdTurnEnd(db: Db, run: RunRow, now: number): string | null {
-  if (waitBesidesOwnJobs(db, run) !== null) return null;
-  const shells = runningBackgroundJobs(db, run, now, "hook").filter((j) => j.tool === "Bash");
+  const stageWait = onlyStageWaiting(db, run);
+  if (!stageWait && waitBesidesOwnJobs(db, run) !== null) return null;
+  const shells = runningBackgroundJobs(db, run, now, "hook").filter((j) => j.tool === "Bash" && (!stageWait || j.job !== null));
   if (shells.length === 0) return null;
   const { chain, released } = holdHistory(db, run);
   const holding: BackgroundJob[] = [];
@@ -109,8 +119,9 @@ export function holdTurnEnd(db: Db, run: RunRow, now: number): string | null {
     kind: HOLD_KIND,
     runId: run.id,
     taskId: run.task_id,
-    payload: { tool_use_ids: holding.map((j) => j.toolUseId), jobs: holding.map((j) => j.job) },
+    payload: { tool_use_ids: holding.map((j) => j.toolUseId), jobs: holding.map((j) => j.job), ...(stageWait ? { reason: "stage_wait" } : {}) },
     ts: now,
   });
-  return backgroundHoldLine(listJobs(holding, now), holding.length);
+  const jobs = listJobs(holding, now);
+  return stageWait ? backgroundStopLine(jobs, holding.map((j) => j.job ?? j.toolUseId)) : backgroundHoldLine(jobs, holding.length);
 }

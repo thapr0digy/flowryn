@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { BACKGROUND_HOLD_PREFIX } from "../../src/harness/contract-text.ts";
-import { backgroundStartOf, recordBackgroundStart, type ToolHookInput } from "../../src/lifecycle/background-jobs.ts";
+import { backgroundStartOf, recordBackgroundStart, stoppedResult, type ToolHookInput } from "../../src/lifecycle/background-jobs.ts";
 import { HOLD_CAP_MS, HOLD_KIND, HOLD_MAX_REFUSALS, HOLD_RELEASED_KIND, holdTurnEnd } from "../../src/lifecycle/background-hold.ts";
 import { getRun, setLiveness } from "../../src/lifecycle/runs.ts";
 import { createSteer, markRung } from "../../src/lifecycle/steers.ts";
@@ -44,6 +44,16 @@ function started(input: ToolHookInput): void {
 function ended(toolUseId: string, job: string): void {
   const notice = `<task-notification>\n<task-id>${job}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<status>completed</status>\n</task-notification>`;
   appendFileSync(transcript, JSON.stringify({ type: "user", message: { role: "user", content: notice } }) + "\n");
+}
+
+/** The worker stopped the job with TaskStop: Claude writes its result and no notice (spike c19, 2.1.358). */
+function stoppedWithTaskStop(job: string, command = "make ui-check-changed BASE=main"): void {
+  const message = `Successfully stopped task: ${job} (${command})`;
+  const result = { message, task_id: job, task_type: "local_bash", command };
+  appendFileSync(
+    transcript,
+    JSON.stringify({ type: "user", message: { role: "user", content: [{ tool_use_id: "toolu_stop", type: "tool_result", content: JSON.stringify(result) }] }, toolUseResult: result }) + "\n",
+  );
 }
 
 function stop(after = 10): string | null {
@@ -200,6 +210,98 @@ describe("the background hold", () => {
     clock += 10;
     tx(db, () => {
       const steer = createSteer(db, run(), "wait for #41 to merge; end your turn", clock, null, false, true);
+      markRung(db, steer, run(), "waiter", clock, true, DEFAULT_TIMING);
+    });
+    expect(stop()).toBeNull();
+    expect(payloads(HOLD_KIND)).toEqual([]);
+  });
+
+  test("a job a worker stopped with TaskStop no longer holds, though Claude writes no end notice for it", () => {
+    started(UI_CHECK("toolu_1", "bui1"));
+    expect(stop()).not.toBeNull();
+    // A command that only mentions the words, and a longer id that starts with this one, are not its stop.
+    appendFileSync(transcript, JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", input: { command: "rg 'Successfully stopped task: bui1'" } }] } }) + "\n");
+    stoppedWithTaskStop("bui12");
+    expect(stop()).not.toBeNull();
+    stoppedWithTaskStop("bui1");
+    expect(stop()).toBeNull();
+    expect(payloads("run.background_ended")).toMatchObject([{ tool_use_id: "toolu_1", job: "bui1", status: "stopped" }]);
+    expect(stoppedResult("bui1")).toBe('"toolUseResult":{"message":"Successfully stopped task: bui1');
+  });
+});
+
+/** The run's next stage (ship) waits for its grant, to be relaunched. */
+function stageWaits(): void {
+  update("UPDATE runs SET stage = 'ship', stage_state = 'waiting', waiting_since = ?1, pending_launch = 'relaunch' WHERE id = 'r1'", clock);
+}
+
+/**
+ * F1 of docs/notes/2026-12-31-a-worker-idle-p7.md: a worker whose next stage
+ * waits for its grant has handed its stage off, so a job it left running is
+ * stopped rather than awaited; left running, its end would wake the idle
+ * worker after the prompt cache lapsed.
+ */
+describe("the background hold at a stage wait", () => {
+  test("a turn end while the next stage waits and its own job runs is refused with how to stop the job, recorded as a stage-wait hold", () => {
+    started(UI_CHECK("toolu_1", "bui1"));
+    stageWaits();
+    const line = stop(3 * 60_000);
+    expect(line).toStartWith(BACKGROUND_HOLD_PREFIX);
+    expect(line).toContain("your next stage is waiting, and your background job (Bash bui1, started 3m ago) is still running");
+    expect(line).toContain("Stop it with TaskStop (task_id bui1), then end your turn: a steer starts the stage.");
+    expect(line).not.toContain("until-loop");
+    expect(payloads(HOLD_KIND)).toEqual([{ tool_use_ids: ["toolu_1"], jobs: ["bui1"], reason: "stage_wait" }]);
+  });
+
+  test("two jobs are each named with their task ids", () => {
+    started(UI_CHECK("toolu_1", "bui1"));
+    started(UI_CHECK("toolu_2", "bui2"));
+    stageWaits();
+    expect(stop()).toContain("Stop each with TaskStop (task_id bui1, bui2)");
+  });
+
+  test("once the worker stops the job, its turn may end", () => {
+    started(UI_CHECK("toolu_1", "bui1"));
+    stageWaits();
+    expect(stop()).not.toBeNull();
+    stoppedWithTaskStop("bui1");
+    expect(stop()).toBeNull();
+    expect(payloads(HOLD_RELEASED_KIND)).toEqual([]);
+  });
+
+  test("the stage-wait stop has the same bounds: the refusal cap and the cap from the job's start", () => {
+    started(UI_CHECK("toolu_1", "bui1"));
+    stageWaits();
+    for (let i = 0; i < HOLD_MAX_REFUSALS; i++) expect(stop()).not.toBeNull();
+    expect(stop()).toBeNull();
+    expect(payloads(HOLD_RELEASED_KIND)).toMatchObject([{ tool_use_id: "toolu_1", reason: "refusals" }]);
+    turnEnded();
+    started(UI_CHECK("toolu_2", "bui2"));
+    expect(stop(HOLD_CAP_MS)).toBeNull();
+    expect(payloads(HOLD_RELEASED_KIND)).toMatchObject([{ reason: "refusals" }, { tool_use_id: "toolu_2", reason: "cap" }]);
+  });
+
+  test("a job Claude gave no id cannot be stopped by TaskStop, so it does not hold at a stage wait", () => {
+    started({ tool_name: "Bash", tool_use_id: "toolu_1", tool_input: { command: "make test", run_in_background: true }, tool_response: {} });
+    stageWaits();
+    expect(stop()).toBeNull();
+    expect(payloads(HOLD_KIND)).toEqual([]);
+  });
+
+  test("any other wait still wins at a stage wait: an open question, a hold, a steer that said end the turn, the run past running", () => {
+    started(UI_CHECK("toolu_1", "bui1"));
+    stageWaits();
+    update("INSERT INTO decisions (id, task_id, run_id, question, options, blocking, state) VALUES ('q1', 't1', 'r1', '?', '[]', 0, 'open')");
+    expect(stop()).toBeNull();
+    update("UPDATE decisions SET state = 'answered' WHERE id = 'q1'");
+    update("UPDATE runs SET state = 'validating' WHERE id = 'r1'");
+    expect(stop()).toBeNull();
+    update("UPDATE runs SET state = 'running', held_at = ?1 WHERE id = 'r1'", clock);
+    expect(stop()).toBeNull();
+    update("UPDATE runs SET held_at = NULL WHERE id = 'r1'");
+    clock += 10;
+    tx(db, () => {
+      const steer = createSteer(db, run(), "wait; end your turn", clock, null, false, true);
       markRung(db, steer, run(), "waiter", clock, true, DEFAULT_TIMING);
     });
     expect(stop()).toBeNull();
