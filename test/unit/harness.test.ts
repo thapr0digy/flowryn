@@ -7,7 +7,7 @@ import { defaultConfig } from "../../src/config/config.ts";
 import { DEFAULT_TIMING, timingConfig, workersConfig } from "../../src/config/workers.ts";
 import { claudeAdapter, workerSettings } from "../../src/harness/claude/adapter.ts";
 import { canonicalProject, checkOrRegisterTrust } from "../../src/harness/claude/trust.ts";
-import { PIPELINE_WAIT_MINUTES, WORKER_WAIT_MS } from "../../src/harness/claude/wait.ts";
+import { CACHE_BUDGET_MS, PIPELINE_WAIT_MINUTES, WORKER_WAIT_MS } from "../../src/harness/claude/wait.ts";
 import { AFTER_PR_DELIVERY_LINE, type ContractDelivery, deliveryLines, NO_AI_ATTRIBUTION_LINE, promptLine, steerLine, steerPointer, STYLE_BLOCK, workerContract } from "../../src/harness/contract-text.ts";
 import { toolMap } from "../../src/policy/toolkit.ts";
 import { shipGitAccess } from "../../src/harness/git-access.ts";
@@ -110,6 +110,9 @@ describe("claude adapter", () => {
     expect(WORKER_WAIT_MS).toBeLessThan(5 * 60_000);
     // no-mistakes bounds its hold by --wait; 20 s covers the call's start-up and reply, else Claude moves it to the background mid-wait.
     expect(PIPELINE_WAIT_MINUTES * 60_000 + 20_000).toBeLessThanOrEqual(WORKER_WAIT_MS);
+    // cache-wait: a reply's serial calls stay inside the cache, with room for one full capped wait.
+    expect(CACHE_BUDGET_MS).toBeLessThan(5 * 60_000);
+    expect(CACHE_BUDGET_MS).toBeGreaterThan(WORKER_WAIT_MS);
   });
 
   test("resume: claude --resume <session> with a continue prompt", () => {
