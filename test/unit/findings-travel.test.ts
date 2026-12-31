@@ -213,18 +213,18 @@ describe("who checks them", () => {
 describe("the verifier's round", () => {
   test("the brief's claims first, then the carried ones, ids continuing; the steps say where each came from", () => {
     seedDesign();
-    const r = tx(db, () => createClaimRound(db, { id: RUN, task_id: TASK }, "verify", BRIEF, carriedClaims(db, TASK), 1_000));
+    const r = tx(db, () => createClaimRound(db, { id: RUN, task_id: TASK }, "verify", BRIEF, carriedClaims(db, TASK), { claims: [], cut: 0 }, 1_000));
     const claims = claimsOf(r);
     expect(claims.map((c) => `${c.id} ${c.source}`)).toEqual(["c1 requirements", "c2 design-review", "c3 design-review", "c4 design-review", "c5 design-review", "c6 design-panel", "c7 design-panel"]);
     expect(claims[1]!.text).toStartWith("Design claim 1 (design review g1)");
-    expect(verifierInstructions(db, r)).toContain("Claims (1 from the brief, 6 carried from the design: ");
+    expect(verifierInstructions(db, r)).toContain("Claims (1 from the brief, 6 from the design): ");
     expect(verifierInstructions(db, r)).not.toContain('under "derived"');
   });
 
   test("assumption: a brief with no claims of its own still asks for the verifier's own, beside the carried ones", () => {
     seedDesign();
     const carried = carriedClaims(db, TASK);
-    const r = tx(db, () => createClaimRound(db, { id: RUN, task_id: TASK }, "verify", "Make it nicer.", { claims: carried.claims.slice(0, 1), cut: 0 }, 1_000));
+    const r = tx(db, () => createClaimRound(db, { id: RUN, task_id: TASK }, "verify", "Make it nicer.", { claims: carried.claims.slice(0, 1), cut: 0 }, { claims: [], cut: 0 }, 1_000));
     expect(claimsOf(r).map((c) => c.id)).toEqual(["c1"]);
     expect(r.note).toContain("the verifier states its own claims");
     expect(verifierInstructions(db, r)).toContain('state 1 to 5 of your own from its intent under "derived"');

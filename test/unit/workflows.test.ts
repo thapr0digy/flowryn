@@ -14,6 +14,7 @@ import { parsePlan } from "../../src/lifecycle/plans.ts";
 import { changesTarget, flowLine, positionOf, stageInstructions, verifySkillsFor } from "../../src/lifecycle/stages.ts";
 import { verifySkillLine } from "../../src/skills/project-verify.ts";
 import { environments, parseDockerPs } from "../../src/reconcile/docker.ts";
+import { RISKY_PATHS } from "../../src/verify/risk.ts";
 import { judgeHost, parseVmStat, type HostVerdict } from "../../src/sched/host.ts";
 import { fullPools, grantJobLease, grantLeases, leaseProcesses, liveCounts, liveJobLeases, OverCapacity, poolHolders, recordJobProcess, releaseJobLeases, releaseLeases, runLeases } from "../../src/sched/pools.ts";
 import { EXIT_BACKOFF_MAX_MS, Scheduler } from "../../src/sched/scheduler.ts";
@@ -27,6 +28,21 @@ const cfg = (text: string) => parseConfig(text, HOME);
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const verified = (verifier: string) => workflowsConfig(cfg(`[workflows.v]\nstages = [{ id = "build" }, { id = "verify", verifier = ${verifier} }, { id = "ship", gate = "merge" }]\n`)).v!;
+
+describe("freezing a risky verifier's paths", () => {
+  test("the built-in list plus the project's is frozen with no review model, and freezing again takes today's list", () => {
+    const frozen = freezeWorkflow(verified('"risky"'), null, ["src/a.ts"]);
+    expect(frozen.stages.map((s) => s.risky_paths)).toEqual([undefined, [...RISKY_PATHS, "src/a.ts"], undefined]);
+    expect(freezeWorkflow(frozen, null, ["src/b.ts"]).stages[1]!.risky_paths).toEqual([...RISKY_PATHS, "src/b.ts"]);
+  });
+
+  test("a verifier that always runs has nothing to freeze", () => {
+    const wf = verified("true");
+    expect(freezeWorkflow(wf, null, ["src/a.ts"])).toBe(wf);
+  });
 });
 
 describe("workflows (design section 11)", () => {
@@ -73,8 +89,8 @@ describe("workflows (design section 11)", () => {
     expect(wf.stages.map((s) => s.id)).toEqual(["design", "build", "review", "qa", "ship"]);
     expect(wf.stages[2]).toEqual({ id: "review", skill: null, gate: "none", pools: [], fresh: true, review: true });
     expect(wf.stages[3]!.gate).toBe("review");
-    expect(freezeWorkflow(wf, "claude-opus-5-5").stages[2]!.review_model).toBe("claude-opus-5-5");
-    expect(freezeWorkflow(wf, null)).toBe(wf);
+    expect(freezeWorkflow(wf, "claude-opus-5-5", []).stages[2]!.review_model).toBe("claude-opus-5-5");
+    expect(freezeWorkflow(wf, null, [])).toBe(wf);
   });
 
   test("a fresh config gets auto: an ungated design, then build and a merge-gated ship", () => {

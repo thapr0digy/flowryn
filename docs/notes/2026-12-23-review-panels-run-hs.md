@@ -24,7 +24,7 @@ stages = [
 ```
 
 - Absent: the lens always runs. Presets (`review-panel`, `design-panel`) and every frozen run's panel keep today's behaviour.
-- Refused at load (`config_invalid`): an empty or non-list value, a malformed glob (named, with why), `when_changed` on the security lens (lens `security` or skill `lens-security`: no project marks its sensitive paths, so security reads every change), on a lead (it joins findings, not files) and on a design panel (it reads a design, not a change).
+- Refused at load (`config_invalid`): an empty or non-list value, a malformed glob (named, with why), `when_changed` on the security lens (lens `security` or skill `lens-security`: security reads every change; a project's `risky_paths` decide only whether a verifier runs, docs/notes/2026-12-30-risky-change-verifier.md), on a lead (it joins findings, not files) and on a design panel (it reads a design, not a change).
 
 ## What a skip looks like
 

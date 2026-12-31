@@ -22,6 +22,8 @@ import { phaseReadiness } from "../lifecycle/stacks.ts";
 import { getProject, type ProjectRow } from "../lifecycle/projects.ts";
 import { getRunWithPolicy, isTerminal, setLiveness, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { runningBackgroundJobs } from "../lifecycle/background-jobs.ts";
+import { isHeld } from "../lifecycle/hold.ts";
+import { decideRiskyVerifier, undecidedRound } from "../lifecycle/risky-verifier.ts";
 import { resumableSession } from "../lifecycle/send-back.ts";
 import { activateStage, grantLimits, neededPools, positionOf, projectLimit, slotPool, type StagePos } from "../lifecycle/stages.ts";
 import { explainHumanWaits } from "../attention/human-waits.ts";
@@ -40,6 +42,7 @@ import { MAIN_FIX_EVENT } from "../leader/corrections.ts";
 import { ensureLaunchOperation, getOperation, heldByEscalation, openOperation } from "../lifecycle/operations.ts";
 import { dockerDiskRefusal, harnessRefusalOf, hostRefusal, launchRetryRefusal, operationModeRefusal, panelRefusal, poolsRefusal, projectLimitRefusal, quotaRefusal, signedOutRefusal, usageRefusal, workerTurnRefusal, type Refusal } from "./wait-reasons.ts";
 import { createRound, isReading, latestRound, roundLenses } from "../panel/store.ts";
+import type { ChangedFiles } from "../verify/changed.ts";
 
 /**
  * The scheduler (design sections 4 and 11): it grants stage starts against the
@@ -92,6 +95,8 @@ export interface SchedulerDeps {
   drainAsks?(stopped: () => boolean): Promise<number>;
   /** Start review panel lenses while worker slots are free, and settle finished rounds (src/panel/runner.ts). */
   drainPanels?(stopped: () => boolean): Promise<number>;
+  /** The files a run's worktree changed since it left its base, for a risky verifier stage (src/lifecycle/risky-verifier.ts); absent, its verifier always runs. */
+  changedFiles?(run: RunWithPolicy): Promise<ChangedFiles>;
   /** Trim the Go build cache's files unused for a day (src/sched/go-cache.ts), started on a low Mac disk; absent, nothing is trimmed. */
   trimGoCache?(signal: AbortSignal): Promise<GoCacheTrimResult>;
 }
@@ -665,8 +670,10 @@ export class Scheduler {
    * per pass), the pools and the project's worker limit, then the stage
    * start. Whether it started.
    */
-  private async tryGrant(c: Candidate, config: FlowrynConfig, pass: GrantPass, steer: boolean): Promise<boolean> {
+  private async tryGrant(listed: Candidate, config: FlowrynConfig, pass: GrantPass, steer: boolean): Promise<boolean> {
     const { db, now } = this.deps;
+    const c = await this.decideVerifier(listed);
+    if (!c) return false;
     const capacity = capacityConfig(config);
     const panel = this.panelHold(c);
     if (panel) return this.refuse(c, panel);
@@ -719,6 +726,8 @@ export class Scheduler {
         // A cancel or an issued launch owns the run (src/lifecycle/operations.ts): nothing is granted over it.
         const open = openOperation(db, fresh.id);
         if (open && (open.kind === "cancel" || open.phase !== "requested")) return null;
+        // Held during the awaits above: a held run gets no stage, and its release kicks a new pass.
+        if (isHeld(fresh)) return null;
         if (heldByEscalation(db, fresh.id)) return null;
         if (open && fresh.pending_launch && open.mode !== fresh.pending_launch) return { refusal: operationModeRefusal(open, fresh.pending_launch) };
         if (workerFreedForSlot(db, fresh.id) && fresh.busy_until !== null && fresh.busy_until > now()) return { refusal: workerTurnRefusal() };
@@ -737,6 +746,9 @@ export class Scheduler {
           appendEvent(db, { source: "daemon", kind: "run.harness_version", runId: fresh.id, taskId: fresh.task_id, payload: { harness: fresh.harness, from: fresh.harness_version, to: verified }, ts: now() });
         }
         const row = moved || (verified && fresh.harness_version !== verified) ? getRunWithPolicy(db, fresh.id)! : fresh;
+        // The run may have reached a risky verifier during the awaits above: the next pass decides it first.
+        const { stage } = positionOf(db, row, row.kind);
+        if (undecidedRound(db, row, stage)) return { undecided: true as const };
         const started = activateStage(db, config, row, now(), { steer });
         if (started && usage === "probe" && account) claimProbe(db, account.id, c.run.id, now());
         if (started) closeExplanations(db, c.run.id, ["capacity", "resume"], "granted", now());
@@ -750,6 +762,10 @@ export class Scheduler {
       throw error;
     }
     if (!activated) return false;
+    if (activated.undecided) {
+      this.kick();
+      return false;
+    }
     if (activated.refusal) return this.refuse(c, activated.refusal);
     if (activated.steer) this.deps.notify(c.run.id);
     const operation = activated.operation ?? undefined;
@@ -757,6 +773,29 @@ export class Scheduler {
     else if (activated.launch === "relaunch") await this.relaunchWorker(c.run.id, operation);
     else if (activated.launch) this.deps.launch(c.run.id, activated.launch, operation);
     return true;
+  }
+
+  /**
+   * A run waiting at an undecided risky verifier is decided here, on the run as it is now: the candidates were listed
+   * before other runs' awaits. The candidate to grant, or null when its verifier was skipped or the run changed: each
+   * is progress, so the pass kicked for it never decides the same round again.
+   */
+  private async decideVerifier(c: Candidate): Promise<Candidate | null> {
+    const { db } = this.deps;
+    const run = getRunWithPolicy(db, c.run.id);
+    if (!run) return c;
+    const pos = positionOf(db, run, run.kind);
+    if (!undecidedRound(db, run, pos.stage)) return c;
+    const decision = await decideRiskyVerifier(this.deps, run, pos);
+    if (decision !== "run") {
+      this.deps.log(`sched: ${run.task_id}'s verifier ${decision === "skipped" ? "was skipped" : "was not decided: the run changed meanwhile"}`);
+      this.kick();
+      return null;
+    }
+    // The read can outlast a daemon's stop: the decision is kept, and the next daemon launches it.
+    if (this.stopped) return null;
+    const decided = getRunWithPolicy(db, run.id)!;
+    return { ...c, run: decided, pos, needs: neededPools(db, decided, pos) };
   }
 
   /**

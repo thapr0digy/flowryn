@@ -10,12 +10,15 @@ import {
   parseFanout,
   projectMaxWorkers,
   projectReviewModel,
+  projectRiskyPaths,
   projectWorkerLimits,
   schedTiming,
   styleBlock,
+  workflowConfigProblems,
   workflowsConfig,
 } from "../../src/config/workflows.ts";
 import { FlowrynError } from "../../src/api/errors.ts";
+import { configSectionProblems, effectiveConfig } from "../../src/config/effective.ts";
 
 const HOME = "/tmp/fw-home";
 const NOT_TABLES: [string, unknown][] = [
@@ -120,5 +123,30 @@ describe("every folded section reader still refuses a non-table with its own sec
 
   test("a fan-out lens, a nested table", () => {
     expectNotATable(() => parseFanout(["x"], "[workflows.custom] review"), "[workflows.custom] review lens 1");
+  });
+});
+
+const project = (line: string) => parseConfig(`[projects.p]\n${line}\n`, HOME);
+const view = (config: FlowrynConfig) => (effectiveConfig(config, {}).sections.projects as Record<string, unknown>).p;
+
+describe("[projects.<id>] risky_paths", () => {
+  test("unset is empty; a list is read as written", () => {
+    expect(projectRiskyPaths(project(""), "p")).toEqual([]);
+    expect(projectRiskyPaths(project('risky_paths = ["src/a.ts"]'), "p")).toEqual(["src/a.ts"]);
+  });
+
+  test("an empty list and a bad glob are refused, the glob named", () => {
+    expect(() => projectRiskyPaths(project("risky_paths = []"), "p")).toThrow("[projects.p] risky_paths must be a non-empty list of globs");
+    expect(() => projectRiskyPaths(project('risky_paths = ["src/{a"]'), "p")).toThrow('glob "src/{a"');
+  });
+
+  test("the daemon's check knows the key and refuses a bad glob; the snapshot shows it only when set", () => {
+    const good = project('risky_paths = ["src/a.ts"]');
+    expect(configSectionProblems(good, {})).toEqual([]);
+    expect(view(good)).toEqual({ verify: "none", risky_paths: ["src/a.ts"] });
+    expect(view(project(""))).toEqual({ verify: "none" });
+    const bad = project('risky_paths = ["src/{a"]');
+    expect(configSectionProblems(bad, {})).toEqual([expect.stringContaining('glob "src/{a"')]);
+    expect(workflowConfigProblems(bad)).toEqual([expect.stringContaining('glob "src/{a"')]);
   });
 });
