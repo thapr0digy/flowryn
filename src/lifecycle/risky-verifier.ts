@@ -14,7 +14,7 @@ import { positionOf, requestStage, type StagePos } from "./stages.ts";
 /**
  * Whether a `verifier = "risky"` stage runs its verifier. The scheduler asks once per claim round, in the grant that
  * would start it and before any slot is taken. The verifier runs when the round carries claims only it checks, the last
- * round failed, a risky file changed, or the changed files are unknown; else it is skipped and the next stage requested.
+ * round failed, a risky file changed, or the changed files are unknown or none; else it is skipped and the next stage requested.
  */
 
 export interface RiskyVerifierDeps {
@@ -90,6 +90,8 @@ async function assessFiles(deps: RiskyVerifierDeps, run: RunWithPolicy, stage: S
     const changed = await deps.changedFiles(run);
     if ("error" in changed) return unknownFiles(changed.error);
     const files = changed.files.length;
+    // A builder can empty the list by moving the local base branch or detaching the worktree at it.
+    if (files === 0) return { runs: true, reason: "no changed files were found", files };
     const risky = riskyFiles(stage.risky_paths ?? RISKY_PATHS, changed.files);
     if (risky.length === 0) return { runs: false, reason: `none of the ${files} file${files === 1 ? "" : "s"} changed is a risky path`, files };
     const more = risky.length - SHOWN_FILES;

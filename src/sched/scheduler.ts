@@ -726,6 +726,8 @@ export class Scheduler {
         // A cancel or an issued launch owns the run (src/lifecycle/operations.ts): nothing is granted over it.
         const open = openOperation(db, fresh.id);
         if (open && (open.kind === "cancel" || open.phase !== "requested")) return null;
+        // Held during the awaits above: a held run gets no stage, and its release kicks a new pass.
+        if (isHeld(fresh)) return null;
         if (heldByEscalation(db, fresh.id)) return null;
         if (open && fresh.pending_launch && open.mode !== fresh.pending_launch) return { refusal: operationModeRefusal(open, fresh.pending_launch) };
         if (workerFreedForSlot(db, fresh.id) && fresh.busy_until !== null && fresh.busy_until > now()) return { refusal: workerTurnRefusal() };
@@ -744,9 +746,8 @@ export class Scheduler {
           appendEvent(db, { source: "daemon", kind: "run.harness_version", runId: fresh.id, taskId: fresh.task_id, payload: { harness: fresh.harness, from: fresh.harness_version, to: verified }, ts: now() });
         }
         const row = moved || (verified && fresh.harness_version !== verified) ? getRunWithPolicy(db, fresh.id)! : fresh;
-        // The run may have reached a risky verifier during the awaits above: the next pass decides it first, or, held meanwhile, the one after its release.
+        // The run may have reached a risky verifier during the awaits above: the next pass decides it first.
         const { stage } = positionOf(db, row, row.kind);
-        if (stage.risky && isHeld(row)) return null;
         if (undecidedRound(db, row, stage)) return { undecided: true as const };
         const started = activateStage(db, config, row, now(), { steer });
         if (started && usage === "probe" && account) claimProbe(db, account.id, c.run.id, now());

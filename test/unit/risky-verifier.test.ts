@@ -15,6 +15,7 @@ import { ensureLaunchOperation } from "../../src/lifecycle/operations.ts";
 import { decideRiskyVerifier, undecidedRound } from "../../src/lifecycle/risky-verifier.ts";
 import { cancelRun, getRunWithPolicy, type RunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { beginLastStage, positionOf, requestStage } from "../../src/lifecycle/stages.ts";
+import { gitRunner } from "../../src/policy/git.ts";
 import type { GitResult, GitRunner } from "../../src/policy/landed.ts";
 import type { TerminalRuntime } from "../../src/runtime/terminal.ts";
 import type { HostVerdict } from "../../src/sched/host.ts";
@@ -235,6 +236,29 @@ describe("the verifier runs, and its reason is recorded", () => {
   test("nothing wired to read them", async () => {
     atVerify();
     await expectRuns(undefined, "the changed files could not be read (nothing reads them here)", null);
+  });
+
+  test("a read that finds no changed file", async () => {
+    atVerify();
+    await expectRuns(async () => ({ files: [], base: "main" }), "no changed files were found", 0);
+  });
+
+  test.each([
+    ["the local main was moved to the branch head", ["update-ref", "refs/heads/main", "b"]],
+    ["the worktree was detached at main", ["checkout", "-q", "--detach", "main"]],
+  ])("a risky commit that git no longer lists: %s", async (_, hide) => {
+    const repo = makeRepo(join(h.home, "web"));
+    const worktree = join(h.home, "t1");
+    const git = (cwd: string, ...args: string[]) => expect(Bun.spawnSync(["git", ...args], { cwd }).exitCode).toBe(0);
+    git(repo, "worktree", "add", "-q", "-b", "b", worktree);
+    writeFileSync(join(worktree, "auth.ts"), "changed\n");
+    git(worktree, "add", ".");
+    git(worktree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "auth");
+    const read = () => changedInWorktree(gitRunner("git"), worktree, "main");
+    expect(await read()).toEqual({ files: ["auth.ts"], base: "main" });
+    git(worktree, ...hide);
+    atVerify();
+    await expectRuns(read, "no changed files were found", 0);
   });
 
   test("a stage frozen without its paths still matches the built-in ones", async () => {
@@ -525,6 +549,24 @@ describe("the run changes while its files are read", () => {
     tx(db, () => releaseRun(db, runOf("r2"), "go on", "leader", now()));
     await s.passNow();
     expect(payloads("verifier.skipped", "r2")).toHaveLength(1);
+  });
+
+  test("a run held at any other stage while an earlier candidate is read is not launched; its release launches it", async () => {
+    twoRuns();
+    const read = pendingRead();
+    const recorded = fresh();
+    const s = scheduler(recorded, read.changedFiles);
+    const pass = s.passNow();
+    await read.reading;
+    tx(db, () => holdRun(db, runOf("r2"), "wait", "leader", now()));
+    read.answer(RISKY);
+    await pass;
+    expect(recorded.launches).toEqual(["r1:verify:stage"]);
+    expect(runOf("r2")).toMatchObject({ stage: "build", stage_state: "waiting" });
+    tx(db, () => releaseRun(db, runOf("r2"), "go on", "leader", now()));
+    await s.passNow();
+    expect(recorded.launches).toEqual(["r1:verify:stage", "r2:build:stage"]);
+    expect(runOf("r2").stage_state).toBe("active");
   });
 
   test("a scheduler stopped during the read launches nothing; the next one launches the decided verifier", async () => {

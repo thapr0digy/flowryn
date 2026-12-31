@@ -53,14 +53,15 @@ Measured on flowryn's own 186 landings with code since 2026-11-29: the built-in 
 
 ## When it runs
 
-The scheduler decides in the grant that would start the stage, before it takes any slot, and once per round (`src/lifecycle/risky-verifier.ts`). The verifier runs for any of four reasons:
+The scheduler decides in the grant that would start the stage, before it takes any slot, and once per round (`src/lifecycle/risky-verifier.ts`). The verifier runs for any of five reasons:
 
 1. The round carries a design claim or a review finding. Skipping would leave it checked by nobody.
 2. The last verifier round at this stage that was not cancelled failed. Its claims need another check, even if the fix removed the last risky file.
 3. A risky file changed. That covers files committed since the branch left its base, tracked files with uncommitted changes, and untracked files git does not ignore.
 4. The changed files cannot be read. Unknown counts as risky.
+5. No changed files were found. A builder can empty the list by moving the local base branch or detaching the worktree at it, so an empty list counts as unknown.
 
-The event `verifier.required` records the round, the stage, the reason and how many files changed (null when git was not read, or could not be).
+The event `verifier.required` records the round, the stage, the reason and how many files changed (0 when none were found, null when git was not read, or could not be).
 
 ## The skip
 
@@ -95,6 +96,8 @@ The skill (`src/skills/verify-claims.ts`) tells the verifier to follow the findi
 
 - This has never run live. Only unit tests and integration tests with the fake harness have run it.
 - Paths are a rough guide to risk. A dangerous change in an ordinary file is not caught.
+- A worker that moves the local base branch (for example `main`) to its own risky commit and then adds a safe commit still gets a skip. Closing this needs the base commit stored in the database.
+- A run cancelled while it waits at a verifier and then resumed continues in the builder's own session. The builder then checks its own work, and no `verifier.*` event says so. `verifier = true` does the same. This is a follow-up.
 - A risky file changed after the decision, for example while answering PR comments in ship, is not verified again. Verify and the merge gate still run.
 - The cost and time of a verifier on real work are unknown. It has only run in fixtures and a small lab script.
 - The verifier shares the run's `$TMPDIR` and report folder with the builder, so it could open a leftover handoff. The skill tells it not to, but nothing blocks it. Nor can plain code tell whether the evidence shows the trigger was run.
@@ -116,7 +119,7 @@ The built-in workflows do not change. `fix` is left out: its only lens gives no 
 ## Tests
 
 - `test/unit/risk.test.ts`: the built-in list and the documentation rule. `test/unit/workflows.test.ts` and `test/unit/config-table.test.ts`: the config values, their refusals and the frozen list.
-- `test/unit/risky-verifier.test.ts`: the four reasons, the skip, the builder's session after it, one decision per round, and a run that changes during the read.
+- `test/unit/risky-verifier.test.ts`: the five reasons, the skip, the builder's session after it, one decision per round, and a run that changes during the read, one held at any stage included.
 - `test/unit/review-findings.test.ts`: which findings are carried, their order and cap, the data marking and the skill's lines.
 - `test/integration/claims.test.ts`, through the CLI and a real daemon: a change to one ordinary file skips the verifier after a real git read of its worktree, and ships in the builder's own session. A security finding the builder dismissed is reproduced, and the run goes back to build with the evidence. The panel's checker fails there, and the finding still stands.
 - `test/integration/promote.test.ts`: a promoted scout's workflow holds the project's `risky_paths`.
