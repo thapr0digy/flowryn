@@ -13,6 +13,7 @@ import type { ChecksSummary, PullRequest } from "../../src/forge/types.ts";
 import { recordDelivery } from "../../src/lifecycle/delivery.ts";
 import { holdRun, releaseRun } from "../../src/lifecycle/hold.ts";
 import { getRun, getRunWithPolicy } from "../../src/lifecycle/runs.ts";
+import { sendBack } from "../../src/lifecycle/send-back.ts";
 import { POLICY_VERBS } from "../../src/policy/verbs.ts";
 import { applyPrObservation, RED_SENT_BACK_KIND, type Applied } from "../../src/reconcile/delivery.ts";
 import { linkFix, settleSharedFailures, sharedFailureLines, type RedCheckFailure } from "../../src/reconcile/shared-failures.ts";
@@ -927,6 +928,24 @@ describe("two strikes on a PR's own red checks", () => {
     expect(openItems("failed_twice")).toEqual([]);
     expect(openItems("cost_capped").map((i) => i.task_id)).toEqual(["a1"]);
     expect(eventCount("cost.cap_held")).toBe(1);
+  });
+
+  test("past the task's cost cap, a verify send-back during a shared-failure hold is held at the cap, and the shared fix landing does not release it", () => {
+    for (const task of ["a1", "b2", "a1"]) observe(task, [UI], [failure(UI, POSTURE_LOG)]);
+    tx(db, () => linkFix(db, 1, "fix9", "leader", clock));
+    expect(heldBy("a1")).toBe("daemon");
+    overCap("a1");
+    const send = { text: "Fix the failing test.", feedback: "verify v1 failed", why: "verify v1 failed", event: { source: "daemon" as const, kind: "verify.sent_back", payload: {} } };
+    expect(tx(db, () => sendBack(db, getRunWithPolicy(db, "r-a1")!, send, clock)).held).toBe(true);
+    expect(heldBy("a1")).toBe("cost-cap");
+
+    tx(db, () => db.query("UPDATE runs SET state = 'cleaned' WHERE id = 'r-fix9'").run());
+    expect(tx(db, () => settleSharedFailures(db, [], clock))).toEqual(["r-b2"]);
+    expect(heldBy("a1")).toBe("cost-cap");
+    expect(getRun(db, "r-a1")).toMatchObject({ state: "running", stage_state: "waiting" });
+    expect(openItems("cost_capped").map((i) => i.task_id)).toEqual(["a1"]);
+    expect(eventCount("cost.cap_held")).toBe(1);
+    expect(openItems("checks_held")).toEqual([]);
   });
 
   test("a leader's own hold is left alone: the repeat raises nothing while it holds", () => {
