@@ -5,6 +5,8 @@ import { join } from "node:path";
 import type { Args, HandlerCtx } from "../../src/api/verbs.ts";
 import { openItem } from "../../src/attention/items.ts";
 import { premiseOwed } from "../../src/lifecycle/premise.ts";
+import { TASK_CAPPED_KIND } from "../../src/cost/cap.ts";
+import { stageStartedReply } from "../../src/policy/gates.ts";
 import { POLICY_VERBS } from "../../src/policy/verbs.ts";
 import { parseConfig, type FlowrynConfig } from "../../src/config/config.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
@@ -159,6 +161,28 @@ function openKinds(db: Db, kind: string): string[] {
 function stageNote(db: Db): string {
   return (db.query("SELECT stage_note FROM runs WHERE id = 'r1'").get() as { stage_note: string | null }).stage_note ?? "";
 }
+
+/** The cost pass found the task past its cap. */
+function overCap(f: Fixture): void {
+  tx(f.db, () => appendEvent(f.db, { source: "daemon", kind: TASK_CAPPED_KIND, taskId: "t1", payload: { usd: 31, cap: 30 }, ts: NOW }));
+}
+
+describe("a leader's reply for a run held at its cost cap", () => {
+  test("decline and gate changes name the release, not a wait for capacity", async () => {
+    const f = fixture(MANUAL);
+    overCap(f);
+    const decline = POLICY_VERBS.find((verb) => verb.name === "decline")!;
+    const ctx = { db: f.db, now: () => NOW, caller: { role: "leader", runId: null, taskId: null }, sched: { passNow: async () => {} } } as unknown as HandlerCtx;
+    const result = tx(f.db, () => decline.apply!(ctx, { task: "t1", body: "Look again." } as Args, undefined));
+    expect(f.run()).toMatchObject({ stage_state: "waiting", held_at: NOW });
+    const declined = (await decline.settle!(ctx, result)).data.steer;
+    const changed = (await stageStartedReply(ctx, { data: { task: "t1" } })).data.stage_now;
+    for (const reply of [declined, changed]) {
+      expect(reply).toContain("flowryn release t1");
+      expect(reply).not.toContain("capacity");
+    }
+  });
+});
 
 describe("the auto-merge's verify", () => {
   test("a verify timeout gets one automatic re-run at the same head; a second timeout is held for the leader", async () => {
@@ -667,6 +691,19 @@ describe("a verify that failed only because main moved (docs/notes/2026-12-24-a-
     expect(items(f)).toEqual([]);
     expect(events(f.db, "verify.sent_back")).toEqual([expect.objectContaining({ step: "bun test", head: HEAD, path: "auto_merge", auto_merge: row.id, behind_base: "main", base_merge: "the worker is busy" })]);
     expect(events(f.db, "verify.escalated")).toEqual([]);
+  });
+
+  test("past the task's cost cap a behind-main send-back is not held; a real failure is", async () => {
+    const f = fixture(AUTO);
+    busy(f);
+    overCap(f);
+    const { auto } = merger(f);
+    expect(await failAt(f, auto, HEAD, BEHIND, NOW + 1)).toMatchObject({ state: "sent_back", reason: "behind_base" });
+    expect(f.run()).toMatchObject({ state: "running", held_at: null });
+    expect(openKinds(f.db, "cost_capped")).toEqual([]);
+    expect(await failAt(f, auto, HEAD2, "FAIL a.test.ts\n", NOW + 2)).toMatchObject({ state: "sent_back", reason: "verify_failed" });
+    expect(f.run().held_at).not.toBeNull();
+    expect(openKinds(f.db, "cost_capped")).toHaveLength(1);
   });
 
   test("the merge-main steer says merge, never rebase, and echoes none of the step's output", async () => {

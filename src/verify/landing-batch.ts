@@ -957,6 +957,7 @@ export class LandingBatches {
         text: `Landing batch: your branch adds ${path}, and ${withTask}, ahead of you in the landing batch, adds ${withPath} with the same migration number. Renumber yours (the next free number after main and ${withTask}), commit, and deliver again.`,
         feedback: "migration number clash in a landing batch",
         why: `its migration number clashes with ${withTask}`,
+        round: false,
         event: { source: "daemon", kind: "landing.batch_clash", payload: { landing: row.id, path, with: withTask, with_path: withPath } },
       },
       now,
@@ -999,6 +1000,8 @@ export class LandingBatches {
           text,
           feedback: `dropped from landing batch ${batch.id}`,
           why: `dropped from landing batch ${batch.id}`,
+          // Only a failed verify makes the drop a fix round; a drop with none just takes main in.
+          round: step !== null,
           event: { source, kind: "landing.batch_dropped", payload: { batch: batch.id, landing: row.id, verification: v?.id ?? null, step: step?.name ?? null } },
         },
         now,

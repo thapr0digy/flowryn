@@ -8,13 +8,14 @@ import { appendEvent } from "../db/events.ts";
 import { SEES_ALL } from "../leader/scope.ts";
 import { localDate, localDayStart, localYesterday } from "../lifecycle/dates.ts";
 import { taskLabel } from "../attention/validator-report.ts";
+import { capLifted, capMark, TASK_CAPPED_KIND, TASK_UNCAPPED_KIND } from "./cap.ts";
 import { buildReport, readSessions, type CostReport, type Driver, type TaskCost } from "./report.ts";
 import { costSources, runCount } from "./sources.ts";
 import { TranscriptReader } from "./transcript.ts";
 
 /**
- * The daemon's cost pass (docs/notes/2026-12-02-flowryn-cost-53.md), at most
- * hourly on the upkeep loop (src/upkeep/upkeep.ts). Two plain-code steps:
+ * The daemon's cost pass (docs/notes/2026-12-02-flowryn-cost-53.md), on every
+ * upkeep pass (src/upkeep/upkeep.ts). Plain-code steps:
  *
  * - Once a day, yesterday's cost and its costliest tasks, recorded as one
  *   `cost.day` event; the morning briefing shows it (src/attention/briefing.ts).
@@ -25,8 +26,13 @@ import { TranscriptReader } from "./transcript.ts";
  *   passes `[upkeep] task_cost_alert_usd` raises one `task_cost_high` item,
  *   once per task. Its transcripts are read incrementally: a long run's file is
  *   parsed from where the last pass stopped.
+ * - The same totals keep the cost cap's marks (src/cost/cap.ts): a task whose
+ *   cost reaches `[upkeep] task_cost_cap_usd` gets one `cost.task_capped`; a
+ *   capped task the cap changed under is measured again, and one now under it
+ *   (or cap 0) gets `cost.task_uncapped`. A lifted task is never marked again.
  */
 
+/** A run that ended within two of these still has its task's cost checked. */
 export const COST_CHECK_MS = 60 * 60_000;
 export const COST_DAY_KIND = "cost.day";
 export const TASK_COST_KIND = "cost.task_over";
@@ -66,6 +72,9 @@ export interface CostPassReport {
   day: CostDay | null;
   week: CostWeek | null;
   alerted: { task: string; usd: number; item: string }[];
+  /** Tasks newly marked at or over the cost cap, and tasks a changed cap left under it. */
+  capped: { task: string; usd: number }[];
+  uncapped: string[];
 }
 
 export interface CostWatchDeps {
@@ -119,7 +128,7 @@ export class CostWatch {
   }
 
   async pass(): Promise<CostPassReport> {
-    return { day: await this.day(), week: await this.week(), alerted: await this.alerts() };
+    return { day: await this.day(), week: await this.week(), ...(await this.taskCosts()) };
   }
 
   /** On the first work day of a week, record the 7 days before it once; null on any other day or once recorded. */
@@ -133,7 +142,7 @@ export class CostWatch {
     const query = { since, until, lens: SEES_ALL };
     const sources = costSources(this.deps.db, this.deps.config(), query);
     const report = buildReport(sources, await readSessions(sources, new TranscriptReader()), DAY_TOP);
-    // Recorded even with no runs, so the pass does not price the week again each hour; the brief skips it.
+    // Recorded even with no runs, so the pass does not price the week again on every pass; the brief skips it.
     const week = weekReceipt(date, since, until, runCount(this.deps.db, query), report);
     tx(this.deps.db, () => appendEvent(this.deps.db, { source: "daemon", kind: COST_WEEK_KIND, payload: { ...week }, ts: this.deps.now() }));
     return week;
@@ -154,32 +163,79 @@ export class CostWatch {
     return day;
   }
 
-  /** Tasks recently at work, not yet alerted on, with their first run's start. */
-  private candidates(now: number): { tasks: string[]; since: number } {
-    const rows = this.deps.db
-      .query(
-        `SELECT r.task_id AS task, (SELECT MIN(f.started_at) FROM runs f WHERE f.task_id = r.task_id) AS first
-         FROM runs r WHERE (r.ended_at IS NULL OR r.ended_at >= ?1)
-           AND NOT EXISTS (SELECT 1 FROM items i WHERE i.kind = 'task_cost_high' AND i.task_id = r.task_id)
-         GROUP BY r.task_id`,
-      )
-      .all(now - 2 * COST_CHECK_MS) as { task: string; first: number }[];
-    return { tasks: rows.map((r) => r.task), since: Math.min(now, ...rows.map((r) => r.first)) };
+  /** Tasks with a run live now or ended in the last two hours. */
+  private recentTasks(now: number): string[] {
+    const rows = this.deps.db.query("SELECT DISTINCT task_id AS task FROM runs WHERE ended_at IS NULL OR ended_at >= ?1").all(now - 2 * COST_CHECK_MS) as { task: string }[];
+    return rows.map((r) => r.task);
   }
 
-  private async alerts(): Promise<CostPassReport["alerted"]> {
-    const threshold = upkeepConfig(this.deps.config()).task_cost_alert_usd;
-    if (threshold <= 0) return [];
+  /** Tasks whose newest cap mark says capped: a changed cap may move them, live or not. */
+  private markedTasks(): string[] {
+    const rows = this.deps.db
+      .query(
+        `SELECT task_id AS task FROM events e WHERE kind = '${TASK_CAPPED_KIND}' AND seq = (
+           SELECT MAX(seq) FROM events m WHERE m.task_id = e.task_id AND m.kind IN ('${TASK_CAPPED_KIND}', '${TASK_UNCAPPED_KIND}'))`,
+      )
+      .all() as { task: string }[];
+    return rows.map((r) => r.task);
+  }
+
+  private alerted(task: string): boolean {
+    return this.deps.db.query("SELECT 1 FROM items WHERE kind = 'task_cost_high' AND task_id = ?1 LIMIT 1").get(task) !== null;
+  }
+
+  /** The earliest start of any run of these tasks, so the report covers each task's whole cost; `now` for none. */
+  private firstStart(tasks: readonly string[], now: number): number {
+    if (tasks.length === 0) return now;
+    const row = this.deps.db.query(`SELECT MIN(started_at) AS first FROM runs WHERE task_id IN (${tasks.map(() => "?").join(",")})`).get(...tasks) as { first: number | null };
+    return Math.min(now, row.first ?? now);
+  }
+
+  /** The task-cost step: alerts over `task_cost_alert_usd` and the cap's marks for `task_cost_cap_usd`, from one report. */
+  private async taskCosts(): Promise<Pick<CostPassReport, "alerted" | "capped" | "uncapped">> {
+    const { task_cost_alert_usd: threshold, task_cost_cap_usd: cap } = upkeepConfig(this.deps.config());
     const now = this.deps.now();
-    const { tasks, since } = this.candidates(now);
-    const sources = costSources(this.deps.db, this.deps.config(), { since, until: now, tasks, lens: SEES_ALL });
+    const recent = this.recentTasks(now);
+    const marked = this.markedTasks();
+    const uncapped: string[] = [];
+    // Cap off: every capped task is let go; nothing needs measuring for that.
+    if (cap <= 0) for (const task of marked) uncapped.push(this.uncap(task, 0));
+    const alertTasks = threshold > 0 ? recent.filter((t) => !this.alerted(t)) : [];
+    // A task marked under this cap is measured again only while it may still spend; a changed cap measures every marked one.
+    const capTasks = cap > 0 ? [...new Set([...recent, ...marked.filter((t) => capMark(this.deps.db, t)?.cap !== cap)])].filter((t) => !capLifted(this.deps.db, t)) : [];
+    const tasks = [...new Set([...alertTasks, ...capTasks])];
+    const sources = costSources(this.deps.db, this.deps.config(), { since: this.firstStart(tasks, now), until: now, tasks, lens: SEES_ALL });
     this.reader.retainSessions(sources.runs.flatMap((r) => r.sessions));
-    if (tasks.length === 0) return [];
+    if (tasks.length === 0) return { alerted: [], capped: [], uncapped };
     const report = buildReport(sources, await readSessions(sources, this.reader), tasks.length);
+    const byTask = new Map(report.tasks.map((t) => [t.task, t]));
     const alerted: CostPassReport["alerted"] = [];
-    for (const t of report.tasks.filter((row) => row.usd >= threshold)) alerted.push({ task: t.task, usd: t.usd, item: this.raise(t, threshold) });
+    for (const task of alertTasks) {
+      const t = byTask.get(task);
+      if (t && t.usd >= threshold) alerted.push({ task, usd: t.usd, item: this.raise(t, threshold) });
+    }
     if (alerted.length > 0) this.deps.log(`cost: ${alerted.map((a) => `${a.task} $${a.usd}`).join(", ")} over [upkeep] task_cost_alert_usd ($${threshold})`);
-    return alerted;
+    const capped: CostPassReport["capped"] = [];
+    for (const task of capTasks) {
+      const usd = byTask.get(task)?.usd ?? 0;
+      const mark = capMark(this.deps.db, task);
+      if (mark?.cap === cap && usd <= mark.usd) continue;
+      if (usd >= cap) capped.push({ task, usd: this.markCapped(task, usd, cap) });
+      else if (mark !== null) uncapped.push(this.uncap(task, cap));
+    }
+    if (capped.length > 0) this.deps.log(`cost: ${capped.map((c) => `${c.task} $${c.usd}`).join(", ")} at or over [upkeep] task_cost_cap_usd ($${cap}): new fix rounds wait for the leader`);
+    return { alerted, capped, uncapped };
+  }
+
+  private markCapped(task: string, usd: number, cap: number): number {
+    tx(this.deps.db, () => appendEvent(this.deps.db, { source: "daemon", kind: TASK_CAPPED_KIND, taskId: task, payload: { usd, cap }, ts: this.deps.now() }));
+    return usd;
+  }
+
+  private uncap(task: string, cap: number): string {
+    const usd = capMark(this.deps.db, task)?.usd ?? null;
+    tx(this.deps.db, () => appendEvent(this.deps.db, { source: "daemon", kind: TASK_UNCAPPED_KIND, taskId: task, payload: { usd, cap }, ts: this.deps.now() }));
+    return task;
   }
 
   private raise(t: TaskCost, threshold: number): string {

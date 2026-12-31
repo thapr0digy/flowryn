@@ -9,7 +9,9 @@ import { openItem } from "../../src/attention/items.ts";
 import { migrate, openDb, tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { resumableParks } from "../../src/attention/parked-work.ts";
-import { heldBlocker, heldLine, holdRun, landedResumeTask, releaseRun, releaseToMergeLanded, requireNotHeld, resumeNoteOf, resumeReason, resumeTaskOf, stopHint, withResumeNote } from "../../src/lifecycle/hold.ts";
+import { CAP_LIFTED_KIND, COST_CAP_BY } from "../../src/cost/cap.ts";
+import type { HandlerCtx } from "../../src/api/verbs.ts";
+import { HOLD_VERBS, heldBlocker, heldLine, holdRun, landedResumeTask, releaseRun, releaseToMergeLanded, requireNotHeld, resumeNoteOf, resumeReason, resumeTaskOf, stopHint, withResumeNote } from "../../src/lifecycle/hold.ts";
 import { MERGE_MAIN_KIND } from "../../src/lifecycle/merge-main.ts";
 import { waitingOnOthers } from "../../src/lifecycle/idle-alert.ts";
 import { NO_GIT_FACTS, runIdleNudge } from "../../src/lifecycle/idle-nudge.ts";
@@ -199,6 +201,25 @@ describe("hold and release", () => {
     });
     hold();
     expect(db.query("SELECT state FROM items WHERE kind = 'worker_stalled'").get()).toEqual({ state: "resolved" });
+  });
+});
+
+describe("flowryn release --lift-cap (docs/notes/2026-12-31-a-task-past-q7.md)", () => {
+  const releaseVerb = HOLD_VERBS.find((v) => v.name === "release")!;
+  const applyRelease = (args: Record<string, string>) =>
+    tx(db, () => releaseVerb.apply!({ db, now: () => clock, caller: { role: "leader", runId: null, taskId: null } } as unknown as HandlerCtx, { target: "r1", ...args }, undefined));
+
+  test("on a cap hold it lifts the cap with its reason and releases; on a leader's hold it is refused and nothing changes", () => {
+    hold();
+    expect(thrown(() => applyRelease({ body: "Go on.", "lift-cap": "worth it" })).code).toBe("bad_args");
+    expect(run().held_at).not.toBeNull();
+    expect(events(CAP_LIFTED_KIND)).toEqual([]);
+    release();
+    tx(db, () => holdRun(db, run(), "past its cap", COST_CAP_BY, clock, { steer: false }));
+    const out = applyRelease({ body: "Go on: the last finding is a one-liner.", "lift-cap": "one finding left, a one-liner" });
+    expect(out.data).toMatchObject({ released: true, cap: "lifted" });
+    expect(run().held_at).toBeNull();
+    expect(events(CAP_LIFTED_KIND)).toEqual([{ by: "leader", reason: "one finding left, a one-liner", usd: null, cap: null }]);
   });
 });
 

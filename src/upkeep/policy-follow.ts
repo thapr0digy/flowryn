@@ -151,7 +151,7 @@ export function followPolicy(db: Db, runId: string, change: PolicyTip & { files:
     const { seq } = sendBack(
       db,
       run,
-      { text, feedback: `behind ${change.branch}'s policy`, why: `${change.branch} changed its validation policy`, event: { source: "daemon", kind: POLICY_EVENT, payload: { ...payload, via: "send_back" } } },
+      { text, feedback: `behind ${change.branch}'s policy`, why: `${change.branch} changed its validation policy`, round: false, event: { source: "daemon", kind: POLICY_EVENT, payload: { ...payload, via: "send_back" } } },
       now,
     );
     resolveRunItems(db, run.id, ["policy_behind"], "sent back for a newer policy change", now);

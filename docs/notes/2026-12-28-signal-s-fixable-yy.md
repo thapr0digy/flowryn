@@ -54,7 +54,7 @@ The only model is the worker that makes the upgrade, as for every ship.
    100), so "no fix PR" is never read from a listing that did not happen, and one such repository
    never stops the others.
 2. **Flowryn: a pass at most hourly** inside the upkeep loop (`src/upkeep/upkeep.ts`, beside the
-   at-most-hourly cost pass). Fixed period 60 min (Signal's dependency round is hourly; a faster poll
+   cost pass). Fixed period 60 min (Signal's dependency round is hourly; a faster poll
    reads the same rows). It reads every page (at most 10 pages, 2,000 rows), validates each row,
    applies the rule, files ships, updates the outside and stuck items (rule 9), and records the pass. The last
    pass and the last good read's rows and time are kept in `meta`, so the hour, a 429's wait and a refused

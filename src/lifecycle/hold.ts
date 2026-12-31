@@ -3,6 +3,7 @@ import { stringArg, type FlagSpec, type VerbSpec } from "../api/verbs.ts";
 import { resolveRunItems, type ItemKind } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
+import { liftCap } from "../cost/cap.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { HUMAN_CHANNELS, type Channel } from "../policy/approvals.ts";
@@ -203,7 +204,11 @@ export function rewordHold(db: Db, run: Pick<RunRow, "id" | "held_at" | "held_re
   return true;
 }
 
-/** Lift the hold and steer the worker with the instruction (none when its run has ended, or `opts.steer` is false), in the caller's transaction. */
+/**
+ * Lift the hold and steer the worker with the instruction (none when its run has ended, or `opts.steer` is false), in
+ * the caller's transaction. The instruction also joins, last, a stage note still to be delivered: one a pending launch's
+ * session reads (the outgoing worker could acknowledge the steer), or one a waiting stage's start carries.
+ */
 export function releaseRun(db: Db, run: RunRow, instructionText: string, by: string, now: number, opts: HoldOptions = {}): { steer: string | null } {
   if (!isHeld(run)) throw new FlowrynError("bad_args", `${run.task_id} is not held`, `flowryn show ${run.task_id}`);
   const instruction = sanitizeBlock(instructionText).trim();
@@ -213,15 +218,21 @@ export function releaseRun(db: Db, run: RunRow, instructionText: string, by: str
   // A worker retired on a slot freed while held comes back only through the scheduler's grant: a relaunch exits it if it
   // still lives, and resumes its session either way.
   const regrant = !isTerminal(run.state) && workerFreedWhileHeld(db, run.id);
+  const launch = regrant && run.pending_launch !== "stage" ? "relaunch" : run.pending_launch;
+  const reaches = opts.steer !== false && !isTerminal(run.state) && (launch !== null || run.liveness !== "dead");
+  const text = releaseSteer(instruction);
+  const launchReadsNote = launch !== null && launch !== "resume";
+  const startCarriesNote = run.stage_state === "waiting" && run.stage_note !== null;
+  const noted = opts.steer !== false && !isTerminal(run.state) && (launchReadsNote || startCarriesNote);
+  const note = noted ? [run.stage_note, text].filter((part) => part !== null).join("\n\n") : run.stage_note;
   db.query(
-    `UPDATE runs SET held_at = NULL, held_reason = NULL, pending_launch = CASE WHEN ?3 = 1 THEN 'relaunch' ELSE pending_launch END,
+    `UPDATE runs SET held_at = NULL, held_reason = NULL, pending_launch = ?4, stage_note = ?5,
        waiting_since = CASE WHEN ?3 = 1 THEN ?2 WHEN waiting_since IS NULL THEN NULL ELSE ?2 END, updated_at = ?2 WHERE id = ?1`,
-  ).run(run.id, now, regrant ? 1 : 0);
+  ).run(run.id, now, regrant ? 1 : 0, launch, note);
   db.query("UPDATE shared_failure_holds SET released_at = ?2 WHERE run_id = ?1 AND released_at IS NULL").run(run.id, now);
-  resolveRunItems(db, run.id, ["failed_twice"], "run.released", now);
-  const reaches = opts.steer !== false && (regrant || (!isTerminal(run.state) && run.liveness !== "dead"));
-  const steer = reaches ? createSteer(db, run, releaseSteer(instruction), now, null, false, false, by, "release").id : null;
-  appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length, ...(regrant ? { launch: "relaunch" } : {}) }, ts: now });
+  resolveRunItems(db, run.id, ["failed_twice", "cost_capped"], "run.released", now);
+  const steer = reaches ? createSteer(db, run, text, now, null, false, false, by, "release").id : null;
+  appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length, ...(regrant ? { launch } : {}) }, ts: now });
   return { steer };
 }
 
@@ -278,7 +289,10 @@ const hold: VerbSpec = {
   },
 };
 
-/** `flowryn release <task|run> --body-file -`: lift the hold; the worker is steered with the instruction (no body: releaseToMergeLanded). */
+/**
+ * `flowryn release <task|run> --body-file -`: lift the hold; the worker is steered with the instruction (no body:
+ * releaseToMergeLanded). `--lift-cap <reason>` on a cost-cap hold also lifts the task's cap for good (src/cost/cap.ts).
+ */
 const release: VerbSpec = {
   name: "release",
   summary: "Release a held task: the hold lifts and its worker is steered with your instruction",
@@ -289,6 +303,7 @@ const release: VerbSpec = {
       help: "the instruction (continue, or what to change), from a file or - for stdin; none for a hold on task:<id> once that task landed: Flowryn tells the worker to merge main",
       fileFor: "body",
     },
+    "lift-cap": { type: "string", help: "on a task held at its cost cap: lift the cap for this task for good, with the reason it may spend more", placeholder: "reason" },
   },
   kind: "mutation",
   roles: ["leader", "human"],
@@ -296,9 +311,11 @@ const release: VerbSpec = {
   apply(ctx, args) {
     const run = runOf(ctx.db, stringArg(args, "target")!);
     const body = stringArg(args, "body") ?? "";
+    const lift = stringArg(args, "lift-cap");
+    if (lift !== undefined) liftCap(ctx.db, run, lift, ctx.caller.role, ctx.now());
     const merged = body.trim().length === 0 ? releaseToMergeLanded(ctx.db, run, ctx.caller.role, ctx.now()) : null;
     const released = merged ?? releaseRun(ctx.db, run, body, ctx.caller.role, ctx.now());
-    return { data: { task: run.task_id, run: run.id, released: true, steer: released.steer ?? "-", ...(merged ? { merge_main: merged.via } : {}) }, hints: [`flowryn show ${run.task_id}`] };
+    return { data: { task: run.task_id, run: run.id, released: true, steer: released.steer ?? "-", ...(merged ? { merge_main: merged.via } : {}), ...(lift !== undefined ? { cap: "lifted" } : {}) }, hints: [`flowryn show ${run.task_id}`] };
   },
   async settle(ctx, result) {
     if (result.data.steer !== "-") ctx.fleet.bus.notify(String(result.data.run));

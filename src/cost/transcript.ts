@@ -86,7 +86,7 @@ interface FileState {
  * Reads transcripts and remembers how far it got in each file, so a later read
  * of the same session parses only what was appended (transcripts are
  * append-only; a file that shrank is read again from the start). The daemon
- * keeps one for its hourly pass; the CLI uses a fresh one per call.
+ * keeps one for its cost pass; the CLI uses a fresh one per call.
  */
 export class TranscriptReader {
   private readonly files = new Map<string, FileState>();

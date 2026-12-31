@@ -67,6 +67,7 @@ import { sha256Hex } from "../util/hash.ts";
 import { reviewClaims } from "../claims/review-findings.ts";
 import { cancelClaimRound, createClaimRound, failedStreak, FAILED_ROUNDS_LIMIT, getClaimRound, latestClaimRound, openClaimRound, parseClaimsFile, repeatedFailedClaims, settleClaimRound, TRACKED_DIFF_ARGS, trackedDiffSha } from "../claims/store.ts";
 import { failedNote, gateDetail, passedNote, verifierInstructions } from "../claims/view.ts";
+import { holdAtCap } from "../cost/cap.ts";
 import { byValidator, carriedClaims, changedDesignGates, claimsCheckedBy } from "../claims/carried.ts";
 
 /**
@@ -736,8 +737,11 @@ export function changesTarget(def: WorkflowDef, index: number): number {
   return nearestUngated;
 }
 
-/** Send a run back from its open review gate with your words. Call inside a transaction. */
-export function sendBack(db: Db, run: RunWithPolicy, gate: GateRow, words: string, target: number, by: string, now: number): string {
+/**
+ * Send a run back from its open review gate with your words. A new fix round unless `round` is false (the user's own
+ * words): past its task's cost cap, held for the leader instead (src/cost/cap.ts). Call inside a transaction.
+ */
+export function sendBack(db: Db, run: RunWithPolicy, gate: GateRow, words: string, target: number, by: string, now: number, round = true): string {
   const pos = positionOf(db, run, run.kind);
   const text = sanitizeBlock(words).trim();
   db.query("UPDATE gates SET state = 'changes', feedback = ?2, closed_at = ?3 WHERE id = ?1").run(gate.id, text, now);
@@ -749,6 +753,7 @@ export function sendBack(db: Db, run: RunWithPolicy, gate: GateRow, words: strin
   dismissGateQuestions(db, run, gate.id, now, "gate changes", "cli");
   const answers = gateAnswersNote(db, gate.id);
   requestStage(db, run, pos.def, target, `Changes requested at the ${gate.stage} review: ${text}${answers ? ` ${answers}` : ""} Back to stage ${pos.def.stages[target]!.id}.`, now);
+  if (round) holdAtCap(db, run.id, `changes requested at the ${gate.stage} review (${gate.id}) by ${by}`, now);
   return pos.def.stages[target]!.id;
 }
 
@@ -1337,6 +1342,7 @@ function finishVerifier(ctx: HandlerCtx, run: RunWithPolicy, pos: StagePos, args
   }
   const target = outcome === "passed" ? pos.index + 1 : buildStageBefore(pos.def, pos.index)!;
   requestStage(ctx.db, run, pos.def, target, outcome === "passed" ? passedNote(settled) : failedNote(settled, reportDir), now);
+  if (outcome === "failed") holdAtCap(ctx.db, run.id, `claims failed in the ${pos.stage.id} stage (${round.id})`, now);
   return { data: { stage: pos.stage.id, round: round.id, outcome, next: pos.def.stages[target]!.id, state: "requested" }, hints };
 }
 

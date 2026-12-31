@@ -421,7 +421,7 @@ function redRecord(db: Db, runId: string, failure: SharedFailureRow): { checks: 
 /** A send-back (or steer) to merge origin/main for a fixed shared failure, recorded as RELEASED_EVENT with `extra` and the head it was red at. */
 function mergeSend(failure: SharedFailureRow, text: string, extra: { head: string | null } & Record<string, unknown>) {
   const name = sharedName(failure.id);
-  return { text, feedback: `main's shared failure ${name} is fixed`, why: `the fix for ${name} landed`, event: { source: "daemon" as const, kind: RELEASED_EVENT, payload: { failure: failure.id, fix: failure.fix_task, ...extra } } };
+  return { text, feedback: `main's shared failure ${name} is fixed`, why: `the fix for ${name} landed`, round: false, event: { source: "daemon" as const, kind: RELEASED_EVENT, payload: { failure: failure.id, fix: failure.fix_task, ...extra } } };
 }
 
 /** Whether the run was already sent back or steered to merge origin/main for a fixed shared failure at this head. */

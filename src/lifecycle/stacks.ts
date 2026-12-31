@@ -270,7 +270,7 @@ async function retargetOne(deps: StackDeps, run: RunWithPolicy, blocker: RunRow)
     fresh.stacked_on = null;
     if (fresh.state === "ready") {
       const text = retargetText(blocker.task_id, base, landedHead, mergeSha, true, Number.isNaN(landedPr) ? null : landedPr);
-      sendBack(db, fresh, { text, feedback: `stacked base ${blocker.task_id} landed; take ${base} in and deliver again`, why: `${blocker.task_id} landed: the PR now targets ${base}`, event: { source: "daemon", kind: "stack.sent_back", payload: { on: blocker.task_id, base, merge_sha: mergeSha } } }, now);
+      sendBack(db, fresh, { text, feedback: `stacked base ${blocker.task_id} landed; take ${base} in and deliver again`, why: `${blocker.task_id} landed: the PR now targets ${base}`, round: false, event: { source: "daemon", kind: "stack.sent_back", payload: { on: blocker.task_id, base, merge_sha: mergeSha } } }, now);
       sent = true;
     } else {
       rang = createSteer(db, fresh, retargetText(blocker.task_id, base, landedHead, mergeSha, false, Number.isNaN(landedPr) ? null : landedPr), now).id;

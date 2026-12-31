@@ -91,6 +91,8 @@ export type ItemClass = "actionable" | "info";
  * failures, held until the fix lands instead of sent back (informational).
  * failed_twice: a delivered PR whose checks failed the same way at two heads in a row, held instead of sent back
  * again (src/reconcile/two-strikes.ts).
+ * cost_capped: a task past [upkeep] task_cost_cap_usd whose send-back would start a new fix round, held instead
+ * (src/cost/cap.ts); one per hold, resolved by its release.
  * checks_sent_back: a delivered PR whose checks finished red sent its ship back to fix them (informational;
  * src/reconcile/delivery.ts sendRedBack).
  * review_channel: a review page's Lavish poll has failed for a while, so answers
@@ -165,6 +167,7 @@ export const LANE_TABLE = {
   checkout_tangle: { lane: "P1", class: "actionable" },
   checks_red: { lane: "P1", class: "actionable" },
   failed_twice: { lane: "P1", class: "actionable" },
+  cost_capped: { lane: "P1", class: "actionable" },
   pr_closed: { lane: "P1", class: "actionable" },
   cleanup_refused: { lane: "P1", class: "actionable" },
   scout_branch_kept: { lane: "P1", class: "actionable" },
@@ -304,6 +307,7 @@ export const LEADER_ROUTE: Record<ItemKind, LeaderRoute> = {
   checkout_tangle: "act",
   checks_red: "act",
   failed_twice: "act",
+  cost_capped: "act",
   pr_closed: "act",
   cleanup_refused: "act",
   scout_branch_kept: "act",

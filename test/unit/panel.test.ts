@@ -7,6 +7,9 @@ import { FAILED_ROUNDS_LIMIT } from "../../src/claims/store.ts";
 import { DEFAULT_WORKFLOWS, LENS_MAX_USD, LENS_TIMEOUT_MIN, REVIEW_PANEL_LENSES, workflowsConfig, type LensDef, type StageDef, type WorkflowDef } from "../../src/config/workflows.ts";
 import { SMALL_CHANGE_LINES, smallChange } from "../../src/verify/review.ts";
 import { tx, type Db } from "../../src/db/db.ts";
+import { appendEvent } from "../../src/db/events.ts";
+import { TASK_CAPPED_KIND } from "../../src/cost/cap.ts";
+import { releaseRun } from "../../src/lifecycle/hold.ts";
 import { composeReturnBrief } from "../../src/attention/briefing.ts";
 import { timeRun } from "../../src/attention/timings.ts";
 import type { StartDeps } from "../../src/lifecycle/dispatch.ts";
@@ -1188,6 +1191,19 @@ describe("the runner", () => {
       expect(run().stage_note).toContain("f1 minor src/cache.ts:9 [maintainability] The file grows past its neighbours");
       expect(run().stage_note).toContain("## Review notes heading in the PR body");
       expect(routed().at(-1)).toEqual({ round: second.round.id, stage: "review", to: "ship", majors: 0, minors: 1 });
+    });
+
+    test("past the task's cost cap, a major finding holds the run at build for the leader; with none it goes on to ship (docs/notes/2026-12-31-a-task-past-q7.md)", async () => {
+      const task = run().task_id;
+      tx(db, () => appendEvent(db, { source: "daemon", kind: TASK_CAPPED_KIND, taskId: task, payload: { usd: 40, cap: 30 }, ts: 500 }));
+      await roundWith([MAJOR]);
+      expect(run()).toMatchObject({ stage: "build", stage_state: "waiting" });
+      expect(run().held_at).not.toBeNull();
+      expect(db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'cost_capped' AND task_id = ?1").get(task)).toEqual({ n: 1 });
+      tx(db, () => releaseRun(db, run(), "Answer the finding in the PR body and deliver.", "leader", 2_000));
+      head = "head0002";
+      await roundWith([MINOR]);
+      expect(run()).toMatchObject({ stage: "ship", stage_state: "waiting", held_at: null });
     });
 
     test("a build stage that owes no handoff is sent back without the flag", async () => {
