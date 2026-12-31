@@ -20,6 +20,7 @@ fixtures/cleanup-order/run.sh --impl "bun $PWD/scripts/guard/cleanup-impl.ts"
 
 - Run tests, spikes and anything that touches Herdr or the daemon socket outside a command sandbox: the suite starts daemons on Unix sockets, uses FSEvents, drives a pty and runs the real tasks-axi 0.2.5. Inside a sandbox, `bun install` needs `BUN_TMPDIR` and `BUN_INSTALL_CACHE_DIR` set to a writable temp directory.
 - CI is off for good (docs/v1-status.md "CI is off"). The merge gate is local `flowryn verify`: install, typecheck + oxlint + build, contract checks (`doctor --contracts --verify-only`) when a worker path changed, then unit and integration tests. Its steps are in `src/verify/recommended.ts`.
+- Full check before a PR: `bun run typecheck && npx oxlint && bun run test`. A Flowryn worker (`FLOWRYN_TASK_FILE` set) skips it, because `flowryn verify` runs the same checks on its PR.
 - Worker paths are `src/**`, `spikes/pi/lib/**`, `scripts/build.sh`, `package.json`, `bun.lock`, `bunfig.toml` and `tsconfig.json`. A change there runs the contract checks; docs, tests and scripts alone do not.
 - A cleanup-guard change must pass both fixture sets above before it lands.
 - Known load flakes are listed by `flowryn learnings`.
