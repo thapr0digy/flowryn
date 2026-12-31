@@ -60,5 +60,5 @@ Migration 85 (`panel-checker`) replaces `panel_lenses.is_lead` with `role` (`rev
 
 - A checker verdict that lowers severity when the consequence is trivial: today only the lens's prompt rule guards severity.
 - A `proves` key for custom skill lenses.
-- Reproducing a finding by running code.
+- Reproducing a finding by running code in the panel itself: its lenses and checker only read. A later verifier stage tries to reproduce the serious `security` and `blast-radius` findings (docs/notes/2026-12-30-risky-change-verifier.md).
 - Checking in code that a not-a-problem answer cites a line.

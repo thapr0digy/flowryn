@@ -13,6 +13,7 @@ import { taskFileText } from "../../src/lifecycle/launcher.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { requestStage, stageTextContext } from "../../src/lifecycle/stages.ts";
 import type { CheckedFinding, LensFinding, VerdictKind } from "../../src/panel/merge.ts";
+import { VERIFY_CLAIMS_BODY } from "../../src/skills/verify-claims.ts";
 import { makeHome, type TestHome } from "../helpers/harness.ts";
 
 /** The review panel's serious findings, carried into a verifier's round as claims (src/claims/review-findings.ts). */
@@ -263,5 +264,14 @@ describe("the verifier's round", () => {
     round("pr2", [proven("the scan route skips the token check")]);
     expect(reviewClaims(db, RUN).claims).toHaveLength(1);
     expect(carriedClaims(db, TASK)).toEqual(before);
+  });
+});
+
+describe("the verifier's skill", () => {
+  test("says how a review finding is judged and what stays unread, within its budget", () => {
+    expect(VERIFY_CLAIMS_BODY).toContain("Review finding N");
+    expect(VERIFY_CLAIMS_BODY).toContain("Reading the code is never a pass");
+    expect(VERIFY_CLAIMS_BODY).toContain("handoff");
+    expect(VERIFY_CLAIMS_BODY.length).toBeLessThan(6_000);
   });
 });

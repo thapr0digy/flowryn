@@ -2,7 +2,7 @@
 
 - Status: done
 - Open: Signal's `signal-ui` workflow still needs its one-line `verify` stage (below) applied to `~/.flowryn/config.toml` after this lands; the stage has not yet run on a real Flowryn run, only through the integration fixtures and `scripts/lab/verifier-live.ts`
-- Config: `[workflows.<id>] stages = [{ ..., verifier = true }]`
+- Config: `[workflows.<id>] stages = [{ ..., verifier = true }]`, or `verifier = "risky"`
 
 Phase 2 of plan p169 (swarm stages); phase 1 was fan-out stages and the review panel (docs/notes/2026-11-28-phase-fan-out-p9.md). A workflow stage can declare `verifier = true`. Its worker is a fresh session in the task's worktree that has not seen the builder's conversation or handoffs. It takes the task's acceptance claims, which plain code takes from the brief, and tries to disprove each one in the running app, with a screenshot or saved response as evidence for every verdict. Plain code checks its answer and routes the run. Every claim held: the next stage. One failed: back to build, with the claim, the verifier's reason and the evidence. The builder's own session resumes either way. A model does only the judging, since deciding whether an app really does what a brief says needs judgement. Taking the claims, checking the verdict, routing the run, parking the builder's session and bounding the loop are plain code.
 
@@ -23,6 +23,7 @@ stages = [
 A worker cannot make this change, because config is outside its sandbox. Apply it to `~/.flowryn/config.toml` and send `SIGHUP`, or let the daemon restart onto the merged build. Runs already dispatched keep the workflow they were frozen with.
 
 - `verifier = true` implies `fresh = true` and the skill `flowryn-verify-claims` (`src/skills/verify-claims.ts`), unless `skill` names another. `fresh = false` beside it is refused.
+- `verifier = "risky"` runs the verifier only when the change is risky, and skips the stage otherwise (docs/notes/2026-12-30-risky-change-verifier.md).
 - Refused:
   - as the last stage;
   - with a `gate` (the verdict routes the run);
@@ -54,7 +55,7 @@ $FLOWRYN_BIN stage done --claims-file "$TMPDIR/claims.json"
 
 ## Behaviour
 
-- **Claims** (`src/claims/extract.ts`). They come from the brief as dispatched, followed by the task's design claims (docs/notes/2026-11-29-phase-findings-travel-24.md), frozen when the run enters the stage from another stage. A send-back from a later stage counts. A same-stage request (a nudge, a dead verifier's restart) reuses the open round. Plain code takes:
+- **Claims** (`src/claims/extract.ts`). They come from the brief as dispatched, followed by the task's design claims (docs/notes/2026-11-29-phase-findings-travel-24.md) and the review panel's serious findings (docs/notes/2026-12-30-risky-change-verifier.md), frozen when the run enters the stage from another stage. A send-back from a later stage counts. A same-stage request (a nudge, a dead verifier's restart) reuses the open round. Plain code takes:
   - each numbered item (`1.` or `1)`, wrapped lines joined) under a `## Requirements`, `## Acceptance` or `## Acceptance criteria` heading;
   - each clause of the text after an `Acceptance:` to its paragraph's end, split on `; ` and on sentence ends. This is how a plan phase writes its acceptance, so this phase's own brief gives three claims.
 
