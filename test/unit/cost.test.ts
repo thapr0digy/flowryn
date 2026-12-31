@@ -9,6 +9,7 @@ import { localDate } from "../../src/lifecycle/dates.ts";
 import { SEES_ALL } from "../../src/leader/scope.ts";
 import { priceOf, usdByKind, sumTokens } from "../../src/cost/prices.ts";
 import { buildReport, mainDriver, readSessions, sessionShares, stageAt, wakesOf, WAKE_GAP_MS, zeroDrivers } from "../../src/cost/report.ts";
+import { CAP_LIFTED_KIND, capped, TASK_CAPPED_KIND } from "../../src/cost/cap.ts";
 import { costSources } from "../../src/cost/sources.ts";
 import { mergeResponse, parseResponseLine, TranscriptReader, type ModelResponse } from "../../src/cost/transcript.ts";
 import { costSourcesVerb } from "../../src/cost/verbs.ts";
@@ -435,6 +436,35 @@ describe("the daemon's cost pass", () => {
     appendFileSync(join(transcripts, "s1.jsonl"), `${line({ id: "c", at: NOW - MIN, output: 100_000 })}\n`);
     expect((await w.pass()).alerted).toEqual([]);
     expect(db.query("SELECT COUNT(*) AS n FROM items WHERE kind = 'task_cost_high'").get()).toEqual({ n: 1 });
+  });
+
+  test("a task reaching [upkeep] task_cost_cap_usd is marked capped once, beside the alert; a raised cap or 0 uncaps it, a lift keeps it unmarked", async () => {
+    seedTask("web-a");
+    seedTask("web-b");
+    seedRunRow({ run: "r1", task: "web-a", started: NOW - 2 * HOUR, sessions: ["s1"] });
+    seedRunRow({ run: "r2", task: "web-b", started: NOW - 2 * HOUR, sessions: ["s2"] });
+    writeSession("s1", [line({ id: "a", at: NOW - HOUR, output: 100_000 })]); // $2
+    writeSession("s2", [line({ id: "b", at: NOW - HOUR, output: 10_000 })]); // $0.20
+    const capAt = (cap: number) => watch(`[upkeep]\ntask_cost_alert_usd = 1.5\ntask_cost_cap_usd = ${cap}\n`);
+    const first = await capAt(1.5).pass();
+    expect(first.capped).toEqual([{ task: "web-a", usd: 2 }]);
+    expect(first.alerted.map((a) => a.task)).toEqual(["web-a"]);
+    expect(capped(db, "web-a")).toEqual({ usd: 2, cap: 1.5 });
+    expect(capped(db, "web-b")).toBeNull();
+    expect((await capAt(1.5).pass()).capped).toEqual([]);
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE kind = ?1").get(TASK_CAPPED_KIND)).toEqual({ n: 1 });
+    // A raised cap the task is under lets it go until it crosses again.
+    expect((await capAt(5).pass()).uncapped).toEqual(["web-a"]);
+    expect(capped(db, "web-a")).toBeNull();
+    expect((await capAt(5).pass()).uncapped).toEqual([]);
+    expect((await capAt(1).pass()).capped).toEqual([{ task: "web-a", usd: 2 }]);
+    // Cap off: every capped task is let go.
+    expect((await capAt(0).pass()).uncapped).toEqual(["web-a"]);
+    expect(capped(db, "web-a")).toBeNull();
+    // A lifted task is never marked again.
+    tx(db, () => appendEvent(db, { source: "cli", kind: CAP_LIFTED_KIND, taskId: "web-a", payload: { by: "leader", reason: "worth it" }, ts: NOW }));
+    expect((await capAt(1).pass()).capped).toEqual([]);
+    expect(capped(db, "web-a")).toBeNull();
   });
 
   test("0 turns the alert off", async () => {
