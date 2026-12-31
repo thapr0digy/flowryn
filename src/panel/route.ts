@@ -9,6 +9,7 @@ import { getRunWithPolicy, isTerminal } from "../lifecycle/runs.ts";
 import { positionOf, requestStage } from "../lifecycle/stages.ts";
 import { plural } from "../util/plural.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
+import { holdAtCap } from "../cost/cap.ts";
 import { NOT_A_PROBLEM_CITES } from "./merge.ts";
 import { getRound, notReported, reviewers, roundFindings, roundLenses, skippedLenses, wasRead, type FindingRow, type RoundRow } from "./store.ts";
 import { findingLine } from "./view.ts";
@@ -134,5 +135,6 @@ export function routeSendBack(db: Db, round: RoundRow, now: number, unread: stri
   const repeat = streak.length >= 2;
   requestStage(db, run, pos.def, build, sentBackNote(db, current, findings, pos.def.stages[build]!, round.stage, repeat), now);
   if (repeat) askPremise(db, run, panelWhat(round.stage), "panel", now);
+  holdAtCap(db, run, `${majors.length} major finding(s) in the ${round.stage} panel round ${round.round_no}`, now);
   event(pos.def.stages[build]!.id);
 }

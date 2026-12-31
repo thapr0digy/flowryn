@@ -214,7 +214,8 @@ const decline: VerbSpec = {
     const { stage } = sendBack(
       ctx.db,
       run,
-      { text, feedback: note || "declined", why: "the delivery was declined", event: { source: "cli", kind: "run.declined", payload: { by: ctx.caller.role } } },
+      // The user's own decline is their words, never held at the cost cap; the leader's starts a counted round.
+      { text, feedback: note || "declined", why: "the delivery was declined", round: ctx.caller.role !== "human", event: { source: "cli", kind: "run.declined", payload: { by: ctx.caller.role } } },
       now,
     );
     openUserActed(ctx.db, ctx.caller.role, { action: "declined", taskId: run.task_id, runId: run.id, line: `The user declined ${taskTitle(ctx.db, run.task_id)} (${run.task_id}) outside this session; the worker got their words and delivers again`, now });

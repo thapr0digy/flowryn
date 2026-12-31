@@ -3,6 +3,7 @@ import { stringArg, type FlagSpec, type VerbSpec } from "../api/verbs.ts";
 import { resolveRunItems, type ItemKind } from "../attention/items.ts";
 import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
+import { liftCap } from "../cost/cap.ts";
 import { readSnapshot } from "../journal/snapshot.ts";
 import type { BacklogTask } from "../journal/tasks-axi.ts";
 import { HUMAN_CHANNELS, type Channel } from "../policy/approvals.ts";
@@ -218,7 +219,7 @@ export function releaseRun(db: Db, run: RunRow, instructionText: string, by: str
        waiting_since = CASE WHEN ?3 = 1 THEN ?2 WHEN waiting_since IS NULL THEN NULL ELSE ?2 END, updated_at = ?2 WHERE id = ?1`,
   ).run(run.id, now, regrant ? 1 : 0);
   db.query("UPDATE shared_failure_holds SET released_at = ?2 WHERE run_id = ?1 AND released_at IS NULL").run(run.id, now);
-  resolveRunItems(db, run.id, ["failed_twice"], "run.released", now);
+  resolveRunItems(db, run.id, ["failed_twice", "cost_capped"], "run.released", now);
   const reaches = opts.steer !== false && (regrant || (!isTerminal(run.state) && run.liveness !== "dead"));
   const steer = reaches ? createSteer(db, run, releaseSteer(instruction), now, null, false, false, by, "release").id : null;
   appendEvent(db, { source: "cli", kind: "run.released", runId: run.id, taskId: run.task_id, payload: { by, steer, held_ms: now - run.held_at!, chars: instruction.length, ...(regrant ? { launch: "relaunch" } : {}) }, ts: now });
@@ -278,7 +279,10 @@ const hold: VerbSpec = {
   },
 };
 
-/** `flowryn release <task|run> --body-file -`: lift the hold; the worker is steered with the instruction (no body: releaseToMergeLanded). */
+/**
+ * `flowryn release <task|run> --body-file -`: lift the hold; the worker is steered with the instruction (no body:
+ * releaseToMergeLanded). `--lift-cap <reason>` on a cost-cap hold also lifts the task's cap for good (src/cost/cap.ts).
+ */
 const release: VerbSpec = {
   name: "release",
   summary: "Release a held task: the hold lifts and its worker is steered with your instruction",
@@ -289,6 +293,7 @@ const release: VerbSpec = {
       help: "the instruction (continue, or what to change), from a file or - for stdin; none for a hold on task:<id> once that task landed: Flowryn tells the worker to merge main",
       fileFor: "body",
     },
+    "lift-cap": { type: "string", help: "on a task held at its cost cap: lift the cap for this task for good, with the reason it may spend more", placeholder: "reason" },
   },
   kind: "mutation",
   roles: ["leader", "human"],
@@ -296,9 +301,11 @@ const release: VerbSpec = {
   apply(ctx, args) {
     const run = runOf(ctx.db, stringArg(args, "target")!);
     const body = stringArg(args, "body") ?? "";
+    const lift = stringArg(args, "lift-cap");
+    if (lift !== undefined) liftCap(ctx.db, run, lift, ctx.caller.role, ctx.now());
     const merged = body.trim().length === 0 ? releaseToMergeLanded(ctx.db, run, ctx.caller.role, ctx.now()) : null;
     const released = merged ?? releaseRun(ctx.db, run, body, ctx.caller.role, ctx.now());
-    return { data: { task: run.task_id, run: run.id, released: true, steer: released.steer ?? "-", ...(merged ? { merge_main: merged.via } : {}) }, hints: [`flowryn show ${run.task_id}`] };
+    return { data: { task: run.task_id, run: run.id, released: true, steer: released.steer ?? "-", ...(merged ? { merge_main: merged.via } : {}), ...(lift !== undefined ? { cap: "lifted" } : {}) }, hints: [`flowryn show ${run.task_id}`] };
   },
   async settle(ctx, result) {
     if (result.data.steer !== "-") ctx.fleet.bus.notify(String(result.data.run));

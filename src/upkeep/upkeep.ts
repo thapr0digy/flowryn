@@ -5,7 +5,7 @@ import { tx, type Db } from "../db/db.ts";
 import { classPass, correctionsDueAt, correctionsPass, CORRECTIONS_WINDOW_MS, type ClassPass, type CorrectionsPass } from "../leader/corrections.ts";
 import { maintainabilityPass, type MaintainabilityPass } from "../leader/maintainability.ts";
 import { verifySkillPass, type VerifySkillPass } from "../leader/verify-skill.ts";
-import { COST_CHECK_MS, type CostPassReport } from "../cost/watch.ts";
+import type { CostPassReport } from "../cost/watch.ts";
 import type { SignalPassReport } from "../signal/watch.ts";
 import type { ProjectRow } from "../lifecycle/projects.ts";
 import type { GitRunner } from "../policy/landed.ts";
@@ -32,7 +32,7 @@ import { recordSync, syncPrimary } from "./sync.ts";
  * (src/verify/reprove.ts), which runs on past the pass so later passes are not held up.
  * Each project's result is recorded as it finishes, so a build's restart loses at most the
  * project under way, and the next start re-proves only the projects not yet done this week.
- * After the hourly cost pass, the read of Signal's fixable vulnerabilities (src/signal/watch.ts) runs
+ * After the cost pass, the read of Signal's fixable vulnerabilities (src/signal/watch.ts) runs
  * every pass; it reads Signal itself at most hourly, or at once after the key file or url changes.
  * The fourth hook, the conflict nudge, rides the delivery watcher's PR reads
  * (src/reconcile/delivery.ts).
@@ -62,7 +62,7 @@ export interface UpkeepDeps {
   sweep(runId: string): Promise<{ outcome: string; reason: string; task: string }>;
   /** Re-prove one project's laws (src/verify/reprove.ts); the signal ends it when the loop stops. */
   reprove(project: ProjectRow, signal: AbortSignal): Promise<ProjectReproof>;
-  /** The cost pass (src/cost/watch.ts), run at most hourly. */
+  /** The cost pass (src/cost/watch.ts), run on every pass: its day and week steps record once by date, its task step reads only new transcript lines. */
   cost(): Promise<CostPassReport>;
   /** The read of Signal's fixable vulnerabilities (src/signal/watch.ts), every pass: it decides itself when a request is due. The signal ends a read when the loop stops. */
   signalFixes(stop: AbortSignal): Promise<SignalPassReport>;
@@ -86,7 +86,7 @@ export interface PassReport {
   swept: { run: string; outcome: string; reason: string }[];
   /** The weekly re-prove of every project's laws, when this pass started it: its results, or undefined when stopped or failed. */
   reproving?: Promise<ProjectReproof[] | undefined>;
-  /** The hourly cost pass, or null when it was not due or failed; absent when the pass waited. */
+  /** The cost pass, or null when it failed; absent when the pass waited. */
   cost?: CostPassReport | null;
   /** The Signal read's pass, or null when it failed; absent when the pass waited. */
   signalFixes?: SignalPassReport | null;
@@ -103,8 +103,6 @@ export class Upkeep {
   private correctionsDue = 0;
   /** When a repeated class is next looked for. */
   private classDue = 0;
-  /** When the cost pass is next due. */
-  private costDue = 0;
   /** When a project's weekly re-prove is next due, as last read (0: read it on the next pass). */
   private reproveDue = 0;
   /** Ends a re-prove under way when the loop stops. */
@@ -225,15 +223,15 @@ export class Upkeep {
     }
   }
 
-  /** At most hourly: the cost pass (src/cost/watch.ts), yesterday's cost once a day and alerts on costly tasks. */
+  /**
+   * Every pass: the cost pass (src/cost/watch.ts), yesterday's cost once a day, alerts on costly tasks and the cost
+   * cap's marks, so a task past its cap is known within one upkeep interval (docs/notes/2026-12-31-a-task-past-q7.md).
+   */
   private async cost(): Promise<CostPassReport | null> {
-    const now = this.deps.now();
-    if (now < this.costDue) return null;
-    this.costDue = now + COST_CHECK_MS;
     try {
       return await this.deps.cost();
     } catch (error) {
-      // Tried again at the next hour; nothing it does holds up the rest.
+      // Tried again at the next pass; nothing it does holds up the rest.
       this.deps.log(`upkeep: the cost pass failed: ${(error as Error).message}`);
       return null;
     }

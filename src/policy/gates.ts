@@ -337,7 +337,8 @@ const gateChanges: VerbSpec = {
       openUserActed(ctx.db, ctx.caller.role, { action: "gate_changes", taskId: run.task_id, runId: revived.run, line: `The user sent ${taskTitle(ctx.db, run.task_id)} (${run.task_id}) back from its ${gate.stage} review outside this session; its run had ended for good, so a new run ${revived.run} started at ${revived.stage} with their words`, now: ctx.now() });
       return { data: { task: run.task_id, title: taskTitle(ctx.db, run.task_id), gate: gate.id, state: "replaced", to: revived.stage, run: revived.run, replaced: revived.oldRun, ...(used ? { grant: used.id } : {}) }, hints: [`flowryn show ${run.task_id}`] };
     }
-    const stage = sendBack(ctx.db, run, gate, words, target, by, ctx.now());
+    // The user's own changes (their role, or their chat answer) are never held at the cost cap; the leader's are a new round.
+    const stage = sendBack(ctx.db, run, gate, words, target, by, ctx.now(), ctx.caller.role !== "human" && used === null);
     openUserActed(ctx.db, ctx.caller.role, { action: "gate_changes", taskId: run.task_id, runId: run.id, line: `The user sent ${taskTitle(ctx.db, run.task_id)} (${run.task_id}) back from its ${gate.stage} review to ${stage} outside this session; the worker got their words`, now: ctx.now() });
     return { data: { task: run.task_id, title: taskTitle(ctx.db, run.task_id), gate: gate.id, state: "changes", to: stage, ...(used ? { grant: used.id } : {}) }, hints: [`flowryn show ${run.task_id}`] };
   },

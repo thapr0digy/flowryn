@@ -215,7 +215,7 @@ export function sendConflictBack(db: Db, run: RunWithPolicy, delivered: Delivere
   const text = local
     ? `Your branch ${run.branch} conflicts with ${base}: ${seen}.${files} ${mergeClause(base, { local: true })}, resolve the conflicts, run the tests, commit, then deliver --local again.`
     : `Your PR ${conflict.url} conflicts with ${base}: ${seen}.${files} ${mergeClause(base)}, resolve the conflicts, run the tests, then ship it again and deliver.`;
-  const { seq } = sendBack(db, run, { text, feedback: `conflicts with ${base}`, why: `the ${what} conflicts with its base`, event: { source: conflict.source, kind: "run.conflict_nudged", payload: { pr: conflict.url, base, nudge: nudges.length + 1, ...(conflict.files ? { files: conflict.files.slice(0, 20) } : {}) } } }, now);
+  const { seq } = sendBack(db, run, { text, feedback: `conflicts with ${base}`, why: `the ${what} conflicts with its base`, round: false, event: { source: conflict.source, kind: "run.conflict_nudged", payload: { pr: conflict.url, base, nudge: nudges.length + 1, ...(conflict.files ? { files: conflict.files.slice(0, 20) } : {}) } } }, now);
   openItem(db, {
     kind: "conflict_nudged",
     eventSeq: seq,

@@ -347,7 +347,7 @@ function loop(over: Partial<UpkeepConfig> = {}, build: BuildPass = { outcome: "s
     log: (message) => l.logs.push(message),
     cost: async () => {
       l.costPasses += 1;
-      return cost ? cost() : { day: null, week: null, alerted: [] };
+      return cost ? cost() : { day: null, week: null, alerted: [], capped: [], uncapped: [] };
     },
     signalFixes: async () => ({ outcome: "off", requested: false, item: null }),
     // No project has a checkout here, so a sync is a quiet skip.
@@ -378,11 +378,11 @@ function loop(over: Partial<UpkeepConfig> = {}, build: BuildPass = { outcome: "s
 }
 
 describe("the upkeep pass", () => {
-  test("the cost pass runs on the first pass, then waits an hour; a failure is logged and the pass goes on (src/cost/watch.ts)", async () => {
+  test("the cost pass runs on every pass, so the cost cap reads within one interval; a failure is logged and the pass goes on (src/cost/watch.ts)", async () => {
     const l = loop();
-    expect((await l.upkeep.pass()).cost).toEqual({ day: null, week: null, alerted: [] });
-    expect((await l.upkeep.pass()).cost).toBeNull();
-    expect(l.costPasses).toBe(1);
+    expect((await l.upkeep.pass()).cost).toEqual({ day: null, week: null, alerted: [], capped: [], uncapped: [] });
+    expect((await l.upkeep.pass()).cost).toEqual({ day: null, week: null, alerted: [], capped: [], uncapped: [] });
+    expect(l.costPasses).toBe(2);
     const failing = loop({}, undefined, undefined, async () => {
       throw new Error("transcripts unreadable");
     });

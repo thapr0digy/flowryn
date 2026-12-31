@@ -58,7 +58,7 @@ interface MergeMainSend {
 export function releaseToMergeMain(db: Db, run: RunWithPolicy, by: string, send: MergeMainSend, now: number): { via: "sent_back" | "steer"; steer: string | null } {
   if (run.state === "ready") {
     releaseRun(db, run, send.text, by, now, { steer: false });
-    sendBack(db, getRunWithPolicy(db, run.id)!, send, now);
+    sendBack(db, getRunWithPolicy(db, run.id)!, { ...send, round: false }, now);
     return { via: "sent_back", steer: null };
   }
   const { steer } = releaseRun(db, run, send.text, by, now);
@@ -84,6 +84,7 @@ export function sendBackForMovedMain(db: Db, runId: string, ask: { why: string; 
       text: mergeMainText(db, run, ask.why, { delivered: true }),
       feedback: `main moved since the PR's last green run`,
       why: "main moved since the PR's last green run",
+      round: false,
       event: { source: ask.source, kind: MERGE_MAIN_KIND, payload: { cause: "merge_check" } },
     },
     now,
