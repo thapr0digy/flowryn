@@ -37,7 +37,7 @@ export interface Proof {
   consequence: string;
 }
 
-const MAX_PROOF_CHARS = 800;
+export const MAX_PROOF_CHARS = 800;
 
 export interface LensFinding {
   lens: string;
@@ -124,7 +124,7 @@ function safeFile(value: unknown): string | null {
   return file;
 }
 
-const isSerious = (s: Severity): boolean => s === "blocker" || s === "major";
+export const isSerious = (s: Severity): boolean => s === "blocker" || s === "major";
 
 /** One line of model text, sanitized and cut; empty when absent. */
 function textOf(value: unknown, max: number): string {
@@ -215,7 +215,10 @@ export function similarity(a: string, b: string): number {
   return both / Math.min(x.size, y.size);
 }
 
-function sameSpot(a: LensFinding, b: LensFinding): boolean {
+export type Spot = Pick<LensFinding, "file" | "line" | "finding">;
+
+/** Whether two findings name one problem: same file, lines within LINE_WINDOW (or either missing) and similar words. */
+export function sameSpot(a: Spot, b: Spot): boolean {
   if (a.file !== b.file) return false;
   if (a.line !== null && b.line !== null && Math.abs(a.line - b.line) > LINE_WINDOW) return false;
   return similarity(a.finding, b.finding) >= SIMILARITY;

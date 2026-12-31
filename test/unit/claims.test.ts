@@ -508,7 +508,7 @@ describe("the claims file", () => {
   });
 
   test("a brief without claims makes an empty round with a note that the verifier states its own", () => {
-    const round = tx(db, () => createClaimRound(db, { id: RUN, task_id: TASK }, "verify", "Make it nicer.", { claims: [], cut: 0 }, 1_000));
+    const round = tx(db, () => createClaimRound(db, { id: RUN, task_id: TASK }, "verify", "Make it nicer.", { claims: [], cut: 0 }, { claims: [], cut: 0 }, 1_000));
     expect(claimsOf(round)).toEqual([]);
     expect(round.note).toContain("the verifier states its own claims");
   });
