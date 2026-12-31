@@ -99,7 +99,7 @@ describe("claude adapter", () => {
 
   test("the per-run env carries the 270 s wait cap, at launch and at resume, and leaves BASH_MAX_TIMEOUT_MS unset", () => {
     // Spike c17 (Claude Code 2.1.346): a foreground call still running at CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS
-    // moves to the background and runs on; BASH_MAX_TIMEOUT_MS does not cut it (docs/notes/2026-12-14-workers-never-block-pc.md).
+    // moves to the background and runs on; BASH_MAX_TIMEOUT_MS cannot cap below the default timeout (spike c18), so it stays unset.
     for (const plan of [claudeAdapter.launch(context(), workers), claudeAdapter.resume(context(), workers)]) {
       expect(plan.env.CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS).toBe("270000");
       expect(plan.env.BASH_MAX_TIMEOUT_MS).toBeUndefined();

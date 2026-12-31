@@ -3,8 +3,9 @@
  * A worker's prompt cache lives 5 minutes (promptCacheTtl("5m")); a step that blocks longer makes
  * the next one rewrite the whole conversation. Claude Code 2.1.346 moves a foreground Bash call
  * still running at CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS to the background without stopping it,
- * whatever the call's own timeout, and notifies its end (spike c17). BASH_MAX_TIMEOUT_MS does not
- * cut a call short, so it stays unset. Its own module, so the hook's toolkit rule and the contract
+ * whatever the call's own timeout, and notifies its end (spike c17). BASH_MAX_TIMEOUT_MS
+ * caps a foreground call only at the larger of itself and the default timeout (120 s when unset;
+ * spike c18), so it stays unset. Its own module, so the hook's toolkit rule and the contract
  * text quote the same values without loading the adapter.
  */
 export const WORKER_WAIT_MS = 270_000;

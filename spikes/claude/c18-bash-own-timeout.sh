@@ -11,9 +11,13 @@
 #       before it (the reply's start). A reply's first call may not be on disk yet: Claude writes the
 #       transcript lazily (seen 2026-12-31: 1 of 5 calls found, the later one). The cache-wait rule
 #       checks the later calls; a first call it cannot find runs unchecked (F4 in the note).
+#   T5  BASH_MAX_TIMEOUT_MS=8000 on a 20 s command whose own timeout is 30000, one session each: with
+#       BASH_DEFAULT_TIMEOUT_MS=5000 the call is moved to the background at 8 s; with 12000 it is moved
+#       at 12 s, because the cap is never below the default timeout; with no default set (120 s) the
+#       cap does not cut it, and the call runs its full 20 s. Every command runs to its end.
 #
 # Method: CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS=270000 as every worker has it (spike c17), plus
-# BASH_DEFAULT_TIMEOUT_MS=5000. perl sleeps, because Claude refuses a foreground `sleep N && ...`.
+# BASH_DEFAULT_TIMEOUT_MS=5000 (T5 sets its own). perl sleeps, because Claude refuses a foreground `sleep N && ...`.
 # The PreToolUse probe's ctl script reads the transcript itself and logs what it found.
 set -u
 . "$(dirname "$0")/../lib/lab.sh"
@@ -55,8 +59,14 @@ long() { printf "perl -e 'sleep 12' && touch %s/marker-%s" "$dir" "$1"; }
 prompt="Do exactly this, in order, with nothing else: 1) run the Bash command \`$(long a)\` in the foreground (run_in_background false) with timeout 5000; 2) when it returns, whatever it says, run the Bash command \`$(long b)\` in the foreground with no timeout parameter; 3) when it returns, send ONE reply with TWO Bash tool calls in it, both in the foreground with timeout 30000: \`perl -e 'sleep 8' && echo serial-one\` and \`perl -e 'sleep 8' && echo serial-two\`; 4) when both return, run \`echo spike-done\` and stop. Do not wait for anything else."
 # Print mode, not a lab pane: nothing here depends on the TUI, and the lab needs Herdr's default session running.
 lab_scrub_env
-(cd "$CLAUDE_SPIKE_CWD" && CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS=270000 BASH_DEFAULT_TIMEOUT_MS=5000 \
-  timeout 240 claude -p --setting-sources user --settings "$dir/settings.json" --model "$MODEL" --permission-mode auto "$prompt" > "$dir/print.txt" 2>&1)
+unset BASH_DEFAULT_TIMEOUT_MS BASH_MAX_TIMEOUT_MS
+print_session() { # <output name> <prompt> [KEY=VALUE ...]
+  local out=$1 text=$2
+  shift 2
+  (cd "$CLAUDE_SPIKE_CWD" && env CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS=270000 "$@" \
+    timeout 240 claude -p --setting-sources user --settings "$dir/settings.json" --model "$MODEL" --permission-mode auto "$text" > "$dir/$out.txt" 2>&1)
+}
+print_session print "$prompt" BASH_DEFAULT_TIMEOUT_MS=5000
 # The moved commands sleep 12 s from their start; let them end.
 sleep 15
 
@@ -81,8 +91,27 @@ complete=$( [ -f "$pre" ] && jq -s '[.[] | select(.found == "yes" and .request_t
 two_id=$(jq -rs '[.[] | select(.label == "prebash" and (.input.tool_input.command // "" | contains("serial-two")))] | first | .input.tool_use_id // ""' "$dir/events.jsonl")
 later=$( [ -f "$pre" ] && jq -rs --arg id "$two_id" '[.[] | select(.id == $id and .found == "yes" and .request_ts != "")] | length' "$pre" || echo 0)
 T4=no; [ -n "$two_id" ] && [ "$later" = 1 ] && T4=yes
-evidence="model=$MODEL auto-background 270000, BASH_DEFAULT_TIMEOUT_MS=5000; T1=$T1 (timeout 5000: returned after ${took_a}s, moved=$(moved marker-a), marker a=$(has a)) T2=$T2 (no timeout: returned after ${took_b}s, moved=$(moved marker-b), marker b=$(has b)) T3=$T3 (serial-one ended $one_end, serial-two started $two_start) T4=$T4 (serial-two found its line and request: $later; all calls found: $complete of $calls)"
-if [ "$T1" = yes ] && [ "$T2" = yes ] && [ "$T3" = yes ] && [ "$T4" = yes ]; then verdict=confirmed
+# T5 runs after T4 is read, so its calls do not count there. Its three sessions run side by side.
+capped() { # <name> [KEY=VALUE ...]: one 20 s foreground call with timeout 30000 under BASH_MAX_TIMEOUT_MS=8000
+  local name=$1
+  shift
+  print_session "print-$name" "Run the Bash command \`perl -e 'sleep 20' && touch $dir/marker-$name\` once, in the foreground (run_in_background false) with timeout 30000. When it returns, whatever it says, stop. Do not run anything else." BASH_MAX_TIMEOUT_MS=8000 "$@"
+}
+capped max-low BASH_DEFAULT_TIMEOUT_MS=5000 &
+capped max-raised BASH_DEFAULT_TIMEOUT_MS=12000 &
+capped max-alone &
+wait
+sleep 15
+took_low=$(secs "$(at prebash marker-max-low)" "$(at postbash marker-max-low)")
+took_raised=$(secs "$(at prebash marker-max-raised)" "$(at postbash marker-max-raised)")
+took_alone=$(secs "$(at prebash marker-max-alone)" "$(at postbash marker-max-alone)")
+between() { [ "$1" != "-" ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+T5=no
+between "$took_low" 7 10 && [ -n "$(moved marker-max-low)" ] && [ "$(has max-low)" = yes ] &&
+  between "$took_raised" 11 15 && [ -n "$(moved marker-max-raised)" ] && [ "$(has max-raised)" = yes ] &&
+  between "$took_alone" 19 25 && [ -z "$(moved marker-max-alone)" ] && [ "$(has max-alone)" = yes ] && T5=yes
+evidence="model=$MODEL auto-background 270000, BASH_DEFAULT_TIMEOUT_MS=5000; T1=$T1 (timeout 5000: returned after ${took_a}s, moved=$(moved marker-a), marker a=$(has a)) T2=$T2 (no timeout: returned after ${took_b}s, moved=$(moved marker-b), marker b=$(has b)) T3=$T3 (serial-one ended $one_end, serial-two started $two_start) T4=$T4 (serial-two found its line and request: $later; all calls found: $complete of $calls) T5=$T5 (BASH_MAX_TIMEOUT_MS=8000, timeout 30000: default 5000 returned after ${took_low}s, moved=$(moved marker-max-low), marker=$(has max-low); default 12000 after ${took_raised}s, moved=$(moved marker-max-raised), marker=$(has max-raised); no default after ${took_alone}s, moved=$(moved marker-max-alone), marker=$(has max-alone))"
+if [ "$T1" = yes ] && [ "$T2" = yes ] && [ "$T3" = yes ] && [ "$T4" = yes ] && [ "$T5" = yes ]; then verdict=confirmed
 elif [ "$T4" = no ]; then verdict=refuted
 else verdict=partial
 fi

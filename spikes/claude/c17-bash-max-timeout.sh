@@ -18,7 +18,8 @@
 # A PostToolUse probe logs each call's tool_response and when it came back; the spike then waits
 # past the commands' ends and checks the markers.
 # C17_CAP_VAR=BASH_MAX_TIMEOUT_MS reproduces the refuted variant: on 2.1.346 it does not cut a
-# foreground call at 20000 (the calls ran their full 40 s).
+# foreground call at 20000 (the calls ran their full 40 s), because the default timeout was unset:
+# the cap is never below it (spike c18, T5).
 set -u
 . "$(dirname "$0")/../lib/lab.sh"
 . "$(dirname "$0")/../lib/claude.sh"
