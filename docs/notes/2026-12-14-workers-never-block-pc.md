@@ -9,7 +9,7 @@ Fix 1 of the worker cache-churn report (`~/.flowryn/data/why-worker-build-j8/rep
 
 `spikes/claude/c17-bash-max-timeout.sh`, Claude Code 2.1.346, Haiku, row in `docs/m0-verdicts.md`:
 
-- **`BASH_MAX_TIMEOUT_MS` is the wrong switch.** At 20000 it reached Bash (`echo` printed it), but a 40 s call with `timeout 600000` ran its full 40 s, and so did one with no timeout. The brief named it; this change does not set it. The Bash tool's text also says it bounds how long a background command may run, which could cut long test runs short (not tried).
+- **`BASH_MAX_TIMEOUT_MS` is the wrong switch.** At 20000 it reached Bash (`echo` printed it), but a 40 s call with `timeout 600000` ran its full 40 s, and so did one with no timeout: the cap is never below the default timeout, 120 s when unset (spike c18, docs/notes/2026-12-31-a-worker-s-b7.md). The brief named it; this change does not set it. The Bash tool's text also says it bounds how long a background command may run, which could cut long test runs short (not tried).
 - **`CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS` works.** At 20000, each foreground call returned at 20-21 s with `backgroundTaskId` and `backgroundOutputPath`, whatever its own timeout (600000, none, 30000). Every command ran on to its end, including the one whose own 30000 timeout had passed, and each end arrived as a `<task-notification>`. So a call is moved, not killed.
 - A foreground `until [ -f … ]; do sleep 2; done` passes Claude's sleep guard and returns. A foreground `sleep 40 && …` is refused before it runs.
 

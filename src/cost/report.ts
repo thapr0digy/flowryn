@@ -1,7 +1,7 @@
 import { percentile } from "../attention/stats.ts";
 import { priceOf, sumTokens, TOKEN_KINDS, usdByKind, zeroTokens, type TokenKind, type Tokens } from "./prices.ts";
 import type { CostSources, ReportedKind, SessionRef } from "./sources.ts";
-import { contextOf, mtimeOf, type ModelResponse, type TranscriptReader } from "./transcript.ts";
+import { contextOf, mtimeOf, WAIT_KINDS, type ModelResponse, type TranscriptReader, type WaitKind } from "./transcript.ts";
 
 /**
  * `flowryn cost` (docs/notes/2026-12-02-flowryn-cost-53.md): dollars at API
@@ -42,6 +42,8 @@ const MISS_DRIVER: Record<MissReason, Driver> = { relaunch: "relaunch cache miss
 /** What one main-thread response adds to its task's miss and carried-context shares. */
 export interface ResponseShare {
   miss?: MissReason;
+  /** An idle miss's wait: what the response followed (ModelResponse.after), a new turn when unknown. */
+  wait?: WaitKind;
   /** The context its stage started with in this session, when over CARRIED_CONTEXT_TOKENS. */
   carried?: number;
 }
@@ -86,6 +88,8 @@ interface TaskTally extends Tally {
   project: string;
   stages: Map<string, number>;
   drivers: Record<Driver, number>;
+  /** The cache-write dollars of its idle misses (the "idle cache miss" driver), kept apart from the main driver pick. */
+  idle: number;
   sessions: Set<string>;
 }
 
@@ -99,6 +103,8 @@ export interface TaskCost {
   driver: Driver | "-";
   /** The driver's dollars. */
   driver_usd: number;
+  /** Its idle misses' cache-write dollars, whatever its main driver. */
+  idle_usd: number;
   sessions: number;
   responses: number;
 }
@@ -124,6 +130,8 @@ export interface CostReport {
   tasks: TaskCost[];
   stages: { stage: string; usd: number; pct: number }[];
   models: { model: string; usd: number; pct: number; responses: number }[];
+  /** Workers' idle misses by what they waited on, costliest first (docs/notes/2026-12-31-a-worker-s-b7.md). */
+  idle_misses: { wait: WaitKind; usd: number; misses: number }[];
   leader: LeaderCost | null;
   gaps: string[];
 }
@@ -185,6 +193,7 @@ export function sessionShares(
     const share: ResponseShare = {};
     const prev = main[i - 1];
     if (missed(r, prev)) share.miss = firstAfter.get(r.id) ?? (r.ts - prev!.ts > cacheTtl(r) ? "idle" : "other");
+    if (share.miss === "idle") share.wait = r.after ?? "new turn";
     const stage = stageIndexAt(stages, r.ts);
     if (!stageContext.has(stage)) stageContext.set(stage, contextOf(r));
     const carried = stageContext.get(stage)!;
@@ -259,13 +268,14 @@ export function buildReport(sources: CostSources, usage: SessionUsage, top: numb
   const taskOf = (task: string, project: string): TaskTally => {
     let t = tasks.get(task);
     if (!t) {
-      t = { ...tally(), project, stages: new Map(), drivers: zeroDrivers(), sessions: new Set() };
+      t = { ...tally(), project, stages: new Map(), drivers: zeroDrivers(), idle: 0, sessions: new Set() };
       tasks.set(task, t);
     }
     return t;
   };
   const counted = new Set<string>();
   let workers = 0;
+  const idle = new Map<WaitKind, { usd: number; misses: number }>(WAIT_KINDS.map((w) => [w, { usd: 0, misses: 0 }]));
   for (const run of sources.runs) {
     for (const ref of run.sessions) {
       const key = sessionKey(ref);
@@ -293,7 +303,14 @@ export function buildReport(sources: CostSources, usage: SessionUsage, top: numb
         stages.set(stage, (stages.get(stage) ?? 0) + usd);
         task.drivers["long context"] += longContextUsd(r, byKind);
         const share = shares.get(r.id);
-        if (share?.miss) task.drivers[MISS_DRIVER[share.miss]] += byKind.cache_write_5m + byKind.cache_write_1h;
+        const rewrite = byKind.cache_write_5m + byKind.cache_write_1h;
+        if (share?.miss) task.drivers[MISS_DRIVER[share.miss]] += rewrite;
+        if (share?.wait) {
+          const kind = idle.get(share.wait)!;
+          kind.usd += rewrite;
+          kind.misses++;
+          task.idle += rewrite;
+        }
         if (share?.carried) task.drivers["carried context"] += carriedUsd(r, byKind, share.carried);
         if (r.sub) task.drivers["fan-out"] += usd;
         if (!run.first) task.drivers.retries += usd;
@@ -330,6 +347,7 @@ export function buildReport(sources: CostSources, usage: SessionUsage, top: numb
     stages: [...stages.entries()].toSorted((a, b) => b[1] - a[1]).map(([stage, usd]) => ({ stage, usd: round2(usd), pct: pct(usd) })),
     models: [...models.entries()].toSorted((a, b) => b[1].usd - a[1].usd).map(([model, m]) => ({ model, usd: round2(m.usd), pct: pct(m.usd), responses: m.responses })),
     leader,
+    idle_misses: [...idle.entries()].map(([wait, k]) => ({ wait, usd: round2(k.usd), misses: k.misses })).toSorted((a, b) => b.usd - a.usd),
     gaps,
   };
 }
@@ -337,7 +355,7 @@ export function buildReport(sources: CostSources, usage: SessionUsage, top: numb
 function taskRow(task: string, t: TaskTally, title: string): TaskCost {
   const top = [...t.stages.entries()].toSorted((a, b) => b[1] - a[1])[0];
   const { driver, usd } = mainDriver(t.drivers);
-  return { task, title, project: t.project, usd: round2(t.usd), stage: top?.[0] ?? "-", driver, driver_usd: round2(usd), sessions: t.sessions.size, responses: t.responses };
+  return { task, title, project: t.project, usd: round2(t.usd), stage: top?.[0] ?? "-", driver, driver_usd: round2(usd), idle_usd: round2(t.idle), sessions: t.sessions.size, responses: t.responses };
 }
 
 function leaderCost(

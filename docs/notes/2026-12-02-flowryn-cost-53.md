@@ -13,6 +13,7 @@ It prints dollars at API list prices for:
 - the whole window, split into workers, leader, reported calls and token kind;
 - each task: its total, its costliest stage, and its main driver;
 - each stage and each model, with its share of the total;
+- workers' idle re-writes: `idle_usd` per task and `idle_misses` per wait kind (docs/notes/2026-12-31-a-worker-s-b7.md);
 - the leader: its sessions, its wakes, the median and p90 cost per wake, its quiet wakes (3 or fewer responses) and its cache-write dollars.
 
 The leader, leader hook, reader, your terminal and a worker can call it. A worker may read only its own run's project, which is the maintainability scout's measure.

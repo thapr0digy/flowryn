@@ -3,7 +3,7 @@ import { BROWSER_SESSION_VAR, runBrowserSession } from "../runtime/child-env.ts"
 import { isAtOrUnder, isUnder } from "../runtime/paths.ts";
 import type { FolderReader } from "./scope-paths.ts";
 import { compileGlob } from "../verify/changed.ts";
-import { PIPELINE_DRIVE, PIPELINE_TIMEOUT } from "../harness/claude/wait.ts";
+import { CACHE_BUDGET_MS, CLAUDE_BASH_DEFAULT_MS, PIPELINE_DRIVE, PIPELINE_TIMEOUT, WORKER_WAIT_MS } from "../harness/claude/wait.ts";
 import { GUIDANCE, LAW_RULES, gitCall, globalLawHit, type LawRule, type PushFacts } from "./global-laws.ts";
 import { bareAssignments, basename, cdDestination, lineCloses, rawCommands, shellCommands, type Command, type RawCommand } from "./shell.ts";
 
@@ -20,7 +20,7 @@ import { bareAssignments, basename, cdDestination, lineCloses, rawCommands, shel
  * are rules here too: their denials hold the same way.
  */
 
-export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "rm-target", "browser-session", "leader-prompt", "hc", "em-dash", "signal-key", ...LAW_RULES] as const;
+export const TOOLKIT_RULES = ["github", "sqlite", "worktree", "jira", "browser", "tasks", "flowryn-tasks", "leader-shell", "pipeline", "scope-paths", "review-page", "review-page-away", "process-kill", "rm-target", "browser-session", "leader-prompt", "hc", "em-dash", "signal-key", "cache-wait", ...LAW_RULES] as const;
 export type ToolkitRule = (typeof TOOLKIT_RULES)[number];
 /** Rules the PostToolUse hook acts on once a call has run; they deny nothing (config-reload: writesConfig). */
 export const POST_TOOL_RULES = ["config-reload"] as const;
@@ -99,6 +99,8 @@ export interface HookFacts {
   leader?: LeaderFacts;
   /** The texts of the body files a gh-axi or jira-axi post names (postedFiles), by absolute path; a file absent here is not checked. */
   postedText?: ReadonlyMap<string, string>;
+  /** A Claude worker's Bash call: how long its reply has run since its request started (the hook's replyElapsedMs); absent when unknown. */
+  responseElapsedMs?: number;
 }
 
 /** Pi leader only: shell calls that need the user or belong to the harness (moved here from the Pi leader bridge). */
@@ -144,6 +146,7 @@ const TOOL_FOR: Record<Exclude<ToolkitRule, "leader-shell">, string> = {
   hc: "$FLOWRYN_BIN ask",
   "em-dash": "a colon, comma, semicolon, parentheses or a new sentence",
   "signal-key": "flowryn signal fixes",
+  "cache-wait": "your next reply, or a shorter Bash timeout",
   rebase: "git merge origin/<base>",
   "force-push": "a plain git push",
   tags: "a new vMAJOR.MINOR.PATCH tag",
@@ -186,7 +189,8 @@ function evaluate(call: ToolCall, paths: ToolkitPaths, facts: HookFacts): Toolki
       browserSessionVerdict(command, commands, call) ??
       scopeShellVerdict(command, commands, call, paths) ??
       signalKeyShellVerdict(command, commands, call, paths) ??
-      leaderCdVerdict(command, call, paths, facts.leader)
+      leaderCdVerdict(command, call, paths, facts.leader) ??
+      cacheWaitVerdict(commands, call, facts.responseElapsedMs)
     );
   }
   if (FILE_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
@@ -287,6 +291,8 @@ function guidance(rule: Exclude<ToolkitRule, "leader-shell">, call: ToolCall): s
       return EM_DASH_GUIDANCE;
     case "signal-key":
       return SIGNAL_KEY_GUIDANCE;
+    case "cache-wait":
+      return CACHE_WAIT_GUIDANCE;
     default:
       return GUIDANCE[rule satisfies LawRule];
   }
@@ -461,6 +467,31 @@ function rmTargetVerdict(command: string, commands: Command[], call: ToolCall): 
     .flatMap((c) => rmOperands(c.argv).filter((word) => c.expanding.includes(word) && !GUARDED_TARGET.test(word)))[0];
   if (target === undefined || !lineCloses(command)) return null;
   return deny("rm-target", call, `\`rm ${target}\``);
+}
+
+// --- a worker's reply and the prompt cache (docs/notes/2026-12-31-a-worker-s-b7.md) ------------------
+
+const CACHE_WAIT_GUIDANCE =
+  "a reply's Bash calls run one after another, and the prompt cache lasts 5 minutes from the reply's start; send this call in your next reply, which reads the cache warm. Nothing running is stopped.";
+/** The least room worth offering as a Bash timeout: under it, the next reply is the only fix. */
+const CACHE_WAIT_MIN_ROOM_MS = 30_000;
+
+/**
+ * cache-wait, Claude workers only: a foreground Bash call that could carry its reply past CACHE_BUDGET_MS
+ * from the reply's request start. It may wait its own timeout (Claude's default when it has none), at most
+ * WORKER_WAIT_MS, where Claude moves it to the background (spikes c17, c18). A reply already at the budget
+ * has lost the cache either way, so it passes, as does any call when the hook could not tell the reply's start.
+ */
+function cacheWaitVerdict(commands: Command[], call: ToolCall, elapsedMs: number | undefined): ToolkitVerdict | null {
+  if (call.role !== "worker" || call.harness !== "claude" || elapsedMs === undefined) return null;
+  if (call.toolInput.run_in_background === true || elapsedMs >= CACHE_BUDGET_MS) return null;
+  const timeout = typeof call.toolInput.timeout === "number" && call.toolInput.timeout > 0 ? call.toolInput.timeout : CLAUDE_BASH_DEFAULT_MS;
+  const mayBlock = Math.min(timeout, WORKER_WAIT_MS);
+  if (elapsedMs + mayBlock <= CACHE_BUDGET_MS) return null;
+  const room = CACHE_BUDGET_MS - elapsedMs;
+  const offersTimeout = room >= CACHE_WAIT_MIN_ROOM_MS && !commands.some(isPipelineDrive);
+  const shorter = offersTimeout ? `Or give it a Bash timeout of at most ${Math.floor(room / 1000) * 1000}: Claude then moves it to the background and it runs on.` : undefined;
+  return deny("cache-wait", call, `this call, which could wait ${Math.round(mayBlock / 1000)} s more ${Math.round(elapsedMs / 1000)} s into its reply,`, shorter);
 }
 
 // --- a worker's browser session (docs/notes/2026-12-21-a-process-a-jk.md) --------------------------
