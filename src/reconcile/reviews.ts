@@ -206,7 +206,7 @@ export function applyFeedback(db: Db, run: RunWithPolicy, delivered: Delivered, 
   let seq: number;
   if (isDelivered) {
     const authors = [...new Set(toSend.map((i) => i.author))];
-    ({ seq } = sendBack(db, run, { text, feedback: "review feedback on the PR", why: "the PR got review feedback", event: { source: "github", kind: REVIEW_EVENT, payload: { ...payload, via: "send_back" } } }, now));
+    ({ seq } = sendBack(db, run, { text, feedback: "review feedback on the PR", why: "the PR got review feedback", round: false, event: { source: "github", kind: REVIEW_EVENT, payload: { ...payload, via: "send_back" } } }, now));
     outcome.via = "send_back";
     openItem(db, {
       kind: "review_steered",

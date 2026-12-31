@@ -25,6 +25,9 @@ import { table, type FlowrynConfig } from "./config.ts";
  * - `task_cost_alert_usd`: a task whose runs have cost this many dollars at
  *   API list prices raises one `task_cost_high` item (src/cost/watch.ts);
  *   0 turns it off.
+ * - `task_cost_cap_usd`: once a task's runs have cost this many dollars (measured
+ *   as for the alert), a send-back that would start a new fix round holds the
+ *   run for the leader instead (src/cost/cap.ts); 0 turns it off.
  *
  * `interval_ms` is the upkeep clock; it exists so tests can shrink it.
  */
@@ -40,6 +43,7 @@ export interface UpkeepConfig {
   explanations_keep_days: number;
   explanations_keep_per_run: number;
   task_cost_alert_usd: number;
+  task_cost_cap_usd: number;
   interval_ms: number;
 }
 
@@ -54,12 +58,19 @@ export const DEFAULT_UPKEEP: UpkeepConfig = {
   explanations_keep_days: 30,
   explanations_keep_per_run: 200,
   task_cost_alert_usd: 100,
+  task_cost_cap_usd: 0,
   interval_ms: 600_000,
 };
 
 function bool(value: unknown, key: keyof UpkeepConfig): boolean {
   if (value === undefined) return DEFAULT_UPKEEP[key] as boolean;
   if (typeof value !== "boolean") throw new FlowrynError("config_invalid", `[upkeep] ${key} must be true or false`);
+  return value;
+}
+
+function dollars(value: unknown, key: "task_cost_alert_usd" | "task_cost_cap_usd"): number {
+  if (value === undefined) return DEFAULT_UPKEEP[key];
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new FlowrynError("config_invalid", `[upkeep] ${key} must be a number of dollars, 0 or more (0 turns it off)`);
   return value;
 }
 
@@ -80,8 +91,6 @@ export function upkeepConfig(config: FlowrynConfig): UpkeepConfig {
   if (typeof reraise !== "number" || !Number.isFinite(reraise) || reraise < 0) throw new FlowrynError("config_invalid", "[upkeep] review_reraise_hours must be a number of hours, 0 or more (0 turns it off)");
   const interval = raw.interval_ms ?? DEFAULT_UPKEEP.interval_ms;
   if (typeof interval !== "number" || !Number.isInteger(interval) || interval <= 0) throw new FlowrynError("config_invalid", "[upkeep] interval_ms must be a positive integer");
-  const alertUsd = raw.task_cost_alert_usd ?? DEFAULT_UPKEEP.task_cost_alert_usd;
-  if (typeof alertUsd !== "number" || !Number.isFinite(alertUsd) || alertUsd < 0) throw new FlowrynError("config_invalid", "[upkeep] task_cost_alert_usd must be a number of dollars, 0 or more (0 turns it off)");
   return {
     build_after_merge: bool(raw.build_after_merge, "build_after_merge"),
     sync_primary: bool(raw.sync_primary, "sync_primary"),
@@ -92,7 +101,8 @@ export function upkeepConfig(config: FlowrynConfig): UpkeepConfig {
     review_reraise_hours: reraise,
     explanations_keep_days: keep(raw.explanations_keep_days, "explanations_keep_days"),
     explanations_keep_per_run: keep(raw.explanations_keep_per_run, "explanations_keep_per_run"),
-    task_cost_alert_usd: alertUsd,
+    task_cost_alert_usd: dollars(raw.task_cost_alert_usd, "task_cost_alert_usd"),
+    task_cost_cap_usd: dollars(raw.task_cost_cap_usd, "task_cost_cap_usd"),
     interval_ms: interval,
   };
 }

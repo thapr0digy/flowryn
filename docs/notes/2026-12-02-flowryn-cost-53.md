@@ -58,9 +58,9 @@ The verb has two halves:
   - fan-out: subagent dollars;
   - retries: every dollar of the task's runs after its first.
 
-## The daemon's hourly cost pass (`src/cost/watch.ts`)
+## The daemon's cost pass (`src/cost/watch.ts`)
 
-It runs on the upkeep loop at most once an hour, after the rest of the pass. A failure is logged and tried again the next hour.
+It runs on every upkeep pass, after the rest of the pass (hourly until 2026-12-31, when the cost cap needed fresher totals: docs/notes/2026-12-31-a-task-past-q7.md). A failure is logged and tried again the next pass.
 
 - **Yesterday's cost.** Once a day it records yesterday's cost (local midnight to midnight, every scope) as one `cost.day` event: the total, workers, leader and the 10 costliest tasks. The morning briefing shows it:
 
@@ -68,7 +68,7 @@ It runs on the upkeep loop at most once an hour, after the rest of the pass. A f
 
   A scoped leader sees only its own tasks, without the fleet's totals.
 - **Last week's cost.** On the first work day of a week it records the 7 days before as one `cost.week` event, which the first return brief of that week shows (docs/notes/2026-12-14-weekly-cost-receipt-mb.md).
-- **Alerts.** A task with a run live now or ended within two hours is checked against `[upkeep] task_cost_alert_usd` (default 100; 0 turns it off). When the cost of all its runs passes that figure, the pass raises one `task_cost_high` item (P1, info) with a `cost.task_over` event, at most once per task. The pass keeps one transcript reader between hours, so a long run's file is parsed only from where the last pass stopped. A file that shrank is read again from the start. Forgotten files are dropped.
+- **Alerts.** A task with a run live now or ended within two hours is checked against `[upkeep] task_cost_alert_usd` (default 100; 0 turns it off). When the cost of all its runs passes that figure, the pass raises one `task_cost_high` item (P1, info) with a `cost.task_over` event, at most once per task. The pass keeps one transcript reader between passes, so a long run's file is parsed only from where the last pass stopped. A file that shrank is read again from the start. Forgotten files are dropped.
 
 ## The weekly maintainability scout
 
@@ -96,4 +96,4 @@ The scout's tool runs now include `$FLOWRYN_BIN cost --project <id> --since <wee
 - the daily event and the once-per-task alert;
 - the briefing line.
 
-`test/unit/upkeep.test.ts` covers the hourly gate. `test/unit/maintainability.test.ts` covers the scout's line.
+`test/unit/upkeep.test.ts` covers that it runs every pass. `test/unit/maintainability.test.ts` covers the scout's line.

@@ -1,7 +1,8 @@
 /**
  * Replay recorded worker commands through the hook's toolkit rules, before and after a change
  * (docs/notes/2026-12-29-flowryn-review-fixes.md). Synthetic cases prove what a rule's author thought
- * of; this shows what the change does to the commands workers really ran on this Mac.
+ * of; this shows what the change does to the commands workers really ran on this Mac. It runs as a
+ * verify step when a change touches src/policy/** (src/verify/recommended.ts HOOK_POLICY_GLOB).
  *
  *   bun scripts/replay-hooks.ts                 compare the working tree with origin/main
  *   bun scripts/replay-hooks.ts --show <rule>   also print the commands whose verdict that rule changed

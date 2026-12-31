@@ -9,7 +9,7 @@ import type { DiscardAttempt, DiscardGrant } from "../lifecycle/landing.ts";
 import { noteDiscardFacts, readDiscardFacts, worktreeHead as gitWorktreeHead } from "./discard-facts.ts";
 import { discardRef, findAttempt, findHumanApproval, insertApproval } from "./approvals.ts";
 import { prepareCaptainGrant } from "./grants.ts";
-import { checkStage, gateRef, openReviewGate, recordGatePass, reviewedHead, stageStartedReply } from "./gates.ts";
+import { checkStage, gateRef, openReviewGate, recordGatePass, reviewedHead, stageStartedReply, stageWaitsFor } from "./gates.ts";
 import { pendingPlanLine } from "../lifecycle/plans.ts";
 import { verificationLine } from "../verify/store.ts";
 import { sendBack } from "../lifecycle/send-back.ts";
@@ -214,7 +214,8 @@ const decline: VerbSpec = {
     const { stage } = sendBack(
       ctx.db,
       run,
-      { text, feedback: note || "declined", why: "the delivery was declined", event: { source: "cli", kind: "run.declined", payload: { by: ctx.caller.role } } },
+      // The user's own decline is their words, never held at the cost cap; the leader's starts a counted round.
+      { text, feedback: note || "declined", why: "the delivery was declined", round: ctx.caller.role !== "human", event: { source: "cli", kind: "run.declined", payload: { by: ctx.caller.role } } },
       now,
     );
     openUserActed(ctx.db, ctx.caller.role, { action: "declined", taskId: run.task_id, runId: run.id, line: `The user declined ${taskTitle(ctx.db, run.task_id)} (${run.task_id}) outside this session; the worker got their words and delivers again`, now });
@@ -223,8 +224,8 @@ const decline: VerbSpec = {
   async settle(ctx, result) {
     await ctx.sched.passNow();
     const steer = ctx.db.query("SELECT id FROM messages WHERE run_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1").get(String(result.data.run)) as { id: string } | null;
-    const row = ctx.db.query("SELECT stage_state FROM runs WHERE id = ?1").get(String(result.data.run)) as { stage_state: string } | null;
-    return { data: { ...result.data, steer: row?.stage_state === "waiting" ? "waits for capacity" : (steer?.id ?? "-") } };
+    const run = findRun(ctx.db, String(result.data.run));
+    return { data: { ...result.data, steer: run?.stage_state === "waiting" ? stageWaitsFor(ctx.db, run) : (steer?.id ?? "-") } };
   },
 };
 

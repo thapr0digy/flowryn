@@ -191,11 +191,11 @@ function upkeepTable(extra: Record<string, unknown>): FlowrynConfig {
 describe("[upkeep]", () => {
   test("defaults: every chosen hook on, 24 h before an ended worktree is cleaned", () => {
     expect(upkeepConfig(defaultConfig("/h"))).toEqual(DEFAULT_UPKEEP);
-    expect(DEFAULT_UPKEEP).toEqual({ build_after_merge: true, sync_primary: true, clean_ended_hours: 24, nudge_conflicts: true, send_back_red: true, steer_reviews: true, review_reraise_hours: 24, explanations_keep_days: 30, explanations_keep_per_run: 200, task_cost_alert_usd: 100, interval_ms: 600_000 });
+    expect(DEFAULT_UPKEEP).toEqual({ build_after_merge: true, sync_primary: true, clean_ended_hours: 24, nudge_conflicts: true, send_back_red: true, steer_reviews: true, review_reraise_hours: 24, explanations_keep_days: 30, explanations_keep_per_run: 200, task_cost_alert_usd: 100, task_cost_cap_usd: 0, interval_ms: 600_000 });
   });
 
   test("each hook has its own switch", () => {
-    expect(upkeepConfig(upkeepTable({ build_after_merge: false, sync_primary: false, clean_ended_hours: 0, nudge_conflicts: false, send_back_red: false, steer_reviews: false, review_reraise_hours: 0, explanations_keep_days: 0, explanations_keep_per_run: 5, task_cost_alert_usd: 0, interval_ms: 500 }))).toEqual({
+    expect(upkeepConfig(upkeepTable({ build_after_merge: false, sync_primary: false, clean_ended_hours: 0, nudge_conflicts: false, send_back_red: false, steer_reviews: false, review_reraise_hours: 0, explanations_keep_days: 0, explanations_keep_per_run: 5, task_cost_alert_usd: 0, task_cost_cap_usd: 30, interval_ms: 500 }))).toEqual({
       build_after_merge: false,
       sync_primary: false,
       clean_ended_hours: 0,
@@ -206,6 +206,7 @@ describe("[upkeep]", () => {
       explanations_keep_days: 0,
       explanations_keep_per_run: 5,
       task_cost_alert_usd: 0,
+      task_cost_cap_usd: 30,
       interval_ms: 500,
     });
   });
@@ -218,6 +219,8 @@ describe("[upkeep]", () => {
     expect(() => upkeepConfig(upkeepTable({ task_cost_alert_usd: -5 }))).toThrow("[upkeep] task_cost_alert_usd must be a number of dollars, 0 or more (0 turns it off)");
     expect(() => upkeepConfig(upkeepTable({ task_cost_alert_usd: "100" }))).toThrow("task_cost_alert_usd");
     expect(upkeepConfig(upkeepTable({ task_cost_alert_usd: 12.5 })).task_cost_alert_usd).toBe(12.5);
+    expect(() => upkeepConfig(upkeepTable({ task_cost_cap_usd: -1 }))).toThrow("[upkeep] task_cost_cap_usd must be a number of dollars, 0 or more (0 turns it off)");
+    expect(() => upkeepConfig(upkeepTable({ task_cost_cap_usd: "30" }))).toThrow("task_cost_cap_usd");
     expect(() => upkeepConfig(upkeepTable({ review_reraise_hours: -1 }))).toThrow("[upkeep] review_reraise_hours must be a number of hours");
     expect(() => upkeepConfig(upkeepTable({ steer_reviews: 1 }))).toThrow("[upkeep] steer_reviews must be true or false");
     expect(() => upkeepConfig(upkeepTable({ explanations_keep_days: -1 }))).toThrow("[upkeep] explanations_keep_days must be a whole number");

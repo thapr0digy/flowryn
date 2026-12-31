@@ -1,6 +1,7 @@
 import { FlowrynError } from "../api/errors.ts";
 import { hashToken } from "../api/auth.ts";
 import { stringArg, type HandlerCtx, type HandlerResult, type VerbSpec } from "../api/verbs.ts";
+import { heldAtCap } from "../cost/cap.ts";
 import type { Db } from "../db/db.ts";
 import { getSession, leaseOfSession } from "../lease/lease.ts";
 import type { Account } from "../config/accounts.ts";
@@ -9,11 +10,11 @@ import { checkStart, startDepsOf } from "../lifecycle/dispatch.ts";
 import { requireDraftPageShown } from "../lifecycle/draft.ts";
 import { requireDesignPinned } from "../lifecycle/design-spec.ts";
 import { requireGateAnswered } from "../lifecycle/gate-questions.ts";
-import { requireNotHeld } from "../lifecycle/hold.ts";
+import { isHeld, requireNotHeld } from "../lifecycle/hold.ts";
 import { getProject } from "../lifecycle/projects.ts";
 import { goneForGood } from "../lifecycle/review-chat.ts";
 import { revivalTarget, reviveReview } from "../lifecycle/review-revival.ts";
-import { getRunWithPolicy, isTerminal, taskTitle, type RunWithPolicy } from "../lifecycle/runs.ts";
+import { getRunWithPolicy, isTerminal, taskTitle, type RunRow, type RunWithPolicy } from "../lifecycle/runs.ts";
 import { deliveredOf } from "../lifecycle/delivery.ts";
 import { appendEvent } from "../db/events.ts";
 import { releaseLeases } from "../sched/pools.ts";
@@ -279,12 +280,18 @@ const gatePass: VerbSpec = {
   },
 };
 
-/** After the scheduler looked: whether the next stage started (its steer sent) or waits for capacity. */
+/** What a stage in `waiting` waits for: a held run's release (named, with its cost cap when that holds it), else capacity. */
+export function stageWaitsFor(db: Db, run: Pick<RunRow, "id" | "task_id" | "held_at">): string {
+  if (!isHeld(run)) return "waits for capacity";
+  return `held${heldAtCap(db, run) ? " at its cost cap" : ""}: flowryn release ${run.task_id} --body-file -`;
+}
+
+/** After the scheduler looked: whether the next stage started (its steer sent), or what it waits for. */
 export async function stageStartedReply(ctx: HandlerCtx, result: HandlerResult): Promise<HandlerResult> {
   await ctx.sched.passNow();
-  const run = ctx.db.query("SELECT r.id, r.stage, r.stage_state FROM runs r WHERE r.task_id = ?1 ORDER BY r.started_at DESC LIMIT 1").get(String(result.data.task)) as { id: string; stage: string; stage_state: string } | null;
+  const run = ctx.db.query("SELECT r.id, r.task_id, r.held_at, r.stage, r.stage_state FROM runs r WHERE r.task_id = ?1 ORDER BY r.started_at DESC LIMIT 1").get(String(result.data.task)) as Pick<RunRow, "id" | "task_id" | "held_at" | "stage" | "stage_state"> | null;
   if (!run) return result;
-  return { ...result, data: { ...result.data, stage_now: `${run.stage} ${run.stage_state === "waiting" ? "waits for capacity" : run.stage_state}` } };
+  return { ...result, data: { ...result.data, stage_now: `${run.stage} ${run.stage_state === "waiting" ? stageWaitsFor(ctx.db, run) : run.stage_state}` } };
 }
 
 const gateChanges: VerbSpec = {
@@ -337,7 +344,8 @@ const gateChanges: VerbSpec = {
       openUserActed(ctx.db, ctx.caller.role, { action: "gate_changes", taskId: run.task_id, runId: revived.run, line: `The user sent ${taskTitle(ctx.db, run.task_id)} (${run.task_id}) back from its ${gate.stage} review outside this session; its run had ended for good, so a new run ${revived.run} started at ${revived.stage} with their words`, now: ctx.now() });
       return { data: { task: run.task_id, title: taskTitle(ctx.db, run.task_id), gate: gate.id, state: "replaced", to: revived.stage, run: revived.run, replaced: revived.oldRun, ...(used ? { grant: used.id } : {}) }, hints: [`flowryn show ${run.task_id}`] };
     }
-    const stage = sendBack(ctx.db, run, gate, words, target, by, ctx.now());
+    // The user's own changes (their role, or their chat answer) are never held at the cost cap; the leader's are a new round.
+    const stage = sendBack(ctx.db, run, gate, words, target, by, ctx.now(), ctx.caller.role !== "human" && used === null);
     openUserActed(ctx.db, ctx.caller.role, { action: "gate_changes", taskId: run.task_id, runId: run.id, line: `The user sent ${taskTitle(ctx.db, run.task_id)} (${run.task_id}) back from its ${gate.stage} review to ${stage} outside this session; the worker got their words`, now: ctx.now() });
     return { data: { task: run.task_id, title: taskTitle(ctx.db, run.task_id), gate: gate.id, state: "changes", to: stage, ...(used ? { grant: used.id } : {}) }, hints: [`flowryn show ${run.task_id}`] };
   },

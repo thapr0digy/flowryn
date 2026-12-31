@@ -12,7 +12,10 @@ import { buildStageBefore, VERIFIER_SKILL, workflowsConfig, type StageDef, type 
 import { tx, type Db } from "../../src/db/db.ts";
 import { appendEvent } from "../../src/db/events.ts";
 import { recordGatePass } from "../../src/policy/gates.ts";
+import { COST_CAP_BY, liftCap, TASK_CAPPED_KIND, TASK_UNCAPPED_KIND } from "../../src/cost/cap.ts";
 import { handoffNote } from "../../src/lifecycle/handoffs.ts";
+import { heldBy, holdRun, releaseRun } from "../../src/lifecycle/hold.ts";
+import { sendBack as sendDeliveryBack } from "../../src/lifecycle/send-back.ts";
 import { reportDirFor, taskFileText } from "../../src/lifecycle/launcher.ts";
 import { getRunWithPolicy } from "../../src/lifecycle/runs.ts";
 import { beginLastStage, changesTarget, deliveryStages, openGate, positionOf, requestStage, sendBack, STAGE_VERBS, stageTextContext } from "../../src/lifecycle/stages.ts";
@@ -610,5 +613,117 @@ describe("where it shows", () => {
     // [decisions] default_gates takes only design and qa, so the verifier's gate is never opted in; forced in here, it still has no page.
     const forced = { default_gates: ["verify"], default_after_h: 0, validator_rounds: 2 } as unknown as Parameters<typeof validatorRefusal>[1];
     expect(validatorRefusal(facts, forced, 1)).toBe("no review page");
+  });
+});
+
+describe("the cost cap (docs/notes/2026-12-31-a-task-past-q7.md)", () => {
+  /** What the cost pass records once the task's cost reaches the cap. */
+  function overCap(usd = 31.5, cap = 30, now = 500): void {
+    tx(db, () => appendEvent(db, { source: "daemon", kind: TASK_CAPPED_KIND, taskId: TASK, payload: { usd, cap }, ts: now }));
+  }
+  const capItems = () => db.query("SELECT state, line FROM items WHERE kind = 'cost_capped' ORDER BY opened_at, id").all() as { state: string; line: string }[];
+  const heldEvents = () => (db.query("SELECT payload FROM events WHERE kind = 'run.held' ORDER BY seq").all() as { payload: string }[]).map((e) => JSON.parse(e.payload).by);
+  const deliveredSend = (round?: boolean) => ({ text: "Fix the failing test.", feedback: "verify failed", why: "verify v1 failed", ...(round === undefined ? {} : { round }), event: { source: "daemon" as const, kind: "verify.sent_back", payload: {} } });
+
+  test("past the cap, failed claims hold the run at build instead of starting it, with one item naming cost, cap and what failed", async () => {
+    overCap();
+    expect((await failRound(0)).data).toMatchObject({ outcome: "failed", next: "build", state: "requested" });
+    expect(run()).toMatchObject({ stage: "build", stage_state: "waiting" });
+    expect(run().held_at).not.toBeNull();
+    expect(heldBy(db, RUN)).toBe(COST_CAP_BY);
+    const items = capItems();
+    expect(items).toHaveLength(1);
+    expect(items[0]!.line).toContain("$31.50");
+    expect(items[0]!.line).toContain("$30");
+    expect(items[0]!.line).toContain("cr1");
+    const held = JSON.parse((db.query("SELECT payload FROM events WHERE kind = 'cost.cap_held'").get() as { payload: string }).payload);
+    expect(held).toMatchObject({ usd: 31.5, cap: 30, stage: "build" });
+  });
+
+  test("under the cap (none marked, or marked then uncapped), failed claims go back to build as today", async () => {
+    await failRound(0);
+    expect(run()).toMatchObject({ stage: "build", held_at: null });
+    overCap();
+    tx(db, () => appendEvent(db, { source: "daemon", kind: TASK_UNCAPPED_KIND, taskId: TASK, payload: { usd: 31.5, cap: 50 }, ts: 600 }));
+    await failRound(1, ["c2"]);
+    expect(run()).toMatchObject({ stage: "build", held_at: null });
+    expect(capItems()).toHaveLength(0);
+  });
+
+  test("past the cap, a run moving forward still advances", async () => {
+    overCap();
+    const round = enterVerify();
+    evidence(round, "c1.txt");
+    expect((await finish([verdict("c1", "pass", { evidence: ["c1.txt"] }), verdict("c2", "untestable")])).data).toMatchObject({ outcome: "passed", next: "ship" });
+    expect(run()).toMatchObject({ stage: "ship", held_at: null });
+    expect(capItems()).toHaveLength(0);
+  });
+
+  test("the leader's changes at a review gate count; the user's own words do not", async () => {
+    overCap();
+    await failRound(0);
+    expect(capItems()).toHaveLength(1);
+    tx(db, () => releaseRun(db, run(), "Go on.", "leader", 20_000));
+    db.query("UPDATE runs SET stage = 'verify', stage_state = 'review' WHERE id = ?1").run(RUN);
+    db.query("INSERT INTO gates (id, run_id, stage, kind, state, opened_at) VALUES ('g9', ?1, 'verify', 'review', 'open', 21000)").run(RUN);
+    const gate = openGate(db, RUN, "review")!;
+    tx(db, () => sendBack(db, run(), gate, "Fix the banner.", changesTarget(WF, VERIFY), "you", 22_000, false));
+    expect(run().held_at).toBeNull();
+    db.query("UPDATE runs SET stage = 'verify', stage_state = 'review' WHERE id = ?1").run(RUN);
+    db.query("INSERT INTO gates (id, run_id, stage, kind, state, opened_at) VALUES ('g10', ?1, 'verify', 'review', 'open', 23000)").run(RUN);
+    tx(db, () => sendBack(db, run(), openGate(db, RUN, "review")!, "Fix the banner.", changesTarget(WF, VERIFY), "leader", 24_000));
+    expect(run().held_at).not.toBeNull();
+    expect(capItems().filter((i) => i.state === "open")).toHaveLength(1);
+  });
+
+  test("a delivered ship: a counted send-back holds; one that only takes main in (round false) does not", () => {
+    overCap();
+    db.query("UPDATE runs SET stage = 'ship', stage_state = 'active', state = 'ready' WHERE id = ?1").run(RUN);
+    tx(db, () => sendDeliveryBack(db, run(), deliveredSend(false), 6_000));
+    expect(run()).toMatchObject({ state: "running", held_at: null });
+    db.query("UPDATE runs SET state = 'ready' WHERE id = ?1").run(RUN);
+    tx(db, () => sendDeliveryBack(db, run(), deliveredSend(), 7_000));
+    expect(run()).toMatchObject({ state: "running", stage: "ship", stage_state: "waiting" });
+    expect(heldBy(db, RUN)).toBe(COST_CAP_BY);
+    expect(capItems()[0]!.line).toContain("verify v1 failed");
+  });
+
+  test("release lets the held round go on and resolves the item; the next counted send-back holds again; a lift ends the cap for the task", async () => {
+    overCap();
+    await failRound(0);
+    tx(db, () => releaseRun(db, run(), "Drop c1 from this change and deliver what passes.", "leader", 9_000));
+    expect(run()).toMatchObject({ held_at: null, stage: "build", stage_state: "waiting" });
+    expect(capItems().map((i) => i.state)).toEqual(["resolved"]);
+    await failRound(1, ["c2"]);
+    expect(run().held_at).not.toBeNull();
+    expect(capItems().map((i) => i.state)).toEqual(["resolved", "open"]);
+    tx(db, () => {
+      liftCap(db, run(), "the last claim is a one-line fix", "leader", 19_000);
+      releaseRun(db, run(), "Go on.", "leader", 19_000);
+    });
+    const lifted = JSON.parse((db.query("SELECT payload FROM events WHERE kind = 'cost.cap_lifted'").get() as { payload: string }).payload);
+    expect(lifted).toMatchObject({ by: "leader", reason: "the last claim is a one-line fix", usd: 31.5, cap: 30 });
+    db.query("UPDATE runs SET state = 'ready', stage = 'ship', stage_state = 'active' WHERE id = ?1").run(RUN);
+    tx(db, () => sendDeliveryBack(db, run(), deliveredSend(), 20_000));
+    expect(run()).toMatchObject({ held_at: null, state: "running" });
+    expect(capItems()).toHaveLength(2);
+  });
+
+  test("lifting the cap is refused on a hold that is not the cap's, and with no reason", () => {
+    overCap();
+    tx(db, () => holdRun(db, run(), "wait for the API task", "leader", 8_000, { steer: false }));
+    expect(refused(() => liftCap(db, run(), "worth it", "leader", 9_000)).code).toBe("bad_args");
+    tx(db, () => releaseRun(db, run(), "Go on.", "leader", 9_000));
+    db.query("UPDATE runs SET state = 'ready', stage = 'ship' WHERE id = ?1").run(RUN);
+    tx(db, () => sendDeliveryBack(db, run(), deliveredSend(), 10_000));
+    expect(refused(() => liftCap(db, run(), "  ", "leader", 11_000)).code).toBe("bad_args");
+  });
+
+  test("a run already held (by the leader) is not held twice and gets no cap item", async () => {
+    overCap();
+    tx(db, () => holdRun(db, run(), "wait", "leader", 900, { steer: false }));
+    await failRound(0);
+    expect(heldEvents()).toEqual(["leader"]);
+    expect(capItems()).toHaveLength(0);
   });
 });

@@ -163,7 +163,7 @@ describe("retention", () => {
       busy: () => "a restart is asked for or under way",
       sweep: async () => ({ outcome: "kept", reason: "-", task: "-" }),
       reprove: async (project) => ({ project: project.id, head: null, skipped: "not under test", laws: [] }),
-      cost: async () => ({ day: null, week: null, alerted: [] }),
+      cost: async () => ({ day: null, week: null, alerted: [], capped: [], uncapped: [] }),
       signalFixes: async () => ({ outcome: "off", requested: false, item: null }),
     });
     const report = await upkeep.pass();
