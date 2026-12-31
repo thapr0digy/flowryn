@@ -296,8 +296,8 @@ describe("the drivers in a report", () => {
       ["web-relaunch", "resume", { id: "", at: t0 + 2 * MIN, w5: 100_000 }, false, "relaunch cache miss", 0.5],
       ["web-compact", "compact", { id: "", at: t0 + 2 * MIN, w5: 100_000 }, false, "compaction cache miss", 0.5],
       ["web-other", null, { id: "", at: t0 + 2 * MIN, w5: 100_000 }, false, "other cache miss", 0.5],
-      // A stage started at t0+1min whose first response reads 140k (under long context's 150k): 140k at $0.20/M, $0.028.
-      ["web-carried", null, { id: "", at: t0 + 2 * MIN, read: 140_000 }, true, "carried context", 0.03],
+      // A stage started at t0+1min whose first response reads 120k (under long context's 125k): 120k at $0.20/M, $0.024.
+      ["web-carried", null, { id: "", at: t0 + 2 * MIN, read: 120_000 }, true, "carried context", 0.02],
       // 200k read in one stage: long context, $0.04; the stage started fresh, so nothing carried.
       ["web-long", null, { id: "", at: t0 + 2 * MIN, read: 200_000, w5: 1_000 }, false, "long context", 0.04],
     ];
@@ -375,12 +375,12 @@ describe("cost per task, stage, model and leader wake", () => {
     expect(report.gaps).toEqual(["1 run on a harness other than Claude not counted (no Claude transcript)", "1 session transcript not found (removed, or on another account's login)"]);
   });
 
-  test("long context: the cache reads of a response that read over 150k; panel and validator dollars add to their task", async () => {
+  test("long context: the cache reads of a response that read over 125k; panel and validator dollars add to their task", async () => {
     const t0 = Date.UTC(2026, 11, 1, 10);
     seedTask("web-a");
     seedRunRow({ run: "r1", task: "web-a", started: t0, sessions: ["s1"], stages: [["build", t0]] });
-    // 160k read at $0.20/M is $0.032 and 240k $0.048: $0.08, all long context; the stage's first response read 100k, so neither its read nor any carried.
-    writeSession("s1", [line({ id: "b", at: t0 + MIN, read: 100_000 }), line({ id: "a", at: t0 + 2 * MIN, read: 160_000 }), line({ id: "c", at: t0 + 3 * MIN, read: 240_000 })]);
+    // 140k read at $0.20/M is $0.028 and 240k $0.048: $0.08, all long context; the stage's first response read 100k, so neither its read nor any carried.
+    writeSession("s1", [line({ id: "b", at: t0 + MIN, read: 100_000 }), line({ id: "a", at: t0 + 2 * MIN, read: 140_000 }), line({ id: "c", at: t0 + 3 * MIN, read: 240_000 })]);
     tx(db, () => {
       db.query("INSERT INTO panel_rounds (id, run_id, task_id, stage, round_no, state, created_at) VALUES ('p1', 'r1', 'web-a', 'review', 1, 'settled', ?1)").run(t0);
       db.query("INSERT INTO panel_lenses (round_id, lens, role, def, state, cost_usd, ended_at) VALUES ('p1', 'maint', 'lead', '{}', 'done', 0.25, ?1)").run(t0 + MIN);

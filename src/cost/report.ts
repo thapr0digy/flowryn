@@ -14,10 +14,11 @@ import { contextOf, mtimeOf, WAIT_KINDS, type ModelResponse, type TranscriptRead
  */
 
 /**
- * A response that read more than this much context counts its cache reads as "long context": half the workers'
- * 300k compaction window (WORKER_COMPACT_WINDOW), so the driver can fire for a worker at all.
+ * A response that read more than this much context counts its cache reads as "long context". Under the 150k a
+ * worker compacts at (WORKER_COMPACT_WINDOW), so the driver can fire for a worker at all, and over
+ * CARRIED_CONTEXT_TOKENS, or it would always outweigh carried context.
  */
-export const LONG_CONTEXT_TOKENS = 150_000;
+export const LONG_CONTEXT_TOKENS = 125_000;
 /** A response that wrote more than this to the cache while reading under half its context missed the cache. */
 export const MISS_WRITE_TOKENS = 50_000;
 /** A stage whose session's first response read more than this started carrying the last stage's context. */
