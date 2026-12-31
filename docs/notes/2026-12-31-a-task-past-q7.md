@@ -32,8 +32,9 @@ the transcript lines added since the last pass.
    stop; one already gone gets nothing until the release. Once that worker is idle its slot is freed, and with a launch
    pending it is parked (docs/notes/2026-12-28-a-run-waiting-3s.md). A leader's `decline` or `gate changes` that is held
    replies that the run is held at its cost cap, with the release command. Red checks held this way open no
-   `checks_sent_back` line: the `cost_capped` item says what failed. The daemon's hold for a shared failure of main
-   gives way to the cap hold, since it would lift by itself when the fix lands; a leader's own hold stays as it is.
+   `checks_sent_back` line: the `cost_capped` item says what failed. A daemon hold on the delivery (a shared
+   failure of main, or two strikes) gives way to the cap hold, since the send-back ends what it waited for; a leader's
+   own hold stays as it is.
 3. The leader decides:
    - Ship what passes, or split the rest into a follow-up task: `flowryn release <task> --body-file -` with that
      instruction (drop what failed and deliver; the rest is task X). The instruction is also added
@@ -93,7 +94,8 @@ synchronous transactions at about 25 call sites); a new `flowryn cost lift` verb
 - test/unit/freed-worker-slot.test.ts: a release reaches the relaunch of a retired worker; a capped run with a launch
   pending frees its slot, is parked and keeps that launch through the release.
 - test/unit/shared-failures.test.ts: declining a two-strikes hold past the cap is held at the cap; a send-back during a
-  shared-failure hold past the cap is held at the cap and stays so when the fix lands; red checks past the
+  shared-failure hold past the cap is held at the cap and stays so when the fix lands; one during a two-strikes hold is
+  held at the cap with one item; red checks past the
   cap open the `cost_capped` item alone.
 - test/unit/verify-route.test.ts: a behind-main send-back is not held; held decline and gate-changes replies.
 - test/unit/upkeep.test.ts: the cost pass runs on every upkeep pass.

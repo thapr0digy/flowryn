@@ -775,6 +775,12 @@ function overCap(task: string): void {
   tx(db, () => appendEvent(db, { source: "daemon", kind: TASK_CAPPED_KIND, taskId: task, payload: { usd: 31, cap: 30 }, ts: clock }));
 }
 
+/** The counted send-back of a delivery whose verify failed; whether it was held at the cost cap. */
+function verifySendBack(task: string): boolean {
+  const send = { text: "Fix the failing test.", feedback: "verify v1 failed", why: "verify v1 failed", event: { source: "daemon" as const, kind: "verify.sent_back", payload: {} } };
+  return tx(db, () => sendBack(db, getRunWithPolicy(db, `r-${task}`)!, send, clock)).held;
+}
+
 describe("two strikes on a PR's own red checks", () => {
   test("the same failure at a second head holds the run with one item naming both heads, and no checks_red", () => {
     observe("a1", ["unit"], own());
@@ -935,8 +941,7 @@ describe("two strikes on a PR's own red checks", () => {
     tx(db, () => linkFix(db, 1, "fix9", "leader", clock));
     expect(heldBy("a1")).toBe("daemon");
     overCap("a1");
-    const send = { text: "Fix the failing test.", feedback: "verify v1 failed", why: "verify v1 failed", event: { source: "daemon" as const, kind: "verify.sent_back", payload: {} } };
-    expect(tx(db, () => sendBack(db, getRunWithPolicy(db, "r-a1")!, send, clock)).held).toBe(true);
+    expect(verifySendBack("a1")).toBe(true);
     expect(heldBy("a1")).toBe("cost-cap");
 
     tx(db, () => db.query("UPDATE runs SET state = 'cleaned' WHERE id = 'r-fix9'").run());
@@ -946,6 +951,19 @@ describe("two strikes on a PR's own red checks", () => {
     expect(openItems("cost_capped").map((i) => i.task_id)).toEqual(["a1"]);
     expect(eventCount("cost.cap_held")).toBe(1);
     expect(openItems("checks_held")).toEqual([]);
+  });
+
+  test("past the task's cost cap, a verify send-back during a two-strikes hold is held at the cap with one item", () => {
+    overCap("a1");
+    observe("a1", ["unit"], own());
+    observe("a1", ["unit"], own(), head("a1", 2));
+    expect(heldBy("a1")).toBe("two-strikes");
+    expect(verifySendBack("a1")).toBe(true);
+    expect(heldBy("a1")).toBe("cost-cap");
+    expect(getRun(db, "r-a1")).toMatchObject({ state: "running", stage_state: "waiting" });
+    expect(openItems("failed_twice")).toEqual([]);
+    expect(openItems("cost_capped").map((i) => i.task_id)).toEqual(["a1"]);
+    expect(eventCount("cost.cap_held")).toBe(1);
   });
 
   test("a leader's own hold is left alone: the repeat raises nothing while it holds", () => {

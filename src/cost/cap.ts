@@ -4,7 +4,8 @@ import type { Db } from "../db/db.ts";
 import { appendEvent } from "../db/events.ts";
 import { heldBy, holdRun, isHeld, releaseRun } from "../lifecycle/hold.ts";
 import { getRun, taskTitle, type RunRow } from "../lifecycle/runs.ts";
-import { heldBySharedFailure, SHARED_HOLD_BY } from "../reconcile/shared-failures.ts";
+import { SHARED_HOLD_BY } from "../reconcile/shared-failures.ts";
+import { TWO_STRIKES_BY } from "../reconcile/two-strikes.ts";
 import { workerSlot } from "../sched/pools.ts";
 import { sanitizeLine } from "../util/sanitize.ts";
 
@@ -59,9 +60,15 @@ export function heldAtCap(db: Db, run: Pick<RunRow, "id" | "held_at">): boolean 
   return isHeld(run) && heldBy(db, run.id) === COST_CAP_BY;
 }
 
+/** The daemon's own hold on a delivered PR (a shared failure's or two strikes') the run is under now, by its holder; null for any other or none. */
+function daemonHolder(db: Db, run: Pick<RunRow, "id" | "held_at">): string | null {
+  const holder = isHeld(run) ? heldBy(db, run.id) : null;
+  return holder !== null && [SHARED_HOLD_BY, TWO_STRIKES_BY].includes(holder) ? holder : null;
+}
+
 /**
- * At a send-back that starts a new fix round: when the task's cap binds and the run is not held already (the daemon's
- * shared-failure hold gives way, since it lifts with no leader), hold the run
+ * At a send-back that starts a new fix round: when the task's cap binds and the run is not held already (a daemon hold
+ * on the delivery just sent back gives way; a leader's or a person's stays), hold the run
  * (a worker still in its slot is steered to stop), append `cost.cap_held`, and open one cost_capped item naming the
  * task, its cost, the cap, `why` (what failed) and the ways on. Returns the item id, or null when nothing was held.
  * Reads the run as stored, since a caller's row may predate a hold it just lifted. Call inside the send-back's
@@ -71,7 +78,8 @@ export function holdAtCap(db: Db, runId: string, why: string, now: number): stri
   const stored = getRun(db, runId);
   const mark = stored === null ? null : capped(db, stored.task_id);
   if (stored === null || mark === null) return null;
-  if (heldBySharedFailure(db, runId)) releaseRun(db, stored, "sent back past the task's cost cap", SHARED_HOLD_BY, now, { steer: false });
+  const holder = daemonHolder(db, stored);
+  if (holder !== null) releaseRun(db, stored, "sent back past the task's cost cap", holder, now, { steer: false });
   const run = getRun(db, runId)!;
   if (isHeld(run)) return null;
   const what = sanitizeLine(why, WHY_CHARS);
