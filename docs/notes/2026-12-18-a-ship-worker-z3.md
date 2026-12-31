@@ -42,7 +42,7 @@ With `send_back_red = false` a red read is the leader's `checks_red` item, as be
 
 ## The background hold
 
-The background hold (docs/notes/2026-11-27-a-worker-cannot-w5.md) keeps a turn open only while the run is `running` with its stage active (`waitBesidesOwnJobs`). A delivered run is `ready` and a running pipeline is `validating`, so a background CI watcher never traps the worker after `deliver`; its turn ends. Before `deliver`, the text no longer gives a reason to start one.
+The background hold (docs/notes/2026-11-27-a-worker-cannot-w5.md) keeps a turn open only while the run is `running`. A delivered run is `ready` and a running pipeline is `validating`, so a background CI watcher never traps the worker after `deliver`; its turn ends. Before `deliver`, the text no longer gives a reason to start one.
 
 ## Tests
 

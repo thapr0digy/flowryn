@@ -28,7 +28,9 @@ export interface ModelResponse {
 /**
  * What a response waited on since the response before it, for the idle-miss split in `flowryn cost`
  * (docs/notes/2026-12-31-a-worker-s-b7.md): a tool call (its own calls' results came back), a background job (a
- * `<task-notification>` woke it), or a new turn (any other prompt: a steer, a stage start, a resume, the user).
+ * `<task-notification>` naming a job woke it), or a new turn (any other prompt: a steer, a stage start, a resume, the
+ * user). Flowryn's steer waiter wakes an idle worker with a notice too, one that names no job (`Stop hook feedback`):
+ * that is a steer, a new turn (docs/notes/2026-12-31-a-worker-idle-p7.md).
  */
 export const WAIT_KINDS = ["tool call", "background job", "new turn"] as const;
 export type WaitKind = (typeof WAIT_KINDS)[number];
@@ -43,10 +45,15 @@ export function waitKindOf(line: string): WaitKind | null {
   const user = line.indexOf('"type":"user"');
   if (user !== -1 && user === line.indexOf('"type":"')) {
     if (line.includes('"type":"tool_result"')) return "tool call";
-    return line.includes("<task-notification>") ? "background job" : "new turn";
+    return promptWait(line);
   }
-  if (line.includes('"type":"attachment"') && line.includes('"type":"queued_command"')) return line.includes("<task-notification>") ? "background job" : "new turn";
+  if (line.includes('"type":"attachment"') && line.includes('"type":"queued_command"')) return promptWait(line);
   return null;
+}
+
+/** A prompt's wait: a background job when it holds a notice naming one (`<task-id>`), else a new turn. */
+function promptWait(line: string): WaitKind {
+  return line.includes("<task-notification>") && line.includes("<task-id>") ? "background job" : "new turn";
 }
 
 /** The stronger of two waits since a response: its own tool calls, then a job, then a new turn. */
