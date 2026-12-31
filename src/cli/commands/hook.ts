@@ -11,7 +11,7 @@ import { shellCommands } from "../../policy/shell.ts";
 import { runBounded } from "../../runtime/bounded.ts";
 import { pidExists } from "../../runtime/proc.ts";
 import { leaderAllow, opensLavishPageIn, postedFiles, toolkitVerdict, writesConfig, type LeaderAllowance, type LeaderFacts, type ToolCall, type ToolkitPaths, type ToolkitVerdict, type UserAllows } from "../../policy/toolkit.ts";
-import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { openDb, type Db } from "../../db/db.ts";
 import { listProjects } from "../../lifecycle/projects.ts";
@@ -139,15 +139,8 @@ function leaderScopeLists(io: CliIo, config: FlowrynConfig): { scopeDenied: stri
  * comes from the token's readable prefix: a leader session's token is `fwl_`.
  */
 function hookToolCall(io: CliIo, harness: Harness, raw: string): ToolCall | null {
-  let input: Record<string, unknown>;
-  try {
-    const value = JSON.parse(raw) as unknown;
-    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-    input = value as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  if (typeof input.tool_name !== "string" || input.tool_name.length === 0) return null;
+  const input = parseRecord(raw);
+  if (!input || typeof input.tool_name !== "string" || input.tool_name.length === 0) return null;
   const toolInput = isRecord(input.tool_input) ? input.tool_input : {};
   const cwd = typeof input.cwd === "string" && input.cwd.length > 0 ? input.cwd : process.cwd();
   return { harness, role: io.env.FLOWRYN_TOKEN?.startsWith("fwl_") ? "leader" : "worker", toolName: input.tool_name, toolInput, cwd };
@@ -167,7 +160,8 @@ async function localVerdict(io: CliIo, harness: Harness, raw: string): Promise<{
   const pushed = await pushFacts(command, toolCall.cwd!, paths.home);
   const leader = toolCall.role === "leader" && harness === "claude" ? leaderFacts(io, paths, toolCall.cwd) : undefined;
   const postedText = readPostedFiles(postedFiles(shellCommands(command), toolCall.cwd, paths.home));
-  const verdict = toolkitVerdict(toolCall, paths, { ...pushed, postedText, userAway: opensLavishPageIn(command) && userAway(paths.flowrynDb), leader });
+  const responseElapsedMs = toolCall.role === "worker" && harness === "claude" ? replyElapsedMs(parseRecord(raw) ?? {}, Date.now()) : undefined;
+  const verdict = toolkitVerdict(toolCall, paths, { ...pushed, postedText, userAway: opensLavishPageIn(command) && userAway(paths.flowrynDb), leader, responseElapsedMs });
   return { verdict, allow: verdict === null && leader ? leaderAllow(toolCall, paths, leader) : null };
 }
 
@@ -195,6 +189,76 @@ function readPostedFile(file: string): string | null {
     fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
     const stat = fstatSync(fd);
     return stat.isFile() && stat.size <= POSTED_FILE_MAX_BYTES ? readFileSync(fd, "utf8") : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+/** The most of a transcript's end the cache-wait fact reads: far more than one reply's lines and tool results. */
+export const REPLY_SCAN_BYTES = 2 * 1024 * 1024;
+
+/**
+ * For the cache-wait rule (src/policy/toolkit.ts): how long the reply that made this Bash call has run, from its
+ * request's start, read from the session transcript Claude passes the hook (docs/notes/2026-12-31-a-worker-s-b7.md).
+ * The start is the main-thread `api-request` line before the call's assistant line, else that assistant message's
+ * earliest line. Claude writes the transcript lazily: a reply's first call may not be on disk yet, but a later one,
+ * which starts once an earlier call has run, is (spike c18), and only a later call can carry a reply past the cache.
+ * Undefined when the hook cannot tell: no transcript or id, the id not in the last REPLY_SCAN_BYTES (not yet written,
+ * or a subagent's call, which is in its own file), a line it cannot read. Read like readPostedFile: a regular file only, opened without blocking.
+ */
+export function replyElapsedMs(hookInput: Record<string, unknown>, now: number): number | undefined {
+  const { transcript_path: transcript, tool_use_id: id } = hookInput;
+  if (typeof transcript !== "string" || typeof id !== "string" || id.length === 0) return undefined;
+  const lines = readTailLines(transcript, REPLY_SCAN_BYTES);
+  if (!lines) return undefined;
+  const at = lines.findLastIndex((line) => line.includes(`"id":"${id}"`) && line.includes('"type":"assistant"'));
+  const start = at === -1 ? null : replyStart(lines, at);
+  return start === null || start > now ? undefined : now - start;
+}
+
+/** The request lines of a session's own replies: interactive (every worker) and print mode (spike c18). */
+const MAIN_QUERY_SOURCES: ReadonlySet<string> = new Set(["repl_main_thread", "sdk"]);
+
+/** Walk back from the call's assistant line to its reply's request line, inside the reply (a user line ends it). */
+function replyStart(lines: readonly string[], at: number): number | null {
+  const message = parseRecord(lines[at]!)?.message;
+  const messageId = isRecord(message) ? message.id : undefined;
+  let earliest: number | null = null;
+  for (let i = at; i >= 0; i--) {
+    const entry = parseRecord(lines[i]!);
+    if (!entry) continue;
+    const ts = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
+    if (entry.type === "api-request" && MAIN_QUERY_SOURCES.has(String(entry.querySource))) return Number.isFinite(ts) ? ts : earliest;
+    if (entry.type === "user") break;
+    if (entry.type === "assistant" && isRecord(entry.message) && entry.message.id === messageId && Number.isFinite(ts)) earliest = earliest === null ? ts : Math.min(earliest, ts);
+  }
+  return earliest;
+}
+
+/** A JSON object, or null for anything else. */
+function parseRecord(text: string): Record<string, unknown> | null {
+  try {
+    const value = JSON.parse(text) as unknown;
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A regular file's last `maxBytes`, as whole lines (a cut first line is dropped); null when it cannot be read. */
+function readTailLines(file: string, maxBytes: number): string[] | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return null;
+    const length = Math.min(stat.size, maxBytes);
+    const buffer = Buffer.alloc(length);
+    const read = readSync(fd, buffer, 0, length, stat.size - length);
+    const lines = buffer.subarray(0, read).toString("utf8").split("\n");
+    return length < stat.size ? lines.slice(1) : lines;
   } catch {
     return null;
   } finally {

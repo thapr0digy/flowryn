@@ -43,8 +43,8 @@ interface Decision {
   permissionDecisionReason: string;
 }
 
-async function preTool(env: FleetEnv, token: string, toolName: string, toolInput: Record<string, unknown>, extraEnv: Record<string, string> = {}): Promise<Decision | null> {
-  const input = { tool_name: toolName, tool_input: toolInput, tool_use_id: `toolu_${crypto.randomUUID().slice(0, 8)}`, cwd: env.repo };
+async function preTool(env: FleetEnv, token: string, toolName: string, toolInput: Record<string, unknown>, extraEnv: Record<string, string> = {}, hookInput: Record<string, unknown> = {}): Promise<Decision | null> {
+  const input = { tool_name: toolName, tool_input: toolInput, tool_use_id: `toolu_${crypto.randomUUID().slice(0, 8)}`, cwd: env.repo, ...hookInput };
   const result = await env.cli(["hook", "pre-tool", "--harness", "claude"], { env: { FLOWRYN_TOKEN: token, ...extraEnv }, stdin: JSON.stringify(input) });
   expect(result.code).toBe(0);
   const out = result.stdout.trim();
@@ -145,6 +145,35 @@ describe("rule: em-dash (docs/notes/2026-12-18-a-post-to-3b.md)", () => {
       expect(decision!.permissionDecisionReason).toContain(`an em dash in the --body-file dashed.md`);
       expect(decision!.permissionDecisionReason).toContain("colon, comma, semicolon, parentheses or a new sentence");
       expect(await preTool(env, token, "Bash", { command: "gh-axi pr create --title 'Fix the race' --body-file clean.md" }, extraEnv)).toBeNull();
+    }
+  }, 60_000);
+});
+
+describe("rule: cache-wait (docs/notes/2026-12-31-a-worker-s-b7.md)", () => {
+  test("a second long wait in a reply that began 280 s ago is refused, with the daemon down too; one that fits runs", async () => {
+    const env = await fleet();
+    const { token } = await worker(env);
+    const down = { FLOWRYN_SOCK: join(env.h.home, "run", "missing.sock") };
+    const started = new Date(Date.now() - 280_000).toISOString();
+    const transcript = join(env.repo, "session.jsonl");
+    const line = (entry: Record<string, unknown>) => JSON.stringify(entry);
+    writeFileSync(
+      transcript,
+      [
+        line({ type: "api-request", querySource: "repl_main_thread", timestamp: started }),
+        line({ type: "assistant", timestamp: started, message: { id: "msg_1", content: [{ type: "tool_use", id: "toolu_first", input: { command: "sleep 268" } }] } }),
+        line({ type: "assistant", timestamp: started, message: { id: "msg_1", content: [{ type: "tool_use", id: "toolu_second", input: { command: "make test" } }] } }),
+      ].join("\n") + "\n",
+    );
+    const second = { transcript_path: transcript, tool_use_id: "toolu_second" };
+    for (const extraEnv of [{}, down]) {
+      const decision = await preTool(env, token, "Bash", { command: "make ui-check-touched BASE=main", timeout: 270_000 }, extraEnv, second);
+      expect(decision).toMatchObject({ permissionDecision: "deny" });
+      expect(decision!.permissionDecisionReason).toContain("toolkit rule (cache-wait)");
+      expect(decision!.permissionDecisionReason).toContain("next reply");
+      // A long check still runs: in the background it outlives any wait (spike c18), and a short one fits the reply.
+      expect(await preTool(env, token, "Bash", { command: "make ui-check-touched BASE=main > $TMPDIR/uc.log 2>&1", run_in_background: true }, extraEnv, second)).toBeNull();
+      expect(await preTool(env, token, "Bash", { command: "git status", timeout: 5_000 }, extraEnv, second)).toBeNull();
     }
   }, 60_000);
 });

@@ -614,6 +614,54 @@ describe("rule: rm-target (a Claude worker's rm on an unresolvable target; docs/
   });
 });
 
+describe("rule: cache-wait (a worker's reply never outlasts the 5-minute prompt cache; docs/notes/2026-12-31-a-worker-s-b7.md)", () => {
+  /** A Bash call `elapsed` s into its reply, as the hook reads it, with these Bash tool inputs. */
+  function waitCall(elapsedS: number | undefined, input: Record<string, unknown> = {}, over: Partial<ToolCall> = {}) {
+    const facts = elapsedS === undefined ? {} : { responseElapsedMs: elapsedS * 1000 };
+    return toolkitVerdict(call("Bash", { command: "until rg -q '^exit' $TMPDIR/v.log; do sleep 10; done", ...input }, over), PATHS, facts);
+  }
+
+  test("a second wait after a 268 s one in the same reply is refused, naming the next reply", () => {
+    const verdict = waitCall(271, { timeout: 270_000 });
+    expect(verdict?.rule).toBe("cache-wait");
+    expect(verdict?.reason).toContain("next reply");
+    expect(verdict?.reason).not.toContain("timeout of at most");
+  });
+
+  test("with room left, the refusal offers a Bash timeout that fits", () => {
+    const verdict = waitCall(200);
+    expect(verdict?.rule).toBe("cache-wait");
+    expect(verdict?.reason).toContain("timeout of at most 90000");
+  });
+
+  test("a call that fits the reply's budget runs: the reply's first wait, a short timeout late on", () => {
+    expect(waitCall(5, { timeout: 270_000 })).toBeNull();
+    expect(waitCall(5, { timeout: 600_000 })).toBeNull();
+    expect(waitCall(200, { timeout: 90_000 })).toBeNull();
+    expect(waitCall(20)).toBeNull();
+  });
+
+  test("a long first wait after long thinking is refused: the 270 s cap counts, not its bigger timeout", () => {
+    expect(waitCall(30, { timeout: 600_000 })?.rule).toBe("cache-wait");
+  });
+
+  test("passes what it cannot help: a reply already past the budget, a background job, an unknown start", () => {
+    expect(waitCall(295, { timeout: 270_000 })).toBeNull();
+    expect(waitCall(271, { timeout: 270_000, run_in_background: true })).toBeNull();
+    expect(waitCall(undefined, { timeout: 270_000 })).toBeNull();
+  });
+
+  test("a leader's or a Pi worker's call is not its concern", () => {
+    expect(waitCall(271, { timeout: 270_000 }, { role: "leader" })).toBeNull();
+    expect(waitCall(271, { timeout: 270_000 }, { harness: "pi" })).toBeNull();
+  });
+
+  test("another rule's refusal keeps its own reason", () => {
+    const verdict = toolkitVerdict(call("Bash", { command: "gh pr view 42", timeout: 270_000 }), PATHS, { responseElapsedMs: 271_000 });
+    expect(verdict?.rule).toBe("github");
+  });
+});
+
 describe("rule: browser-session (a worker keeps the run's own chrome-devtools-axi session; docs/notes/2026-12-21-a-process-a-jk.md)", () => {
   test.each([
     "CHROME_DEVTOOLS_AXI_SESSION=graph7r chrome-devtools-axi open http://127.0.0.1:8083",

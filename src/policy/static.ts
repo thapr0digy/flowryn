@@ -23,6 +23,8 @@ import { KILL_BY_NAME } from "./toolkit.ts";
  * settings rule cannot see, and the hook's denial already holds with the daemon down.
  * Nor does rm-target: a settings prefix cannot tell a `${NAME:?}`-led target from an unguarded
  * one, so any `Bash(rm *$*)` pattern would deny the guarded calls the rule asks for.
+ * Nor does cache-wait: it turns on how long the worker's reply has run, read from its transcript,
+ * which Claude's settings cannot see.
  */
 
 /** MCP servers the browser, jira, github and sqlite rules deny, by their known names; the hook's patterns catch the rest. */

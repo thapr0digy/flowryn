@@ -9,6 +9,18 @@
  */
 export const WORKER_WAIT_MS = 270_000;
 
+/**
+ * How long one worker reply may spend on its own tool calls, from its request's start, before the next
+ * request would find the 5-minute cache gone: the cache less 10 s for the result to reach that request.
+ * Claude runs a reply's Bash calls one after another, each capped at WORKER_WAIT_MS but not their sum
+ * (spike c18), so the hook's cache-wait rule refuses a call that could carry the reply past this
+ * (docs/notes/2026-12-31-a-worker-s-b7.md).
+ */
+export const CACHE_BUDGET_MS = 290_000;
+
+/** How long Claude lets a Bash call with no timeout run before it moves it to the background (BASH_DEFAULT_TIMEOUT_MS unset; spike c18). */
+export const CLAUDE_BASH_DEFAULT_MS = 120_000;
+
 /** The Claude env switch that moves a foreground Bash call to the background at its value (spike c17). */
 export const AUTO_BACKGROUND_ENV = "CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS";
 
